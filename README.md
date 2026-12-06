@@ -225,15 +225,17 @@ Project behavior and architecture are specified in [./specs](./specs). Start wit
 
 ## Development
 
-Development commands run through Docker:
+Use mise on the host to run the project's Docker-backed development tasks.
+
+Build the development image for initial setup and after changes to Docker configuration or dependencies:
 
 ```bash
-./bin/dev-tests.sh
-./bin/dev.sh uv run -- depmesh relations
+mise run docker:build
 ```
 
-Build development containers only after approved Docker or dependency changes:
+Run tests and invoke the working-tree CLI:
 
 ```bash
-./bin/dev-build-containers.sh
+mise run depmesh:test
+mise run depmesh:cli -- relations
 ```

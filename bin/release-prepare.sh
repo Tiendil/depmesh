@@ -5,20 +5,20 @@ set -euo pipefail
 BUMP_VERSION=${1:-}
 
 if [[ "$BUMP_VERSION" != "minor" && "$BUMP_VERSION" != "patch" ]]; then
-    echo "usage: ./bin/release-prepare.sh minor|patch"
+    echo "usage: mise run release:prepare -- minor|patch"
     exit 1
 fi
 
 echo "Bumping version as $BUMP_VERSION"
 
-NEXT_VERSION=$(./bin/dev.sh uv version --bump "$BUMP_VERSION" --short)
+NEXT_VERSION=$(mise run depmesh:uv -- version --bump "$BUMP_VERSION" --short)
 NEXT_VERSION_TAG="v$NEXT_VERSION"
 
 echo "New version is $NEXT_VERSION"
 echo "New version tag $NEXT_VERSION_TAG"
 
 run_changy() {
-    ./bin/dev.sh env UV_NO_SYNC=0 uv run --dev changy "$@"
+    mise run depmesh:run -- env UV_NO_SYNC=0 uv run --dev changy "$@"
 }
 
 echo "Update change log"
@@ -33,7 +33,7 @@ COMMIT_BODY=$(run_changy version show "$NEXT_VERSION")
 
 echo "Building Python package"
 
-./bin/dev-build-package.sh
+mise run package:build
 
 echo "Commit changes"
 

@@ -13,4 +13,8 @@ run = "mise run depmesh:uv -- run -- black ./depmesh"
 ["format"]
 description = "Run the Python formatters in order"
 dir = "{{ vars.harness_project_root }}"
-run = "./bin/dev-format.sh"
+run = [
+  { task = "format:depmesh:autoflake" },
+  { task = "format:depmesh:isort" },
+  { task = "format:depmesh:black" },
+]

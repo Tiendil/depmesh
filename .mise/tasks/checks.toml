@@ -55,4 +55,18 @@ run = "mise run depmesh:uv -- run -- codespell ./depmesh"
 tags = ["agent"]
 description = "Build package distributions and check the CLI from the built wheel"
 dir = "{{ vars.harness_project_root }}"
-run = "./bin/dev-check-runtime.sh"
+run = '''
+set -e
+
+mise run package:build
+
+PACKAGE="./dist/depmesh-$(mise run depmesh:uv -- version --short)-py3-none-any.whl"
+
+echo "check that CLI works from built package"
+
+mise run depmesh:run -- uvx --from "$PACKAGE" depmesh --help
+
+echo "check that package reports version"
+
+mise run depmesh:run -- uvx --from "$PACKAGE" depmesh version
+'''

@@ -60,17 +60,23 @@ jobs:
         with:
           ref: ${{ inputs.branch_ref || github.ref }}
 
+      - name: Set up mise
+        uses: jdx/mise-action@v5
+        with:
+          version: '2026.11.8'
+          install: false
+
       - name: Build containers
-        run: ./bin/dev-build-containers.sh
+        run: mise run docker:build
 
       - name: Check code formatting
-        run: ./bin/dev-check-formatting.sh
+        run: mise run check:format
 
-      - name: Check types
-        run: ./bin/dev-check-semantics.sh
+      - name: Check code semantics
+        run: mise run check:semantics
 
       - name: Run tests
-        run: ./bin/dev-tests.sh
+        run: mise run depmesh:test
 
       - name: Check runtime
-        run: ./bin/dev-check-runtime.sh
+        run: mise run check:runtime

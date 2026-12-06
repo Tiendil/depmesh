@@ -84,8 +84,7 @@ Commands that execute the working-tree depmesh or require its development depend
 
 Run `mise run docker:build` after approved development Docker configuration or dependency changes.
 
-The Polish workflow uses mise tasks.
-The existing scripts remain in use by CI and some task implementations.
+The CI, release, and Polish workflows use mise tasks.
 Agents MUST use the mise task interface unless an approved workflow or the developer explicitly instructs them otherwise.
 
 ## Principles

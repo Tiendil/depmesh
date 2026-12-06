@@ -1,7 +1,7 @@
 ["package:build"]
 description = "Build the package distributions"
 dir = "{{ vars.harness_project_root }}"
-run = "./bin/dev-build-package.sh"
+run = "mise run depmesh:uv -- build --sdist --wheel --out-dir dist"
 
 ["release:prepare"]
 description = "Prepare, commit, and tag a release"
