@@ -84,7 +84,8 @@ Commands that execute the working-tree depmesh or require its development depend
 
 Run `mise run docker:build` after approved development Docker configuration or dependency changes.
 
-The existing scripts remain available to the current CI and Donna workflows.
+The Polish workflow uses mise tasks.
+The existing scripts remain in use by CI and some task implementations.
 Agents MUST use the mise task interface unless an approved workflow or the developer explicitly instructs them otherwise.
 
 ## Principles
@@ -197,13 +198,14 @@ During implementation, you MAY run focused checks through permitted mise tasks.
 During implementation, you MUST NOT run linters, formatters, full test suites, or Polish workflows unless the developer or an active workflow explicitly requires them at that stage.
 
 When the planned changes are ready for final validation, assess the Polish workflow.
-If the changes can affect the application code, tests, or checks that the workflow covers, you MUST run it to successful completion against the final repository state:
+If the changes can affect the workflow itself, the application code, tests, or checks that the workflow covers, you MUST run it to successful completion against the final repository state:
 
 `donna -p llm run @/workflows/polish.donna.md`
 
+The Polish workflow runs the formatters before checking the resulting state.
 When the Polish workflow applies, you MUST use its Donna command for final validation in place of separate runs of its linters, formatters, or full test suite, unless the developer or an active workflow explicitly requires separate execution at that stage.
 
-Validate changes outside the Polish workflow's scope as follows:
+Perform these additional validations for the affected artifacts:
 
 - Agent instructions or their generation: run `mise run harness:agents.md:generate` and inspect the generated `AGENTS.md`.
 - Donna workflow definitions: run `donna -p llm validate @/path/to/workflow.donna.md` for each changed workflow and inspect its rendered instructions.
@@ -341,13 +343,7 @@ Here is a list of available workflows.
 
 Run `donna -p llm run @/workflows/polish.donna.md` to execute the workflow.
 
-Initiate operations to polish and refine the depmesh codebase: running and fixing module-boundary checks, formatters, linting, type checking, spelling checks, and tests. This workflow MUST NOT be used to introduce new logic into the project or refactor it - only to fix existing issues.
-
-Polishing MUST preserve intended behavior and MUST NOT weaken checker configuration merely to hide findings.
-Fixes SHOULD address the cause of a finding before adding a suppression.
-Suppressions MUST address understood findings, use the smallest practical scope, and respect the applicable architecture.
-Use the project development environment for all checks.
-Changes requiring new behavior, architectural restructuring, or an uncertain domain decision need developer authorization unless already covered by the current task.
+Format Depmesh's Python code, check formatting, module boundaries, code conventions, types, and spelling, and run the tests.
 
 
 ### `depmesh`
