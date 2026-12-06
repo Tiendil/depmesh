@@ -219,3 +219,7 @@ __marimo__/
 
 # Emacs tmp files
 *~
+
+# Shared harness checkout and task-local state
+/.vendor/
+/.session/

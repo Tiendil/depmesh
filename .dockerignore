@@ -1,4 +1,6 @@
 .git/
+.vendor/
+.session/
 .venv/
 __pycache__/
 *.py[cod]

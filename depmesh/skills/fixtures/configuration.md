@@ -139,6 +139,25 @@ output = { type = "list", artifacts = ["@/tests/test_{module}.py"] }
 
 Every template variable used by `output` must be provided by the rule's `input` predicate.
 
+Use `{name}` when the capture must contain a nonempty value, and `{name?}` when an empty value is allowed.
+An empty required capture fails the query.
+Both forms substitute the capture's text unchanged, and both require the same input capture declaration.
+
+```toml
+[[rules]]
+relation = "tests"
+input = { type = "glob", pattern = "@/src/{**package}/{*module}.py" }
+output = { type = "files", pattern = "@/src/{package?}/tests/test_{module}.py" }
+```
+
+For `@/src/api.py`, this pattern selects `@/src/tests/test_api.py` if it exists.
+For `@/src/core/api.py`, it selects `@/src/core/tests/test_api.py`.
+An optional reference must still name a capture supplied by every matching input branch.
+Optional references can appear inside filenames, command arguments, and regular expressions.
+For example, `test_{module?}.py` becomes `test_.py` when `module` is empty.
+Substitution leaves surrounding separators unchanged; root-anchored path normalization collapses redundant non-trailing separators, as in the example above.
+It does not remove trailing separators or reinterpret an empty path as the project root.
+
 ## Predicates
 
 Predicates decide whether a rule applies to the queried artifact. Rule-level predicates live in `input`; source-local predicates can also filter source results.
@@ -186,6 +205,7 @@ input = { type = "regex", pattern = "^@/src/(?P<module>[a-z_]+)\\.py$" }
 ```
 
 Named capture groups are available as output template variables.
+A named group that does not participate in a match provides an empty string.
 
 ### any
 
@@ -293,7 +313,7 @@ Produces artifacts from `include` except artifacts from `exclude`.
 ```toml
 output.type = "difference"
 output.include = { type = "files", pattern = "@/specs/**/*.md" }
-output.exclude = { type = "list", artifacts = ["@/specs/meta/general.md"] }
+output.exclude = { type = "list", artifacts = ["@/specs/meta/content.md"] }
 ```
 
 ### filter
@@ -304,7 +324,7 @@ Filters a child source with a predicate.
 output = {
   type = "filter",
   source = { type = "files", pattern = "@/specs/**/*.md" },
-  predicate = { type = "not", item = { type = "one_of", artifacts = ["@/specs/meta/general.md"] } },
+  predicate = { type = "not", item = { type = "one_of", artifacts = ["@/specs/meta/content.md"] } },
 }
 ```
 

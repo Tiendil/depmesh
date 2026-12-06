@@ -6,7 +6,8 @@ This document describes project entities and cross-module data.
 
 ## Scope
 
-Python data structures representing project concepts; the following are out of scope:
+This specification applies to Python data structures representing project concepts.
+The following are out of scope:
 
 - exact entity names and constructor signatures.
 - CLI serialization formats.

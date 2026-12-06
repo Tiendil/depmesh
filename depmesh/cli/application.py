@@ -10,6 +10,7 @@ from llm_tool_cli.cli.commands.version import register_version_command
 from llm_tool_cli.cli.context import command_context
 from llm_tool_cli.config import load_project
 from llm_tool_cli.core import settings
+from llm_tool_cli.core.entities import ToolName
 from llm_tool_cli.paths import PathInput
 
 from depmesh.cli.entities import ArtifactsArgument, RelationOption
@@ -24,7 +25,7 @@ register_init_command(app, config_class=Config, package="depmesh.workspace", tem
 
 
 def main() -> None:
-    settings.initialize(label=settings.ToolLabel("DEPMESH"), config_filename=settings.ConfigFilename("depmesh.toml"))
+    settings.initialize(name=ToolName("depmesh"), config_filename=settings.ConfigFilename("depmesh.toml"))
     app()
 
 

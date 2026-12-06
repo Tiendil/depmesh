@@ -73,6 +73,7 @@ The README MUST:
 - link command descriptions to the CLI behavior spec.
 - link detailed-documentation guidance to the skill fixture spec or mention built-in skills.
 - identify `./specs/` as the behavior and architecture source.
+- link to the generated specification index in `AGENTS.md`.
 - include PyPI installation examples with both `uv` and `pip`.
 - include a short `AGENTS.md` snippet directing agents to use Depmesh.
 

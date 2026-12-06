@@ -6,7 +6,8 @@ This document describes test organization, ownership, and coverage.
 
 ## Scope
 
-Python test organization and architectural expectations; the following are out of scope:
+This specification applies to the organization and architecture of Depmesh's Python tests.
+The following are out of scope:
 
 - framework/CI configuration.
 - exact fixture names.

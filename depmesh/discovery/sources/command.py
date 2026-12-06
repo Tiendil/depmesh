@@ -22,7 +22,7 @@ class CommandSource(ArtifactSourceBase):
 
     @unwrap_to_error
     def evaluate(self, context: EvaluationContext) -> Result[list[ArtifactId]]:
-        command = self.config.command.substitute(context.captures)
+        command = self.config.command.substitute(context.captures).unwrap()
 
         try:
             completed = subprocess.run(

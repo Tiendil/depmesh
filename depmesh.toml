@@ -12,23 +12,24 @@ description = "Tests that verify the artifact."
 id = "tests"
 description = "Artifacts verified by the test."
 
-# Production modules, including package initializers, use sibling tests/test_<module>.py files.
+# Production modules, including package initializers, are verified by sibling tests/test_<module>.py files.
+# Allow an empty package capture for modules in the root package.
 [[rules]]
 relation = "tested_by"
 input = { type = "all", items = [
-  { type = "glob", pattern = "./depmesh/{**package_path}/{*module}.py" },
-  { type = "not", item = { type = "glob", pattern = "./depmesh/**/tests/**/*.py" } },
+  { type = "glob", pattern = "@/depmesh/{**package_path}/{*module}.py" },
+  { type = "not", item = { type = "glob", pattern = "@/depmesh/**/tests/**/*.py" } },
 ] }
-output = { type = "files", pattern = "./depmesh/{package_path}/tests/test_{module}.py" }
+output = { type = "files", pattern = "@/depmesh/{package_path?}/tests/test_{module}.py" }
 
-# tests/test_<module>.py maps back to an existing production module.
+# tests/test_<module>.py files map back to the existing production modules they verify.
 [[rules]]
 relation = "tests"
 input = { type = "all", items = [
-  { type = "glob", pattern = "./depmesh/{**package_path}/tests/test_{*module}.py" },
-  { type = "not", item = { type = "glob", pattern = "./depmesh/**/tests/**/tests/*.py" } },
+  { type = "glob", pattern = "@/depmesh/{**package_path}/tests/test_{*module}.py" },
+  { type = "not", item = { type = "glob", pattern = "@/depmesh/**/tests/**/tests/*.py" } },
 ] }
-output = { type = "files", pattern = "./depmesh/{package_path}/{module}.py" }
+output = { type = "files", pattern = "@/depmesh/{package_path?}/{module}.py" }
 
 ################################
 # Relation: governed_by / governs
@@ -42,161 +43,172 @@ description = "Specifications that apply to the artifact."
 id = "governs"
 description = "Artifacts governed by the specification."
 
-# Every specification document is governed by the general specification rules.
-# Note: general.md governs itself too.
+# Every specification, including copied specifications, is governed by the general meta specifications.
 [[rules]]
 relation = "governed_by"
-input = { type = "glob", pattern = "./specs/**/*.md" }
-output = { type = "list", artifacts = ["./specs/meta/general.md"] }
+input = { type = "glob", pattern = "@/specs/**/*.md" }
+output = { type = "list", artifacts = [
+  "@/specs/meta/format.md",
+  "@/specs/meta/content.md",
+  "@/specs/meta/directories.md",
+  "@/specs/meta/dictionary.md",
+  "@/specs/meta/language.md",
+] }
 
-# The general specification rules govern every specification document.
-# Note: general.md governs itself too.
+# General meta specifications govern every specification document.
 [[rules]]
 relation = "governs"
-input = { type = "one_of", artifacts = ["./specs/meta/general.md"] }
-output = { type = "files", pattern = "./specs/**/*.md" }
+input = { type = "one_of", artifacts = [
+  "@/specs/meta/format.md",
+  "@/specs/meta/content.md",
+  "@/specs/meta/directories.md",
+  "@/specs/meta/dictionary.md",
+  "@/specs/meta/language.md",
+] }
+output = { type = "files", pattern = "@/specs/**/*.md" }
 
-# Behavior specifications are also governed by the behavior specification rules.
+# Software specifications are additionally governed by programming content requirements.
 [[rules]]
 relation = "governed_by"
-input = { type = "glob", pattern = "./specs/behavior/**/*.md" }
-output = { type = "list", artifacts = ["./specs/meta/behavior.md"] }
+input = { type = "any", items = [
+  { type = "glob", pattern = "@/specs/architecture/**/*.md" },
+  { type = "glob", pattern = "@/specs/behavior/**/*.md" },
+  { type = "glob", pattern = "@/specs/programming/**/*.md" },
+] }
+output = { type = "list", artifacts = ["@/specs/programming/content.md"] }
 
+# Programming content requirements govern software specifications, including copied specifications.
 [[rules]]
 relation = "governs"
-input = { type = "one_of", artifacts = ["./specs/meta/behavior.md"] }
-output = { type = "files", pattern = "./specs/behavior/**/*.md" }
+input = { type = "one_of", artifacts = ["@/specs/programming/content.md"] }
+output = { type = "union", items = [
+  { type = "files", pattern = "@/specs/architecture/**/*.md" },
+  { type = "files", pattern = "@/specs/behavior/**/*.md" },
+  { type = "files", pattern = "@/specs/programming/**/*.md" },
+] }
 
-# Python files are governed by every architecture spec.
+# Depmesh Python files are governed by all project architecture specifications.
 [[rules]]
 relation = "governed_by"
-input = { type = "glob", pattern = "./depmesh/**/*.py" }
-output = { type = "files", pattern = "./specs/architecture/*.md" }
+input = { type = "glob", pattern = "@/depmesh/**/*.py" }
+output = { type = "files", pattern = "@/specs/architecture/*.md" }
+
+# Project architecture specifications govern all Depmesh Python files.
+[[rules]]
+relation = "governs"
+input = { type = "glob", pattern = "@/specs/architecture/*.md" }
+output = { type = "files", pattern = "@/depmesh/**/*.py" }
 
 # tach.toml is governed by the module layout architecture spec.
 [[rules]]
 relation = "governed_by"
-input = { type = "one_of", artifacts = ["./tach.toml"] }
-output = { type = "list", artifacts = ["./specs/architecture/modules_layout.md"] }
-
-# Architecture specs govern every Python file.
-[[rules]]
-relation = "governs"
-input = { type = "glob", pattern = "./specs/architecture/*.md" }
-output = { type = "files", pattern = "./depmesh/**/*.py" }
+input = { type = "one_of", artifacts = ["@/tach.toml"] }
+output = { type = "list", artifacts = ["@/specs/architecture/modules_layout.md"] }
 
 # The module layout spec also governs tach.toml.
 [[rules]]
 relation = "governs"
-input = { type = "one_of", artifacts = ["./specs/architecture/modules_layout.md"] }
-output = { type = "list", artifacts = ["./tach.toml"] }
+input = { type = "one_of", artifacts = ["@/specs/architecture/modules_layout.md"] }
+output = { type = "list", artifacts = ["@/tach.toml"] }
 
-# CLI, runtime, protocol, and skill-facing code is governed by the CLI behavior spec.
+# CLI, runtime, protocol, and skill artifacts, entrypoints, and starter configuration fixtures are governed by the CLI behavior spec.
 [[rules]]
 relation = "governed_by"
 input = { type = "any", items = [
-  { type = "glob", pattern = "./depmesh/cli/**/*.py" },
-  { type = "glob", pattern = "./depmesh/runtime/**/*.py" },
-  { type = "glob", pattern = "./depmesh/protocol/**/*.py" },
-  { type = "glob", pattern = "./depmesh/skills/**/*.py" },
-  { type = "glob", pattern = "./depmesh/skills/**/*.md" },
-  { type = "glob", pattern = "./depmesh/workspace/fixtures/*.toml" },
+  { type = "glob", pattern = "@/depmesh/cli/**/*.py" },
+  { type = "glob", pattern = "@/depmesh/runtime/**/*.py" },
+  { type = "glob", pattern = "@/depmesh/protocol/**/*.py" },
+  { type = "glob", pattern = "@/depmesh/skills/**/*.py" },
+  { type = "glob", pattern = "@/depmesh/skills/**/*.md" },
+  { type = "glob", pattern = "@/depmesh/workspace/fixtures/*.toml" },
   { type = "one_of", artifacts = [
-    "./depmesh/__init__.py",
-    "./depmesh/__main__.py",
+    "@/depmesh/__init__.py",
+    "@/depmesh/__main__.py",
   ] },
 ] }
-output = { type = "list", artifacts = ["./specs/behavior/cli.md"] }
+output = { type = "list", artifacts = ["@/specs/behavior/cli.md"] }
 
-# The CLI behavior spec governs CLI, runtime, protocol, skill, and entrypoint code.
+# The CLI behavior spec governs CLI, runtime, protocol, and skill artifacts, entrypoints, and starter configuration fixtures.
 [[rules]]
 relation = "governs"
-input = { type = "one_of", artifacts = ["./specs/behavior/cli.md"] }
+input = { type = "one_of", artifacts = ["@/specs/behavior/cli.md"] }
 output = { type = "union", items = [
-  { type = "files", pattern = "./depmesh/cli/**/*.py" },
-  { type = "files", pattern = "./depmesh/runtime/**/*.py" },
-  { type = "files", pattern = "./depmesh/protocol/**/*.py" },
-  { type = "files", pattern = "./depmesh/skills/**/*.py" },
-  { type = "files", pattern = "./depmesh/skills/**/*.md" },
-  { type = "files", pattern = "./depmesh/workspace/fixtures/*.toml" },
-  { type = "list", artifacts = ["./depmesh/__init__.py"] },
-  { type = "list", artifacts = ["./depmesh/__main__.py"] },
+  { type = "files", pattern = "@/depmesh/cli/**/*.py" },
+  { type = "files", pattern = "@/depmesh/runtime/**/*.py" },
+  { type = "files", pattern = "@/depmesh/protocol/**/*.py" },
+  { type = "files", pattern = "@/depmesh/skills/**/*.py" },
+  { type = "files", pattern = "@/depmesh/skills/**/*.md" },
+  { type = "files", pattern = "@/depmesh/workspace/fixtures/*.toml" },
+  { type = "list", artifacts = [
+    "@/depmesh/__init__.py",
+    "@/depmesh/__main__.py",
+  ] },
 ] }
 
 # Built-in skill fixtures are governed by the skill fixture behavior spec.
 [[rules]]
 relation = "governed_by"
-input = { type = "glob", pattern = "./depmesh/skills/fixtures/*.md" }
-output = { type = "list", artifacts = ["./specs/behavior/skill_fixtures.md"] }
+input = { type = "glob", pattern = "@/depmesh/skills/fixtures/*.md" }
+output = { type = "list", artifacts = ["@/specs/behavior/skill_fixtures.md"] }
 
 # The skill fixture behavior spec governs built-in skill fixtures.
 [[rules]]
 relation = "governs"
-input = { type = "one_of", artifacts = ["./specs/behavior/skill_fixtures.md"] }
-output = { type = "files", pattern = "./depmesh/skills/fixtures/*.md" }
+input = { type = "one_of", artifacts = ["@/specs/behavior/skill_fixtures.md"] }
+output = { type = "files", pattern = "@/depmesh/skills/fixtures/*.md" }
 
-################################
-# Relation: README documentation
-################################
+# Configuration files and fixtures, workspace/discovery/runtime code, and built-in skill fixtures are governed by the configuration behavior spec.
+[[rules]]
+relation = "governed_by"
+input = { type = "any", items = [
+  { type = "one_of", artifacts = ["@/depmesh.toml"] },
+  { type = "glob", pattern = "@/depmesh/skills/fixtures/*.md" },
+  { type = "glob", pattern = "@/depmesh/workspace/**/*.py" },
+  { type = "glob", pattern = "@/depmesh/runtime/**/*.py" },
+  { type = "glob", pattern = "@/depmesh/workspace/fixtures/*.toml" },
+  { type = "glob", pattern = "@/depmesh/discovery/**/*.py" },
+] }
+output = { type = "list", artifacts = ["@/specs/behavior/config.md"] }
+
+# The configuration behavior spec governs configuration files and fixtures, workspace/discovery/runtime code, and built-in skill fixtures.
+[[rules]]
+relation = "governs"
+input = { type = "one_of", artifacts = ["@/specs/behavior/config.md"] }
+output = { type = "union", items = [
+  { type = "list", artifacts = ["@/depmesh.toml"] },
+  { type = "files", pattern = "@/depmesh/skills/fixtures/*.md" },
+  { type = "files", pattern = "@/depmesh/workspace/**/*.py" },
+  { type = "files", pattern = "@/depmesh/runtime/**/*.py" },
+  { type = "files", pattern = "@/depmesh/workspace/fixtures/*.toml" },
+  { type = "files", pattern = "@/depmesh/discovery/**/*.py" },
+] }
 
 # README.md is governed by its documentation spec.
 [[rules]]
 relation = "governed_by"
-input = { type = "one_of", artifacts = ["./README.md"] }
-output = { type = "list", artifacts = ["./specs/documentation/readme.md"] }
+input = { type = "one_of", artifacts = ["@/README.md"] }
+output = { type = "list", artifacts = ["@/specs/documentation/readme.md"] }
 
 # The README documentation spec governs README.md.
 [[rules]]
 relation = "governs"
-input = { type = "one_of", artifacts = ["./specs/documentation/readme.md"] }
-output = { type = "list", artifacts = ["./README.md"] }
-
-################################
-# Relation: changelog documentation
-################################
+input = { type = "one_of", artifacts = ["@/specs/documentation/readme.md"] }
+output = { type = "list", artifacts = ["@/README.md"] }
 
 # Changelog artifacts are governed by the changelog documentation spec.
 [[rules]]
 relation = "governed_by"
 input = { type = "any", items = [
-  { type = "one_of", artifacts = ["./CHANGELOG.md"] },
-  { type = "glob", pattern = "./changes/*.md" },
+  { type = "one_of", artifacts = ["@/CHANGELOG.md"] },
+  { type = "glob", pattern = "@/changes/*.md" },
 ] }
-output = { type = "list", artifacts = ["./specs/documentation/changelog.md"] }
+output = { type = "list", artifacts = ["@/specs/documentation/changelog.md"] }
 
 # The changelog documentation spec governs changelog artifacts.
 [[rules]]
 relation = "governs"
-input = { type = "one_of", artifacts = ["./specs/documentation/changelog.md"] }
+input = { type = "one_of", artifacts = ["@/specs/documentation/changelog.md"] }
 output = { type = "union", items = [
-  { type = "list", artifacts = ["./CHANGELOG.md"] },
-  { type = "files", pattern = "./changes/*.md" },
-] }
-
-# Configuration behavior governs the config file, config/discovery/runtime code,
-# and skill fixtures that document configuration behavior.
-[[rules]]
-relation = "governed_by"
-input = { type = "any", items = [
-  { type = "one_of", artifacts = ["./depmesh.toml"] },
-  { type = "glob", pattern = "./depmesh/skills/fixtures/*.md" },
-  { type = "glob", pattern = "./depmesh/workspace/**/*.py" },
-  { type = "glob", pattern = "./depmesh/runtime/**/*.py" },
-  { type = "glob", pattern = "./depmesh/workspace/fixtures/*.toml" },
-  { type = "glob", pattern = "./depmesh/discovery/**/*.py" },
-] }
-output = { type = "list", artifacts = ["./specs/behavior/config.md"] }
-
-# The configuration spec governs the config file, config/discovery/runtime code,
-# and skill fixtures that document configuration behavior.
-[[rules]]
-relation = "governs"
-input = { type = "one_of", artifacts = ["./specs/behavior/config.md"] }
-output = { type = "union", items = [
-  { type = "list", artifacts = ["./depmesh.toml"] },
-  { type = "files", pattern = "./depmesh/skills/fixtures/*.md" },
-  { type = "files", pattern = "./depmesh/workspace/**/*.py" },
-  { type = "files", pattern = "./depmesh/runtime/**/*.py" },
-  { type = "files", pattern = "./depmesh/workspace/fixtures/*.toml" },
-  { type = "files", pattern = "./depmesh/discovery/**/*.py" },
+  { type = "list", artifacts = ["@/CHANGELOG.md"] },
+  { type = "files", pattern = "@/changes/*.md" },
 ] }

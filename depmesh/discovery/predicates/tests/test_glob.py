@@ -28,7 +28,7 @@ class TestGlobPredicate:
         assert predicate.match(ArtifactId("@/a.py"), ProjectRootPath(tmp_path)) is None
 
     def test_match__empty_substituted_pattern_does_not_match(self, tmp_path: Path) -> None:
-        predicate = GlobPredicate(GlobPredicateConfig(type="glob", pattern="{pattern}"))
+        predicate = GlobPredicate(GlobPredicateConfig(type="glob", pattern="{pattern?}"))
 
         assert predicate.match(ArtifactId("@/a.py"), ProjectRootPath(tmp_path), {"pattern": ""}) is None
 
@@ -103,10 +103,20 @@ class TestGlobPredicate:
         with pytest.raises(ValueError):
             predicate.captures()
 
-    def test_match__supports_templates_and_captures(self, tmp_path: Path) -> None:
-        predicate = GlobPredicate(GlobPredicateConfig(type="glob", pattern="@/src/{package}/{*module}.py"))
+    @pytest.mark.parametrize(
+        ("pattern", "package", "artifact"),
+        [
+            ("@/src/{package}/{*module}.py", "core", "@/src/core/api.py"),
+            ("@/src/{package?}/{*module}.py", "", "@/src/api.py"),
+            ("@/src/{package?}/{*module}.py", "core/utils", "@/src/core/utils/api.py"),
+        ],
+    )
+    def test_match__supports_templates_and_captures(
+        self, tmp_path: Path, pattern: str, package: str, artifact: str
+    ) -> None:
+        predicate = GlobPredicate(GlobPredicateConfig(type="glob", pattern=pattern))
 
-        assert predicate.match(ArtifactId("@/src/core/api.py"), ProjectRootPath(tmp_path), {"package": "core"}) == {
+        assert predicate.match(ArtifactId(artifact), ProjectRootPath(tmp_path), {"package": package}) == {
             "module": "api"
         }
 

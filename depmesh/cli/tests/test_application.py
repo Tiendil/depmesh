@@ -16,7 +16,7 @@ from llm_tool_cli.core import settings
 from llm_tool_cli.core.errors import EnvironmentErrors
 from llm_tool_cli.core.result import Err, Result, UnwrapErrError, UnwrapError
 from llm_tool_cli.output import StreamOutputEmitter
-from llm_tool_cli.paths import PathInput, ProjectConfigPath, resolve_project_root
+from llm_tool_cli.paths import CacheRootPath, PathInput, ProjectConfigPath, resolve_project_root
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
 from llm_tool_cli.protocol.tests.helpers import assert_error_cells, cell_payloads
@@ -93,29 +93,33 @@ class TestCommandContext:
     @pytest.mark.parametrize("command", ["deps", "relations", "init", "skill", "version"])
     def test_configuration_lifetimes_through_output(self, mocker: MockerFixture, tmp_path: Path, command: str) -> None:
         path = tmp_path / "depmesh.toml"
+        cache_dir = tmp_path / "cache"
         if command in ("deps", "relations"):
             write_project(tmp_path)
         observed: list[ProjectConfig | None] = []
         write = StreamOutputEmitter.flush
 
         def observe(emitter: StreamOutputEmitter) -> None:
-            assert settings.static_config.get().tool_label == "DEPMESH"
+            assert settings.static_config.get().tool_name == "depmesh"
             assert runtime_config.get().protocol == Protocol.automation
+            assert runtime_config.get().cache_dir == cache_dir
             observed.append(project_config.get() if project_config.is_set() else None)
             write(emitter)
 
         mocker.patch.object(StreamOutputEmitter, "flush", autospec=True, side_effect=observe)
-        arguments = ["--config", str(path), "-p", "automation", command]
+        arguments = ["--config", str(path), "--cache-dir", str(cache_dir), "-p", "automation", command]
         if command == "deps":
             arguments.append("@/src/a.py")
-        with runtime_config.scope(RuntimeConfig(protocol=Protocol.llm)):
+        previous = RuntimeConfig(protocol=Protocol.llm, cache_dir=CacheRootPath(tmp_path / "previous-cache"))
+        with runtime_config.scope(previous):
             result = CliRunner().invoke(app, arguments)
-            assert runtime_config.get().protocol == Protocol.llm
+            assert runtime_config.get() == previous
 
         assert result.exit_code == 0, result.exception
         expected = None if command in ("skill", "version") else ProjectConfig(config_path=ProjectConfigPath(path))
         assert observed == [expected]
         assert not project_config.is_set()
+        assert not cache_dir.exists()
 
     def test_config_failure_precedes_query_validation(self, tmp_path: Path) -> None:
         result = CliRunner().invoke(
@@ -378,6 +382,7 @@ class TestApp:
         else:
             assert "--show-completion" in result.stdout
             assert "--install-completion" in result.stdout
+            assert "--cache-dir" in result.stdout
 
     def test_skill_completion_uses_local_documents(self) -> None:
         result = CliRunner().invoke(
@@ -409,6 +414,35 @@ class TestApp:
 
 
 class TestDependencies:
+    def test_empty_required_capture_reports_query_error(self, tmp_path: Path) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text(
+            """
+[[relations]]
+id = "tests"
+[[rules]]
+relation = "tests"
+input = { type = "one_of", artifacts = ["@/src/api.py"] }
+output = { type = "list", artifacts = ["@/first.py"] }
+[[rules]]
+relation = "tests"
+input = { type = "glob", pattern = "@/src/{**package}/{*module}.py" }
+output = { type = "list", artifacts = ["@/tests/{package}/test_{module}.py"] }
+""",
+            encoding="utf-8",
+        )
+
+        result = CliRunner().invoke(
+            app, ["--config", str(config_path), "-p", "automation", "dependencies", "@/src/api.py"]
+        )
+
+        assert result.exit_code == 3
+        assert not result.stderr
+        error = discovery_errors.EmptyRequiredCapture(capture="package", template="@/tests/{package}/test_{module}.py")
+        expected = error.as_record()
+        expected["content"] = f"{expected.pop('message')}\nWay to fix: {error.ways_to_fix[0]}"
+        assert cell_payloads(json_lines(result.stdout)) == [expected]
+
     @pytest.mark.parametrize("spelling", ["identifier", "absolute", "relative"])
     def test_rejects_internal_link_for_all_input_spellings(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str
@@ -673,7 +707,7 @@ output = {type = "command", command = "printf '@/café.py'; printf 'notice' >&2"
             "relation: tests\n\nTests related to the input artifacts.\n\n- @/tests/test_a.py\n\n"
         )
 
-    @pytest.mark.parametrize("artifact", ["@/src/a.py", "@/src/../src/./a.py"])
+    @pytest.mark.parametrize("artifact", ["@/src/a.py", "@/src/../src/./a.py", "@//src//a.py"])
     def test_human_query_accepts_root_anchored_input(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, artifact: str
     ) -> None:
@@ -687,20 +721,21 @@ output = {type = "command", command = "printf '@/café.py'; printf 'notice' >&2"
             "relation: tests\n\nTests related to the input artifacts.\n\n- @/tests/test_a.py\n\n"
         )
 
+    @pytest.mark.parametrize("artifact", ["@/../outside.py", "@/src/a.py/", "@//"])
     def test_invalid_root_anchored_input_keeps_argument_error(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, artifact: str
     ) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["--protocol", "automation", "dependencies", "@/../outside.py"])
+        result = CliRunner().invoke(app, ["--protocol", "automation", "dependencies", artifact])
 
         assert result.exit_code == 1
         assert cell_payloads(json_lines(result.stdout))[0] == {
             "type": "error",
             "code": "invalid_arguments",
-            "content": "invalid project path `@/../outside.py`",
-            "reason": "invalid project path `@/../outside.py`",
+            "content": f"invalid project path `{artifact}`",
+            "reason": f"invalid project path `{artifact}`",
         }
         assert result.stderr == ""
 
@@ -1423,7 +1458,7 @@ class TestVersion:
 class TestMain:
     @pytest.fixture
     def initialized_settings(self, isolated_settings: None) -> None:
-        """Keep the label unset so main must initialize it."""
+        """Keep the tool name unset so main must initialize it."""
 
     def test_success(self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
         monkeypatch.setattr(sys, "argv", ["depmesh", "version"])
@@ -1436,7 +1471,7 @@ class TestMain:
         assert not captured.err
         assert captured.out == f"version: {metadata.version('depmesh')}\n\n"
 
-    def test_initializes_label_before_parsing(self, mocker: MockerFixture, capsys: pytest.CaptureFixture[str]) -> None:
+    def test_initializes_name_before_parsing(self, mocker: MockerFixture, capsys: pytest.CaptureFixture[str]) -> None:
         mocker.patch.object(sys, "argv", ["depmesh", "--protocol", "invalid", "version"])
 
         for _ in range(2):

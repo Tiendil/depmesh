@@ -199,10 +199,11 @@ description = "Tests that verify the artifact."
 [[rules]]
 relation = "tested_by"
 input = { type = "glob", pattern = "./src/{**package_path}/{*module}.py" }
-output = { type = "files", pattern = "./src/{package_path}/tests/test_{module}.py" }
+output = { type = "files", pattern = "./src/{package_path?}/tests/test_{module}.py" }
 ```
 
 This defines one relation named `tested_by`. The rule matches source files like `./src/cli/app.py`, captures `cli` as `package_path` and `app` as `module`, and looks for `./src/cli/tests/test_app.py` as the dependency.
+The `?` in `{package_path?}` permits an empty package path, so the same rule also works for modules directly under `src/`.
 
 Configured relative paths and patterns use the configuration directory as their base; relative CLI artifact paths use the invocation's current working directory.
 Prefer root-anchored paths such as `@/src/app.py` when a reference should be independent of the current directory.
@@ -213,7 +214,7 @@ For the full configuration contract, see [the configuration specification](./spe
 
 ## Specifications
 
-Project behavior and architecture are specified in [./specs](./specs). Start with [./specs/intro.md](./specs/intro.md) when looking for the source of truth.
+Project behavior and architecture are specified in [./specs](./specs). Start with the specification index in [AGENTS.md](./AGENTS.md) when looking for the source of truth.
 
 ## Development
 

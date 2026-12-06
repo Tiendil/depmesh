@@ -6,6 +6,8 @@ layers_explicit_depends_on = true
 
 exclude = [
     ".git/",
+    ".vendor/",
+    ".session/",
     ".venv/",
     "build/",
     "dist/",

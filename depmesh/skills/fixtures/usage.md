@@ -268,6 +268,8 @@ Global options go before the subcommand:
 depmesh -p llm dependencies @/src/app.py
 ```
 
+The shared `--cache-dir DIRECTORY` option selects the invocation's cache location without creating storage.
+
 ## List Relations
 
 List configured relation ids and descriptions:

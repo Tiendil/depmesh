@@ -6,11 +6,10 @@ This document describes module ownership and public boundaries.
 
 ## Scope
 
-This specification covers project modules and responsibilities.
+This specification covers project module ownership, public boundaries, and dependency rules.
 The following are out of scope:
 
 - implementation design.
-- dependency rules.
 - runtime behavior.
 - entity/error/test conventions beyond placement.
 
@@ -22,7 +21,7 @@ The following are out of scope:
 
 ## Modules
 
-All Depmesh code belongs under `depmesh/`:
+All Depmesh application code belongs under `depmesh/`:
 
 - `core` — Error bases and domain-independent utilities.
 - `domain` — Universal types, structures, and pure logic used by all/most modules; excludes:
@@ -99,7 +98,7 @@ Skill loading MUST directly use `llm_tool_cli.skills`, preserving errors without
 Skill fixtures MUST live in `depmesh/skills/fixtures/` under the library's resource-loading convention; Depmesh MUST own document definitions and contents.
 CLI MUST use application construction and shared skill/version command registration from `llm_tool_cli`, supplying `depmesh.skills`, its document definitions, and distribution identity `depmesh`.
 
-Depmesh MUST use independent frozen settings from `llm_tool_cli` for static application identity, invocation protocol, and selected project.
+Depmesh MUST use independent frozen settings from `llm_tool_cli` for static application identity, invocation protocol and cache location, and selected project.
 Static settings MUST supply the default configuration filename before parsing; project settings MUST own the active path and derived root.
 
 Root version MUST use strict integer validation from `llm_tool_cli` with local version constraints and defaults.

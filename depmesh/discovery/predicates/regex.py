@@ -21,9 +21,9 @@ class RegexPredicate(ArtifactPredicateBase):
         root: ProjectRootPath,
         captures: dict[str, str] | None = None,
     ) -> dict[str, str] | None:
-        pattern = self.config.pattern.substitute(captures or {})
+        pattern = self.config.pattern.substitute(captures or {}).unwrap()
         match = re.compile(pattern).match(artifact)
-        return match.groupdict() if match else None
+        return match.groupdict(default="") if match else None
 
 
 __all__ = ["RegexPattern", "RegexPredicate", "RegexPredicateConfig"]

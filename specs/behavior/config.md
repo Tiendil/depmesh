@@ -6,7 +6,8 @@ This document describes Depmesh configuration, relations, and discovery rules.
 
 ## Scope
 
-Configuration-file behavior; the following are out of scope:
+This specification applies to the configuration-file contract and the semantics of configured dependency discovery.
+The following are out of scope:
 
 - CLI invocation and output.
 - ordering and exits.
@@ -95,12 +96,27 @@ Each rule MUST contain `input` predicate, configured `relation` id, and `output`
 Evaluation MUST be directional: input matches activate the rule and every matching rule MUST contribute.
 Repeated outputs for the same relation MUST be treated as duplicates.
 
+## Templates
+
+Artifact sources and source-local predicates MAY reference captures using `{name}` or `{name?}` in paths, glob patterns, regular expressions, and command text.
+Both forms MUST refer to a capture provided by every matching input branch.
+Loading MUST reject unknown template variables, including optional references.
+Rule input predicates MUST NOT use template references.
+The `{name}` form MUST require a nonempty capture value.
+The `{name?}` form MUST allow an empty capture value.
+Evaluating a template with any empty required capture MUST fail the query with a diagnostic identifying the capture and template.
+Substitution MUST replace each reference with its capture value unchanged before evaluating the containing source or predicate.
+It MUST NOT interpret substituted text as a new template or modify surrounding text, including path separators.
+
+**Example:** When `package` is empty and `module` is `api`, `@/src/{package?}/tests/test_{module}.py` expands to `@/src//tests/test_api.py`, which path normalization converts to `@/src/tests/test_api.py`.
+The same template with `{package}` instead of `{package?}` fails the query.
+
 ## Artifact predicates
 
 Rule `input` and source-local `predicate` MUST be tables with `type`.
 Nested predicates MUST also be tables; `items` MUST be arrays of child predicates and `artifacts` arrays of identifiers.
 The following types MUST be supported; later schema versions MAY add types.
-Output template variables MUST be provided by input captures; unknown references MUST fail loading.
+Template references MUST follow Templates above.
 Paths/patterns MUST follow Path interpretation below.
 
 ### One-of Predicate
@@ -119,6 +135,7 @@ Successful input captures MUST become available to the rule's output.
 
 `type = "regex"` MUST require `pattern` and match normalized identifiers.
 Named groups MAY capture values; input captures MUST become available to output.
+A named group that does not participate in a successful match MUST provide an empty string.
 Schema-1 regex dialect is implementation-defined, but differences from Python regex MUST be documented before examples/generated configuration rely on them.
 
 ```toml
@@ -154,8 +171,7 @@ It MUST expose no captures, including during template validation.
 Rule `output` MUST be a table with `type`.
 Nested sources MUST also be tables; `items` MUST be arrays of child sources and `artifacts` arrays of identifiers.
 The following types MUST be supported; later schema versions MAY add types.
-Sources MAY use `{name}` templates, which MUST reference input captures or fail loading.
-Substitution MUST precede evaluation.
+Template references MUST follow Templates above.
 
 ### Files Source
 
@@ -206,7 +222,7 @@ It MUST remove exclude artifacts from include artifacts, treating duplicates in 
 ```toml
 output.type = "difference"
 output.include = { type = "command", command = "python -m tools.list_related_specs {module}" }
-output.exclude = { type = "list", artifacts = ["@/specs/meta/general.md"] }
+output.exclude = { type = "list", artifacts = ["@/specs/meta/content.md"] }
 ```
 
 ### Filter Source
@@ -216,7 +232,7 @@ output.exclude = { type = "list", artifacts = ["@/specs/meta/general.md"] }
 ```toml
 output.type = "filter"
 output.source = { type = "files", pattern = "@/specs/**/*.md" }
-output.predicate = { type = "not", item = { type = "one_of", artifacts = ["@/specs/meta/general.md"] } }
+output.predicate = { type = "not", item = { type = "one_of", artifacts = ["@/specs/meta/content.md"] } }
 ```
 
 ## Path interpretation

@@ -22,7 +22,7 @@ class OneOfPredicate(ArtifactPredicateBase):
         captures = captures or {}
 
         for expected in self.config.artifacts:
-            if artifact == ArtifactId(normalize_path(expected.substitute(captures), root).unwrap()):
+            if artifact == ArtifactId(normalize_path(expected.substitute(captures).unwrap(), root).unwrap()):
                 return {}
 
         return None

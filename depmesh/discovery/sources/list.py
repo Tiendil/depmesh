@@ -22,7 +22,7 @@ class ListSource(ArtifactSourceBase):
                 {
                     ArtifactId(
                         normalize_path(
-                            artifact.substitute(context.captures),
+                            artifact.substitute(context.captures).unwrap(),
                             context.root,
                             cwd=context.cwd,
                         ).unwrap()
