@@ -41,3 +41,22 @@ class TestRegexPredicate:
         predicate = RegexPredicate(RegexPredicateConfig(type="regex", pattern=r"^@/src/(?P<module>[a-z]+)\.py$"))
 
         assert predicate.match(ArtifactId("@/docs/a.md"), ProjectRootPath(tmp_path)) is None
+
+    def test_match__returns_empty_string_for_nonparticipating_named_group(self, tmp_path: Path) -> None:
+        predicate = RegexPredicate(
+            RegexPredicateConfig(type="regex", pattern=r"^@/src/(?:(?P<package>.+)/)?(?P<module>[a-z]+)\.py$")
+        )
+
+        assert predicate.match(ArtifactId("@/src/api.py"), ProjectRootPath(tmp_path)) == {
+            "package": "",
+            "module": "api",
+        }
+
+    def test_match__allows_empty_optional_reference(self, tmp_path: Path) -> None:
+        predicate = RegexPredicate(
+            RegexPredicateConfig(type="regex", pattern=r"^@/src/{prefix?}(?P<module>[a-z]+)\.py$")
+        )
+
+        assert predicate.match(ArtifactId("@/src/api.py"), ProjectRootPath(tmp_path), {"prefix": ""}) == {
+            "module": "api"
+        }

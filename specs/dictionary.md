@@ -2,7 +2,7 @@
 
 ## Goal of the document
 
-This document defines terms that are specific to the `depmesh` project and are shared by multiple specifications.
+This document describes project-specific terminology shared by multiple specifications.
 
 ## Scope
 
@@ -16,12 +16,8 @@ The following topics are out of scope:
 
 ## Terms
 
-- `artifact` — an entity whose dependencies can be queried by `depmesh`; initially expected to be a file path, with future room for other identifiers. Future artifact identifiers may include:
-  - directories.
-  - URLs.
-  - DOI values.
-  - ISBN values.
-  - other identifiers.
+- `artifact` — an entity whose dependencies can be queried by `depmesh`.
+  Artifacts are currently identified by project paths, but the concept is not limited to path-based identifiers.
 - `dependency` — an artifact related to an input artifact by a configured relation.
 - `relation` — a configured single-direction dependency category that connects artifacts.
 - `relation id` — the identifier used to select a configured relation.

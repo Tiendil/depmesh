@@ -1,0 +1,20 @@
+["format:depmesh:autoflake"]
+description = "Remove unused Python imports and variables"
+run = "mise run depmesh:uv -- run -- autoflake ./depmesh"
+
+["format:depmesh:isort"]
+description = "Format Python imports"
+run = "mise run depmesh:uv -- run -- isort ./depmesh"
+
+["format:depmesh:black"]
+description = "Format Python code"
+run = "mise run depmesh:uv -- run -- black ./depmesh"
+
+["format"]
+description = "Run the Python formatters in order"
+dir = "{{ vars.harness_project_root }}"
+run = [
+  { task = "format:depmesh:autoflake" },
+  { task = "format:depmesh:isort" },
+  { task = "format:depmesh:black" },
+]

@@ -89,20 +89,31 @@ class TestFilesSource:
 
         assert source.evaluate(context).unwrap() == [ArtifactId("@/docs/a.md"), ArtifactId("@/src/a.py")]
 
-    def test_evaluate__returns_matching_files(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "pattern", ["@/tests/test_{module}.py", "@//tests//test_{module}.py", "@/tests/{package?}/test_{module}.py"]
+    )
+    def test_evaluate__returns_matching_files(self, tmp_path: Path, pattern: str) -> None:
         touch(tmp_path / "tests/test_a.py")
         touch(tmp_path / "tests/test_b.py")
-        source = FilesSource(
-            FilesSourceConfig.model_validate({"type": "files", "pattern": "@/tests/test_{module}.py"})
-        )
+        source = FilesSource(FilesSourceConfig.model_validate({"type": "files", "pattern": pattern}))
         context = EvaluationContext(
-            root=ProjectRootPath(tmp_path), relation_id=RelationId("tests"), captures={"module": "a"}
+            root=ProjectRootPath(tmp_path), relation_id=RelationId("tests"), captures={"module": "a", "package": ""}
         )
 
         assert source.evaluate(context).unwrap() == [ArtifactId("@/tests/test_a.py")]
+        assert warning_messages() == []
+
+    @pytest.mark.parametrize("pattern", ["@/", ".", "@/a//b"])
+    def test_evaluate__valid_unmatched_patterns_do_not_warn(self, tmp_path: Path, pattern: str) -> None:
+        touch(tmp_path / "file.py")
+        source = FilesSource(FilesSourceConfig.model_validate({"type": "files", "pattern": pattern}))
+        context = EvaluationContext(root=ProjectRootPath(tmp_path), relation_id=RelationId("tests"), captures={})
+
+        assert source.evaluate(context).unwrap() == []
+        assert warning_messages() == []
 
     @pytest.mark.parametrize(
-        "pattern", ["../tests/*.py", "@/../*.py", "@/a//b", "@/", "@file", ".", "{*bad-name}", "{*x}/{*x}"]
+        "pattern", ["../tests/*.py", "@/../*.py", "@/a/", "@//", "@file", "", "{*bad-name}", "{*x}/{*x}"]
     )
     def test_evaluate__invalid_pattern_adds_warning(self, tmp_path: Path, pattern: str) -> None:
         source = FilesSource(FilesSourceConfig.model_validate({"type": "files", "pattern": pattern}))

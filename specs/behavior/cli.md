@@ -6,20 +6,13 @@ This document describes Depmesh's command-line interface.
 
 ## Scope
 
-This specification covers CLI behavior.
+This specification covers observable behavior through Depmesh's command-line interface.
 The following are out of scope:
 
 - discovery rules.
 - relation properties/semantics.
 - configuration semantics.
 - exact skill prose.
-
-The following concepts appear only to specify input/output boundaries:
-
-- relations.
-- ids.
-- descriptions.
-- configuration paths.
 
 ## General behavior
 
@@ -65,6 +58,7 @@ These forms MUST be supported, with optional global options before commands:
 
 ## Application identity
 
+Depmesh MUST use the canonical tool name `depmesh` under the Application identity contract in `specs/behavior/cli.md` in `llm-tool-cli`.
 LLM cell framing MUST use `DEPMESH`, including error cells produced during argument parsing.
 The default configuration filename MUST be `depmesh.toml`.
 
@@ -155,7 +149,7 @@ Future fields MAY be added; consumers MUST ignore unknown fields.
 
 ## Global options
 
-Global options MUST follow the configuration-option and protocol-option contracts in `specs/behavior/cli.md` in `llm-tool-cli`.
+Global options MUST follow the configuration-option, protocol-option, and cache-directory-option contracts in `specs/behavior/cli.md` in `llm-tool-cli`.
 Each command's output MUST honor its effective protocol and selected project without inheriting another command's pending output.
 Queries MUST use successfully validated configuration consistently through execution and output.
 
@@ -172,6 +166,11 @@ Cells/journals MUST honor the selected protocol.
 
 Parsing MUST defer filesystem validation as specified by the Configuration option contract in `specs/behavior/cli.md` in `llm-tool-cli`.
 Configuration-using commands MUST select configuration using the option; filename/schema/root rules are in `specs/behavior/config.md`.
+
+### `--cache-dir DIRECTORY`
+
+Invocation cache location selection MUST follow the Cache directory option contract in `specs/behavior/cli.md` in `llm-tool-cli`.
+Depmesh MUST NOT create cache storage merely by selecting its location.
 
 ## Dependencies Command
 
@@ -191,24 +190,12 @@ Filters MUST name configured relations and use their configured rules.
 The option MAY repeat; output MUST include matches for any selected relation, or all relations when omitted.
 **Example:** `depmesh deps -r imports -r tests @/src/main.py` includes both relations.
 
-## Relations Command
+### Examples
 
-`relations` and alias `rels` MUST list all configured relations sorted by id, without artifact/query arguments.
-Every protocol MUST emit one cell per relation under `specs/behavior/protocol.md` in `llm-tool-cli`, with the relation id in metadata and its optional description in content rather than a `description` field.
-Absent descriptions MUST produce no content or media type; automation MUST represent absent or empty content as null.
-
-```json
-{"content":"Tests related to the input artifacts.","id":"<id-1>","relation":"tests","type":"relation"}
-```
-
-### Example: multiple artifacts
-
-If two inputs both depend on `@/src/shared.py` through `imports`, querying them together emits it once under `imports`, not once per input.
+**Example:** If two inputs both depend on `@/src/shared.py` through `imports`, querying them together emits it once under `imports`, not once per input.
 A separately configured `imported_by` relation queries the reverse direction.
 
-### Example: human output with warnings
-
-For `depmesh --protocol human deps @/src/main.py`:
+**Example:** Human output with warnings for `depmesh --protocol human deps @/src/main.py`:
 
 ```text
 relation: imports
@@ -219,9 +206,7 @@ Warning: skipped unresolved dependency
 
 ```
 
-### Example: LLM output with warnings
-
-For the same query with `--protocol llm` and a configured relation description:
+**Example:** Output for the same query with `--protocol llm` and a configured relation description:
 
 ```text
 --DEPMESH-CELL <id-1> BEGIN--
@@ -241,13 +226,23 @@ type=warning
 --DEPMESH-CELL <id-2> END--
 ```
 
-### Example: automation output with warnings
-
-For the same query with `--protocol automation`:
+**Example:** Output for the same query with `--protocol automation`:
 
 ```jsonl
 {"content":null,"dependency":"@/src/shared.py","id":"<id-1>","relation":"imports","type":"dependency"}
 {"content":null,"id":"<id-2>","message":"skipped unresolved dependency","type":"warning"}
+```
+
+## Relations Command
+
+`relations` and alias `rels` MUST list all configured relations sorted by id, without artifact/query arguments.
+Every protocol MUST emit one cell per relation under `specs/behavior/protocol.md` in `llm-tool-cli`, with the relation id in metadata and its optional description in content rather than a `description` field.
+Absent descriptions MUST produce no content or media type; automation MUST represent absent or empty content as null.
+
+**Example:** An automation relation record:
+
+```json
+{"content":"Tests related to the input artifacts.","id":"<id-1>","relation":"tests","type":"relation"}
 ```
 
 ## Skill Command

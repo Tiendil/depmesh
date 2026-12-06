@@ -1,0 +1,10 @@
+["package:build"]
+description = "Build the package distributions"
+dir = "{{ vars.harness_project_root }}"
+run = "mise run depmesh:uv -- build --sdist --wheel --out-dir dist"
+
+["release:prepare"]
+description = "Prepare, commit, and tag a release"
+dir = "{{ vars.harness_project_root }}"
+usage = 'arg "<bump_version>" help="Version bump passed to uv (minor or patch)"'
+run = './bin/release-prepare.sh "${usage_bump_version?}"'

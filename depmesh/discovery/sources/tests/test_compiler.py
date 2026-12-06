@@ -2,9 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from llm_tool_cli.paths import ProjectRootPath
-
-from depmesh.discovery.artifacts import EvaluationContext
 from depmesh.discovery.sources import compile_source
 from depmesh.discovery.sources.command import CommandSource
 from depmesh.discovery.sources.difference import DifferenceSource
@@ -21,12 +18,9 @@ from depmesh.discovery.sources.files import FilesSource
 from depmesh.discovery.sources.filter import FilterSource
 from depmesh.discovery.sources.intersection import IntersectionSource
 from depmesh.discovery.sources.list import ListSource
+from depmesh.discovery.sources.tests.make import make_context
 from depmesh.discovery.sources.union import UnionSource
-from depmesh.domain.entities import ArtifactId, RelationId
-
-
-def context(root: Path) -> EvaluationContext:
-    return EvaluationContext(root=ProjectRootPath(root), relation_id=RelationId("tests"), captures={})
+from depmesh.domain.entities import ArtifactId
 
 
 def touch(path: Path) -> None:
@@ -41,19 +35,19 @@ class TestCompileSource:
         source = compile_source(FilesSourceConfig.model_validate({"type": "files", "pattern": "@/*.py"}))
 
         assert isinstance(source, FilesSource)
-        assert source.evaluate(context(tmp_path)).unwrap() == [ArtifactId("@/a.py")]
+        assert source.evaluate(make_context(tmp_path)).unwrap() == [ArtifactId("@/a.py")]
 
     def test_command_source(self, tmp_path: Path) -> None:
         source = compile_source(CommandSourceConfig(type="command", command="printf '@/a.py\\n'"))
 
         assert isinstance(source, CommandSource)
-        assert source.evaluate(context(tmp_path)).unwrap() == [ArtifactId("@/a.py")]
+        assert source.evaluate(make_context(tmp_path)).unwrap() == [ArtifactId("@/a.py")]
 
     def test_list_source(self, tmp_path: Path) -> None:
         source = compile_source(ListSourceConfig.model_validate({"type": "list", "artifacts": ["@/a.py"]}))
 
         assert isinstance(source, ListSource)
-        assert source.evaluate(context(tmp_path)).unwrap() == [ArtifactId("@/a.py")]
+        assert source.evaluate(make_context(tmp_path)).unwrap() == [ArtifactId("@/a.py")]
 
     def test_union_source(self, tmp_path: Path) -> None:
         source = compile_source(
@@ -69,7 +63,7 @@ class TestCompileSource:
         )
 
         assert isinstance(source, UnionSource)
-        assert source.evaluate(context(tmp_path)).unwrap() == [
+        assert source.evaluate(make_context(tmp_path)).unwrap() == [
             ArtifactId("@/a.py"),
             ArtifactId("@/b.py"),
         ]
@@ -88,7 +82,7 @@ class TestCompileSource:
         )
 
         assert isinstance(source, IntersectionSource)
-        assert source.evaluate(context(tmp_path)).unwrap() == [ArtifactId("@/b.py")]
+        assert source.evaluate(make_context(tmp_path)).unwrap() == [ArtifactId("@/b.py")]
 
     def test_difference_source(self, tmp_path: Path) -> None:
         source = compile_source(
@@ -102,7 +96,7 @@ class TestCompileSource:
         )
 
         assert isinstance(source, DifferenceSource)
-        assert source.evaluate(context(tmp_path)).unwrap() == [ArtifactId("@/a.py")]
+        assert source.evaluate(make_context(tmp_path)).unwrap() == [ArtifactId("@/a.py")]
 
     def test_filter_source(self, tmp_path: Path) -> None:
         source = compile_source(
@@ -116,4 +110,4 @@ class TestCompileSource:
         )
 
         assert isinstance(source, FilterSource)
-        assert source.evaluate(context(tmp_path)).unwrap() == [ArtifactId("@/src/a.py")]
+        assert source.evaluate(make_context(tmp_path)).unwrap() == [ArtifactId("@/src/a.py")]

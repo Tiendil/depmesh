@@ -65,7 +65,8 @@ The README MUST explain:
 - stdout output cells and nonzero exits for expected failures, distinguished from framework parsing diagnostics on stderr.
 - configuration discovery, explicit selection, and the bases for configured paths and CLI inputs.
 - merged, deduplicated multi-artifact queries, with grouped text output and individual dependency records for automation.
-- Development uses Docker-backed `./bin/dev.sh` and `./bin/dev-tests.sh`.
+- Development uses Docker-backed mise tasks, with examples of building the image, running tests, and invoking the working-tree CLI.
+- The shared harness provides reusable instructions, specifications, skills, and workflow fragments without requiring its checkout for ordinary development.
 
 The README MUST:
 
@@ -73,6 +74,8 @@ The README MUST:
 - link command descriptions to the CLI behavior spec.
 - link detailed-documentation guidance to the skill fixture spec or mention built-in skills.
 - identify `./specs/` as the behavior and architecture source.
+- link to the generated specification index in `AGENTS.md`.
+- link the shared harness repository and describe preparation, approved updates, regeneration, and project source-lock verification.
 - include PyPI installation examples with both `uv` and `pip`.
 - include a short `AGENTS.md` snippet directing agents to use Depmesh.
 

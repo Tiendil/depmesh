@@ -6,6 +6,7 @@ import pytest
 from llm_tool_cli.output.tests.helpers import warning_messages
 from llm_tool_cli.paths import PathInput, ProjectRootPath, resolve_project_root
 from llm_tool_cli.paths.errors import InvalidProjectPath
+from pytest_mock import MockerFixture
 
 from depmesh.discovery import errors
 from depmesh.discovery.entities import DependencyRule, DependencyRuleConfig, compile_dependency_rule
@@ -56,6 +57,63 @@ class TestNormalizeInputArtifacts:
 
 
 class TestQueryDependencies:
+    @pytest.mark.parametrize(
+        ("source", "template"),
+        [
+            ({"type": "files", "pattern": "@/{package}/file.py"}, "@/{package}/file.py"),
+            ({"type": "list", "artifacts": ["@/{package}/file.py"]}, "@/{package}/file.py"),
+            ({"type": "command", "command": "printf '@/file_{package}.py'"}, "printf '@/file_{package}.py'"),
+            (
+                {
+                    "type": "filter",
+                    "source": {"type": "list", "artifacts": ["@/file.py"]},
+                    "predicate": {"type": "one_of", "artifacts": ["@/{package}/file.py"]},
+                },
+                "@/{package}/file.py",
+            ),
+            (
+                {
+                    "type": "filter",
+                    "source": {"type": "list", "artifacts": ["@/file.py"]},
+                    "predicate": {"type": "glob", "pattern": "@/{package}/file.py"},
+                },
+                "@/{package}/file.py",
+            ),
+            (
+                {
+                    "type": "filter",
+                    "source": {"type": "list", "artifacts": ["@/file.py"]},
+                    "predicate": {"type": "regex", "pattern": "^@/{package}"},
+                },
+                "^@/{package}",
+            ),
+        ],
+    )
+    def test_propagates_empty_required_capture(
+        self, tmp_path: Path, mocker: MockerFixture, source: dict[str, object], template: str
+    ) -> None:
+        execute = mocker.patch("depmesh.discovery.sources.command.subprocess.run")
+        relations = (make_relation("tests"),)
+        rules = make_rules(
+            {
+                "relation": "tests",
+                "input": {"type": "glob", "pattern": "@/src/{**package}/{*module}.py"},
+                "output": source,
+            }
+        )
+
+        result = query_dependencies(
+            project_root(tmp_path),
+            make_relation_index(*relations),
+            rules,
+            ArtifactId("@/src/api.py"),
+            relation_ids=make_relation_ids(*relations),
+        )
+
+        assert result.unwrap_err() == [errors.EmptyRequiredCapture(capture="package", template=template)]
+        assert warning_messages() == []
+        execute.assert_not_called()
+
     @pytest.mark.parametrize("failure_in_predicate", [True, False])
     def test_propagates_rule_failure(self, tmp_path: Path, failure_in_predicate: bool) -> None:
         relations = (make_relation("tests"),)
@@ -164,8 +222,8 @@ class TestQueryDependencies:
         rules = make_rules(
             {
                 "relation": "tests",
-                "input": {"type": "glob", "pattern": "@/src/{*module}.py"},
-                "output": {"type": "files", "pattern": "@/tests/test_{module}.py"},
+                "input": {"type": "glob", "pattern": "@/src/{**package}/{*module}.py"},
+                "output": {"type": "files", "pattern": "@/tests/{package?}/test_{module}.py"},
             }
         )
 
@@ -179,6 +237,45 @@ class TestQueryDependencies:
         ).unwrap()
 
         assert result.grouped() == {}
+        assert warning_messages() == []
+
+    @pytest.mark.parametrize("package_path", ["", "core/nested"])
+    def test_maps_modules_and_tests_with_optional_package_path(self, tmp_path: Path, package_path: str) -> None:
+        package = Path("src") / package_path
+        module = (package / "__init__.py").as_posix()
+        test = (package / "tests/test___init__.py").as_posix()
+        touch(tmp_path / module)
+        touch(tmp_path / test)
+        relations = (make_relation("tested_by"), make_relation("tests"))
+        rules = make_rules(
+            {
+                "relation": "tested_by",
+                "input": {
+                    "type": "all",
+                    "items": [
+                        {"type": "glob", "pattern": "@/src/{**package}/{*module}.py"},
+                        {"type": "not", "item": {"type": "glob", "pattern": "@/src/**/tests/**/*.py"}},
+                    ],
+                },
+                "output": {"type": "files", "pattern": "@/src/{package?}/tests/test_{module}.py"},
+            },
+            {
+                "relation": "tests",
+                "input": {"type": "glob", "pattern": "@/src/{**package}/tests/test_{*module}.py"},
+                "output": {"type": "files", "pattern": "@/src/{package?}/{module}.py"},
+            },
+        )
+
+        for artifact, expected in [(module, {"tested_by": ["@/" + test]}), (test, {"tests": ["@/" + module]})]:
+            result = query_dependencies(
+                project_root(tmp_path),
+                make_relation_index(*relations),
+                rules,
+                ArtifactId("@/" + artifact),
+                relation_ids=make_relation_ids(*relations),
+            ).unwrap()
+
+            assert result.grouped() == expected
         assert warning_messages() == []
 
     def test_relation_filter_uses_explicit_relation_id(self, tmp_path: Path) -> None:

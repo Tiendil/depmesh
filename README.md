@@ -21,12 +21,19 @@ relation: governed_by
 
 Specifications that apply to the artifact.
 
-- @/specs/architecture/entities.md
 - @/specs/architecture/errors.md
-- @/specs/architecture/modules_layout.md
-- @/specs/architecture/naming.md
-- @/specs/architecture/tests.md
+- @/specs/architecture/modules_and_roles.md
 - @/specs/behavior/cli.md
+- @/specs/programming/code.md
+- @/specs/programming/dto.md
+- @/specs/programming/errors.md
+- @/specs/python/errors.exceptions.md
+- @/specs/python/errors.results.md
+- @/specs/python/language.md
+- @/specs/python/libs/pydantic.dto_foundation.md
+- @/specs/python/libs/pydantic.md
+- @/specs/python/libs/pytest.md
+- @/specs/python/tests.md
 
 relation: tested_by
 
@@ -199,10 +206,11 @@ description = "Tests that verify the artifact."
 [[rules]]
 relation = "tested_by"
 input = { type = "glob", pattern = "./src/{**package_path}/{*module}.py" }
-output = { type = "files", pattern = "./src/{package_path}/tests/test_{module}.py" }
+output = { type = "files", pattern = "./src/{package_path?}/tests/test_{module}.py" }
 ```
 
 This defines one relation named `tested_by`. The rule matches source files like `./src/cli/app.py`, captures `cli` as `package_path` and `app` as `module`, and looks for `./src/cli/tests/test_app.py` as the dependency.
+The `?` in `{package_path?}` permits an empty package path, so the same rule also works for modules directly under `src/`.
 
 Configured relative paths and patterns use the configuration directory as their base; relative CLI artifact paths use the invocation's current working directory.
 Prefer root-anchored paths such as `@/src/app.py` when a reference should be independent of the current directory.
@@ -213,19 +221,39 @@ For the full configuration contract, see [the configuration specification](./spe
 
 ## Specifications
 
-Project behavior and architecture are specified in [./specs](./specs). Start with [./specs/intro.md](./specs/intro.md) when looking for the source of truth.
+Project behavior and architecture are specified in [./specs](./specs). Start with the specification index in [AGENTS.md](./AGENTS.md) when looking for the source of truth.
 
 ## Development
 
-Development commands run through Docker:
+Use mise on the host to run the project's Docker-backed development tasks.
+
+Build the development image for initial setup and after changes to Docker configuration or dependencies:
 
 ```bash
-./bin/dev-tests.sh
-./bin/dev.sh uv run -- depmesh relations
+mise run docker:build
 ```
 
-Build development containers only after approved Docker or dependency changes:
+Run tests and invoke the working-tree CLI:
 
 ```bash
-./bin/dev-build-containers.sh
+mise run depmesh:test
+mise run depmesh:cli -- relations
 ```
+
+### Shared harness
+
+The [shared harness](https://github.com/Tiendil/harness) provides reusable agent instructions, specifications, skills, and Polish workflow fragments.
+Ordinary development tasks do not require its checkout.
+
+Prepare the shared checkout and regenerate project artifacts from the repository root:
+
+```bash
+mise bootstrap repos apply
+mise run harness:generate
+```
+
+The checkout lives in `.vendor/shared-harness` and uses the repository and reference configured in [`.harness/config.toml`](./.harness/config.toml).
+For an approved update, run `mise run harness:load`, then refresh affected selected specifications and workflow fragments with `mise run harness:specs:install` and `mise run harness:workflows:install`.
+Run `mise run harness:generate` to install the selected skills and regenerate agent instructions and Codex configuration and roles.
+Its final lock check fails if harness sources differ from the recorded lock.
+Review the installed copies and generated outputs before recording the approved source lock with `mise run harness:lock:record`, then verify it with `mise run harness:lock:check`.

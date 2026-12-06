@@ -21,7 +21,7 @@ class FilesSource(ArtifactSourceBase):
     @unwrap_to_error
     def evaluate(self, context: EvaluationContext) -> Result[list[ArtifactId]]:
         pattern = FileGlobPattern(
-            self.config.pattern.substitute(context.captures) if self.config.pattern is not None else "**/*"
+            self.config.pattern.substitute(context.captures).unwrap() if self.config.pattern is not None else "**/*"
         )
         files = enumerate_files(context.root, pattern)
         if files.is_err(InvalidProjectPath) or files.is_err(InvalidGlobPattern):

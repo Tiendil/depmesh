@@ -20,7 +20,7 @@ class GlobPredicate(ArtifactPredicateBase):
         root: ProjectRootPath,
         captures: dict[str, str] | None = None,
     ) -> dict[str, str] | None:
-        pattern = FileGlobPattern(self.config.pattern.substitute(captures or {}))
+        pattern = FileGlobPattern(self.config.pattern.substitute(captures or {}).unwrap())
         result = match_glob(ProjectPathId(artifact), pattern, root)
         if result.is_err(InvalidProjectPath):
             return None

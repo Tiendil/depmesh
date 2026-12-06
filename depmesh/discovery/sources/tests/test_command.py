@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from llm_tool_cli.output.tests.helpers import warning_messages
 from llm_tool_cli.paths import ProjectRootPath
 from llm_tool_cli.paths.errors import InvalidProjectPath
@@ -36,13 +37,22 @@ class TestCommandSource:
 
         assert source.variables() == {CaptureName("module")}
 
-    def test_evaluate__returns_stdout_artifacts(self, tmp_path: Path) -> None:
-        source = CommandSource(CommandSourceConfig(type="command", command="printf '@/tests/test_{module}.py\\n'"))
+    @pytest.mark.parametrize(
+        ("command", "module", "expected"),
+        [
+            ("printf '@/tests/test_{module}.py\\n'", "a", "@/tests/test_a.py"),
+            ("printf '@/tests/test_{module?}.py\\n'", "", "@/tests/test_.py"),
+        ],
+    )
+    def test_evaluate__returns_stdout_artifacts(
+        self, tmp_path: Path, command: str, module: str, expected: str
+    ) -> None:
+        source = CommandSource(CommandSourceConfig(type="command", command=command))
         context = EvaluationContext(
-            root=ProjectRootPath(tmp_path), relation_id=RelationId("tests"), captures={"module": "a"}
+            root=ProjectRootPath(tmp_path), relation_id=RelationId("tests"), captures={"module": module}
         )
 
-        assert source.evaluate(context).unwrap() == [ArtifactId("@/tests/test_a.py")]
+        assert source.evaluate(context).unwrap() == [ArtifactId(expected)]
 
     def test_evaluate__records_warnings(self, tmp_path: Path) -> None:
         source = CommandSource(
