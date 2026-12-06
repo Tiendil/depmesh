@@ -23,10 +23,11 @@ Specifications that apply to the artifact.
 
 - @/specs/architecture/entities.md
 - @/specs/architecture/errors.md
-- @/specs/architecture/modules_layout.md
-- @/specs/architecture/naming.md
+- @/specs/architecture/modules_and_roles.md
 - @/specs/architecture/tests.md
 - @/specs/behavior/cli.md
+- @/specs/programming/code.md
+- @/specs/python/language.md
 
 relation: tested_by
 

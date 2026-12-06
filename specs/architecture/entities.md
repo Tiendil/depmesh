@@ -6,216 +6,61 @@ This document describes project entities and cross-module data.
 
 ## Scope
 
-This specification applies to Python data structures representing project concepts.
-The following are out of scope:
-
-- exact entity names and constructor signatures.
-- CLI serialization formats.
-- dependency discovery algorithms.
-- behavioral validation rules.
+This specification applies to Python data structures representing Depmesh concepts.
+Concrete CLI record formats, discovery algorithms, and behavioral validation rules are out of scope.
 
 ## Dictionary
 
-- `entity` — a typed object representing one project concept across modules.
-- `value entity` — an entity compared by data rather than identity.
-- `data entity` — validated data carried across boundaries or into serialization.
-- `domain entity` — an entity owning concept behavior, invariants, or transitions.
-- `boundary entity` — an entity crossing responsibility boundaries.
-- `serialized representation` — plain data for an external protocol such as JSON Lines.
+- `entity` — a typed object representing a project concept.
+- `data entity` — an entity carrying structured data or parsed intent, with behavior local to its fields.
+- `domain entity` — an entity owning application operations or state transitions beyond pure operations on its fields.
 
-## General principles
+## Entity behavior
 
-Project concepts MUST cross boundaries as explicit typed entities, not untyped dictionaries except for serialized data.
-Structured entities SHOULD use Pydantic v2.
-
-### Data entities
-
-Data entities SHOULD limit behavior to:
-
-- validation.
-- normalization.
-- copying.
-- serialization.
-- derivation from their fields.
-
-They MUST NOT perform:
-
-- invocation-context reads.
-- filesystem access.
-- process execution.
-- terminal output.
-- configuration discovery.
-- workspace loading.
-
-### Domain entities
+Data entity behavior SHOULD be pure and local to its fields.
+Data entities and model validators MUST NOT access the filesystem or execute processes.
+They MUST NOT discover configuration or artifacts, or load workspaces.
+Data entities MUST NOT read invocation context or write terminal output.
 
 Introducing a domain entity or converting a data entity into a domain entity MUST have explicit developer approval before implementation.
+Domain entities MAY own operations, invariants, and state transitions, including validating related objects.
+They SHOULD hide infrastructure behind typed collaborators or module boundaries and MAY coordinate through invocation context.
+An entity directly interacting with an external resource MUST belong to that resource's module and SHOULD represent it explicitly.
+Entities MUST NOT directly perform unrelated infrastructure work.
 
-Domain entities MAY be rich objects and SHOULD keep behavior with their owned:
-
-- state.
-- invariants.
-- transitions.
-- operations.
-
-They MAY:
-
-- change their state or apply changes.
-- derive state facts.
-- validate related objects.
-- coordinate through typed collaborators or invocation context.
-
-Methods SHOULD hide infrastructure behind collaborators or module boundaries.
-An entity directly touching an external resource MUST belong to that resource's module and SHOULD represent it explicitly.
-Entities MUST NOT directly perform unrelated low-level infrastructure work, such as:
-
-- filesystem access.
-- process execution.
-- terminal output.
-- configuration discovery.
-- workspace loading.
-
-Typed collaborators or contexts MAY perform these operations when behavior and dependency are public module contracts.
-
-### Value entities
-
-Value entities SHOULD be immutable when practical; deduplicatable entities SHOULD be hashable when practical.
+Validation that requires external operations MUST remain outside model validation, in the owning behavior or boundary layer.
+Invalid input MUST follow `./specs/architecture/errors.md` and MUST NOT produce partially valid entities.
+Entity ownership and public imports follow `./specs/architecture/modules_and_roles.md`.
 
 ## Pydantic baseline
 
-Pydantic v2 is the default modeling dependency.
-The project MUST directly use `BaseEntity` from `llm_tool_cli.core.entities`, without local implementation, wrapper, or compatibility re-export.
-Entities SHOULD inherit it unless direct Pydantic use has a specific reason, such as external configuration/transfer shapes or third-party model contracts.
+Structured entities SHOULD use Pydantic v2.
+Depmesh MUST directly use reusable entity infrastructure from `llm_tool_cli.core`, including `llm_tool_cli.core.entities.BaseEntity`, without local replacements, wrappers, or compatibility re-exports.
+The shared base follows the Model conventions in `specs/architecture/entities.md` in `llm-tool-cli`.
+Entities SHOULD inherit that base unless direct Pydantic use has a concrete reason, such as an external data shape or third-party model contract.
 
-Shared defaults SHOULD:
-
-- strip surrounding string whitespace.
-- validate defaults.
-- reject unknown fields.
-- prefer immutable values.
-- validate assignment when mutation is enabled.
-- avoid attribute-based construction unless a boundary needs it.
-
-Entities SHOULD use Pydantic fields/validators for:
-
-- local constraints.
-- defaults.
-- discriminators.
-- invariants.
-
-They SHOULD use Pydantic serialization for dumps/JSON.
-
-The shared base MUST provide copy-with-changes.
-Small internal helpers MAY use plain slotted classes when Pydantic adds no value.
+Models SHOULD use Pydantic fields and validators for constraints, defaults, discriminators, and invariants.
+Boundary code SHOULD use Pydantic serialization methods explicitly.
+Small internal helpers MAY use plain classes when Pydantic adds no practical value, following `./specs/python/language.md`.
 Data structures MUST NOT use `dataclasses.dataclass`.
 
 ## Enumeration conventions
 
-Closed named sets, including output protocols, MUST use enums, not primarily raw strings or string lists.
-String sets MUST use `enum.StrEnum`; integer sets MUST use `enum.IntEnum` when externally contracted or persisted.
-Enums MUST use these standard bases instead of `str, enum.Enum` or `int, enum.Enum`.
-External and persisted values MUST remain exact.
+String-valued enums MUST use `enum.StrEnum`.
+Integer-valued enums used in external contracts or persisted representations MUST use `enum.IntEnum`.
+Code MUST NOT combine `str` or `int` with `enum.Enum` as base classes.
 
-## Semantic primitive types
+## Configuration and CLI entities
 
-Distinct project primitive meanings, such as relation/artifact ids and template names, MUST use semantic Python types across boundaries, in entities, and in public signatures.
-`typing.NewType` SHOULD be used when runtime behavior matches the primitive.
-Small custom classes MAY add:
+Configuration entities MAY represent parsed TOML and reference validated domain concepts.
+They SHOULD reject malformed input with Pydantic before lower layers and MUST preserve useful diagnostic context.
+Configuration entities MUST NOT evaluate artifact sources.
 
-- validation.
-- normalization.
-- ordering.
-- immutability.
-- Pydantic integration.
-- rendering.
+CLI entities MUST represent parsed command selection and options before execution, independently of output.
+They MUST NOT contain rendered output or execute commands.
 
-Raw primitives MAY appear at these boundaries:
+## Serialization boundaries
 
-- parsing.
-- rendering.
-- storage.
-- serialization.
-
-They MAY also appear in local helpers after validation or when semantic typing adds no boundary clarity.
-Shared semantic types SHOULD belong to the domain module; others SHOULD belong to their concept's owner.
-
-## Static typing suppressions
-
-For semantic relationships guaranteed by validation or construction at the same boundary, code SHOULD prefer local `# type: ignore[...]` over `typing.cast(...)` or runtime no-ops such as `str(...)`.
-Suppressions MUST be as narrow as practical, include available checker error codes, and MUST NOT bypass validation, unsafe input conversion, or actual type mismatches.
-Runtime constructors and validators SHOULD remain preferred for untrusted primitive conversion.
-
-## Entity ownership
-
-Reusable entity infrastructure MUST belong to `llm_tool_cli.core`; domain entities shared across Depmesh modules MUST belong to `depmesh.domain`; other entities MUST belong to their responsibility's module.
-Public cross-module entity classes MUST be exported from, and imported through, the owning top-level package root.
-Re-exports MUST keep the defining owner clear.
-
-## Core domain entities
-
-The domain layer MUST contain only universal concepts shared by all or most modules, independent of creating/rendering interfaces.
-It MUST NOT contain narrower subsystem entities or depend on:
-
-- CLI protocol names.
-- option parsing.
-- protocol rendering.
-- workspace loading.
-- concrete configuration syntax.
-
-## Configuration entities
-
-Configuration entities MAY validate parsed TOML shape or reference validated domain entities.
-They SHOULD reject malformed input with Pydantic before lower layers and MUST preserve useful error context.
-Workspace entities MUST expose validated, file-shape-independent configuration concepts and shared concepts as domain entities.
-Configuration entities MUST NOT execute artifact sources.
-
-## CLI entities
-
-CLI entities MUST represent parsed selection/options before execution, independently of output, and MUST NOT contain rendered output or execute commands.
-Normalized or validated ids/paths SHOULD use domain semantic types.
-
-## Command results
-
-Logic cells MUST be the primary successful domain-to-CLI interface.
-Command-facing operations MAY submit cells to the scoped emitter provided by `llm_tool_cli` and return `Result[None]` when no other result is useful.
-Reusable computations MAY return typed values, including cells and ordered collections; internal discovery/workspace operations MAY retain ordinary entities.
-Cells MAY hold typed projection data, but the CLI MUST NOT inspect it or assemble domain payloads.
-
-Cells MUST carry projection data without runtime reads or output writes.
-CLI initialization MUST establish delivery and protocol; the shared emitter MUST buffer and deliver cells.
-Expected failures MUST remain structured failed-result errors until the CLI error boundary.
-Utility commands and help provided by `llm_tool_cli` retain their specified contracts.
-
-## Protocol and serialization entities
-
-Serialized representations MUST originate at protocol boundaries and SHOULD be write-only, produced through explicit Pydantic boundary code rather than leaking dump shapes into domain behavior.
-Protocol entities MAY contain formatting metadata.
-The following entities SHOULD NOT depend on concrete record shapes:
-
-- domain entities.
-- discovery entities.
-- workspace entities.
-- CLI entities.
-
-Metadata/logging/storage dictionaries MUST contain stable structured keys and MUST NOT format terminal output.
-
-## Data structure conventions
-
-Ordered user/configuration input SHOULD use ordered collections.
-Sets MAY deduplicate internally, but observable order MUST follow behavior specs explicitly.
-Relation grouping SHOULD use relation-id mappings.
-Semantic-id mappings SHOULD use semantic key types when possible.
-Optional values MUST use `None`, not sentinel strings.
-
-## Validation boundaries
-
-Parsing layers SHOULD validate external input before constructing lower-layer entities.
-Model validation MAY enforce local invariants but MUST NOT perform:
-
-- filesystem access.
-- configuration or artifact discovery.
-- workspace loading.
-- subprocess or command execution.
-
-Such validation MUST live in behavior methods, runtime orchestration, or functions returning Depmesh-specific errors.
-Invalid input MUST follow the error architecture, never produce partially valid entities.
+Domain, discovery, workspace, and CLI entities SHOULD NOT depend on concrete protocol record shapes.
+Serialized representations SHOULD be write-only, with explicit boundary serialization rather than incidental dump shapes used by domain behavior.
+Metadata dictionaries MUST use stable structured keys and MUST NOT contain terminal formatting.

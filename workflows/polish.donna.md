@@ -282,7 +282,7 @@ Changes you are not allowed to make:
 - Adding or removing class attributes only to satisfy mypy.
 - Adding `type: ignore[import-untyped]`.
 
-Follow the static typing suppression rules in `specs/architecture/entities.md`.
+Follow the static typing suppression rules in `specs/python/language.md`.
 Ask the developer whether missing third-party type information should be supplied by maintained stubs or handled another way.
 
 ## Run Tests

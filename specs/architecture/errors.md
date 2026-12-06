@@ -55,7 +55,7 @@ Top-level error owners SHOULD define `errors` hierarchies with an `InternalError
 Category roots MUST explicitly use `EnvironmentError`/`InternalError`, not an ambiguous `Error` or boundary-only name.
 Specific errors MUST belong where useful context can be added.
 Unique cases SHOULD have subclasses.
-Owners MUST export `errors` from their package initializer.
+Module-owned `errors.py` files MUST be public interfaces as defined in `./specs/architecture/modules_and_roles.md`.
 Production errors MUST NOT live in tests; test-only errors MAY verify handling.
 
 ## Error models and internal exceptions
@@ -162,8 +162,8 @@ Roots MUST retain the explicit categories required above.
 
 ## Asserts
 
-Assertions MAY aid typing/lint when prior flow guarantees invariants.
-They MUST NOT validate external input or handle recoverable query failures, which MUST use environment errors.
+Assertions used for static type narrowing MUST follow `./specs/python/language.md`.
+Recoverable query failures MUST use environment errors rather than assertions.
 Impossible states needing explicit handling SHOULD use internal errors.
 
 ## Other exception types

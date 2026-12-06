@@ -74,6 +74,7 @@ input = { type = "any", items = [
   { type = "glob", pattern = "@/specs/architecture/**/*.md" },
   { type = "glob", pattern = "@/specs/behavior/**/*.md" },
   { type = "glob", pattern = "@/specs/programming/**/*.md" },
+  { type = "glob", pattern = "@/specs/python/**/*.md" },
 ] }
 output = { type = "list", artifacts = ["@/specs/programming/content.md"] }
 
@@ -85,31 +86,92 @@ output = { type = "union", items = [
   { type = "files", pattern = "@/specs/architecture/**/*.md" },
   { type = "files", pattern = "@/specs/behavior/**/*.md" },
   { type = "files", pattern = "@/specs/programming/**/*.md" },
+  { type = "files", pattern = "@/specs/python/**/*.md" },
 ] }
 
-# Depmesh Python files are governed by all project architecture specifications.
+# The shared modules and roles spec governs project architecture specs.
 [[rules]]
 relation = "governed_by"
-input = { type = "glob", pattern = "@/depmesh/**/*.py" }
+input = { type = "glob", pattern = "@/specs/architecture/**/*.md" }
+output = { type = "list", artifacts = ["@/specs/programming/modules_and_roles.md"] }
+
+[[rules]]
+relation = "governs"
+input = { type = "one_of", artifacts = ["@/specs/programming/modules_and_roles.md"] }
+output = { type = "files", pattern = "@/specs/architecture/**/*.md" }
+
+# Copied code conventions apply to Depmesh application and repository utility source code.
+[[rules]]
+relation = "governed_by"
+input = { type = "any", items = [
+  { type = "glob", pattern = "@/depmesh/**/*.py" },
+  { type = "glob", pattern = "@/bin/**/*.py" },
+  { type = "glob", pattern = "@/bin/**/*.sh" },
+  { type = "one_of", artifacts = [
+    "@/conftest.py",
+    "@/mise.toml",
+  ] },
+  { type = "glob", pattern = "@/.mise/tasks/*.toml" },
+] }
+output = { type = "list", artifacts = ["@/specs/programming/code.md"] }
+
+# Copied code conventions govern project source code in both runtime and tooling directories.
+[[rules]]
+relation = "governs"
+input = { type = "one_of", artifacts = ["@/specs/programming/code.md"] }
+output = { type = "union", items = [
+  { type = "files", pattern = "@/depmesh/**/*.py" },
+  { type = "files", pattern = "@/bin/**/*.py" },
+  { type = "files", pattern = "@/bin/**/*.sh" },
+  { type = "list", artifacts = [
+    "@/conftest.py",
+    "@/mise.toml",
+  ] },
+  { type = "files", pattern = "@/.mise/tasks/*.toml" },
+] }
+
+# Shared Python language conventions govern project Python files and the module layout.
+[[rules]]
+relation = "governed_by"
+input = { type = "any", items = [
+  { type = "glob", pattern = "@/depmesh/**/*.py" },
+  { type = "glob", pattern = "@/bin/**/*.py" },
+  { type = "one_of", artifacts = [
+    "@/conftest.py",
+    "@/specs/architecture/modules_and_roles.md",
+  ] },
+] }
+output = { type = "list", artifacts = ["@/specs/python/language.md"] }
+
+[[rules]]
+relation = "governs"
+input = { type = "one_of", artifacts = ["@/specs/python/language.md"] }
+output = { type = "union", items = [
+  { type = "files", pattern = "@/depmesh/**/*.py" },
+  { type = "files", pattern = "@/bin/**/*.py" },
+  { type = "list", artifacts = [
+    "@/conftest.py",
+    "@/specs/architecture/modules_and_roles.md",
+  ] },
+] }
+
+# Depmesh application and test setup files are governed by the project architecture specifications.
+[[rules]]
+relation = "governed_by"
+input = { type = "any", items = [
+  { type = "glob", pattern = "@/depmesh/**/*.py" },
+  { type = "one_of", artifacts = ["@/conftest.py"] },
+] }
 output = { type = "files", pattern = "@/specs/architecture/*.md" }
 
-# Project architecture specifications govern all Depmesh Python files.
+# Project architecture specifications govern Depmesh Python files and the repository's test entrypoint.
 [[rules]]
 relation = "governs"
 input = { type = "glob", pattern = "@/specs/architecture/*.md" }
-output = { type = "files", pattern = "@/depmesh/**/*.py" }
-
-# tach.toml is governed by the module layout architecture spec.
-[[rules]]
-relation = "governed_by"
-input = { type = "one_of", artifacts = ["@/tach.toml"] }
-output = { type = "list", artifacts = ["@/specs/architecture/modules_layout.md"] }
-
-# The module layout spec also governs tach.toml.
-[[rules]]
-relation = "governs"
-input = { type = "one_of", artifacts = ["@/specs/architecture/modules_layout.md"] }
-output = { type = "list", artifacts = ["@/tach.toml"] }
+output = { type = "union", items = [
+  { type = "files", pattern = "@/depmesh/**/*.py" },
+  { type = "list", artifacts = ["@/conftest.py"] },
+] }
 
 # CLI, runtime, protocol, and skill artifacts, entrypoints, and starter configuration fixtures are governed by the CLI behavior spec.
 [[rules]]
@@ -181,6 +243,24 @@ output = { type = "union", items = [
   { type = "files", pattern = "@/depmesh/runtime/**/*.py" },
   { type = "files", pattern = "@/depmesh/workspace/fixtures/*.toml" },
   { type = "files", pattern = "@/depmesh/discovery/**/*.py" },
+] }
+
+# The dependency configuration and module checker are governed by the module layout.
+[[rules]]
+relation = "governed_by"
+input = { type = "one_of", artifacts = [
+  "@/depmesh.toml",
+  "@/tach.toml",
+] }
+output = { type = "list", artifacts = ["@/specs/architecture/modules_and_roles.md"] }
+
+# The module layout governs the dependency configuration and module checker.
+[[rules]]
+relation = "governs"
+input = { type = "one_of", artifacts = ["@/specs/architecture/modules_and_roles.md"] }
+output = { type = "list", artifacts = [
+  "@/depmesh.toml",
+  "@/tach.toml",
 ] }
 
 # README.md is governed by its documentation spec.
