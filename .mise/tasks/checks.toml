@@ -1,0 +1,58 @@
+["check:depmesh:isort"]
+tags = ["agent"]
+description = "Check Python import formatting"
+run = "mise run depmesh:uv -- run -- isort --check-only ./depmesh"
+
+["check:depmesh:black"]
+tags = ["agent"]
+description = "Check Python code formatting"
+run = "mise run depmesh:uv -- run -- black --check ./depmesh"
+
+["check:format"]
+tags = ["agent"]
+description = "Check Python formatting"
+run = [
+  { task = "check:depmesh:isort" },
+  { task = "check:depmesh:black" },
+]
+
+["check:depmesh:tach"]
+tags = ["agent"]
+description = "Check module boundaries"
+run = "mise run depmesh:uv -- run -- tach check"
+
+["check:depmesh:autoflake"]
+tags = ["agent"]
+description = "Check for unused Python imports and variables"
+run = "mise run depmesh:uv -- run -- autoflake --check --quiet ./depmesh"
+
+["check:depmesh:flake8"]
+tags = ["agent"]
+description = "Check Python code conventions"
+run = "mise run depmesh:uv -- run -- flake8 ./depmesh"
+
+["check:depmesh:mypy"]
+tags = ["agent"]
+description = "Check Python types"
+run = "mise run depmesh:uv -- run -- mypy --show-traceback ./depmesh"
+
+["check:semantics"]
+tags = ["agent"]
+description = "Check Python code semantics"
+run = [
+  { task = "check:depmesh:tach" },
+  { task = "check:depmesh:autoflake" },
+  { task = "check:depmesh:flake8" },
+  { task = "check:depmesh:mypy" },
+]
+
+["check:spelling"]
+tags = ["agent"]
+description = "Check Python code spelling"
+run = "mise run depmesh:uv -- run -- codespell ./depmesh"
+
+["check:runtime"]
+tags = ["agent"]
+description = "Build package distributions and check the CLI from the built wheel"
+dir = "{{ vars.harness_project_root }}"
+run = "./bin/dev-check-runtime.sh"

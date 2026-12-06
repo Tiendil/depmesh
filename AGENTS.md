@@ -24,17 +24,19 @@ Agents MUST NOT delete or significantly change existing specifications without e
 
 ## Development Environment
 
-All development-related operations MUST be performed in Docker containers.
+Read, edit, and search repository files on the host. Code and file searches MUST use host-installed tools, including `ast-grep` and `rg`, without Docker or development-helper wrappers.
 
-Agents MUST NOT perform development-related operations directly on the host machine.
+Invoke mise from the host. Task definitions determine whether their commands run on the host or in Docker.
 
-Allowed development commands:
+Commands that execute the working-tree depmesh or require its development dependencies MUST run in Docker through the corresponding mise tasks.
 
-- `./bin/dev.sh` — run development utilities inside the container, for example `./bin/dev.sh uv run -- pytest`.
-- `./bin/dev-build-containers.sh` — build base Docker images for development; use only after approved Docker or dependency changes.
+- `mise run depmesh:run -- <command>` — run a command in the development container.
+- `mise run depmesh:uv -- <arguments>` — run uv in the development container.
+- `mise run depmesh:cli -- <arguments>` — run depmesh from the working tree in the development container.
+- `mise run depmesh:test -- <pytest-arguments>` — run tests, including targeted tests, in the development container.
+- `mise run docker:build` — build the development image; use only after approved Docker or dependency changes.
 
-Code and file searches MUST run on the host using host-installed tools, including `ast-grep` and `rg`, without Docker or development-helper wrappers.
-Reading and editing repository files MAY also be done on the host machine.
+The existing scripts remain available to the current CI and Donna workflows during migration. Agents MUST use the mise task interface unless an approved workflow or the developer explicitly instructs them otherwise.
 
 ## Restricted Changes And Operations
 
@@ -64,18 +66,28 @@ When entities, errors, warnings, or module layout are affected, agents MUST chec
 
 ## Tool Priority
 
+### `mise`
+
+Use mise to discover and run project tasks. Project tasks tagged `agent` are available to agents, subject to all other project instructions and task-specific restrictions.
+
+You MUST ask the developer for permission before running any other mise task or directly invoking any project script. Approved tasks and authorized workflows may run their configured scripts and child tasks; this does not authorize invoking those internals directly or bypassing this rule through a generic runner.
+Adding the `agent` tag to any other task requires developer approval.
+
+Run `mise tasks ls --no-global --hidden --tag agent` to inspect tagged task metadata.
+Pass task arguments after `--`, for example `mise run <task> -- <arguments>`.
+
 ### `donna`
 
 Use Donna to run project-local deterministic workflows when the developer, these instructions, or an active Donna workflow explicitly asks for one.
 
 Donna controls workflow state only. Agents remain responsible for reading project instructions, using `depmesh` where applicable, editing files, running checks, and reporting results.
 
-You may need to read the usage intructions for `donna -p llm skill usage` in these cases:
+You may need to read the usage instructions for `donna -p llm skill usage` in these cases:
 
 - You need to run a workflow first time in the session.
 - You need to list available workflows first time in the session.
 
-Use Donna's `llm` protocol for agent-facing commands unless a human explicitly asks for another protocol:
+Use Donna's `llm` protocol for agent-facing commands unless a human explicitly asks for another protocol.
 
 Depmesh is configured to log significant operation steps via `task` tool.
 
@@ -88,20 +100,22 @@ Do not run `donna -p llm new-session` unless the developer explicitly asks to re
 ### `depmesh`
 
 
-Use `depmesh` to discover dependencies between project artifacts.
+Use depmesh to discover dependencies between project artifacts.
 
 Agents MUST use `depmesh` for dependency types supported by its configuration.
 
-Run `depmesh` through the development container:
+The `governed_by` relation identifies the specifications that govern an artifact. Agents MUST read each returned specification in full before making decisions about the artifact, reviewing it, or changing it. Agents MUST follow the applicable requirements in those specifications.
+
+Depmesh uses its own working-tree CLI for harness queries. Agents MUST run depmesh through the Docker-backed mise task, not an installed host release:
 
 ```bash
-./bin/dev.sh uv run -- depmesh ...
+mise run depmesh:cli -- -p llm dependencies --relation governed_by @/path/to/artifact
 ```
 
 At the start of each work session, read the `depmesh` usage instructions:
 
 ```bash
-./bin/dev.sh uv run -- depmesh -p llm skill usage
+mise run depmesh:cli -- -p llm skill usage
 ```
 
 ### `ast-grep`
@@ -130,18 +144,21 @@ Use host-installed `rg` directly for text and file searches unless a structural 
 
 `ast-grep` has a higher priority than `rg` whenever a structural code query is needed.
 
-### `task`
+### `taskwarrior`
 
 `task` — Taskwarrior — is the project journal for significant agent-side work.
 
-You MUST use it to write journal records with these exact command templates from the project root:
+Use these command templates from the project root.
+You MUST set `agent:` to your runtime name in each record you write.
+In Codex, use `/root` for the primary agent and the full name returned by the spawn tool for a subagent, such as `/root/session__qa_automation` or `/root/subtask__reviewer_technical__subscription_cli`.
+If the spawn tool supplies only an ID for addressing, use the runtime name from your initial assignment.
 
 ```bash
-./bin/taskwarior.sh log +journal +agent kind:goal "<goal description>"
-./bin/taskwarior.sh log +journal +agent kind:step "<phase progress or completion handoff>"
-./bin/taskwarior.sh log +journal +agent kind:thought "<important thought>"
-./bin/taskwarior.sh log +journal +agent kind:assumption "<important assumption>"
-./bin/taskwarior.sh log +journal +agent kind:change "<what changed and where>"
+mise run journal:task -- log +journal +agent agent:"<agent-name>" kind:goal "<goal description>"
+mise run journal:task -- log +journal +agent agent:"<agent-name>" kind:step "<phase progress or completion handoff>"
+mise run journal:task -- log +journal +agent agent:"<agent-name>" kind:thought "<important thought>"
+mise run journal:task -- log +journal +agent agent:"<agent-name>" kind:assumption "<important assumption>"
+mise run journal:task -- log +journal +agent agent:"<agent-name>" kind:change "<what changed and where>"
 ```
 
 Journal messages MUST be single-line strings.
@@ -154,10 +171,10 @@ You MUST log:
 - Significant assumptions during long-running operations with `kind:assumption`.
 - Changes in project source code or project structure with `kind:change`.
 
-You MAY add extra tags after `+agent` and before the message:
+You MAY add extra tags before the message.
 
 ```bash
-./bin/taskwarior.sh log +journal +agent kind:<message-kind> +<extra-tag>... "<single-line journal message>"
+mise run journal:task -- log +journal +agent agent:"<agent-name>" kind:"<message-kind>" +<extra-tag>... "<single-line journal message>"
 ```
 
 For each non-trivial Donna action request or long-running agent task:
@@ -180,8 +197,9 @@ You MUST NOT log:
 - CLI commands you execute.
 - Elementary or trivial steps.
 
-You can read the logged journal with:
+Use `journal:tail` to read recent records.
+The actor column shows the runtime name in place of the `agent` tag when `agent:` is set.
 
 ```bash
-./bin/journal-tail.py --lines 20
+mise run journal:tail -- --lines 20
 ```

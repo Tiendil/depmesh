@@ -1,0 +1,5 @@
+[vars]
+harness_project_root = "{{ config_root | canonicalize }}"
+
+[task_config]
+includes = [".mise/tasks/*.toml"]

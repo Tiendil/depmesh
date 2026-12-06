@@ -23,7 +23,7 @@ Python test organization and architectural expectations; the following are out o
 
 ## General principles
 
-Tests MUST belong to the Python project and run through development containers, preferably `./bin/dev.sh uv run -- pytest [<path>]`.
+Tests MUST belong to the Python project and run through development containers, preferably `mise run depmesh:test -- [<path>]`.
 They SHOULD be deterministic for the same repository/filesystem state.
 Required shared state MUST be prepared at test start or via class/module autouse fixtures.
 

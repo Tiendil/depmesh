@@ -1,3 +1,3 @@
 #!/usr/bin/bash
 
-docker compose run --rm depmesh $@
+exec docker compose run --rm depmesh "$@"
