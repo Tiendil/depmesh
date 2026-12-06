@@ -239,3 +239,21 @@ Run tests and invoke the working-tree CLI:
 mise run depmesh:test
 mise run depmesh:cli -- relations
 ```
+
+### Shared harness
+
+The [shared harness](https://github.com/Tiendil/harness) provides reusable agent instructions, specifications, skills, and Polish workflow fragments.
+Ordinary development tasks do not require its checkout.
+
+Prepare the shared checkout and regenerate project artifacts from the repository root:
+
+```bash
+mise bootstrap repos apply
+mise run harness:generate
+```
+
+The checkout lives in `.vendor/shared-harness` and uses the repository and reference configured in [`.harness/config.toml`](./.harness/config.toml).
+For an approved update, run `mise run harness:load`, then refresh affected selected specifications and workflow fragments with `mise run harness:specs:install` and `mise run harness:workflows:install`.
+Run `mise run harness:generate` to install the selected skills and regenerate agent instructions and Codex configuration and roles.
+Its final lock check fails if harness sources differ from the recorded lock.
+Review the installed copies and generated outputs before recording the approved source lock with `mise run harness:lock:record`, then verify it with `mise run harness:lock:check`.
