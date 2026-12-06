@@ -39,7 +39,7 @@ The `depmesh.discovery.predicates` and `depmesh.discovery.sources` packages are 
 
 Role placement paths are relative to the root of the most specific owning module.
 
-- **Tests** — Python files below directories named `tests` contain colocated tests and test support code, following `./specs/architecture/tests.md`.
+- **Tests** — Python files below directories named `tests` contain colocated tests and test support code.
 - **Entities** — `entities.py` files outside test directories define the module's types, entities, and semantic values.
 - **Errors** — `errors.py` directly inside a declared module defines its error models and internal exceptions, following `./specs/architecture/errors.md`.
 - **Public** — `__init__.py`, `application.py`, `query.py`, `cells.py`, and `commands.py` directly inside a declared module expose module-specific interfaces.
@@ -139,6 +139,10 @@ Logic cells MUST carry projection data without runtime-state reads or output wri
 Prepared content with identical payloads across protocols, including relation cells, MUST use shared content cells that prohibit journaling.
 Dependency-result cells MUST prohibit journal delivery in their types and construction and MUST NOT implement journal record conversion.
 Only `depmesh.protocol` and `depmesh.cli` MAY depend on protocol-specific formatter implementations; constructing typed logic cells is not such formatting.
+
+Tests of output-producing domain code MUST use a fresh function-scoped collecting emitter and restore the previous emitter scope.
+CLI tests MUST use the setup and finalization provided by `llm_tool_cli` without resetting application buffers themselves.
+Tests SHOULD reuse the automation payload and error assertion helpers provided by `llm_tool_cli` when applicable.
 
 The workspace MUST use shared strict version validation with Depmesh's supported versions and defaults.
 It MUST compile the validated configuration yielded by the shared project scope.

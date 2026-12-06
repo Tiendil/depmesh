@@ -213,6 +213,44 @@ output = { type = "list", artifacts = [
   "@/specs/python/libs/pydantic.dto_foundation.md",
 ] }
 
+# Shared test conventions govern tests, test setup, test architecture, and the Python testing specifications.
+[[rules]]
+relation = "governed_by"
+input = { type = "any", items = [
+  { type = "glob", pattern = "@/depmesh/**/tests/**/*.py" },
+  { type = "one_of", artifacts = [
+    "@/conftest.py",
+    "@/specs/architecture/modules_and_roles.md",
+    "@/specs/python/tests.md",
+    "@/specs/python/libs/pytest.md",
+  ] },
+] }
+output = { type = "list", artifacts = ["@/specs/programming/tests.md"] }
+
+[[rules]]
+relation = "governs"
+input = { type = "one_of", artifacts = ["@/specs/programming/tests.md"] }
+output = { type = "union", items = [
+  { type = "files", pattern = "@/depmesh/**/tests/**/*.py" },
+  { type = "list", artifacts = [
+    "@/conftest.py",
+    "@/specs/architecture/modules_and_roles.md",
+    "@/specs/python/tests.md",
+    "@/specs/python/libs/pytest.md",
+  ] },
+] }
+
+# Pytest conventions follow the shared Python testing conventions.
+[[rules]]
+relation = "governed_by"
+input = { type = "one_of", artifacts = ["@/specs/python/libs/pytest.md"] }
+output = { type = "list", artifacts = ["@/specs/python/tests.md"] }
+
+[[rules]]
+relation = "governs"
+input = { type = "one_of", artifacts = ["@/specs/python/tests.md"] }
+output = { type = "list", artifacts = ["@/specs/python/libs/pytest.md"] }
+
 # Depmesh application and test setup files follow the project architecture and adopted shared programming and error specifications.
 [[rules]]
 relation = "governed_by"

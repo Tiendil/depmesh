@@ -23,7 +23,6 @@ Specifications that apply to the artifact.
 
 - @/specs/architecture/errors.md
 - @/specs/architecture/modules_and_roles.md
-- @/specs/architecture/tests.md
 - @/specs/behavior/cli.md
 - @/specs/programming/code.md
 - @/specs/programming/dto.md
@@ -33,6 +32,8 @@ Specifications that apply to the artifact.
 - @/specs/python/language.md
 - @/specs/python/libs/pydantic.dto_foundation.md
 - @/specs/python/libs/pydantic.md
+- @/specs/python/libs/pytest.md
+- @/specs/python/tests.md
 
 relation: tested_by
 
