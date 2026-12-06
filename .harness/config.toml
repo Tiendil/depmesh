@@ -10,11 +10,14 @@ specs = [
   "meta/language.md",
   "programming/code.md",
   "programming/content.md",
+  "programming/dto.md",
   "programming/errors.md",
   "programming/modules_and_roles.md",
   "python/errors.exceptions.md",
   "python/errors.results.md",
   "python/language.md",
+  "python/libs/pydantic.md",
+  "python/libs/pydantic.dto_foundation.md",
   "documentation/changelog.md",
 ]
 

@@ -247,7 +247,6 @@ You MUST NOT perform the following operations without explicit instructions to d
 
 This index lists the available specifications and their goals.
 
-- `specs/architecture/entities.md` — project entities and cross-module data.
 - `specs/architecture/errors.md` — the architecture of failure handling.
 - `specs/architecture/modules_and_roles.md` — Depmesh's package layout, roles, and dependency rules.
 - `specs/architecture/tests.md` — test organization, ownership, and coverage.
@@ -265,11 +264,14 @@ This index lists the available specifications and their goals.
 - `specs/meta/project_areas.md` — the specification areas used by depmesh.
 - `specs/programming/code.md` — conventions for program implementations.
 - `specs/programming/content.md` — content requirements for programming specifications.
+- `specs/programming/dto.md` — the responsibilities and ownership of data transfer objects in a DTO-centric architecture.
 - `specs/programming/errors.md` — language-independent conventions for classifying, representing, propagating, and reporting failures and non-fatal problems.
 - `specs/programming/modules_and_roles.md` — how projects organize source files and code elements by module and role.
 - `specs/python/errors.exceptions.md` — the representation and propagation of failures through typed Python exceptions.
 - `specs/python/errors.results.md` — the representation and propagation of expected failures through typed results, separately from raised internal exceptions.
 - `specs/python/language.md` — language-level implementation conventions for Python source code.
+- `specs/python/libs/pydantic.dto_foundation.md` — how projects use a shared Pydantic base class for their DTOs.
+- `specs/python/libs/pydantic.md` — conventions for defining and using Pydantic models.
 
 ## CLI Tools
 
@@ -824,10 +826,18 @@ The `depmesh.discovery.predicates` and `depmesh.discovery.sources` packages are 
 Role placement paths are relative to the root of the most specific owning module.
 
 - **Tests** — Python files below directories named `tests` contain colocated tests and test support code, following `./specs/architecture/tests.md`.
-- **Entities** — `entities.py` files outside test directories define the module's types, entities, and semantic values, following `./specs/architecture/entities.md`.
+- **Entities** — `entities.py` files outside test directories define the module's types, entities, and semantic values.
 - **Errors** — `errors.py` directly inside a declared module defines its error models and internal exceptions, following `./specs/architecture/errors.md`.
 - **Public** — `__init__.py`, `application.py`, `query.py`, `cells.py`, and `commands.py` directly inside a declared module expose module-specific interfaces.
 - **Private** — All other Python files contain implementation or initialization code for their owning module.
+
+Depmesh follows the DTO-centric architecture in `./specs/programming/dto.md`.
+DTOs, including configuration DTOs, and their model validators MUST be pure and local to their data.
+They MUST NOT perform external I/O or process execution.
+They MUST NOT read invocation context.
+
+A rich domain entity owns application operations or state transitions beyond pure operations on its fields.
+Introducing a rich domain entity or converting a DTO into one MUST have explicit developer approval before implementation.
 
 ## Permitted module and role pairs
 
@@ -900,6 +910,7 @@ Other modules MUST NOT depend on the startup module.
 
 Depmesh MUST directly use the reusable `llm_tool_cli` infrastructure, following the applicable consumer contracts in `specs/architecture/modules_layout.md` in `llm-tool-cli`.
 Depmesh MUST NOT duplicate these facilities or introduce wrappers that merely forward shared calls.
+Depmesh MUST directly use `llm_tool_cli.core.entities.BaseEntity` as the shared base class under the Pydantic DTO foundation in `./specs/python/libs/pydantic.dto_foundation.md`.
 
 CLI code MUST directly use shared application construction, command scope, and project-loading scope.
 The skill, version, and initialization commands MUST use the corresponding shared registration functions.

@@ -21,16 +21,18 @@ relation: governed_by
 
 Specifications that apply to the artifact.
 
-- @/specs/architecture/entities.md
 - @/specs/architecture/errors.md
 - @/specs/architecture/modules_and_roles.md
 - @/specs/architecture/tests.md
 - @/specs/behavior/cli.md
 - @/specs/programming/code.md
+- @/specs/programming/dto.md
 - @/specs/programming/errors.md
 - @/specs/python/errors.exceptions.md
 - @/specs/python/errors.results.md
 - @/specs/python/language.md
+- @/specs/python/libs/pydantic.dto_foundation.md
+- @/specs/python/libs/pydantic.md
 
 relation: tested_by
 

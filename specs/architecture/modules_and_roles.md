@@ -40,10 +40,18 @@ The `depmesh.discovery.predicates` and `depmesh.discovery.sources` packages are 
 Role placement paths are relative to the root of the most specific owning module.
 
 - **Tests** — Python files below directories named `tests` contain colocated tests and test support code, following `./specs/architecture/tests.md`.
-- **Entities** — `entities.py` files outside test directories define the module's types, entities, and semantic values, following `./specs/architecture/entities.md`.
+- **Entities** — `entities.py` files outside test directories define the module's types, entities, and semantic values.
 - **Errors** — `errors.py` directly inside a declared module defines its error models and internal exceptions, following `./specs/architecture/errors.md`.
 - **Public** — `__init__.py`, `application.py`, `query.py`, `cells.py`, and `commands.py` directly inside a declared module expose module-specific interfaces.
 - **Private** — All other Python files contain implementation or initialization code for their owning module.
+
+Depmesh follows the DTO-centric architecture in `./specs/programming/dto.md`.
+DTOs, including configuration DTOs, and their model validators MUST be pure and local to their data.
+They MUST NOT perform external I/O or process execution.
+They MUST NOT read invocation context.
+
+A rich domain entity owns application operations or state transitions beyond pure operations on its fields.
+Introducing a rich domain entity or converting a DTO into one MUST have explicit developer approval before implementation.
 
 ## Permitted module and role pairs
 
@@ -116,6 +124,7 @@ Other modules MUST NOT depend on the startup module.
 
 Depmesh MUST directly use the reusable `llm_tool_cli` infrastructure, following the applicable consumer contracts in `specs/architecture/modules_layout.md` in `llm-tool-cli`.
 Depmesh MUST NOT duplicate these facilities or introduce wrappers that merely forward shared calls.
+Depmesh MUST directly use `llm_tool_cli.core.entities.BaseEntity` as the shared base class under the Pydantic DTO foundation in `./specs/python/libs/pydantic.dto_foundation.md`.
 
 CLI code MUST directly use shared application construction, command scope, and project-loading scope.
 The skill, version, and initialization commands MUST use the corresponding shared registration functions.

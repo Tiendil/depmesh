@@ -136,7 +136,7 @@ input = { type = "one_of", artifacts = [
 ] }
 output = { type = "list", artifacts = ["@/specs/architecture/errors.md"] }
 
-# Copied code conventions apply to Depmesh application and repository utility source code.
+# Copied code conventions apply to application and utility source code and the DTO architecture.
 [[rules]]
 relation = "governed_by"
 input = { type = "any", items = [
@@ -146,12 +146,13 @@ input = { type = "any", items = [
   { type = "one_of", artifacts = [
     "@/conftest.py",
     "@/mise.toml",
+    "@/specs/programming/dto.md",
   ] },
   { type = "glob", pattern = "@/.mise/tasks/*.toml" },
 ] }
 output = { type = "list", artifacts = ["@/specs/programming/code.md"] }
 
-# Copied code conventions govern project source code in both runtime and tooling directories.
+# Copied code conventions govern project source code and the DTO architecture.
 [[rules]]
 relation = "governs"
 input = { type = "one_of", artifacts = ["@/specs/programming/code.md"] }
@@ -162,11 +163,12 @@ output = { type = "union", items = [
   { type = "list", artifacts = [
     "@/conftest.py",
     "@/mise.toml",
+    "@/specs/programming/dto.md",
   ] },
   { type = "files", pattern = "@/.mise/tasks/*.toml" },
 ] }
 
-# Shared Python language conventions govern project Python files and the module layout.
+# Shared Python specifications other than the error strategies govern project Python files and the module layout.
 [[rules]]
 relation = "governed_by"
 input = { type = "any", items = [
@@ -177,11 +179,14 @@ input = { type = "any", items = [
     "@/specs/architecture/modules_and_roles.md",
   ] },
 ] }
-output = { type = "list", artifacts = ["@/specs/python/language.md"] }
+output = { type = "difference", include = { type = "files", pattern = "@/specs/python/**/*.md" }, exclude = { type = "files", pattern = "@/specs/python/errors.*.md" } }
 
 [[rules]]
 relation = "governs"
-input = { type = "one_of", artifacts = ["@/specs/python/language.md"] }
+input = { type = "all", items = [
+  { type = "glob", pattern = "@/specs/python/**/*.md" },
+  { type = "not", item = { type = "glob", pattern = "@/specs/python/errors.*.md" } },
+] }
 output = { type = "union", items = [
   { type = "files", pattern = "@/depmesh/**/*.py" },
   { type = "files", pattern = "@/bin/**/*.py" },
@@ -191,7 +196,24 @@ output = { type = "union", items = [
   ] },
 ] }
 
-# Depmesh application and test setup files follow the project architecture and shared error specifications.
+# The module architecture and Pydantic DTO foundation follow the shared DTO architecture.
+[[rules]]
+relation = "governed_by"
+input = { type = "one_of", artifacts = [
+  "@/specs/architecture/modules_and_roles.md",
+  "@/specs/python/libs/pydantic.dto_foundation.md",
+] }
+output = { type = "list", artifacts = ["@/specs/programming/dto.md"] }
+
+[[rules]]
+relation = "governs"
+input = { type = "one_of", artifacts = ["@/specs/programming/dto.md"] }
+output = { type = "list", artifacts = [
+  "@/specs/architecture/modules_and_roles.md",
+  "@/specs/python/libs/pydantic.dto_foundation.md",
+] }
+
+# Depmesh application and test setup files follow the project architecture and adopted shared programming and error specifications.
 [[rules]]
 relation = "governed_by"
 input = { type = "any", items = [
@@ -201,18 +223,20 @@ input = { type = "any", items = [
 output = { type = "union", items = [
   { type = "files", pattern = "@/specs/architecture/*.md" },
   { type = "list", artifacts = [
+    "@/specs/programming/dto.md",
     "@/specs/programming/errors.md",
     "@/specs/python/errors.exceptions.md",
     "@/specs/python/errors.results.md",
   ] },
 ] }
 
-# Project architecture and shared error specifications govern Depmesh Python files and the repository's test entrypoint.
+# Project architecture and adopted shared programming and error specifications govern Depmesh Python files and the repository's test entrypoint.
 [[rules]]
 relation = "governs"
 input = { type = "any", items = [
   { type = "glob", pattern = "@/specs/architecture/*.md" },
   { type = "one_of", artifacts = [
+    "@/specs/programming/dto.md",
     "@/specs/programming/errors.md",
     "@/specs/python/errors.exceptions.md",
     "@/specs/python/errors.results.md",
