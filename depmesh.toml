@@ -100,6 +100,42 @@ relation = "governs"
 input = { type = "one_of", artifacts = ["@/specs/programming/modules_and_roles.md"] }
 output = { type = "files", pattern = "@/specs/architecture/**/*.md" }
 
+# The common error conventions govern both Python error specifications and the project error architecture.
+[[rules]]
+relation = "governed_by"
+input = { type = "one_of", artifacts = [
+  "@/specs/python/errors.exceptions.md",
+  "@/specs/python/errors.results.md",
+  "@/specs/architecture/errors.md",
+] }
+output = { type = "list", artifacts = ["@/specs/programming/errors.md"] }
+
+[[rules]]
+relation = "governs"
+input = { type = "one_of", artifacts = ["@/specs/programming/errors.md"] }
+output = { type = "list", artifacts = [
+  "@/specs/python/errors.exceptions.md",
+  "@/specs/python/errors.results.md",
+  "@/specs/architecture/errors.md",
+] }
+
+# Both Python error specifications govern the project error architecture.
+[[rules]]
+relation = "governed_by"
+input = { type = "one_of", artifacts = ["@/specs/architecture/errors.md"] }
+output = { type = "list", artifacts = [
+  "@/specs/python/errors.exceptions.md",
+  "@/specs/python/errors.results.md",
+] }
+
+[[rules]]
+relation = "governs"
+input = { type = "one_of", artifacts = [
+  "@/specs/python/errors.exceptions.md",
+  "@/specs/python/errors.results.md",
+] }
+output = { type = "list", artifacts = ["@/specs/architecture/errors.md"] }
+
 # Copied code conventions apply to Depmesh application and repository utility source code.
 [[rules]]
 relation = "governed_by"
@@ -155,19 +191,33 @@ output = { type = "union", items = [
   ] },
 ] }
 
-# Depmesh application and test setup files are governed by the project architecture specifications.
+# Depmesh application and test setup files follow the project architecture and shared error specifications.
 [[rules]]
 relation = "governed_by"
 input = { type = "any", items = [
   { type = "glob", pattern = "@/depmesh/**/*.py" },
   { type = "one_of", artifacts = ["@/conftest.py"] },
 ] }
-output = { type = "files", pattern = "@/specs/architecture/*.md" }
+output = { type = "union", items = [
+  { type = "files", pattern = "@/specs/architecture/*.md" },
+  { type = "list", artifacts = [
+    "@/specs/programming/errors.md",
+    "@/specs/python/errors.exceptions.md",
+    "@/specs/python/errors.results.md",
+  ] },
+] }
 
-# Project architecture specifications govern Depmesh Python files and the repository's test entrypoint.
+# Project architecture and shared error specifications govern Depmesh Python files and the repository's test entrypoint.
 [[rules]]
 relation = "governs"
-input = { type = "glob", pattern = "@/specs/architecture/*.md" }
+input = { type = "any", items = [
+  { type = "glob", pattern = "@/specs/architecture/*.md" },
+  { type = "one_of", artifacts = [
+    "@/specs/programming/errors.md",
+    "@/specs/python/errors.exceptions.md",
+    "@/specs/python/errors.results.md",
+  ] },
+] }
 output = { type = "union", items = [
   { type = "files", pattern = "@/depmesh/**/*.py" },
   { type = "list", artifacts = ["@/conftest.py"] },

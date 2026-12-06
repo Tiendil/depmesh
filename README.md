@@ -27,6 +27,9 @@ Specifications that apply to the artifact.
 - @/specs/architecture/tests.md
 - @/specs/behavior/cli.md
 - @/specs/programming/code.md
+- @/specs/programming/errors.md
+- @/specs/python/errors.exceptions.md
+- @/specs/python/errors.results.md
 - @/specs/python/language.md
 
 relation: tested_by

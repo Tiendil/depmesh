@@ -265,7 +265,10 @@ This index lists the available specifications and their goals.
 - `specs/meta/project_areas.md` — the specification areas used by depmesh.
 - `specs/programming/code.md` — conventions for program implementations.
 - `specs/programming/content.md` — content requirements for programming specifications.
+- `specs/programming/errors.md` — language-independent conventions for classifying, representing, propagating, and reporting failures and non-fatal problems.
 - `specs/programming/modules_and_roles.md` — how projects organize source files and code elements by module and role.
+- `specs/python/errors.exceptions.md` — the representation and propagation of failures through typed Python exceptions.
+- `specs/python/errors.results.md` — the representation and propagation of expected failures through typed results, separately from raised internal exceptions.
 - `specs/python/language.md` — language-level implementation conventions for Python source code.
 
 ## CLI Tools
