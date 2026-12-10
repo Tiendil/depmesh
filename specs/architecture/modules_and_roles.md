@@ -26,6 +26,8 @@ The following modules are its direct children.
   It MUST NOT contain narrower subsystem concepts merely because multiple modules use them.
   It MUST remain independent of subsystem rules, configuration and workspace specifics, and CLI and rendering concerns.
 - `depmesh.discovery` owns dependency rules, predicate matching, templates and captures, artifact source evaluation, dependency queries, and contextual warnings.
+- `depmesh.filesets` owns named filesets, selection expressions, bindings, property definitions and resolution, membership, and member discovery.
+  It MUST remain independent of relation rules, workspace loading, and CLI and rendering concerns.
 - `depmesh.workspace` owns the configuration schema, workspace compilation, and the starter configuration under `depmesh/workspace/fixtures/`.
 - `depmesh.protocol` owns dependency and relation cells and their application-specific projections.
 - `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.
@@ -57,8 +59,8 @@ Introducing a rich domain entity or converting a DTO into one MUST have explicit
 
 Every declared module MAY contain files with the Public, Private, and Tests roles.
 
-- `cli`, `domain`, `discovery`, `workspace`, and `skills` MAY also use Entities.
-- `core` and `discovery` MAY also use Errors.
+- `cli`, `domain`, `discovery`, `filesets`, `workspace`, and `skills` MAY also use Entities.
+- `core`, `discovery`, and `filesets` MAY also use Errors.
 
 ## Dependencies and public interfaces
 
@@ -104,7 +106,7 @@ The following kinds are ordered from the highest to the lowest dependency layer.
 - Edge — `depmesh.cli`.
 - Coordination — `depmesh.runtime`.
 - Projection — `depmesh.protocol`.
-- Domain-level — `depmesh.workspace` and `depmesh.discovery`.
+- Domain-level — `depmesh.workspace`, `depmesh.discovery`, and `depmesh.filesets`.
 - Foundational — `depmesh.domain`, `depmesh.skills`, and `depmesh.core`.
 
 The root startup module `depmesh` is outside the declared kinds and follows the explicit startup dependency rule below.
@@ -115,6 +117,7 @@ Module dependencies MUST go to a module of the same kind or a lower kind, subjec
 Every permitted direct module dependency MUST be declared explicitly in `tach.toml`.
 Tach MUST enforce the declared module paths and an acyclic dependency graph.
 The layers in `tach.toml` MUST preserve the order between module kinds and MAY define finer dependency layers within a kind.
+Within the domain-level kind, `depmesh.filesets` MUST be below both `depmesh.discovery` and `depmesh.workspace`.
 
 The startup module MAY depend only on `depmesh.cli`.
 Tach represents its `__main__.py` separately as `depmesh.__main__`.

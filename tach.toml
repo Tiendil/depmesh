@@ -20,6 +20,7 @@ layers = [
     "protocol",
     "workspace",
     "discovery",
+    "filesets",
     "domain",
     "support",
     "core",
@@ -76,6 +77,11 @@ layer = "discovery"
 path = "depmesh.domain"
 depends_on = []
 layer = "domain"
+
+[[modules]]
+path = "depmesh.filesets"
+depends_on = []
+layer = "filesets"
 
 [[modules]]
 path = "depmesh.protocol"
