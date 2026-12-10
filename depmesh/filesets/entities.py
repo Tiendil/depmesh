@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from enum import StrEnum
 from typing import Annotated, NamedTuple, NewType
 
 import pydantic
 from llm_tool_cli.core.entities import BaseEntity
-from llm_tool_cli.paths import FileGlobPattern, ProjectPathId, glob_capture_names, is_project_path_id
+from llm_tool_cli.paths import ProjectPathId, is_project_path_id
 
 _FilesetName = NewType("_FilesetName", str)
 _PropertyName = NewType("_PropertyName", str)
-_PropertyTemplate = NewType("_PropertyTemplate", str)
 _PropertyValue = NewType("_PropertyValue", str)
 _BindingName = NewType("_BindingName", str)
 _BindingText = NewType("_BindingText", str)
@@ -24,12 +24,6 @@ def _validate_fileset_name(value: _FilesetName) -> _FilesetName:
 def _validate_declared_property_name(value: _PropertyName) -> _PropertyName:
     if value == IDENTITY_SELECTOR:
         raise ValueError("`identity` is reserved for member selection")
-    return value
-
-
-def _validate_identity(value: ProjectPathId) -> ProjectPathId:
-    if not is_project_path_id(value):
-        raise ValueError("file identity must be a canonical project path")
     return value
 
 
@@ -50,7 +44,6 @@ PropertyName = Annotated[
 ]
 IDENTITY_SELECTOR = PropertyName("identity")
 DeclaredPropertyName = Annotated[PropertyName, pydantic.AfterValidator(_validate_declared_property_name)]
-PropertyTemplate = Annotated[_PropertyTemplate, pydantic.StringConstraints(strict=True, strip_whitespace=False)]
 PropertyValue = Annotated[
     _PropertyValue,
     pydantic.StringConstraints(strict=True, strip_whitespace=False, min_length=1),
@@ -61,11 +54,6 @@ BindingName = Annotated[
     pydantic.StringConstraints(strict=True, strip_whitespace=False, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$"),
 ]
 BindingText = Annotated[_BindingText, pydantic.StringConstraints(strict=True, strip_whitespace=False)]
-CanonicalIdentity = Annotated[
-    ProjectPathId,
-    pydantic.StringConstraints(strict=True, strip_whitespace=False),
-    pydantic.AfterValidator(_validate_identity),
-]
 
 
 class MissingValue(NamedTuple):
@@ -79,7 +67,17 @@ MISSING = MissingValue()
 BindingValue = BindingText | MissingValue
 Bindings = Mapping[BindingName, BindingValue]
 
-PropertyDefinitions = Mapping[DeclaredPropertyName, PropertyTemplate]
+
+class BindingGuarantee(StrEnum):
+    """Whether a supplied binding name is guaranteed by every successful match."""
+
+    possible = "possible"
+    guaranteed = "guaranteed"
+
+
+BindingAvailability = Mapping[BindingName, BindingGuarantee]
+
+
 ResolvedProperties = Mapping[DeclaredPropertyName, PropertyValue]
 
 
@@ -97,75 +95,7 @@ class VariableConstraint(BaseEntity):
 PropertyConstraint = LiteralConstraint | VariableConstraint
 
 
-class ExactPathSelection(BaseEntity):
-    path: CanonicalIdentity
-
-
-class GlobSelection(BaseEntity):
-    pattern: Annotated[FileGlobPattern, pydantic.StringConstraints(strict=True, strip_whitespace=False, min_length=1)]
-
-    @pydantic.field_validator("pattern")
-    @classmethod
-    def validate_pattern(cls, value: FileGlobPattern) -> FileGlobPattern:
-        names = glob_capture_names(value)
-        if names.is_err():
-            raise ValueError("; ".join(error.format_message() for error in names.unwrap_err()))
-        return value
-
-
-class FilesetSelection(BaseEntity):
-    fileset: FilesetName
-
-
-class PropertySelection(BaseEntity):
-    fileset: FilesetName | None = None
-    properties: Mapping[PropertyName, PropertyConstraint] = pydantic.Field(min_length=1)
-
-    @pydantic.model_validator(mode="after")
-    def validate_identity_constraint(self) -> PropertySelection:
-        if isinstance(self.properties.get(IDENTITY_SELECTOR), LiteralConstraint):
-            raise ValueError("`identity` must use a variable constraint")
-        return self
-
-
-class UnionSelection(BaseEntity):
-    alternatives: tuple[SelectionExpression, ...]
-
-
-class IntersectionSelection(BaseEntity):
-    operands: tuple[SelectionExpression, ...] = pydantic.Field(min_length=1)
-
-
-class DifferenceSelection(BaseEntity):
-    include: SelectionExpression
-    exclude: SelectionExpression
-
-
-SelectionExpression = (
-    ExactPathSelection
-    | GlobSelection
-    | FilesetSelection
-    | PropertySelection
-    | UnionSelection
-    | IntersectionSelection
-    | DifferenceSelection
-)
-
-UnionSelection.model_rebuild(_types_namespace={"SelectionExpression": SelectionExpression})
-IntersectionSelection.model_rebuild(_types_namespace={"SelectionExpression": SelectionExpression})
-DifferenceSelection.model_rebuild(_types_namespace={"SelectionExpression": SelectionExpression})
-
-
-class FilesetDefinition(BaseEntity):
-    selection: SelectionExpression
-    properties: PropertyDefinitions = pydantic.Field(default_factory=dict)
-
-
-class FilesetCatalog(BaseEntity):
-    definitions: Mapping[FilesetName, FilesetDefinition] = pydantic.Field(default_factory=dict)
-
-
 class FilesetPartition(BaseEntity):
     fileset: FilesetName
     properties: ResolvedProperties
-    filenames: frozenset[CanonicalIdentity] = pydantic.Field(min_length=1)
+    filenames: frozenset[ProjectPathId] = pydantic.Field(min_length=1)

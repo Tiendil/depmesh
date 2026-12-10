@@ -80,7 +80,7 @@ layer = "domain"
 
 [[modules]]
 path = "depmesh.filesets"
-depends_on = []
+depends_on = ["depmesh.core"]
 layer = "filesets"
 
 [[modules]]

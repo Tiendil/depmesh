@@ -36,6 +36,7 @@ The following modules are its direct children.
 - `depmesh.cli` owns argument parsing, runtime invocation, and integration with shared output and error handling.
 
 The `depmesh.discovery.predicates` and `depmesh.discovery.sources` packages are internal component families owned directly by `depmesh.discovery`, not separate architectural modules.
+The `depmesh.filesets.selections` package is an internal component family owned directly by `depmesh.filesets`, not a separate architectural module.
 
 ## Roles
 
@@ -43,14 +44,12 @@ Role placement paths are relative to the root of the most specific owning module
 
 - **Tests** — Python files below directories named `tests` contain colocated tests and test support code.
 - **Entities** — `entities.py` files outside test directories define the module's types, entities, and semantic values.
+  Within `depmesh.filesets`, `catalog.py` and Python files directly inside `selections/` also have this role.
 - **Errors** — `errors.py` directly inside a declared module defines its error models and internal exceptions, following `./specs/architecture/errors.md`.
 - **Public** — `__init__.py`, `application.py`, `query.py`, `cells.py`, and `commands.py` directly inside a declared module expose module-specific interfaces.
 - **Private** — All other Python files contain implementation or initialization code for their owning module.
 
 Depmesh follows the DTO-centric architecture in `./specs/programming/dto.md`.
-DTOs, including configuration DTOs, and their model validators MUST be pure and local to their data.
-They MUST NOT perform external I/O or process execution.
-They MUST NOT read invocation context.
 
 A rich domain entity owns application operations or state transitions beyond pure operations on its fields.
 Introducing a rich domain entity or converting a DTO into one MUST have explicit developer approval before implementation.

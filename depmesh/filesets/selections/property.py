@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, assert_never
+
+import pydantic
+from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
+from llm_tool_cli.paths import ProjectPathId
+
+from depmesh.filesets import errors
+from depmesh.filesets.bindings import restrict_bindings
+from depmesh.filesets.entities import (
+    IDENTITY_SELECTOR,
+    MISSING,
+    BindingAvailability,
+    BindingGuarantee,
+    BindingName,
+    Bindings,
+    BindingText,
+    BindingValue,
+    FilesetName,
+    LiteralConstraint,
+    MissingValue,
+    PropertyConstraint,
+    PropertyName,
+    PropertyValue,
+    ResolvedProperties,
+    VariableConstraint,
+)
+from depmesh.filesets.selections.base import Selection, SelectionValidationContext
+
+if TYPE_CHECKING:
+    from depmesh.filesets.matching import MatchContext
+
+
+class PropertySelection(Selection):
+    fileset: FilesetName | None = None
+    properties: Mapping[PropertyName, PropertyConstraint] = pydantic.Field(min_length=1)
+
+    @pydantic.model_validator(mode="after")
+    def validate_identity_constraint(self) -> PropertySelection:
+        if isinstance(self.properties.get(IDENTITY_SELECTOR), LiteralConstraint):
+            raise ValueError("`identity` must use a variable constraint")
+        return self
+
+    @unwrap_to_error
+    def match(
+        self,
+        context: MatchContext,
+        relevant: frozenset[BindingName],
+    ) -> Result[Bindings | None]:
+        names = (self.fileset,) if self.fileset is not None else tuple(context.catalog.definitions)
+        matches: list[Bindings] = []
+        for fileset in names:
+            properties = context.resolve_fileset_properties(fileset).unwrap()
+            if properties is not None:
+                bindings = self._match_constraints(context.identity, properties)
+                if bindings is not None:
+                    matches.append(restrict_bindings(bindings, relevant))
+        return context.agree_matches(matches)
+
+    def _match_constraints(
+        self,
+        identity: ProjectPathId,
+        properties: ResolvedProperties,
+    ) -> Bindings | None:
+        bindings: dict[BindingName, BindingValue] = {}
+        for property_name, constraint in self.properties.items():
+            value: PropertyValue | MissingValue = (
+                PropertyValue(identity)
+                if property_name == IDENTITY_SELECTOR
+                else properties.get(property_name, MISSING)
+            )
+            match constraint:
+                case LiteralConstraint(values=choices):
+                    if value not in choices:
+                        return None
+                case VariableConstraint(name=name, optional=optional):
+                    bound: BindingValue
+                    if isinstance(value, MissingValue):
+                        if not optional:
+                            return None
+                        bound = MISSING
+                    else:
+                        bound = BindingText(value)
+                    if name in bindings and bindings[name] != bound:
+                        return None
+                    bindings[name] = bound
+                case _:
+                    assert_never(constraint)
+        return bindings
+
+    def binding_availability(self) -> BindingAvailability:
+        return {
+            constraint.name: BindingGuarantee.guaranteed
+            for constraint in self.properties.values()
+            if isinstance(constraint, VariableConstraint)
+        }
+
+    def referenced_filesets(self) -> frozenset[FilesetName]:
+        return frozenset() if self.fileset is None else frozenset({self.fileset})
+
+    def _validate_self(self, context: SelectionValidationContext) -> Result[None]:
+        if self.fileset is None and context.in_fileset:
+            return Err(
+                [
+                    errors.InvalidSelection(
+                        context=context.location, reason="property selections in filesets must name a fileset"
+                    )
+                ]
+            )
+        if self.fileset is not None and self.fileset not in context.fileset_names:
+            return Err([errors.UnknownFileset(context=context.location, fileset=self.fileset)])
+
+        for name, constraint in self.properties.items():
+            if name not in context.property_names:
+                return Err([errors.UnknownProperty(context=context.location, property_name=name)])
+            if (
+                not context.in_fileset
+                and isinstance(constraint, LiteralConstraint)
+                and any(isinstance(value, str) and value.startswith("@/") for value in constraint.values)
+            ):
+                return Err(
+                    [
+                        errors.InvalidSelection(
+                            context=context.location,
+                            reason="literal file identities are not allowed in rule property constraints",
+                        )
+                    ]
+                )
+        return Ok(None)

@@ -1,0 +1,134 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from llm_tool_cli.paths import FileGlobPattern, ProjectPathId, ProjectRootPath
+
+from depmesh.filesets import (
+    DifferenceSelection,
+    ExactPathSelection,
+    FilesetCatalog,
+    FilesetDefinition,
+    FilesetSelection,
+    GlobSelection,
+    IntersectionSelection,
+    MatchContext,
+    PropertySelection,
+    PropertyTemplate,
+    SelectionExpression,
+    SelectionValidationContext,
+    UnionSelection,
+    validate_catalog,
+)
+from depmesh.filesets.entities import (
+    IDENTITY_SELECTOR,
+    BindingName,
+    Bindings,
+    BindingText,
+    DeclaredPropertyName,
+    FilesetName,
+    LiteralConstraint,
+    MissingValue,
+    PropertyConstraint,
+    PropertyName,
+    PropertyValue,
+    VariableConstraint,
+)
+
+
+def exact(path: str) -> ExactPathSelection:
+    return ExactPathSelection(path=ProjectPathId(path))
+
+
+def glob(pattern: str) -> GlobSelection:
+    return GlobSelection(pattern=FileGlobPattern(pattern))
+
+
+def reference(name: str) -> FilesetSelection:
+    return FilesetSelection(fileset=FilesetName(name))
+
+
+def literal(*values: str | MissingValue) -> LiteralConstraint:
+    return LiteralConstraint(
+        values=frozenset(PropertyValue(value) if isinstance(value, str) else value for value in values)
+    )
+
+
+def variable(name: str, *, optional: bool = False) -> VariableConstraint:
+    return VariableConstraint(name=BindingName(name), optional=optional)
+
+
+def select(fileset: str | None, **properties: PropertyConstraint) -> PropertySelection:
+    return PropertySelection(
+        fileset=FilesetName(fileset) if fileset is not None else None,
+        properties={PropertyName(name): constraint for name, constraint in properties.items()},
+    )
+
+
+def union(*alternatives: SelectionExpression) -> UnionSelection:
+    return UnionSelection(alternatives=alternatives)
+
+
+def intersection(*operands: SelectionExpression) -> IntersectionSelection:
+    return IntersectionSelection(operands=operands)
+
+
+def difference(include: SelectionExpression, exclude: SelectionExpression) -> DifferenceSelection:
+    return DifferenceSelection(include=include, exclude=exclude)
+
+
+def define(selection: SelectionExpression, **properties: str) -> FilesetDefinition:
+    return FilesetDefinition(
+        selection=selection,
+        properties={DeclaredPropertyName(name): PropertyTemplate(template) for name, template in properties.items()},
+    )
+
+
+def make_catalog(**definitions: FilesetDefinition) -> FilesetCatalog:
+    return FilesetCatalog(definitions={FilesetName(name): definition for name, definition in definitions.items()})
+
+
+def make_valid_catalog(**definitions: FilesetDefinition) -> FilesetCatalog:
+    catalog = make_catalog(**definitions)
+    validate_catalog(catalog).unwrap()
+    return catalog
+
+
+def make_match_context(
+    root: Path,
+    identity: str,
+    catalog: FilesetCatalog | None = None,
+    *,
+    scope: FilesetName | SelectionExpression = FilesetName("subject"),
+) -> MatchContext:
+    return MatchContext(
+        root=ProjectRootPath(root),
+        catalog=make_valid_catalog() if catalog is None else catalog,
+        identity=ProjectPathId(identity),
+        scope=scope,
+    )
+
+
+def ambiguous_selection() -> UnionSelection:
+    return union(glob("@/src/{*module}/**/*.py"), glob("@/src/*/{*module}/*.py"))
+
+
+def make_bindings(**values: str | MissingValue) -> Bindings:
+    return {
+        BindingName(name): BindingText(value) if isinstance(value, str) else value for name, value in values.items()
+    }
+
+
+def make_selection_context(
+    *,
+    filesets: tuple[str, ...] = (),
+    properties: tuple[str, ...] = (),
+    in_fileset: bool = False,
+    location: str = "selection context",
+) -> SelectionValidationContext:
+    return SelectionValidationContext(
+        fileset_names=frozenset(FilesetName(name) for name in filesets),
+        property_names=frozenset(PropertyName(name) for name in properties) | {IDENTITY_SELECTOR},
+        in_fileset=in_fileset,
+        location=location,
+    )
