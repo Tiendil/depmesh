@@ -110,7 +110,7 @@ class TestGlobSelection:
         context = make_selection_validation_context()
 
         assert glob("@/src/*.py").validate_in_context(context).unwrap_err() == [
-            errors.InvalidSelection(context=context.location, reason="physical selections are not allowed in rules")
+            errors.InvalidSelection(reason="physical selections are not allowed in rules")
         ]
 
     def test_model_validate__preserves_literal_text_in_capture_glob(self) -> None:

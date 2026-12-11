@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import pytest
+from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets import errors
-from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
-from depmesh.filesets.entities import MISSING, BindingName, BindingText, FilesetName, MissingValue
-from depmesh.filesets.tests.make import make_bindings, make_selection_partition, select, variable
+from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition, agree_matches
+from depmesh.filesets.entities import MISSING, BindingName, BindingText, MissingValue
+from depmesh.filesets.tests.make import make_bindings, make_selection_partition
 
 
 class TestBindings:
@@ -225,7 +226,7 @@ class TestSelectionMatches:
 
     @pytest.mark.parametrize("matches", [(), (SelectionMatches(),)])
     def test_union__empty_matches(self, matches: tuple[SelectionMatches, ...]) -> None:
-        assert SelectionMatches.union(matches, scope=FilesetName("subject")).unwrap() == SelectionMatches()
+        assert SelectionMatches.union(matches).unwrap() == SelectionMatches()
 
     def test_union__coalesces_equal_overlaps_and_preserves_disjoint_assignments(self) -> None:
         matches = (
@@ -244,7 +245,7 @@ class TestSelectionMatches:
             ),
         )
 
-        assert SelectionMatches.union(iter(matches), scope=FilesetName("subject")).unwrap().partitions == (
+        assert SelectionMatches.union(iter(matches)).unwrap().partitions == (
             make_selection_partition("@/a.py", "@/b.py", "@/c.py", M=MISSING),
             make_selection_partition("@/d.py", M=""),
             make_selection_partition("@/e.py"),
@@ -266,14 +267,16 @@ class TestSelectionMatches:
             for bindings in (first, second)
         )
 
-        assert SelectionMatches.union(matches, scope=FilesetName("subject")).unwrap_err() == [
+        with error_scope("fileset `subject`", environment=True):
+            result = SelectionMatches.union(matches)
+
+        assert result.unwrap_err() == [
             errors.AmbiguousSelection(
-                identity=identity, context="fileset `subject`", first=first.values, second=second.values
+                identity=identity, scope=("fileset `subject`",), first=first.values, second=second.values
             )
         ]
 
     def test_union__reports_a_conflict_in_first_conflicting_partition(self) -> None:
-        scope = select(None, module=variable("M"))
         matches = (
             SelectionMatches(partitions=(make_selection_partition("@/b.py", "@/m.py", "@/z.py", M="first"),)),
             SelectionMatches(
@@ -285,11 +288,10 @@ class TestSelectionMatches:
             SelectionMatches(partitions=(make_selection_partition("@/0.py", "@/b.py", M="third"),)),
         )
 
-        (failure,) = SelectionMatches.union(iter(matches), scope=scope).unwrap_err()
+        (failure,) = SelectionMatches.union(iter(matches)).unwrap_err()
 
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.identity in {"@/m.py", "@/z.py"}
-        assert failure.context == errors.describe_scope(scope)
         assert failure.first == {"M": "first"}
         assert failure.second == {"M": "second"}
 
@@ -400,3 +402,45 @@ class TestSelectionMatches:
         exclusion = SelectionMatches(partitions=(make_selection_partition("@/a.py", "@/b.py"),))
 
         assert inclusion.subtract(exclusion) == SelectionMatches()
+
+
+class TestAgreeMatches:
+    @pytest.mark.parametrize(
+        ("matches", "expected"),
+        [
+            ((), None),
+            ((None, None), None),
+            ((None, Bindings(), None), Bindings()),
+            (
+                (None, make_bindings(M=MISSING, E=""), None, make_bindings(E="", M=MISSING)),
+                make_bindings(M=MISSING, E=""),
+            ),
+        ],
+    )
+    def test_successful_matches_must_agree(
+        self, matches: tuple[Bindings | None, ...], expected: Bindings | None
+    ) -> None:
+        assert agree_matches(ProjectPathId("@/a.py"), iter(matches)).unwrap() == expected
+
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            (make_bindings(M="left"), make_bindings(M="right")),
+            (Bindings(), make_bindings(M=MISSING)),
+            (Bindings(), make_bindings(M="")),
+            (make_bindings(M=MISSING), make_bindings(M="")),
+            (make_bindings(M=MISSING), make_bindings(M="MISSING")),
+        ],
+    )
+    def test_conflict_reports_first_conflicting_successes_and_active_scope(
+        self, first: Bindings, second: Bindings
+    ) -> None:
+        path = ProjectPathId("@/a.py")
+        with error_scope("fileset `source`", environment=True):
+            result = agree_matches(path, (None, first, first, None, second))
+
+        assert result.unwrap_err() == [
+            errors.AmbiguousSelection(
+                identity=path, scope=("fileset `source`",), first=first.values, second=second.values
+            )
+        ]

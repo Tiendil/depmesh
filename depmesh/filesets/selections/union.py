@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.filesets.bindings import Bindings, SelectionMatches
+from depmesh.filesets.bindings import Bindings, SelectionMatches, agree_matches
 from depmesh.filesets.entities import BindingAvailability, BindingGuarantee, BindingName
 from depmesh.filesets.selections.base import Selection
 
@@ -17,13 +18,15 @@ if TYPE_CHECKING:
 class UnionSelection(Selection):
     alternatives: tuple[SelectionExpression, ...]
 
+    @error_scope("union", environment=True)
     @unwrap_to_error
     def discover_matches(
         self, context: SelectionContext, relevant: frozenset[BindingName]
     ) -> Result[SelectionMatches]:
         matches = [alternative.discover_matches(context, relevant).unwrap() for alternative in self.alternatives]
-        return SelectionMatches.union(matches, scope=context.scope)
+        return SelectionMatches.union(matches)
 
+    @error_scope("union", environment=True)
     @unwrap_to_error
     def match(
         self,
@@ -32,7 +35,7 @@ class UnionSelection(Selection):
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
         matches = [alternative.match(context, identity, relevant).unwrap() for alternative in self.alternatives]
-        return context.agree_matches(identity, matches)
+        return agree_matches(identity, matches)
 
     def binding_availability(self) -> BindingAvailability:
         availabilities = tuple(alternative.binding_availability() for alternative in self.alternatives)

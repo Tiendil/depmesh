@@ -4,11 +4,12 @@ from collections.abc import Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, assert_never
 
 import pydantic
+from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets import errors
-from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
+from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition, agree_matches
 from depmesh.filesets.entities import (
     IDENTITY_SELECTOR,
     MISSING,
@@ -43,6 +44,7 @@ class PropertySelection(Selection):
             raise ValueError("`identity` must use a variable constraint")
         return self
 
+    @error_scope("property selection", environment=True)
     @unwrap_to_error
     def discover_matches(
         self, context: SelectionContext, relevant: frozenset[BindingName]
@@ -56,7 +58,7 @@ class PropertySelection(Selection):
                 for match in self._match_partition(partition, relevant)
             )
             matches.append(SelectionMatches.from_partitions(partitions))
-        return SelectionMatches.union(matches, scope=context.scope)
+        return SelectionMatches.union(matches)
 
     def _match_partition(
         self, partition: FilesetPartition, relevant: frozenset[BindingName]
@@ -72,6 +74,7 @@ class PropertySelection(Selection):
             if bindings is not None:
                 yield SelectionPartition(bindings=bindings.project(relevant), filenames=filenames)
 
+    @error_scope("property selection", environment=True)
     @unwrap_to_error
     def match(
         self,
@@ -87,7 +90,7 @@ class PropertySelection(Selection):
                 bindings = self._match_constraints(identity, properties)
                 if bindings is not None:
                     matches.append(bindings.project(relevant))
-        return context.agree_matches(identity, matches)
+        return agree_matches(identity, matches)
 
     def _match_constraints(
         self,
@@ -132,19 +135,13 @@ class PropertySelection(Selection):
 
     def _validate_self(self, context: SelectionValidationContext) -> Result[None]:
         if self.fileset is None and context.in_fileset:
-            return Err(
-                [
-                    errors.InvalidSelection(
-                        context=context.location, reason="property selections in filesets must name a fileset"
-                    )
-                ]
-            )
+            return Err([errors.InvalidSelection(reason="property selections in filesets must name a fileset")])
         if self.fileset is not None and self.fileset not in context.fileset_names:
-            return Err([errors.UnknownFileset(context=context.location, fileset=self.fileset)])
+            return Err([errors.UnknownFileset(fileset=self.fileset)])
 
         for name, constraint in self.properties.items():
             if name not in context.property_names:
-                return Err([errors.UnknownProperty(context=context.location, property_name=name)])
+                return Err([errors.UnknownProperty(property_name=name)])
             if (
                 not context.in_fileset
                 and isinstance(constraint, LiteralConstraint)
@@ -153,8 +150,7 @@ class PropertySelection(Selection):
                 return Err(
                     [
                         errors.InvalidSelection(
-                            context=context.location,
-                            reason="literal file identities are not allowed in rule property constraints",
+                            reason="literal file identities are not allowed in rule property constraints"
                         )
                     ]
                 )

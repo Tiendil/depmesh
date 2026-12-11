@@ -1,16 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import TYPE_CHECKING
 
 from llm_tool_cli.core.result import Err, Ok, Result
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets import errors
-from depmesh.filesets.entities import BindingMap, BindingName, BindingValue, FilesetName
-
-if TYPE_CHECKING:
-    from depmesh.filesets.selections import SelectionExpression
+from depmesh.filesets.entities import BindingMap, BindingName, BindingValue
 
 
 class Bindings:
@@ -133,12 +129,7 @@ class SelectionMatches:
         )
 
     @classmethod
-    def union(
-        cls,
-        matches: Iterable[SelectionMatches],
-        *,
-        scope: FilesetName | SelectionExpression,
-    ) -> Result[SelectionMatches]:
+    def union(cls, matches: Iterable[SelectionMatches]) -> Result[SelectionMatches]:
         """Combine matches, requiring overlapping filenames to have equal bindings."""
         partitions = tuple(partition for match in matches for partition in match.partitions)
         assignments: dict[ProjectPathId, Bindings] = {}
@@ -147,11 +138,7 @@ class SelectionMatches:
                 first = assignments.setdefault(identity, partition.bindings)
                 if first != partition.bindings:
                     return Err(
-                        [
-                            errors.AmbiguousSelection.from_conflict(
-                                identity, scope, first.values, partition.bindings.values
-                            )
-                        ]
+                        [errors.AmbiguousSelection.from_conflict(identity, first.values, partition.bindings.values)]
                     )
         return Ok(cls.from_partitions(partitions))
 
@@ -192,3 +179,16 @@ class SelectionMatches:
             if filenames:
                 partitions.append(SelectionPartition(bindings=partition.bindings, filenames=frozenset(filenames)))
         return self.from_partitions(partitions)
+
+
+def agree_matches(identity: ProjectPathId, matches: Iterable[Bindings | None]) -> Result[Bindings | None]:
+    """Require successful alternatives for one file to agree on their bindings."""
+    first: Bindings | None = None
+    for candidate in matches:
+        if candidate is None:
+            continue
+        if first is None:
+            first = candidate
+        elif first != candidate:
+            return Err([errors.AmbiguousSelection.from_conflict(identity, first.values, candidate.values)])
+    return Ok(first)

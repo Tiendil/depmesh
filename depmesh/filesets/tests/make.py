@@ -105,12 +105,8 @@ def make_files(root: Path, *filenames: str) -> None:
 def make_selection_context(
     root: Path,
     catalog: FilesetCatalog | None = None,
-    *,
-    scope: FilesetName | SelectionExpression = FilesetName("subject"),
 ) -> SelectionContext:
-    return SelectionContext(
-        root=ProjectRootPath(root), catalog=make_valid_catalog() if catalog is None else catalog, scope=scope
-    )
+    return SelectionContext(root=ProjectRootPath(root), catalog=make_valid_catalog() if catalog is None else catalog)
 
 
 def ambiguous_selection() -> UnionSelection:
@@ -134,11 +130,9 @@ def make_selection_validation_context(
     filesets: tuple[str, ...] = (),
     properties: tuple[str, ...] = (),
     in_fileset: bool = False,
-    location: str = "selection context",
 ) -> SelectionValidationContext:
     return SelectionValidationContext(
         fileset_names=frozenset(FilesetName(name) for name in filesets),
         property_names=frozenset(PropertyName(name) for name in properties) | {IDENTITY_SELECTOR},
         in_fileset=in_fileset,
-        location=location,
     )

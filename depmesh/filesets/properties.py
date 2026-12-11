@@ -4,8 +4,9 @@ import re
 from collections.abc import Mapping
 
 import pydantic
+from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
-from llm_tool_cli.paths import ProjectPathId, ProjectRootPath, normalize_path
+from llm_tool_cli.paths import ProjectRootPath, normalize_path
 
 from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings
@@ -13,7 +14,6 @@ from depmesh.filesets.entities import (
     MISSING,
     BindingName,
     DeclaredPropertyName,
-    FilesetName,
     PropertyName,
     PropertyValue,
     ResolvedProperties,
@@ -39,14 +39,7 @@ class PropertyTemplate(pydantic.RootModel[str]):
         """Return each referenced name and whether its reference is optional."""
         return tuple((BindingName(name), bool(optional)) for name, optional in REFERENCE_RE.findall(self.root))
 
-    def render(
-        self,
-        bindings: Bindings,
-        *,
-        identity: ProjectPathId,
-        fileset: FilesetName,
-        property_name: PropertyName,
-    ) -> Result[str | None]:
+    def render(self, bindings: Bindings) -> Result[str | None]:
         """Check required bindings before rendering literal text.
 
         Return None if an optional binding is unbound or missing.
@@ -56,18 +49,7 @@ class PropertyTemplate(pydantic.RootModel[str]):
             {name for name, optional in references if not optional and bindings.get(name) in (None, MISSING, "")}
         )
         if missing_required:
-            return Err(
-                [
-                    errors.RequiredPropertyBinding(
-                        identity=identity,
-                        fileset=fileset,
-                        property_name=property_name,
-                        binding=name,
-                        template=self.root,
-                    )
-                    for name in missing_required
-                ]
-            )
+            return Err([errors.RequiredPropertyBinding(binding=name, template=self.root) for name in missing_required])
         if any(optional and bindings.get(name) in (None, MISSING) for name, optional in references):
             return Ok(None)
 
@@ -86,8 +68,6 @@ PropertyDefinitions = Mapping[DeclaredPropertyName, PropertyTemplate]
 @unwrap_to_error
 def resolve_property_map(
     root: ProjectRootPath,
-    identity: ProjectPathId,
-    fileset: FilesetName,
     definitions: PropertyDefinitions,
     bindings: Bindings,
 ) -> Result[ResolvedProperties]:
@@ -95,16 +75,12 @@ def resolve_property_map(
     properties: dict[PropertyName, PropertyValue] = {}
 
     for property_name, template in definitions.items():
-        value = template.render(
-            bindings,
-            identity=identity,
-            fileset=fileset,
-            property_name=property_name,
-        ).unwrap()
-        if value is None or value == "":
-            continue
-        if value.startswith("@/"):
-            value = normalize_path(value, root).unwrap()
-        properties[property_name] = PropertyValue(value)
+        with error_scope(f"property `{property_name}`", environment=True):
+            value = template.render(bindings).unwrap()
+            if value is None or value == "":
+                continue
+            if value.startswith("@/"):
+                value = normalize_path(value, root).unwrap()
+            properties[property_name] = PropertyValue(value)
 
     return Ok(properties)

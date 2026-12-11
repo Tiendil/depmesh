@@ -15,12 +15,11 @@ if TYPE_CHECKING:
 
 
 class SelectionValidationContext(NamedTuple):
-    """Names, expression scope, and diagnostic location for contextual validation."""
+    """Known names and selection context for validation."""
 
     fileset_names: frozenset[FilesetName]
     property_names: frozenset[PropertyName]
     in_fileset: bool
-    location: str
 
 
 class Selection(BaseEntity, ABC):

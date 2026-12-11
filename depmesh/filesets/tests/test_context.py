@@ -4,13 +4,14 @@ import os
 from pathlib import Path
 
 import pytest
+from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.paths import ProjectPathId, ProjectRootPath
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from pytest_mock import MockerFixture
 
-from depmesh.filesets import Bindings, PropertyTemplate, SelectionExpression, errors
+from depmesh.filesets import Bindings, PropertyTemplate, errors
 from depmesh.filesets.context import is_eligible_file, validate_known_fileset
-from depmesh.filesets.entities import MISSING, FilesetName, ResolvedProperties
+from depmesh.filesets.entities import FilesetName, ResolvedProperties
 from depmesh.filesets.tests.make import (
     ambiguous_selection,
     define,
@@ -23,8 +24,6 @@ from depmesh.filesets.tests.make import (
     make_selection_partition,
     make_valid_catalog,
     reference,
-    select,
-    variable,
 )
 
 
@@ -36,7 +35,7 @@ class TestValidateKnownFileset:
 
     def test_unknown_name_is_error(self) -> None:
         assert validate_known_fileset(make_valid_catalog(), FilesetName("absent")).unwrap_err() == [
-            errors.UnknownFileset(context="fileset query", fileset=FilesetName("absent"))
+            errors.UnknownFileset(fileset=FilesetName("absent"))
         ]
 
 
@@ -73,72 +72,6 @@ class TestIsEligibleFile:
 
 class TestSelectionContext:
     @pytest.mark.parametrize(
-        ("matches", "expected"),
-        [
-            ((), None),
-            ((None, None), None),
-            ((None, Bindings(), None), Bindings()),
-            (
-                (None, make_bindings(M=MISSING, E=""), None, make_bindings(E="", M=MISSING)),
-                make_bindings(M=MISSING, E=""),
-            ),
-        ],
-    )
-    def test_agree_matches__successful_matches_must_agree(
-        self, tmp_path: Path, matches: tuple[Bindings | None, ...], expected: Bindings | None
-    ) -> None:
-        path = ProjectPathId("@/a.py")
-        context = make_selection_context(tmp_path)
-
-        assert context.agree_matches(path, iter(matches)).unwrap() == expected
-
-    @pytest.mark.parametrize(
-        ("first", "second"),
-        [
-            (make_bindings(M="left"), make_bindings(M="right")),
-            (Bindings(), make_bindings(M=MISSING)),
-            (Bindings(), make_bindings(M="")),
-            (make_bindings(M=MISSING), make_bindings(M="")),
-            (make_bindings(M=MISSING), make_bindings(M="MISSING")),
-        ],
-    )
-    def test_agree_matches__conflict_reports_first_conflicting_successes_in_named_scope(
-        self, tmp_path: Path, first: Bindings, second: Bindings
-    ) -> None:
-        catalog = make_valid_catalog(source=define(exact("@/a.py")))
-        path = ProjectPathId("@/a.py")
-        context = make_selection_context(tmp_path, catalog, scope=FilesetName("source"))
-
-        result = context.agree_matches(path, (None, first, first, None, second))
-
-        assert result.unwrap_err() == [
-            errors.AmbiguousSelection(
-                identity=path, context="fileset `source`", first=first.values, second=second.values
-            )
-        ]
-
-    def test_agree_matches__conflict_describes_rule_scope(self, tmp_path: Path) -> None:
-        catalog = make_valid_catalog(
-            first=define(exact("@/a.py"), module="left"), second=define(exact("@/a.py"), module="right")
-        )
-        selection = select(None, module=variable("M"))
-        path = ProjectPathId("@/a.py")
-        context = make_selection_context(tmp_path, catalog, scope=selection)
-        first = make_bindings(M="left")
-        second = make_bindings(M="right")
-
-        result = context.agree_matches(path, (first, second))
-
-        assert result.unwrap_err() == [
-            errors.AmbiguousSelection(
-                identity=path,
-                context='rule selection {"fileset": null, "properties": {"module": {"name": "M", "optional": false}}}',
-                first=first.values,
-                second=second.values,
-            )
-        ]
-
-    @pytest.mark.parametrize(
         ("identity", "expected"), [("@/src/api.py", make_bindings(package="")), ("@/other.py", None)]
     )
     def test_match_fileset__projects_template_bindings_without_rendering(
@@ -150,21 +83,20 @@ class TestSelectionContext:
 
         assert context.match_fileset(FilesetName("subject"), path).unwrap() == expected
 
-    @pytest.mark.parametrize("scope", [FilesetName("subject"), reference("subject")])
-    def test_match_fileset__reports_nested_ambiguity_without_changing_parent_scope(
-        self, tmp_path: Path, scope: FilesetName | SelectionExpression
-    ) -> None:
+    def test_match_fileset__reports_nested_ambiguity_without_changing_parent_scope(self, tmp_path: Path) -> None:
         catalog = make_valid_catalog(
             subject=define(reference("source")), source=define(ambiguous_selection(), module="{module}")
         )
         path = ProjectPathId("@/src/library/storage/operations.py")
-        context = make_selection_context(tmp_path, catalog, scope=scope)
+        context = make_selection_context(tmp_path, catalog)
 
-        (failure,) = context.match_fileset(FilesetName("subject"), path).unwrap_err()
+        with error_scope("rule selection", environment=True):
+            (failure,) = context.match_fileset(FilesetName("subject"), path).unwrap_err()
+            (following,) = validate_known_fileset(catalog, FilesetName("absent")).unwrap_err()
 
         assert isinstance(failure, errors.AmbiguousSelection)
-        assert failure.context == "fileset `source`"
-        assert context.scope == scope
+        assert failure.scope == ("rule selection", "fileset `subject`", "fileset `source`", "union")
+        assert following.scope == ("rule selection",)
 
     @pytest.mark.parametrize(
         ("identity", "expected"), [("@/src/api.py", {"target": "@/src/api.py"}), ("@/other.py", None)]
@@ -216,21 +148,22 @@ class TestSelectionContext:
 
         assert context.discover_fileset_matches(FilesetName("subject")).is_err(InvalidProjectPath)
 
-    @pytest.mark.parametrize("scope", [FilesetName("subject"), reference("subject")])
     def test_discover_fileset_matches__reports_nested_ambiguity_without_changing_parent_scope(
-        self, tmp_path: Path, scope: FilesetName | SelectionExpression
+        self, tmp_path: Path
     ) -> None:
         make_files(tmp_path, "src/library/storage/operations.py")
         catalog = make_valid_catalog(
             subject=define(reference("source")), source=define(ambiguous_selection(), module="{module}")
         )
-        context = make_selection_context(tmp_path, catalog, scope=scope)
+        context = make_selection_context(tmp_path, catalog)
 
-        (failure,) = context.discover_fileset_matches(FilesetName("subject")).unwrap_err()
+        with error_scope("rule selection", environment=True):
+            (failure,) = context.discover_fileset_matches(FilesetName("subject")).unwrap_err()
+            (following,) = validate_known_fileset(catalog, FilesetName("absent")).unwrap_err()
 
         assert isinstance(failure, errors.AmbiguousSelection)
-        assert failure.context == "fileset `source`"
-        assert context.scope == scope
+        assert failure.scope == ("rule selection", "fileset `subject`", "fileset `source`", "union")
+        assert following.scope == ("rule selection",)
 
     def test_discover_fileset__renders_once_per_binding_group_then_regroups_complete_properties(
         self, tmp_path: Path, mocker: MockerFixture
@@ -258,7 +191,7 @@ class TestSelectionContext:
         (failure,) = context.discover_fileset(FilesetName("subject")).unwrap_err()
 
         assert isinstance(failure, errors.RequiredPropertyBinding)
-        assert failure.identity == "@/src/a.py"
+        assert failure.scope == ("fileset `subject`", "file `@/src/a.py`", "property `package`")
 
     @pytest.mark.parametrize(
         ("identity", "expected"), [("@/a.py", True), ("@/missing.py", False), ("@/directory.py", False)]

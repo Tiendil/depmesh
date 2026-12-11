@@ -45,7 +45,7 @@ class TestValidateCatalog:
     )
     def test_unknown_fileset_reference_fails(self, selection: SelectionExpression) -> None:
         assert validate_catalog(make_catalog(subject=define(selection))).unwrap_err() == [
-            errors.UnknownFileset(context="fileset `subject`", fileset=FilesetName("absent"))
+            errors.UnknownFileset(scope=("fileset `subject`",), fileset=FilesetName("absent"))
         ]
 
     @pytest.mark.parametrize(
@@ -75,7 +75,7 @@ class TestValidateCatalog:
         )
 
         assert validate_catalog(catalog).unwrap_err() == [
-            errors.UnknownProperty(context="fileset `subject`", property_name=PropertyName("module"))
+            errors.UnknownProperty(scope=("fileset `subject`",), property_name=PropertyName("module"))
         ]
 
     def test_property_can_be_declared_in_another_fileset(self) -> None:
@@ -100,8 +100,7 @@ class TestValidateCatalog:
 
         (failure,) = validate_catalog(catalog).unwrap_err()
         assert isinstance(failure, errors.InvalidTemplateBinding)
-        assert failure.fileset == "subject"
-        assert failure.property_name == "module"
+        assert failure.scope == ("fileset `subject`", "property `module`")
         assert failure.binding == "unknown"
 
     def test_bare_reference_does_not_supply_referenced_capture(self) -> None:
@@ -144,7 +143,7 @@ class TestValidateCatalog:
         )
 
         assert validate_catalog(catalog).unwrap_err() == [
-            errors.InvalidExclusionBindings(context="fileset `subject`", bindings=(BindingName("M"),))
+            errors.InvalidExclusionBindings(scope=("fileset `subject`",), bindings=(BindingName("M"),))
         ]
 
     def test_potential_ambiguity_does_not_require_enumeration_during_validation(self) -> None:
@@ -201,14 +200,14 @@ class TestValidateRuleSelection:
 
         assert validate_rule_selection(catalog, selection).is_err(failure_type)
 
-    def test_validation_error_uses_stable_rule_selection_context(self) -> None:
+    def test_validation_error_uses_rule_selection_scope(self) -> None:
         catalog = make_valid_catalog(source=define(exact("@/a.py"), kind="code"))
         selection = select(None, unknown=literal("zeta", MISSING, "alpha"), kind=literal("code"))
 
         (failure,) = validate_rule_selection(catalog, selection).unwrap_err()
 
         assert isinstance(failure, errors.UnknownProperty)
-        assert failure.context == errors.describe_scope(selection)
+        assert failure.scope == ("rule selection",)
 
     def test_each_variable_must_be_guaranteed_by_endpoint(self) -> None:
         catalog = make_valid_catalog(source=define(exact("@/a.py"), module="code"))

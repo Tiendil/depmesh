@@ -4,24 +4,19 @@ from pathlib import Path
 
 import pydantic
 import pytest
-from llm_tool_cli.paths import ProjectPathId, ProjectRootPath
+from llm_tool_cli.paths import ProjectRootPath
 
 from depmesh.filesets import Bindings, errors
 from depmesh.filesets.entities import (
     MISSING,
     BindingName,
     DeclaredPropertyName,
-    FilesetName,
 )
 from depmesh.filesets.properties import PropertyDefinitions, PropertyTemplate, resolve_property_map
 from depmesh.filesets.tests.make import make_bindings
 
 
 class TestPropertyTemplate:
-    identity = ProjectPathId("@/a.py")
-    fileset = FilesetName("subject")
-    property_name = DeclaredPropertyName("value")
-
     @pytest.mark.parametrize("value", ["", "  {module?}  "])
     def test_model_validate__preserves_literal_template(self, value: str) -> None:
         template = PropertyTemplate.model_validate(value)
@@ -60,15 +55,10 @@ class TestPropertyTemplate:
         template = PropertyTemplate("  {optional?}{B}{C}{A}{B?}{B}  ")
         bindings = make_bindings(A=MISSING, B="")
 
-        result = template.render(
-            bindings, identity=self.identity, fileset=self.fileset, property_name=self.property_name
-        )
+        result = template.render(bindings)
 
         assert result.unwrap_err() == [
             errors.RequiredPropertyBinding(
-                identity=self.identity,
-                fileset=self.fileset,
-                property_name=self.property_name,
                 binding=BindingName(name),
                 template=str(template),
             )
@@ -87,33 +77,25 @@ class TestPropertyTemplate:
     ) -> None:
         template = PropertyTemplate("{space}{literal}{optional?}")
 
-        result = template.render(
-            bindings, identity=self.identity, fileset=self.fileset, property_name=self.property_name
-        )
+        result = template.render(bindings)
 
         assert result.unwrap() == expected
 
     @pytest.mark.parametrize("value", ["", "  literal  "])
     def test_render__constant_text(self, value: str) -> None:
-        result = PropertyTemplate(value).render(
-            Bindings(), identity=self.identity, fileset=self.fileset, property_name=self.property_name
-        )
+        result = PropertyTemplate(value).render(Bindings())
 
         assert result.unwrap() == value
 
     @pytest.mark.parametrize("bindings", [make_bindings(R="value"), make_bindings(R="value", M=MISSING)])
     def test_render__omits_property_for_missing_or_unbound_optional_reference(self, bindings: Bindings) -> None:
-        result = PropertyTemplate("{R}before{M?}after").render(
-            bindings, identity=self.identity, fileset=self.fileset, property_name=self.property_name
-        )
+        result = PropertyTemplate("{R}before{M?}after").render(bindings)
 
         assert result.unwrap() is None
 
     @pytest.mark.parametrize(("template", "expected"), [("{E?}", ""), ("before{E?}after", "beforeafter")])
     def test_render__substitutes_empty_binding(self, template: str, expected: str) -> None:
-        result = PropertyTemplate(template).render(
-            make_bindings(E=""), identity=self.identity, fileset=self.fileset, property_name=self.property_name
-        )
+        result = PropertyTemplate(template).render(make_bindings(E=""))
 
         assert result.unwrap() == expected
 
@@ -121,9 +103,7 @@ class TestPropertyTemplate:
         template = PropertyTemplate("{M}-{M?}")
         value = "  {other?}$[*]  "
 
-        result = template.render(
-            make_bindings(M=value), identity=self.identity, fileset=self.fileset, property_name=self.property_name
-        )
+        result = template.render(make_bindings(M=value))
 
         assert result.unwrap() == value + "-" + value
 
@@ -153,16 +133,12 @@ class TestResolvePropertyMap:
         template = PropertyTemplate("  {optional?}{B}{C}{A}{B?}  ")
         definitions = {DeclaredPropertyName("value"): template}
         bindings = make_bindings(A=MISSING, B="")
-        identity = ProjectPathId("@/a.py")
-        fileset = FilesetName("subject")
 
-        result = resolve_property_map(ProjectRootPath(tmp_path), identity, fileset, definitions, bindings)
+        result = resolve_property_map(ProjectRootPath(tmp_path), definitions, bindings)
 
         assert result.unwrap_err() == [
             errors.RequiredPropertyBinding(
-                identity=identity,
-                fileset=fileset,
-                property_name=DeclaredPropertyName("value"),
+                scope=("property `value`",),
                 binding=BindingName(name),
                 template=str(template),
             )
@@ -179,8 +155,6 @@ class TestResolvePropertyMap:
         }
         bindings = make_bindings(M=MISSING, E="", L="{E?}$")
 
-        result = resolve_property_map(
-            ProjectRootPath(tmp_path), ProjectPathId("@/a.py"), FilesetName("subject"), definitions, bindings
-        )
+        result = resolve_property_map(ProjectRootPath(tmp_path), definitions, bindings)
 
         assert result.unwrap() == {"joined": "beforeafter", "literal": "{E?}$"}

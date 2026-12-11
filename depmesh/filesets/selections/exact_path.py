@@ -40,6 +40,4 @@ class ExactPathSelection(Selection):
     def _validate_self(self, context: SelectionValidationContext) -> Result[None]:
         if context.in_fileset:
             return Ok(None)
-        return Err(
-            [errors.InvalidSelection(context=context.location, reason="physical selections are not allowed in rules")]
-        )
+        return Err([errors.InvalidSelection(reason="physical selections are not allowed in rules")])

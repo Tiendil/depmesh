@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId, ProjectRootPath
 
@@ -10,6 +11,7 @@ from depmesh.filesets.entities import FilesetName, ResolvedProperties
 from depmesh.filesets.selections import SelectionExpression
 
 
+@error_scope("fileset query", environment=True)
 @unwrap_to_error
 def is_fileset_member(
     root: ProjectRootPath,
@@ -21,13 +23,10 @@ def is_fileset_member(
     validate_known_fileset(catalog, fileset).unwrap()
     if not is_eligible_file(root, identity, allow_missing=True).unwrap():
         return Ok(False)
-    return (
-        SelectionContext(root, catalog, scope=fileset)
-        .match_fileset(fileset, identity)
-        .map(lambda bindings: bindings is not None)
-    )
+    return SelectionContext(root, catalog).match_fileset(fileset, identity).map(lambda bindings: bindings is not None)
 
 
+@error_scope("fileset query", environment=True)
 @unwrap_to_error
 def resolve_fileset_properties(
     root: ProjectRootPath,
@@ -39,9 +38,10 @@ def resolve_fileset_properties(
     validate_known_fileset(catalog, fileset).unwrap()
     if not is_eligible_file(root, identity, allow_missing=True).unwrap():
         return Ok(None)
-    return SelectionContext(root, catalog, scope=fileset).resolve_fileset_properties(fileset, identity)
+    return SelectionContext(root, catalog).resolve_fileset_properties(fileset, identity)
 
 
+@error_scope("rule selection", environment=True)
 @unwrap_to_error
 def match_selection(
     root: ProjectRootPath,
@@ -53,7 +53,7 @@ def match_selection(
     if not is_eligible_file(root, identity, allow_missing=True).unwrap():
         return Ok(None)
     return selection.match(
-        SelectionContext(root, catalog, scope=selection),
+        SelectionContext(root, catalog),
         identity,
         frozenset(selection.binding_availability()),
     )

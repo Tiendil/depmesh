@@ -116,7 +116,7 @@ class TestDiscoverFileset:
         root.symlink_to(root)
 
         assert discover_fileset(ProjectRootPath(root), make_valid_catalog(), FilesetName("absent")).unwrap_err() == [
-            errors.UnknownFileset(context="fileset query", fileset=FilesetName("absent"))
+            errors.UnknownFileset(scope=("fileset query",), fileset=FilesetName("absent"))
         ]
 
     def test_propagates_selection_discovery_error(self, tmp_path: Path) -> None:
@@ -131,8 +131,7 @@ class TestDiscoverFileset:
         (failure,) = discover_fileset(ProjectRootPath(tmp_path), catalog, FilesetName("subject")).unwrap_err()
 
         assert isinstance(failure, errors.RequiredPropertyBinding)
-        assert failure.identity == "@/src/api.py"
-        assert failure.fileset == "subject"
+        assert failure.scope == ("fileset query", "fileset `subject`", "file `@/src/api.py`", "property `package`")
         assert failure.binding == "package"
 
     def test_propagates_ambiguity_of_existing_member(self, tmp_path: Path) -> None:
@@ -143,7 +142,7 @@ class TestDiscoverFileset:
 
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.identity == "@/src/library/storage/operations.py"
-        assert failure.context == "fileset `subject`"
+        assert failure.scope == ("fileset query", "fileset `subject`", "union")
 
     def test_subsequent_queries_observe_filesystem_changes(self, tmp_path: Path) -> None:
         catalog = make_valid_catalog(subject=define(glob("@/src/*.py")))
@@ -277,7 +276,7 @@ class TestDiscoverSelection:
         (failure,) = discover_matches(tmp_path, catalog, reference("source")).unwrap_err()
 
         assert isinstance(failure, errors.AmbiguousSelection)
-        assert failure.context == "fileset `source`"
+        assert failure.scope == ("rule selection", "fileset `source`", "union")
 
     def test_rule_ambiguity_reports_a_conflicting_identity(self, tmp_path: Path) -> None:
         make_files(tmp_path, "z.py", "a.py")
@@ -290,7 +289,7 @@ class TestDiscoverSelection:
 
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.identity in {"@/a.py", "@/z.py"}
-        assert failure.context == errors.describe_scope(selection)
+        assert failure.scope == ("rule selection", "property selection")
 
     @pytest.mark.parametrize(
         "selection",

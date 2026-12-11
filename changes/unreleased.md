@@ -1,4 +1,4 @@
 
 ### Changes
 
-- Update `llm-tool-cli` to 0.3.2.
+- Update `llm-tool-cli` to 0.3.3.

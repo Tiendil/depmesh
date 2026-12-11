@@ -162,7 +162,7 @@ class TestDifferenceSelection:
         selection = difference(inclusion, glob("@/{*Z}/{*A}.py"))
 
         assert selection.validate_in_context(context).unwrap_err() == [
-            errors.InvalidExclusionBindings(context=context.location, bindings=(BindingName("A"), BindingName("Z")))
+            errors.InvalidExclusionBindings(bindings=(BindingName("A"), BindingName("Z")))
         ]
 
     @pytest.mark.parametrize("definition", [{"include": {"path": "@/a.py"}}, {"exclude": {"path": "@/b.py"}}])

@@ -61,4 +61,4 @@ class DifferenceSelection(Selection):
         )
         if not unavailable:
             return Ok(None)
-        return Err([errors.InvalidExclusionBindings(context=context.location, bindings=unavailable)])
+        return Err([errors.InvalidExclusionBindings(bindings=unavailable)])

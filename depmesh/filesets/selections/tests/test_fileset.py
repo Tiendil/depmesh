@@ -51,12 +51,12 @@ class TestFilesetSelection:
         make_files(tmp_path, "src/library/storage/operations.py")
         catalog = make_valid_catalog(source=define(ambiguous_selection(), module="{module}"))
         selection = reference("source")
-        context = make_selection_context(tmp_path, catalog, scope=selection)
+        context = make_selection_context(tmp_path, catalog)
 
         (failure,) = selection.discover_matches(context, frozenset()).unwrap_err()
 
         assert isinstance(failure, errors.AmbiguousSelection)
-        assert failure.context == "fileset `source`"
+        assert failure.scope == ("fileset `source`", "union")
 
     @pytest.mark.parametrize(("identity", "expected"), [("@/src/api.py", Bindings()), ("@/other.py", None)])
     def test_match__hides_bindings_and_does_not_render_properties(
@@ -74,12 +74,12 @@ class TestFilesetSelection:
         catalog = make_valid_catalog(source=define(ambiguous_selection(), module="{module}"))
         selection = reference("source")
         path = ProjectPathId("@/src/library/storage/operations.py")
-        context = make_selection_context(tmp_path, catalog, scope=selection)
+        context = make_selection_context(tmp_path, catalog)
 
         (failure,) = selection.match(context, path, frozenset()).unwrap_err()
 
         assert isinstance(failure, errors.AmbiguousSelection)
-        assert failure.context == "fileset `source`"
+        assert failure.scope == ("fileset `source`", "union")
 
     def test_binding_availability__no_bindings(self) -> None:
         assert reference("readme").binding_availability() == {}
@@ -96,7 +96,7 @@ class TestFilesetSelection:
         context = make_selection_validation_context(filesets=("source",))
 
         assert reference("absent").validate_in_context(context).unwrap_err() == [
-            errors.UnknownFileset(context=context.location, fileset=FilesetName("absent"))
+            errors.UnknownFileset(fileset=FilesetName("absent"))
         ]
 
     @pytest.mark.parametrize("name", [" spec.documentation.Readme ", " ", "@file"])

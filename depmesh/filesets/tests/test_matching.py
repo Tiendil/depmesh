@@ -22,7 +22,6 @@ from depmesh.filesets import (
 from depmesh.filesets.entities import (
     BindingName,
     FilesetName,
-    PropertyName,
     ResolvedProperties,
 )
 from depmesh.filesets.tests.make import (
@@ -82,7 +81,7 @@ class TestIsFilesetMember:
 
     def test_unknown_fileset_fails(self, tmp_path: Path) -> None:
         assert member(tmp_path, make_valid_catalog(), "@/a.py").unwrap_err() == [
-            errors.UnknownFileset(context="fileset query", fileset=FilesetName("subject"))
+            errors.UnknownFileset(scope=("fileset query",), fileset=FilesetName("subject"))
         ]
 
     def test_existing_directory_is_not_a_member(self, tmp_path: Path) -> None:
@@ -137,7 +136,14 @@ class TestIsFilesetMember:
 
         (failure,) = member(tmp_path, catalog, "@/src/api.py").unwrap_err()
         assert isinstance(failure, errors.RequiredPropertyBinding)
-        assert failure.fileset == "source"
+        assert failure.scope == (
+            "fileset query",
+            "fileset `subject`",
+            "property selection",
+            "fileset `source`",
+            "file `@/src/api.py`",
+            "property `package`",
+        )
 
     def test_bare_membership_still_rejects_relevant_ambiguity(self, tmp_path: Path) -> None:
         catalog = make_valid_catalog(subject=define(ambiguous_selection(), module="{module}"))
@@ -230,9 +236,7 @@ class TestResolveFilesetProperties:
 
         assert resolve(tmp_path, catalog, "@/src/api.py").unwrap_err() == [
             errors.RequiredPropertyBinding(
-                identity=ProjectPathId("@/src/api.py"),
-                fileset=FilesetName("subject"),
-                property_name=PropertyName("package"),
+                scope=("fileset query", "fileset `subject`", "file `@/src/api.py`", "property `package`"),
                 binding=BindingName("package"),
                 template="{package}",
             )
@@ -357,7 +361,7 @@ class TestMatchSelection:
         (failure,) = match(tmp_path, catalog, selection, "@/a.py").unwrap_err()
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.identity == "@/a.py"
-        assert failure.context == errors.describe_scope(selection)
+        assert failure.scope == ("rule selection", "property selection")
         assert {failure.first[BindingName("M")], failure.second[BindingName("M")]} == {"library", "storage"}
 
     def test_explicit_rule_union_rejects_conflicting_shared_variable(self, tmp_path: Path) -> None:

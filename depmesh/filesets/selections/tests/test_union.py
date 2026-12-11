@@ -12,7 +12,6 @@ from depmesh.filesets.entities import (
     BindingAvailability,
     BindingGuarantee,
     BindingName,
-    FilesetName,
 )
 from depmesh.filesets.selections import SelectionExpression, UnionSelection
 from depmesh.filesets.tests.make import (
@@ -101,15 +100,14 @@ class TestUnionSelection:
         selection = ambiguous_selection()
         if reverse_order:
             selection = union(*reversed(selection.alternatives))
-        catalog = make_valid_catalog(subject=define(selection, module="{module}"))
         path = ProjectPathId("@/src/library/storage/operations.py")
-        context = make_selection_context(tmp_path, catalog, scope=FilesetName("subject"))
+        context = make_selection_context(tmp_path)
 
         (failure,) = selection.match(context, path, frozenset({BindingName("module")})).unwrap_err()
 
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.identity == path
-        assert failure.context == "fileset `subject`"
+        assert failure.scope == ("union",)
         assert {failure.first[BindingName("module")], failure.second[BindingName("module")]} == {
             "library",
             "storage",

@@ -43,4 +43,4 @@ class FilesetSelection(Selection):
     def _validate_self(self, context: SelectionValidationContext) -> Result[None]:
         if self.fileset in context.fileset_names:
             return Ok(None)
-        return Err([errors.UnknownFileset(context=context.location, fileset=self.fileset)])
+        return Err([errors.UnknownFileset(fileset=self.fileset)])

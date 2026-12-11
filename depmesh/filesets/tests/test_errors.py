@@ -1,29 +1,12 @@
 from __future__ import annotations
 
-import json
-
 from llm_tool_cli.core.entities import ExitCode
+from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets import errors
-from depmesh.filesets.entities import MISSING, BindingName, FilesetName, PropertyName
-from depmesh.filesets.tests.make import literal, make_bindings, select, variable
-
-
-class TestDescribeScope:
-    def test_named_fileset_is_identified(self) -> None:
-        assert errors.describe_scope(FilesetName("subject")) == "fileset `subject`"
-
-    def test_equivalent_property_maps_and_literal_choices_have_stable_description(self) -> None:
-        first = select(None, module=literal("zeta", MISSING, "alpha"), kind=literal("test", "code"))
-        second = select(None, kind=literal("code", "test"), module=literal("alpha", "zeta", MISSING))
-
-        context = errors.describe_scope(first)
-
-        assert context == errors.describe_scope(second)
-        description = json.loads(context.removeprefix("rule selection "))
-        assert description["properties"]["module"]["values"] == ["alpha", "zeta", []]
-        assert description["properties"]["kind"]["values"] == ["code", "test"]
+from depmesh.filesets.entities import MISSING, BindingName, FilesetName
+from depmesh.filesets.tests.make import make_bindings
 
 
 class TestEmptySelectionPartition:
@@ -59,27 +42,27 @@ class TestOverlappingSelectionPartitions:
 
 
 class TestAmbiguousSelection:
-    def test_from_conflict__describes_scope_and_sorts_binding_maps(self) -> None:
+    def test_from_conflict__captures_scope_and_sorts_binding_maps(self) -> None:
         identity = ProjectPathId("@/a.py")
-        scope = select(None, kind=variable("Z"), module=variable("A", optional=True))
         first = make_bindings(Z="", A=MISSING)
         second = make_bindings(Z="code", A="library")
 
-        error = errors.AmbiguousSelection.from_conflict(identity, scope, first.values, second.values)
+        with error_scope("rule selection", environment=True):
+            error = errors.AmbiguousSelection.from_conflict(identity, first.values, second.values)
 
         assert error.identity == identity
-        assert error.context == errors.describe_scope(scope)
+        assert error.scope == ("rule selection",)
         assert error.first == first.values
         assert error.second == second.values
         assert "conflicting bindings {'A': MissingValue(), 'Z': ''} and {'A': 'library', 'Z': 'code'}" in (
             error.format_message()
         )
 
-    def test_as_record__identifies_conflicting_assignments_and_context(self) -> None:
+    def test_as_record__identifies_conflicting_assignments_and_scope(self) -> None:
         identity = ProjectPathId("@/src/a.py")
         error = errors.AmbiguousSelection(
             identity=identity,
-            context="fileset `subject`",
+            scope=("fileset `subject`",),
             first=make_bindings(M="library").values,
             second=make_bindings(M="storage").values,
         )
@@ -89,7 +72,7 @@ class TestAmbiguousSelection:
         assert error.cli_exit_code == ExitCode.configuration_error
         assert record["code"] == "ambiguous_selection"
         assert record["identity"] == identity
-        assert record["context"] == "fileset `subject`"
+        assert record["scope"] == ["fileset `subject`"]
         assert record["first"] == {"M": "library"}
         assert record["second"] == {"M": "storage"}
         assert f"`{identity}`" in error.format_message()
@@ -98,7 +81,6 @@ class TestAmbiguousSelection:
     def test_as_record__distinguishes_missing_and_empty_binding_values(self) -> None:
         error = errors.AmbiguousSelection(
             identity=ProjectPathId("@/a.py"),
-            context="fileset `subject`",
             first=make_bindings(M=MISSING).values,
             second=make_bindings(M="").values,
         )
@@ -112,11 +94,8 @@ class TestAmbiguousSelection:
 
 class TestRequiredPropertyBinding:
     def test_as_record__identifies_failed_property_template_reference(self) -> None:
-        identity = ProjectPathId("@/src/a.py")
         error = errors.RequiredPropertyBinding(
-            identity=identity,
-            fileset=FilesetName("subject"),
-            property_name=PropertyName("module"),
+            scope=("fileset `subject`", "file `@/src/a.py`", "property `module`"),
             binding=BindingName("M"),
             template="  ffun.{M}  ",
         )
@@ -125,10 +104,8 @@ class TestRequiredPropertyBinding:
 
         assert error.cli_exit_code == ExitCode.configuration_error
         assert record["code"] == "required_property_binding"
-        assert record["identity"] == identity
-        assert record["fileset"] == "subject"
-        assert record["property_name"] == "module"
+        assert record["scope"] == ["fileset `subject`", "file `@/src/a.py`", "property `module`"]
         assert record["binding"] == "M"
         assert record["template"] == "  ffun.{M}  "
-        assert f"`{identity}`" in error.format_message()
-        assert "in template `  ffun.{M}  `" in error.format_message()
+        assert "template `  ffun.{M}  `" in error.format_message()
+        assert "binding `M`" in error.format_message()

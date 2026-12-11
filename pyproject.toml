@@ -37,7 +37,7 @@ classifiers = [
     "Topic :: Utilities",
 ]
 dependencies = [
-    "llm-tool-cli==0.3.2",
+    "llm-tool-cli==0.3.3",
 ]
 
 # Uncomment to use the local shared-library checkout during development.

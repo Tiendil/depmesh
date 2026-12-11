@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from llm_tool_cli.core.errors import EnvironmentErrors
+from llm_tool_cli.core.errors import EnvironmentErrors, error_scope
 from llm_tool_cli.core.result import Err, Ok, Result
 
 from depmesh.filesets import errors
@@ -19,34 +19,32 @@ from depmesh.filesets.selections import SelectionExpression, SelectionValidation
 def validate_catalog(catalog: FilesetCatalog) -> Result[None]:
     """Validate fileset references, binding availability, and definition context without filesystem access."""
     problems: EnvironmentErrors = []
-    fileset_names = frozenset(catalog.definitions)
-    property_names = _property_names(catalog)
+    context = SelectionValidationContext(
+        fileset_names=frozenset(catalog.definitions),
+        property_names=_property_names(catalog),
+        in_fileset=True,
+    )
     graph: dict[FilesetName, frozenset[FilesetName]] = {}
 
     for name, definition in catalog.definitions.items():
-        context = SelectionValidationContext(
-            fileset_names=fileset_names,
-            property_names=property_names,
-            in_fileset=True,
-            location=errors.describe_scope(name),
-        )
-        result = definition.selection.validate_in_context(context)
-        if result.is_err():
-            problems.extend(result.unwrap_err())
-        problems.extend(_template_errors(name, definition))
+        with error_scope(f"fileset `{name}`", environment=True):
+            result = definition.selection.validate_in_context(context)
+            if result.is_err():
+                problems.extend(result.unwrap_err())
+            problems.extend(_template_errors(definition))
         graph[name] = definition.selection.referenced_filesets()
 
     problems.extend(_cycle_errors(graph))
     return Err(problems) if problems else Ok(None)
 
 
+@error_scope("rule selection", environment=True)
 def validate_rule_selection(catalog: FilesetCatalog, selection: SelectionExpression) -> Result[None]:
     """Validate a single rule endpoint against a validated catalog, independently of the other endpoint."""
     context = SelectionValidationContext(
         fileset_names=frozenset(catalog.definitions),
         property_names=_property_names(catalog),
         in_fileset=False,
-        location=errors.describe_scope(selection),
     )
     result = selection.validate_in_context(context)
     problems = result.unwrap_err() if result.is_err() else []
@@ -55,12 +53,7 @@ def validate_rule_selection(catalog: FilesetCatalog, selection: SelectionExpress
         sorted(name for name, guarantee in availability.items() if guarantee is BindingGuarantee.possible)
     )
     if unguaranteed:
-        problems.append(
-            errors.UnguaranteedSelectionBindings(
-                context=context.location,
-                bindings=unguaranteed,
-            )
-        )
+        problems.append(errors.UnguaranteedSelectionBindings(bindings=unguaranteed))
     return Err(problems) if problems else Ok(None)
 
 
@@ -70,28 +63,22 @@ def _property_names(catalog: FilesetCatalog) -> frozenset[PropertyName]:
     }
 
 
-def _template_errors(fileset: FilesetName, definition: FilesetDefinition) -> EnvironmentErrors:
+def _template_errors(definition: FilesetDefinition) -> EnvironmentErrors:
     problems: EnvironmentErrors = []
     availability = definition.selection.binding_availability()
     for property_name, template in definition.properties.items():
-        references = template.references()
-        required = {name for name, optional in references if not optional}
-        for name in sorted({name for name, _ in references}):
-            guarantee = availability.get(name)
-            if guarantee is None:
-                reason = "is not supplied by the selection"
-            elif name in required and guarantee is not BindingGuarantee.guaranteed:
-                reason = "is not guaranteed by every matching alternative"
-            else:
-                continue
-            problems.append(
-                errors.InvalidTemplateBinding(
-                    fileset=fileset,
-                    property_name=property_name,
-                    binding=name,
-                    reason=reason,
-                )
-            )
+        with error_scope(f"property `{property_name}`", environment=True):
+            references = template.references()
+            required = {name for name, optional in references if not optional}
+            for name in sorted({name for name, _ in references}):
+                guarantee = availability.get(name)
+                if guarantee is None:
+                    reason = "is not supplied by the selection"
+                elif name in required and guarantee is not BindingGuarantee.guaranteed:
+                    reason = "is not guaranteed by every matching alternative"
+                else:
+                    continue
+                problems.append(errors.InvalidTemplateBinding(binding=name, reason=reason))
     return problems
 
 
