@@ -65,7 +65,7 @@ MISSING = MissingValue()
 # MISSING is a binding value; an absent binding name is UNBOUND.
 # Empty binding text remains distinct from either case.
 BindingValue = BindingText | MissingValue
-Bindings = Mapping[BindingName, BindingValue]
+BindingMap = Mapping[BindingName, BindingValue]
 
 
 class BindingGuarantee(StrEnum):
@@ -95,7 +95,48 @@ class VariableConstraint(BaseEntity):
 PropertyConstraint = LiteralConstraint | VariableConstraint
 
 
-class FilesetPartition(BaseEntity):
-    fileset: FilesetName
-    properties: ResolvedProperties
-    filenames: frozenset[ProjectPathId] = pydantic.Field(min_length=1)
+class FilesetPartition:
+    """Members of one fileset sharing a resolved property map."""
+
+    __slots__ = ("_fileset", "_properties", "_filenames")
+
+    def __init__(
+        self,
+        fileset: FilesetName,
+        properties: ResolvedProperties,
+        filenames: frozenset[ProjectPathId],
+    ) -> None:
+        if not filenames:
+            # Error models reference the semantic types defined in this module.
+            from depmesh.filesets.errors import EmptyFilesetPartition
+
+            raise EmptyFilesetPartition(details={"fileset": fileset})
+        self._fileset = fileset
+        self._properties = dict(properties)
+        self._filenames = filenames
+
+    @property
+    def fileset(self) -> FilesetName:
+        return self._fileset
+
+    @property
+    def properties(self) -> ResolvedProperties:
+        return self._properties
+
+    @property
+    def filenames(self) -> frozenset[ProjectPathId]:
+        return self._filenames
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, FilesetPartition)
+            and self.fileset == other.fileset
+            and self.properties == other.properties
+            and self.filenames == other.filenames
+        )
+
+    def __repr__(self) -> str:
+        return (
+            f"FilesetPartition(fileset={self.fileset!r}, properties={dict(self.properties)!r}, "
+            f"filenames={self.filenames!r})"
+        )

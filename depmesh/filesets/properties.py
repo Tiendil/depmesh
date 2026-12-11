@@ -8,10 +8,10 @@ from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId, ProjectRootPath, normalize_path
 
 from depmesh.filesets import errors
+from depmesh.filesets.bindings import Bindings
 from depmesh.filesets.entities import (
     MISSING,
     BindingName,
-    Bindings,
     DeclaredPropertyName,
     FilesetName,
     PropertyName,
@@ -72,7 +72,7 @@ class PropertyTemplate(pydantic.RootModel[str]):
             return Ok(None)
 
         def substitute(match: re.Match[str]) -> str:
-            value = bindings[BindingName(match.group(1))]
+            value = bindings.get(BindingName(match.group(1)))
             # The required and optional reference checks guarantee string bindings.
             assert isinstance(value, str)
             return value

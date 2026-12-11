@@ -4,30 +4,64 @@ from pathlib import Path
 
 import pydantic
 import pytest
+from llm_tool_cli.paths import ProjectPathId
+from llm_tool_cli.paths.errors import InvalidProjectPath
 
-from depmesh.filesets import errors
-from depmesh.filesets.entities import BindingName, Bindings
+from depmesh.filesets import Bindings, SelectionMatches, errors
+from depmesh.filesets.entities import BindingName
 from depmesh.filesets.selections import ExactPathSelection
-from depmesh.filesets.tests.make import exact, make_match_context, make_selection_context
+from depmesh.filesets.tests.make import (
+    exact,
+    make_files,
+    make_selection_context,
+    make_selection_partition,
+    make_selection_validation_context,
+)
 
 
 class TestExactPathSelection:
-    @pytest.mark.parametrize(("identity", "expected"), [("@/a.py", {}), ("@/b.py", None)])
-    def test_match__compares_exact_identity(self, tmp_path: Path, identity: str, expected: Bindings | None) -> None:
-        context = make_match_context(tmp_path, identity)
+    def test_discover_matches__existing_identity_is_literal_not_glob(self, tmp_path: Path) -> None:
+        make_files(tmp_path, "name*.py", "name_a.py")
+        context = make_selection_context(tmp_path)
 
-        assert exact("@/a.py").match(context, frozenset({BindingName("M")})).unwrap() == expected
+        assert exact("@/name*.py").discover_matches(
+            context, frozenset({BindingName("unused")})
+        ).unwrap().partitions == (make_selection_partition("@/name*.py"),)
+
+    @pytest.mark.parametrize("identity", ["@/missing.py", "@/directory.py", "@/file.py/child", "@/"])
+    def test_discover_matches__absent_or_directory_identity_has_no_matches(
+        self, tmp_path: Path, identity: str
+    ) -> None:
+        make_files(tmp_path, "file.py")
+        (tmp_path / "directory.py").mkdir()
+        context = make_selection_context(tmp_path)
+
+        assert exact(identity).discover_matches(context, frozenset()).unwrap() == SelectionMatches()
+
+    def test_discover_matches__rejects_explicit_symlink(self, tmp_path: Path) -> None:
+        make_files(tmp_path, "target.py")
+        (tmp_path / "link.py").symlink_to(tmp_path / "target.py")
+        context = make_selection_context(tmp_path)
+
+        assert exact("@/link.py").discover_matches(context, frozenset()).is_err(InvalidProjectPath)
+
+    @pytest.mark.parametrize(("identity", "expected"), [("@/a.py", Bindings()), ("@/b.py", None)])
+    def test_match__compares_exact_identity(self, tmp_path: Path, identity: str, expected: Bindings | None) -> None:
+        path = ProjectPathId(identity)
+        context = make_selection_context(tmp_path)
+
+        assert exact("@/a.py").match(context, path, frozenset({BindingName("M")})).unwrap() == expected
 
     def test_binding_availability__no_bindings(self) -> None:
         assert exact("@/README.md").binding_availability() == {}
 
     def test_validate_in_context__allows_exact_path_in_fileset(self) -> None:
-        context = make_selection_context(in_fileset=True)
+        context = make_selection_validation_context(in_fileset=True)
 
         assert exact("@/README.md").validate_in_context(context).is_ok()
 
     def test_validate_in_context__rejects_exact_path_in_rule(self) -> None:
-        context = make_selection_context()
+        context = make_selection_validation_context()
 
         assert exact("@/README.md").validate_in_context(context).unwrap_err() == [
             errors.InvalidSelection(context=context.location, reason="physical selections are not allowed in rules")

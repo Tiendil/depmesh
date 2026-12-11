@@ -5,6 +5,7 @@ from pathlib import Path
 from llm_tool_cli.paths import FileGlobPattern, ProjectPathId, ProjectRootPath
 
 from depmesh.filesets import (
+    Bindings,
     DifferenceSelection,
     ExactPathSelection,
     FilesetCatalog,
@@ -12,10 +13,11 @@ from depmesh.filesets import (
     FilesetSelection,
     GlobSelection,
     IntersectionSelection,
-    MatchContext,
     PropertySelection,
     PropertyTemplate,
+    SelectionContext,
     SelectionExpression,
+    SelectionPartition,
     SelectionValidationContext,
     UnionSelection,
     validate_catalog,
@@ -23,7 +25,6 @@ from depmesh.filesets import (
 from depmesh.filesets.entities import (
     IDENTITY_SELECTOR,
     BindingName,
-    Bindings,
     BindingText,
     DeclaredPropertyName,
     FilesetName,
@@ -94,18 +95,21 @@ def make_valid_catalog(**definitions: FilesetDefinition) -> FilesetCatalog:
     return catalog
 
 
-def make_match_context(
+def make_files(root: Path, *filenames: str) -> None:
+    for filename in filenames:
+        path = root / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+
+def make_selection_context(
     root: Path,
-    identity: str,
     catalog: FilesetCatalog | None = None,
     *,
     scope: FilesetName | SelectionExpression = FilesetName("subject"),
-) -> MatchContext:
-    return MatchContext(
-        root=ProjectRootPath(root),
-        catalog=make_valid_catalog() if catalog is None else catalog,
-        identity=ProjectPathId(identity),
-        scope=scope,
+) -> SelectionContext:
+    return SelectionContext(
+        root=ProjectRootPath(root), catalog=make_valid_catalog() if catalog is None else catalog, scope=scope
     )
 
 
@@ -114,12 +118,18 @@ def ambiguous_selection() -> UnionSelection:
 
 
 def make_bindings(**values: str | MissingValue) -> Bindings:
-    return {
-        BindingName(name): BindingText(value) if isinstance(value, str) else value for name, value in values.items()
-    }
+    return Bindings(
+        {BindingName(name): BindingText(value) if isinstance(value, str) else value for name, value in values.items()}
+    )
 
 
-def make_selection_context(
+def make_selection_partition(*filenames: str, **values: str | MissingValue) -> SelectionPartition:
+    return SelectionPartition(
+        bindings=make_bindings(**values), filenames=frozenset(ProjectPathId(filename) for filename in filenames)
+    )
+
+
+def make_selection_validation_context(
     *,
     filesets: tuple[str, ...] = (),
     properties: tuple[str, ...] = (),

@@ -3,12 +3,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from llm_tool_cli.core.result import Result, unwrap_to_error
+from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.filesets.entities import BindingAvailability, BindingGuarantee, BindingName, Bindings
+from depmesh.filesets.bindings import Bindings, SelectionMatches
+from depmesh.filesets.entities import BindingAvailability, BindingGuarantee, BindingName
 from depmesh.filesets.selections.base import Selection
 
 if TYPE_CHECKING:
-    from depmesh.filesets.matching import MatchContext
+    from depmesh.filesets.context import SelectionContext
     from depmesh.filesets.selections import SelectionExpression
 
 
@@ -16,13 +18,21 @@ class UnionSelection(Selection):
     alternatives: tuple[SelectionExpression, ...]
 
     @unwrap_to_error
+    def discover_matches(
+        self, context: SelectionContext, relevant: frozenset[BindingName]
+    ) -> Result[SelectionMatches]:
+        matches = [alternative.discover_matches(context, relevant).unwrap() for alternative in self.alternatives]
+        return SelectionMatches.union(matches, scope=context.scope)
+
+    @unwrap_to_error
     def match(
         self,
-        context: MatchContext,
+        context: SelectionContext,
+        identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
-        matches = [alternative.match(context, relevant).unwrap() for alternative in self.alternatives]
-        return context.agree_matches(matches)
+        matches = [alternative.match(context, identity, relevant).unwrap() for alternative in self.alternatives]
+        return context.agree_matches(identity, matches)
 
     def binding_availability(self) -> BindingAvailability:
         availabilities = tuple(alternative.binding_availability() for alternative in self.alternatives)

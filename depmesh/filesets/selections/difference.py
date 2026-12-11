@@ -3,14 +3,15 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
+from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets import errors
-from depmesh.filesets.bindings import merge_bindings, restrict_bindings
-from depmesh.filesets.entities import BindingAvailability, BindingGuarantee, BindingName, Bindings
+from depmesh.filesets.bindings import Bindings, SelectionMatches
+from depmesh.filesets.entities import BindingAvailability, BindingGuarantee, BindingName
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 
 if TYPE_CHECKING:
-    from depmesh.filesets.matching import MatchContext
+    from depmesh.filesets.context import SelectionContext
     from depmesh.filesets.selections import SelectionExpression
 
 
@@ -19,19 +20,29 @@ class DifferenceSelection(Selection):
     exclude: SelectionExpression
 
     @unwrap_to_error
+    def discover_matches(
+        self, context: SelectionContext, relevant: frozenset[BindingName]
+    ) -> Result[SelectionMatches]:
+        comparison = frozenset(self.exclude.binding_availability())
+        inclusion = self.include.discover_matches(context, relevant | comparison).unwrap()
+        exclusion = self.exclude.discover_matches(context, comparison).unwrap()
+        return Ok(inclusion.subtract(exclusion).project(relevant))
+
+    @unwrap_to_error
     def match(
         self,
-        context: MatchContext,
+        context: SelectionContext,
+        identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
         comparison = frozenset(self.exclude.binding_availability())
-        inclusion = self.include.match(context, relevant | comparison).unwrap()
-        exclusion = self.exclude.match(context, comparison).unwrap()
+        inclusion = self.include.match(context, identity, relevant | comparison).unwrap()
+        exclusion = self.exclude.match(context, identity, comparison).unwrap()
         if inclusion is None:
             return Ok(None)
-        if exclusion is not None and merge_bindings((inclusion, exclusion)) is not None:
+        if exclusion is not None and inclusion.is_compatible(exclusion):
             return Ok(None)
-        return Ok(restrict_bindings(inclusion, relevant))
+        return Ok(inclusion.project(relevant))
 
     def binding_availability(self) -> BindingAvailability:
         return self.include.binding_availability()

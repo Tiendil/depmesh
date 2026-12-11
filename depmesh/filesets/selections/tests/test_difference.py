@@ -4,68 +4,140 @@ from pathlib import Path
 
 import pydantic
 import pytest
+from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 
-from depmesh.filesets import errors
-from depmesh.filesets.entities import BindingGuarantee, BindingName, Bindings
-from depmesh.filesets.selections import DifferenceSelection
+from depmesh.filesets import Bindings, SelectionMatches, SelectionPartition, errors
+from depmesh.filesets.entities import BindingGuarantee, BindingName
+from depmesh.filesets.selections import DifferenceSelection, SelectionExpression
 from depmesh.filesets.tests.make import (
     ambiguous_selection,
     difference,
     exact,
     glob,
-    make_match_context,
+    make_bindings,
+    make_files,
     make_selection_context,
+    make_selection_partition,
+    make_selection_validation_context,
     reference,
     union,
 )
 
 
 class TestDifferenceSelection:
+    def test_discover_matches__keeps_included_members_not_selected_by_exclusion(self, tmp_path: Path) -> None:
+        make_files(tmp_path, "src/a.py", "src/b.py", "other.py")
+        context = make_selection_context(tmp_path)
+        selection = difference(glob("@/src/*.py"), union(exact("@/src/b.py"), exact("@/other.py")))
+
+        assert selection.discover_matches(context, frozenset()).unwrap().partitions == (
+            make_selection_partition("@/src/a.py"),
+        )
+
+    @pytest.mark.parametrize(
+        ("relevant", "expected"),
+        [
+            (("M",), (make_selection_partition("@/src/minus-plus.py", M="minus"),)),
+            ((), (make_selection_partition("@/src/minus-plus.py"),)),
+        ],
+    )
+    def test_discover_matches__excludes_compatible_bindings_before_projection(
+        self, tmp_path: Path, relevant: tuple[str, ...], expected: tuple[SelectionPartition, ...]
+    ) -> None:
+        make_files(tmp_path, "src/minus-minus.py", "src/minus-plus.py")
+        context = make_selection_context(tmp_path)
+        selection = difference(glob("@/src/{*M}-*.py"), glob("@/src/*-{*M}.py"))
+
+        assert (
+            selection.discover_matches(context, frozenset(BindingName(name) for name in relevant)).unwrap().partitions
+            == expected
+        )
+
+    def test_discover_matches__empty_inclusion(self, tmp_path: Path) -> None:
+        make_files(tmp_path, "a.py")
+        context = make_selection_context(tmp_path)
+
+        assert (
+            difference(union(), glob("@/*.py")).discover_matches(context, frozenset()).unwrap() == SelectionMatches()
+        )
+
+    def test_discover_matches__propagates_inclusion_error(self, tmp_path: Path) -> None:
+        context = make_selection_context(tmp_path)
+
+        assert difference(glob("@/../*.py"), union()).discover_matches(context, frozenset()).is_err(InvalidProjectPath)
+
+    @pytest.mark.parametrize("include", [union(), exact("@/a.py")])
+    def test_discover_matches__discovers_exclusion_even_if_inclusion_is_empty(
+        self, tmp_path: Path, include: SelectionExpression
+    ) -> None:
+        make_files(tmp_path, "a.py")
+        context = make_selection_context(tmp_path)
+
+        assert difference(include, glob("@/../*.py")).discover_matches(context, frozenset()).is_err(InvalidProjectPath)
+
+    @pytest.mark.parametrize("ambiguous_inclusion", [False, True])
+    def test_discover_matches__comparison_makes_nested_union_ambiguity_relevant(
+        self, tmp_path: Path, ambiguous_inclusion: bool
+    ) -> None:
+        make_files(tmp_path, "src/library/storage/operations.py")
+        context = make_selection_context(tmp_path)
+        consistent = glob("@/src/{*module}/**/*.py")
+        ambiguous = ambiguous_selection()
+        selection = difference(ambiguous, consistent) if ambiguous_inclusion else difference(consistent, ambiguous)
+
+        assert selection.discover_matches(context, frozenset()).is_err(errors.AmbiguousSelection)
+
     @pytest.mark.parametrize(
         ("identity", "relevant", "expected"),
         [
             ("@/src/minus-minus.py", ("M",), None),
             ("@/src/minus-minus.py", (), None),
-            ("@/src/minus-plus.py", ("M",), {"M": "minus"}),
-            ("@/src/minus-plus.py", (), {}),
+            ("@/src/minus-plus.py", ("M",), make_bindings(M="minus")),
+            ("@/src/minus-plus.py", (), Bindings()),
         ],
     )
     def test_match__excludes_only_compatible_binding_assignments(
         self, tmp_path: Path, identity: str, relevant: tuple[str, ...], expected: Bindings | None
     ) -> None:
-        context = make_match_context(tmp_path, identity)
+        path = ProjectPathId(identity)
+        context = make_selection_context(tmp_path)
         selection = difference(glob("@/src/{*M}-*.py"), glob("@/src/*-{*M}.py"))
 
-        result = selection.match(context, frozenset(BindingName(name) for name in relevant))
+        result = selection.match(context, path, frozenset(BindingName(name) for name in relevant))
 
         assert result.unwrap() == expected
 
-    @pytest.mark.parametrize(("identity", "expected"), [("@/src/api.py", {"M": "api"}), ("@/tests/api.py", None)])
+    @pytest.mark.parametrize(
+        ("identity", "expected"), [("@/src/api.py", make_bindings(M="api")), ("@/tests/api.py", None)]
+    )
     def test_match__requires_inclusion_and_keeps_it_when_exclusion_does_not_match(
         self, tmp_path: Path, identity: str, expected: Bindings | None
     ) -> None:
-        context = make_match_context(tmp_path, identity)
+        path = ProjectPathId(identity)
+        context = make_selection_context(tmp_path)
         selection = difference(glob("@/src/{*M}.py"), glob("@/tests/{*M}.py"))
 
-        assert selection.match(context, frozenset({BindingName("M")})).unwrap() == expected
+        assert selection.match(context, path, frozenset({BindingName("M")})).unwrap() == expected
 
     @pytest.mark.parametrize("ambiguous_inclusion", [False, True])
     def test_match__nested_union_ambiguity_is_relevant_to_difference_comparison(
         self, tmp_path: Path, ambiguous_inclusion: bool
     ) -> None:
-        context = make_match_context(tmp_path, "@/src/library/storage/operations.py")
+        path = ProjectPathId("@/src/library/storage/operations.py")
+        context = make_selection_context(tmp_path)
         consistent = glob("@/src/{*module}/**/*.py")
         ambiguous = ambiguous_selection()
         selection = difference(ambiguous, consistent) if ambiguous_inclusion else difference(consistent, ambiguous)
 
-        assert selection.match(context, frozenset()).is_err(errors.AmbiguousSelection)
+        assert selection.match(context, path, frozenset()).is_err(errors.AmbiguousSelection)
 
     def test_match__exclusion_error_is_not_hidden_by_nonmatching_inclusion(self, tmp_path: Path) -> None:
-        context = make_match_context(tmp_path, "@/a.py")
+        path = ProjectPathId("@/a.py")
+        context = make_selection_context(tmp_path)
         selection = difference(exact("@/b.py"), glob("@/../*.py"))
 
-        assert selection.match(context, frozenset()).is_err(InvalidProjectPath)
+        assert selection.match(context, path, frozenset()).is_err(InvalidProjectPath)
 
     def test_binding_availability__only_inclusion_supplies_bindings(self) -> None:
         selection = difference(glob("@/{*A}.py"), glob("@/{*B}.py"))
@@ -79,13 +151,13 @@ class TestDifferenceSelection:
         assert difference(include, exclude).children() == (include, exclude)
 
     def test_validate_in_context__accepts_guaranteed_exclusion_bindings(self) -> None:
-        context = make_selection_context(in_fileset=True)
+        context = make_selection_validation_context(in_fileset=True)
         selection = difference(glob("@/{*M}.py"), glob("@/tests/{*M}.py"))
 
         assert selection.validate_in_context(context).is_ok()
 
     def test_validate_in_context__rejects_possible_or_absent_exclusion_bindings(self) -> None:
-        context = make_selection_context(in_fileset=True)
+        context = make_selection_validation_context(in_fileset=True)
         inclusion = union(glob("@/{*A}.py"), exact("@/README.md"))
         selection = difference(inclusion, glob("@/{*Z}/{*A}.py"))
 

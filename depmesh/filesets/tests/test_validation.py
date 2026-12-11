@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-
 import pytest
 
 from depmesh.filesets import FilesetCatalog, SelectionExpression, errors, validate_catalog, validate_rule_selection
@@ -26,20 +24,6 @@ from depmesh.filesets.tests.make import (
     union,
     variable,
 )
-from depmesh.filesets.validation import rule_selection_context
-
-
-class TestRuleSelectionContext:
-    def test_equivalent_property_maps_and_literal_choices_have_stable_description(self) -> None:
-        first = select(None, module=literal("zeta", MISSING, "alpha"), kind=literal("test", "code"))
-        second = select(None, kind=literal("code", "test"), module=literal("alpha", "zeta", MISSING))
-
-        context = rule_selection_context(first)
-
-        assert context == rule_selection_context(second)
-        description = json.loads(context.removeprefix("rule selection "))
-        assert description["properties"]["module"]["values"] == ["alpha", "zeta", []]
-        assert description["properties"]["kind"]["values"] == ["code", "test"]
 
 
 class TestValidateCatalog:
@@ -224,7 +208,7 @@ class TestValidateRuleSelection:
         (failure,) = validate_rule_selection(catalog, selection).unwrap_err()
 
         assert isinstance(failure, errors.UnknownProperty)
-        assert failure.context == rule_selection_context(selection)
+        assert failure.context == errors.describe_scope(selection)
 
     def test_each_variable_must_be_guaranteed_by_endpoint(self) -> None:
         catalog = make_valid_catalog(source=define(exact("@/a.py"), module="code"))

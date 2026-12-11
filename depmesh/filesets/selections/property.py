@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, assert_never
 
 import pydantic
@@ -8,17 +8,17 @@ from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets import errors
-from depmesh.filesets.bindings import restrict_bindings
+from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
 from depmesh.filesets.entities import (
     IDENTITY_SELECTOR,
     MISSING,
     BindingAvailability,
     BindingGuarantee,
     BindingName,
-    Bindings,
     BindingText,
     BindingValue,
     FilesetName,
+    FilesetPartition,
     LiteralConstraint,
     MissingValue,
     PropertyConstraint,
@@ -30,7 +30,7 @@ from depmesh.filesets.entities import (
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 
 if TYPE_CHECKING:
-    from depmesh.filesets.matching import MatchContext
+    from depmesh.filesets.context import SelectionContext
 
 
 class PropertySelection(Selection):
@@ -44,20 +44,50 @@ class PropertySelection(Selection):
         return self
 
     @unwrap_to_error
+    def discover_matches(
+        self, context: SelectionContext, relevant: frozenset[BindingName]
+    ) -> Result[SelectionMatches]:
+        names = (self.fileset,) if self.fileset is not None else tuple(context.catalog.definitions)
+        matches: list[SelectionMatches] = []
+        for fileset in names:
+            partitions = (
+                match
+                for partition in context.discover_fileset(fileset).unwrap()
+                for match in self._match_partition(partition, relevant)
+            )
+            matches.append(SelectionMatches.from_partitions(partitions))
+        return SelectionMatches.union(matches, scope=context.scope)
+
+    def _match_partition(
+        self, partition: FilesetPartition, relevant: frozenset[BindingName]
+    ) -> Iterator[SelectionPartition]:
+        # Common properties need one evaluation per partition. Identity constraints need one per file.
+        filename_groups: Iterable[frozenset[ProjectPathId]] = (
+            (frozenset({identity}) for identity in sorted(partition.filenames))
+            if IDENTITY_SELECTOR in self.properties
+            else (partition.filenames,)
+        )
+        for filenames in filename_groups:
+            bindings = self._match_constraints(min(filenames), partition.properties)
+            if bindings is not None:
+                yield SelectionPartition(bindings=bindings.project(relevant), filenames=filenames)
+
+    @unwrap_to_error
     def match(
         self,
-        context: MatchContext,
+        context: SelectionContext,
+        identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
         names = (self.fileset,) if self.fileset is not None else tuple(context.catalog.definitions)
         matches: list[Bindings] = []
         for fileset in names:
-            properties = context.resolve_fileset_properties(fileset).unwrap()
+            properties = context.resolve_fileset_properties(fileset, identity).unwrap()
             if properties is not None:
-                bindings = self._match_constraints(context.identity, properties)
+                bindings = self._match_constraints(identity, properties)
                 if bindings is not None:
-                    matches.append(restrict_bindings(bindings, relevant))
-        return context.agree_matches(matches)
+                    matches.append(bindings.project(relevant))
+        return context.agree_matches(identity, matches)
 
     def _match_constraints(
         self,
@@ -88,7 +118,7 @@ class PropertySelection(Selection):
                     bindings[name] = bound
                 case _:
                     assert_never(constraint)
-        return bindings
+        return Bindings(bindings)
 
     def binding_availability(self) -> BindingAvailability:
         return {

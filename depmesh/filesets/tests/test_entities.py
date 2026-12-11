@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import pydantic
 import pytest
+from llm_tool_cli.paths import ProjectPathId
 
+from depmesh.filesets import errors
 from depmesh.filesets.entities import (
     MISSING,
     BindingName,
-    Bindings,
     BindingText,
     DeclaredPropertyName,
     FilesetName,
@@ -79,41 +80,6 @@ class TestPropertyValue:
     def test_validate_python__invalid_value(self, value: str) -> None:
         with pytest.raises(pydantic.ValidationError):
             pydantic.TypeAdapter(PropertyValue).validate_python(value)
-
-
-class TestBindings:
-    def test_validate_python__missing_empty_and_unbound_are_distinct(self) -> None:
-        bindings = pydantic.TypeAdapter(Bindings).validate_python({"M": MISSING, "E": ""})
-
-        assert bindings == {"M": MISSING, "E": ""}
-        assert "U" not in bindings
-
-    def test_validate_python__binding_text_is_literal(self) -> None:
-        source = {"_Missing0": "MISSING", "Unbound": "UNBOUND", "_": "  x*{other}$name  "}
-
-        assert pydantic.TypeAdapter(Bindings).validate_python(source) == source
-
-    @pytest.mark.parametrize("name", ["", "1name", "a-b", "a.b", " name", "ñame", "a\n"])
-    def test_validate_python__invalid_binding_name(self, name: str) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            pydantic.TypeAdapter(Bindings).validate_python({name: "value"})
-
-    def test_validate_python__does_not_coerce_bytes_to_binding_text(self) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            pydantic.TypeAdapter(Bindings).validate_python({"M": b"text"})
-
-    def test_validate_python__none_is_not_a_binding_value(self) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            pydantic.TypeAdapter(Bindings).validate_python({"M": None})
-
-    def test_validate_json__preserves_missing_empty_and_literal_text(self) -> None:
-        adapter: pydantic.TypeAdapter[Bindings] = pydantic.TypeAdapter(Bindings)
-        bindings = adapter.validate_python({"M": MISSING, "E": "", "text": "MISSING", "other": "UNBOUND"})
-
-        restored = adapter.validate_json(adapter.dump_json(bindings))
-
-        assert restored == bindings
-        assert isinstance(restored[BindingName("M")], MissingValue)
 
 
 class TestResolvedProperties:
@@ -202,49 +168,53 @@ class TestVariableConstraint:
 
 
 class TestFilesetPartition:
-    def test_model_validate__single_file_with_empty_property_map(self) -> None:
-        partition = FilesetPartition.model_validate(
-            {"fileset": "readme", "properties": {}, "filenames": ["@/README.md"]}
+    def test_init__single_file_with_empty_property_map(self) -> None:
+        partition = FilesetPartition(
+            fileset=FilesetName("readme"), properties={}, filenames=frozenset({ProjectPathId("@/README.md")})
         )
 
         assert partition.properties == {}
         assert partition.filenames == frozenset({"@/README.md"})
 
-    def test_model_validate__property_values_preserve_whitespace(self) -> None:
-        partition = FilesetPartition.model_validate(
-            {
-                "fileset": "backend",
-                "properties": {"kind": "  code  "},
-                "filenames": ["@/src/a.py", "@/src/b.py"],
-            }
+    def test_init__property_values_preserve_whitespace(self) -> None:
+        partition = FilesetPartition(
+            fileset=FilesetName("backend"),
+            properties={DeclaredPropertyName("kind"): PropertyValue("  code  ")},
+            filenames=frozenset({ProjectPathId("@/src/a.py"), ProjectPathId("@/src/b.py")}),
         )
 
         assert partition.properties == {"kind": "  code  "}
 
-    def test_model_validate__filenames_trim_outer_whitespace(self) -> None:
-        partition = FilesetPartition.model_validate(
-            {
-                "fileset": "backend",
-                "properties": {},
-                "filenames": [" @/src/a.py ", "@/src/a.py", "@/src/ nested /b.py "],
-            }
-        )
+    def test_init__empty_partition_is_invalid(self) -> None:
+        with pytest.raises(errors.EmptyFilesetPartition) as failure:
+            FilesetPartition(fileset=FilesetName("readme"), properties={}, filenames=frozenset())
 
-        assert partition.filenames == frozenset({"@/src/a.py", "@/src/ nested /b.py"})
+        assert failure.value.details == {"fileset": "readme"}
 
-    def test_model_validate__empty_partition_is_invalid(self) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            FilesetPartition.model_validate({"fileset": "readme", "properties": {}, "filenames": []})
+    def test_init__takes_snapshot_of_property_map(self) -> None:
+        properties = {DeclaredPropertyName("kind"): PropertyValue("original")}
+        partition = FilesetPartition(FilesetName("source"), properties, frozenset({ProjectPathId("@/a.py")}))
+        properties[DeclaredPropertyName("kind")] = PropertyValue("changed")
 
-    def test_model_validate__filename_requires_canonical_identity(self) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            FilesetPartition.model_validate(
-                {"fileset": "readme", "properties": {}, "filenames": ["@/docs/../README.md"]}
-            )
+        assert partition.properties == {"kind": "original"}
 
-    @pytest.mark.parametrize("value", ["", MISSING])
-    def test_model_validate__partition_uses_resolved_properties(self, value: str | MissingValue) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            FilesetPartition.model_validate(
-                {"fileset": "readme", "properties": {"kind": value}, "filenames": ["@/README.md"]}
-            )
+    def test_eq__compares_fileset_complete_property_map_and_members_by_value(self) -> None:
+        fileset = FilesetName("source")
+        properties = {DeclaredPropertyName("kind"): PropertyValue("code")}
+        filenames = frozenset({ProjectPathId("@/a.py"), ProjectPathId("@/b.py")})
+        partition = FilesetPartition(fileset, properties, filenames)
+
+        assert partition == FilesetPartition(fileset, dict(properties), frozenset(reversed(sorted(filenames))))
+        assert partition != FilesetPartition(FilesetName("other"), properties, filenames)
+        assert partition != FilesetPartition(fileset, {}, filenames)
+        assert partition != FilesetPartition(fileset, properties, frozenset({ProjectPathId("@/a.py")}))
+
+    def test_setattr__fields_are_read_only(self) -> None:
+        partition = FilesetPartition(FilesetName("source"), {}, frozenset({ProjectPathId("@/a.py")}))
+
+        with pytest.raises(AttributeError):
+            setattr(partition, "fileset", FilesetName("other"))
+        with pytest.raises(AttributeError):
+            setattr(partition, "properties", {DeclaredPropertyName("kind"): PropertyValue("code")})
+        with pytest.raises(AttributeError):
+            setattr(partition, "filenames", frozenset({ProjectPathId("@/b.py")}))

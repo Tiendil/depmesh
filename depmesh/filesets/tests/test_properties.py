@@ -6,11 +6,10 @@ import pydantic
 import pytest
 from llm_tool_cli.paths import ProjectPathId, ProjectRootPath
 
-from depmesh.filesets import errors
+from depmesh.filesets import Bindings, errors
 from depmesh.filesets.entities import (
     MISSING,
     BindingName,
-    Bindings,
     DeclaredPropertyName,
     FilesetName,
 )
@@ -97,7 +96,7 @@ class TestPropertyTemplate:
     @pytest.mark.parametrize("value", ["", "  literal  "])
     def test_render__constant_text(self, value: str) -> None:
         result = PropertyTemplate(value).render(
-            {}, identity=self.identity, fileset=self.fileset, property_name=self.property_name
+            Bindings(), identity=self.identity, fileset=self.fileset, property_name=self.property_name
         )
 
         assert result.unwrap() == value

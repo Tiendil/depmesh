@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Annotated, ClassVar
+import json
+from typing import TYPE_CHECKING, Annotated, ClassVar
 
 import pydantic
 from llm_tool_cli.core.entities import ExitCode
@@ -8,11 +9,48 @@ from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.core import errors as core_errors
 from depmesh.filesets.entities import (
+    BindingMap,
     BindingName,
-    Bindings,
     FilesetName,
     PropertyName,
 )
+
+if TYPE_CHECKING:
+    from depmesh.filesets.selections import SelectionExpression
+
+
+def describe_scope(scope: FilesetName | SelectionExpression) -> str:
+    """Describe the enclosing fileset or rule selection for diagnostics."""
+    if isinstance(scope, str):
+        return f"fileset `{scope}`"
+    description = json.dumps(
+        scope.model_dump(mode="python"),
+        sort_keys=True,
+        default=lambda values: sorted(values, key=repr),
+    )
+    return f"rule selection {description}"
+
+
+class InternalError(core_errors.InternalError):
+    """Root for internal fileset failures."""
+
+
+class EmptySelectionPartition(InternalError):
+    message_template = "Selection partition with bindings {bindings!r} must contain filenames."
+
+
+class EmptyFilesetPartition(InternalError):
+    message_template = "Fileset partition for {fileset!r} must contain filenames."
+
+
+class UncoalescedSelectionPartitions(InternalError):
+    message_template = "Selection partitions with identical bindings {bindings!r} must be coalesced."
+
+
+class OverlappingSelectionPartitions(InternalError):
+    message_template = (
+        "Selection partitions must have disjoint filenames; {filename!r} belongs to multiple partitions."
+    )
 
 
 class EnvironmentError(core_errors.EnvironmentError):
@@ -90,8 +128,23 @@ class AmbiguousSelection(EnvironmentError):
     ways_to_fix: list[str] = ["Make overlapping alternatives agree on relevant bindings, or narrow the selection."]
     identity: ProjectPathId
     context: str
-    first: Bindings
-    second: Bindings
+    first: BindingMap
+    second: BindingMap
+
+    @classmethod
+    def from_conflict(
+        cls,
+        identity: ProjectPathId,
+        scope: FilesetName | SelectionExpression,
+        first: BindingMap,
+        second: BindingMap,
+    ) -> AmbiguousSelection:
+        return cls(
+            identity=identity,
+            context=describe_scope(scope),
+            first=dict(sorted(first.items())),
+            second=dict(sorted(second.items())),
+        )
 
 
 class RequiredPropertyBinding(EnvironmentError):

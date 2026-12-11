@@ -5,15 +5,17 @@ from pathlib import Path
 import pydantic
 import pytest
 from llm_tool_cli.paths import ProjectPathId
+from llm_tool_cli.paths.errors import InvalidProjectPath
+from pytest_mock import MockerFixture
 
-from depmesh.filesets import errors
+from depmesh.filesets import Bindings, SelectionMatches, SelectionPartition, errors
 from depmesh.filesets.entities import (
     MISSING,
     BindingGuarantee,
     BindingName,
-    Bindings,
     DeclaredPropertyName,
     FilesetName,
+    FilesetPartition,
     LiteralConstraint,
     MissingValue,
     PropertyConstraint,
@@ -25,26 +27,161 @@ from depmesh.filesets.selections import PropertySelection
 from depmesh.filesets.tests.make import (
     ambiguous_selection,
     define,
+    difference,
     exact,
     glob,
     literal,
-    make_match_context,
+    make_bindings,
+    make_files,
     make_selection_context,
+    make_selection_partition,
+    make_selection_validation_context,
     make_valid_catalog,
+    reference,
     select,
     variable,
 )
-from depmesh.filesets.validation import rule_selection_context
 
 
 class TestPropertySelection:
+    @pytest.mark.parametrize(
+        ("fileset", "expected"),
+        [
+            ("source", (make_selection_partition("@/src/library/api.py"),)),
+            (None, (make_selection_partition("@/src/library/api.py", "@/other.py"),)),
+        ],
+    )
+    def test_discover_matches__resolves_and_filters_selected_filesets(
+        self, tmp_path: Path, fileset: str | None, expected: tuple[SelectionPartition, ...]
+    ) -> None:
+        make_files(
+            tmp_path, "src/api.py", "src/library/api.py", "src/excluded/api.py", "other.py", "plain.py", "unrelated.py"
+        )
+        catalog = make_valid_catalog(
+            source=define(
+                difference(glob("@/src/{**package}/api.py"), exact("@/src/excluded/api.py")), module="{package?}"
+            ),
+            alias=define(reference("source")),
+            other=define(exact("@/other.py"), module="other"),
+            plain=define(exact("@/plain.py")),
+        )
+        context = make_selection_context(tmp_path, catalog)
+        selection = select(fileset, module=literal("library", "other"))
+
+        assert selection.discover_matches(context, frozenset()).unwrap().partitions == expected
+
+    def test_discover_matches__empty_catalog(self, tmp_path: Path) -> None:
+        make_files(tmp_path, "unclassified.py")
+        context = make_selection_context(tmp_path)
+
+        assert (
+            select(None, identity=variable("P")).discover_matches(context, frozenset({BindingName("P")})).unwrap()
+            == SelectionMatches()
+        )
+
+    def test_discover_matches__does_not_enumerate_unselected_fileset(self, tmp_path: Path) -> None:
+        make_files(tmp_path, "a.py")
+        catalog = make_valid_catalog(source=define(exact("@/a.py"), module="code"), bad=define(glob("@/../*.py")))
+        context = make_selection_context(tmp_path, catalog)
+
+        assert select("source", module=literal("code")).discover_matches(context, frozenset()).unwrap().partitions == (
+            make_selection_partition("@/a.py"),
+        )
+        assert select(None, module=literal("code")).discover_matches(context, frozenset()).is_err(InvalidProjectPath)
+
+    def test_discover_matches__evaluates_constraints_once_per_complete_property_partition(
+        self, tmp_path: Path, mocker: MockerFixture
+    ) -> None:
+        make_files(tmp_path, "tests/first/test_api.py", "tests/second/test_api.py", "tests/third/test_other.py")
+        catalog = make_valid_catalog(
+            source=define(glob("@/tests/{*case}/test_{*module}.py"), target="@/src/{case}/../{module}.py")
+        )
+        context = make_selection_context(tmp_path, catalog)
+        selection = select("source", target=variable("P"))
+        constraint_spy = mocker.spy(PropertySelection, "_match_constraints")
+
+        assert selection.discover_matches(context, frozenset({BindingName("P")})).unwrap().partitions == (
+            make_selection_partition("@/tests/first/test_api.py", "@/tests/second/test_api.py", P="@/src/api.py"),
+            make_selection_partition("@/tests/third/test_other.py", P="@/src/other.py"),
+        )
+        assert constraint_spy.call_count == 2
+
+    @pytest.mark.parametrize("optional", [False, True])
+    def test_discover_matches__identity_bindings_split_common_property_partition(
+        self, tmp_path: Path, optional: bool
+    ) -> None:
+        make_files(tmp_path, "a.py", "b.py")
+        catalog = make_valid_catalog(source=define(glob("@/*.py"), kind="code"))
+        context = make_selection_context(tmp_path, catalog)
+        selection = select("source", kind=literal("code"), identity=variable("P", optional=optional))
+
+        assert selection.discover_matches(context, frozenset({BindingName("P")})).unwrap().partitions == (
+            make_selection_partition("@/a.py", P="@/a.py"),
+            make_selection_partition("@/b.py", P="@/b.py"),
+        )
+
+    def test__match_partition__identity_constraint_is_evaluated_before_projection(self) -> None:
+        partition = FilesetPartition(
+            fileset=FilesetName("source"),
+            properties={DeclaredPropertyName("target"): PropertyValue("@/a.py")},
+            filenames=frozenset({ProjectPathId("@/a.py"), ProjectPathId("@/b.py")}),
+        )
+        selection = select("source", identity=variable("P"), target=variable("P"))
+
+        assert list(selection._match_partition(partition, frozenset())) == [make_selection_partition("@/a.py")]
+
+    def test_discover_matches__catalog_wide_selector_can_bind_missing_undeclared_property(
+        self, tmp_path: Path
+    ) -> None:
+        make_files(tmp_path, "a.py", "b.py")
+        catalog = make_valid_catalog(plain=define(exact("@/a.py")), other=define(exact("@/b.py"), module="other"))
+        selection = select(None, module=variable("M", optional=True))
+        context = make_selection_context(tmp_path, catalog, scope=selection)
+
+        assert selection.discover_matches(context, frozenset({BindingName("M")})).unwrap().partitions == (
+            make_selection_partition("@/a.py", M=MISSING),
+            make_selection_partition("@/b.py", M="other"),
+        )
+
+    def test_discover_matches__catalog_wide_agreement_uses_only_relevant_bindings(self, tmp_path: Path) -> None:
+        make_files(tmp_path, "a.py", "b.py")
+        catalog = make_valid_catalog(
+            first=define(glob("@/*.py"), module="library", kind="code"),
+            second=define(exact("@/a.py"), module="library", kind="test"),
+        )
+        selection = select(None, module=variable("M"), kind=variable("K"))
+        context = make_selection_context(tmp_path, catalog, scope=selection)
+
+        assert selection.discover_matches(context, frozenset({BindingName("M")})).unwrap().partitions == (
+            make_selection_partition("@/a.py", "@/b.py", M="library"),
+        )
+        (failure,) = selection.discover_matches(context, frozenset({BindingName("M"), BindingName("K")})).unwrap_err()
+        assert isinstance(failure, errors.AmbiguousSelection)
+        assert failure.identity == "@/a.py"
+        assert failure.context == errors.describe_scope(selection)
+
+    def test_discover_matches__later_property_error_precedes_agreement(self, tmp_path: Path) -> None:
+        make_files(tmp_path, "src/api.py")
+        catalog = make_valid_catalog(
+            first=define(exact("@/src/api.py"), module="library"),
+            second=define(exact("@/src/api.py"), module="storage"),
+            last=define(glob("@/src/{**package}/api.py"), module="{package}"),
+        )
+        selection = select(None, module=variable("M"))
+        context = make_selection_context(tmp_path, catalog, scope=selection)
+
+        (failure,) = selection.discover_matches(context, frozenset({BindingName("M")})).unwrap_err()
+
+        assert isinstance(failure, errors.RequiredPropertyBinding)
+        assert failure.fileset == "last"
+
     @pytest.mark.parametrize("optional", [False, True])
     def test__match_constraints__identity_is_always_present(self, optional: bool) -> None:
         selection = select("source", identity=variable("P", optional=optional))
 
-        assert selection._match_constraints(ProjectPathId("@/a.py"), {}) == {"P": "@/a.py"}
+        assert selection._match_constraints(ProjectPathId("@/a.py"), {}) == make_bindings(P="@/a.py")
 
-    @pytest.mark.parametrize(("target", "expected"), [("@/a.py", {"P": "@/a.py"}), ("@/other.py", None)])
+    @pytest.mark.parametrize(("target", "expected"), [("@/a.py", make_bindings(P="@/a.py")), ("@/other.py", None)])
     def test__match_constraints__identity_and_path_property_can_share_a_variable(
         self, target: str, expected: Bindings | None
     ) -> None:
@@ -57,18 +194,18 @@ class TestPropertySelection:
         selection = select("source", module=literal("$M"))
         properties = {DeclaredPropertyName("module"): PropertyValue("$M")}
 
-        assert selection._match_constraints(ProjectPathId("@/a.py"), properties) == {}
+        assert selection._match_constraints(ProjectPathId("@/a.py"), properties) == Bindings()
 
     @pytest.mark.parametrize(
         ("constraint", "expected"),
         [
-            (literal("  code  "), {}),
-            (literal("other", "  code  "), {}),
+            (literal("  code  "), Bindings()),
+            (literal("other", "  code  "), Bindings()),
             (literal("code"), None),
             (literal("*"), None),
             (literal(MISSING), None),
-            (variable("M"), {"M": "  code  "}),
-            (variable("M", optional=True), {"M": "  code  "}),
+            (variable("M"), make_bindings(M="  code  ")),
+            (variable("M", optional=True), make_bindings(M="  code  ")),
         ],
     )
     def test__match_constraints__present_property(
@@ -83,10 +220,10 @@ class TestPropertySelection:
         ("constraint", "expected"),
         [
             (literal("other"), None),
-            (literal(MISSING), {}),
-            (literal("other", MISSING), {}),
+            (literal(MISSING), Bindings()),
+            (literal("other", MISSING), Bindings()),
             (variable("M"), None),
-            (variable("M", optional=True), {"M": MISSING}),
+            (variable("M", optional=True), make_bindings(M=MISSING)),
         ],
     )
     def test__match_constraints__missing_property(
@@ -99,9 +236,9 @@ class TestPropertySelection:
     @pytest.mark.parametrize(
         ("first", "second", "expected"),
         [
-            ("same", "same", {"M": "same"}),
+            ("same", "same", make_bindings(M="same")),
             ("left", "right", None),
-            ("", "", {"M": MISSING}),
+            ("", "", make_bindings(M=MISSING)),
             ("", "present", None),
         ],
     )
@@ -117,33 +254,36 @@ class TestPropertySelection:
 
         assert selection._match_constraints(ProjectPathId("@/a.py"), properties) == expected
 
-    @pytest.mark.parametrize(("second_path", "expected"), [("@/a.py", {"M": "storage"}), ("@/b.py", None)])
+    @pytest.mark.parametrize(("second_path", "expected"), [("@/a.py", make_bindings(M="storage")), ("@/b.py", None)])
     def test_match__scoped_selector_uses_only_named_fileset(
         self, tmp_path: Path, second_path: str, expected: Bindings | None
     ) -> None:
         catalog = make_valid_catalog(
             first=define(exact("@/a.py"), module="library"), second=define(exact(second_path), module="storage")
         )
-        context = make_match_context(tmp_path, "@/a.py", catalog)
+        path = ProjectPathId("@/a.py")
+        context = make_selection_context(tmp_path, catalog)
         selection = select("second", module=variable("M"))
 
-        assert selection.match(context, frozenset({BindingName("M")})).unwrap() == expected
+        assert selection.match(context, path, frozenset({BindingName("M")})).unwrap() == expected
 
     def test_match__catalog_wide_missing_selector_accepts_undeclared_property_in_member(self, tmp_path: Path) -> None:
         catalog = make_valid_catalog(source=define(exact("@/a.py")), other=define(exact("@/b.py"), module="other"))
-        context = make_match_context(tmp_path, "@/a.py", catalog)
+        path = ProjectPathId("@/a.py")
+        context = make_selection_context(tmp_path, catalog)
         selection = select(None, module=variable("M", optional=True))
 
-        assert selection.match(context, frozenset({BindingName("M")})).unwrap() == {"M": MISSING}
+        assert selection.match(context, path, frozenset({BindingName("M")})).unwrap() == make_bindings(M=MISSING)
 
     def test_match__catalog_wide_selector_does_not_merge_property_maps(self, tmp_path: Path) -> None:
         catalog = make_valid_catalog(
             first=define(exact("@/a.py"), kind="code"), second=define(exact("@/a.py"), module="library")
         )
-        context = make_match_context(tmp_path, "@/a.py", catalog)
+        path = ProjectPathId("@/a.py")
+        context = make_selection_context(tmp_path, catalog)
         selection = select(None, kind=literal("code"), module=variable("M"))
 
-        assert selection.match(context, frozenset({BindingName("M")})).unwrap() is None
+        assert selection.match(context, path, frozenset({BindingName("M")})).unwrap() is None
 
     def test_match__catalog_wide_matches_ignore_irrelevant_binding_differences(self, tmp_path: Path) -> None:
         catalog = make_valid_catalog(
@@ -151,19 +291,21 @@ class TestPropertySelection:
             second=define(exact("@/a.py"), module="library", kind="test"),
         )
         selection = select(None, module=variable("M"), kind=variable("K"))
-        context = make_match_context(tmp_path, "@/a.py", catalog, scope=selection)
+        path = ProjectPathId("@/a.py")
+        context = make_selection_context(tmp_path, catalog, scope=selection)
 
-        assert selection.match(context, frozenset({BindingName("M")})).unwrap() == {"M": "library"}
-        (failure,) = selection.match(context, frozenset({BindingName("M"), BindingName("K")})).unwrap_err()
+        assert selection.match(context, path, frozenset({BindingName("M")})).unwrap() == make_bindings(M="library")
+        (failure,) = selection.match(context, path, frozenset({BindingName("M"), BindingName("K")})).unwrap_err()
         assert isinstance(failure, errors.AmbiguousSelection)
-        assert failure.context == rule_selection_context(selection)
+        assert failure.context == errors.describe_scope(selection)
 
     def test_match__irrelevant_repeated_variables_still_constrain_match(self, tmp_path: Path) -> None:
         catalog = make_valid_catalog(source=define(exact("@/a.py"), first="left", second="right"))
-        context = make_match_context(tmp_path, "@/a.py", catalog)
+        path = ProjectPathId("@/a.py")
+        context = make_selection_context(tmp_path, catalog)
         selection = select("source", first=variable("M"), second=variable("M"))
 
-        assert selection.match(context, frozenset()).unwrap() is None
+        assert selection.match(context, path, frozenset()).unwrap() is None
 
     @pytest.mark.parametrize(
         "selection", [select("source", module=literal("library")), select("source", kind=literal("code"))]
@@ -172,9 +314,10 @@ class TestPropertySelection:
         self, tmp_path: Path, selection: PropertySelection
     ) -> None:
         catalog = make_valid_catalog(source=define(ambiguous_selection(), module="{module}", kind="code"))
-        context = make_match_context(tmp_path, "@/src/library/storage/operations.py", catalog)
+        path = ProjectPathId("@/src/library/storage/operations.py")
+        context = make_selection_context(tmp_path, catalog)
 
-        assert selection.match(context, frozenset()).is_err(errors.AmbiguousSelection)
+        assert selection.match(context, path, frozenset()).is_err(errors.AmbiguousSelection)
 
     def test_match__later_property_error_precedes_agreement(self, tmp_path: Path) -> None:
         catalog = make_valid_catalog(
@@ -182,10 +325,11 @@ class TestPropertySelection:
             second=define(exact("@/src/api.py"), module="storage"),
             last=define(glob("@/src/{**package}/api.py"), module="{package}"),
         )
-        context = make_match_context(tmp_path, "@/src/api.py", catalog)
+        path = ProjectPathId("@/src/api.py")
+        context = make_selection_context(tmp_path, catalog)
         selection = select(None, module=variable("M"))
 
-        (failure,) = selection.match(context, frozenset({BindingName("M")})).unwrap_err()
+        (failure,) = selection.match(context, path, frozenset({BindingName("M")})).unwrap_err()
 
         assert isinstance(failure, errors.RequiredPropertyBinding)
         assert failure.fileset == "last"
@@ -207,19 +351,19 @@ class TestPropertySelection:
         assert select(fileset, kind=literal("code")).referenced_filesets() == expected
 
     def test_validate_in_context__allows_scoped_identity_and_path_constraint_in_fileset(self) -> None:
-        context = make_selection_context(filesets=("source",), properties=("target",), in_fileset=True)
+        context = make_selection_validation_context(filesets=("source",), properties=("target",), in_fileset=True)
         selection = select("source", identity=variable("P"), target=literal("@/test.py"))
 
         assert selection.validate_in_context(context).is_ok()
 
     @pytest.mark.parametrize("fileset", [None, "source"])
     def test_validate_in_context__allows_scoped_and_catalog_wide_rule_selections(self, fileset: str | None) -> None:
-        context = make_selection_context(filesets=("source",), properties=("kind",))
+        context = make_selection_validation_context(filesets=("source",), properties=("kind",))
 
         assert select(fileset, kind=literal("code")).validate_in_context(context).is_ok()
 
     def test_validate_in_context__requires_named_scope_in_fileset(self) -> None:
-        context = make_selection_context(properties=("kind",), in_fileset=True)
+        context = make_selection_validation_context(properties=("kind",), in_fileset=True)
 
         assert select(None, kind=literal("code")).validate_in_context(context).unwrap_err() == [
             errors.InvalidSelection(
@@ -228,7 +372,7 @@ class TestPropertySelection:
         ]
 
     def test_validate_in_context__reports_unknown_scope_before_property(self) -> None:
-        context = make_selection_context(filesets=("source",))
+        context = make_selection_validation_context(filesets=("source",))
         selection = select("absent", unknown=variable("M", optional=True))
 
         assert selection.validate_in_context(context).unwrap_err() == [
@@ -236,7 +380,7 @@ class TestPropertySelection:
         ]
 
     def test_validate_in_context__reports_unknown_property_before_invalid_literal(self) -> None:
-        context = make_selection_context(filesets=("source",))
+        context = make_selection_validation_context(filesets=("source",))
         selection = select("source", unknown=literal("@/test.py"))
 
         assert selection.validate_in_context(context).unwrap_err() == [
@@ -244,7 +388,7 @@ class TestPropertySelection:
         ]
 
     def test_validate_in_context__rejects_literal_file_identity_in_rule_constraint(self) -> None:
-        context = make_selection_context(properties=("target",))
+        context = make_selection_validation_context(properties=("target",))
         selection = select(None, target=literal("other", "@/test.py"))
 
         assert selection.validate_in_context(context).unwrap_err() == [

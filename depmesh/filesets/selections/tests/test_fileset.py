@@ -4,39 +4,79 @@ from pathlib import Path
 
 import pydantic
 import pytest
+from llm_tool_cli.paths import ProjectPathId
+from llm_tool_cli.paths.errors import InvalidProjectPath
 
-from depmesh.filesets import errors
-from depmesh.filesets.entities import BindingName, Bindings, FilesetName
+from depmesh.filesets import Bindings, errors
+from depmesh.filesets.entities import BindingName, FilesetName
 from depmesh.filesets.selections import FilesetSelection
 from depmesh.filesets.tests.make import (
     ambiguous_selection,
     define,
+    difference,
+    exact,
     glob,
-    make_match_context,
+    make_files,
     make_selection_context,
+    make_selection_partition,
+    make_selection_validation_context,
     make_valid_catalog,
     reference,
 )
 
 
 class TestFilesetSelection:
-    @pytest.mark.parametrize(("identity", "expected"), [("@/src/api.py", {}), ("@/other.py", None)])
+    def test_discover_matches__follows_references_and_hides_bindings_without_rendering(self, tmp_path: Path) -> None:
+        make_files(tmp_path, "src/api.py", "src/other/api.py", "src/excluded/api.py", "other.py")
+        catalog = make_valid_catalog(
+            alias=define(reference("source")),
+            source=define(
+                difference(glob("@/src/{**package}/api.py"), exact("@/src/excluded/api.py")), package="{package}"
+            ),
+        )
+        context = make_selection_context(tmp_path, catalog)
+
+        assert reference("alias").discover_matches(
+            context, frozenset({BindingName("package")})
+        ).unwrap().partitions == (
+            make_selection_partition("@/src/api.py", "@/src/other/api.py"),
+        )
+
+    def test_discover_matches__propagates_referenced_discovery_error(self, tmp_path: Path) -> None:
+        context = make_selection_context(tmp_path, make_valid_catalog(source=define(glob("@/../*.py"))))
+
+        assert reference("source").discover_matches(context, frozenset()).is_err(InvalidProjectPath)
+
+    def test_discover_matches__does_not_hide_referenced_ambiguity(self, tmp_path: Path) -> None:
+        make_files(tmp_path, "src/library/storage/operations.py")
+        catalog = make_valid_catalog(source=define(ambiguous_selection(), module="{module}"))
+        selection = reference("source")
+        context = make_selection_context(tmp_path, catalog, scope=selection)
+
+        (failure,) = selection.discover_matches(context, frozenset()).unwrap_err()
+
+        assert isinstance(failure, errors.AmbiguousSelection)
+        assert failure.context == "fileset `source`"
+
+    @pytest.mark.parametrize(("identity", "expected"), [("@/src/api.py", Bindings()), ("@/other.py", None)])
     def test_match__hides_bindings_and_does_not_render_properties(
         self, tmp_path: Path, identity: str, expected: Bindings | None
     ) -> None:
         catalog = make_valid_catalog(source=define(glob("@/src/{**package}/{*module}.py"), package="{package}"))
-        context = make_match_context(tmp_path, identity, catalog)
+        path = ProjectPathId(identity)
+        context = make_selection_context(tmp_path, catalog)
 
-        result = reference("source").match(context, frozenset({BindingName("package")}))
+        result = reference("source").match(context, path, frozenset({BindingName("package")}))
 
         assert result.unwrap() == expected
 
     def test_match__does_not_hide_referenced_ambiguity(self, tmp_path: Path) -> None:
         catalog = make_valid_catalog(source=define(ambiguous_selection(), module="{module}"))
         selection = reference("source")
-        context = make_match_context(tmp_path, "@/src/library/storage/operations.py", catalog, scope=selection)
+        path = ProjectPathId("@/src/library/storage/operations.py")
+        context = make_selection_context(tmp_path, catalog, scope=selection)
 
-        (failure,) = selection.match(context, frozenset()).unwrap_err()
+        (failure,) = selection.match(context, path, frozenset()).unwrap_err()
 
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.context == "fileset `source`"
@@ -48,12 +88,12 @@ class TestFilesetSelection:
         assert reference("unknown").referenced_filesets() == frozenset({FilesetName("unknown")})
 
     def test_validate_in_context__accepts_declared_fileset(self) -> None:
-        context = make_selection_context(filesets=("source",))
+        context = make_selection_validation_context(filesets=("source",))
 
         assert reference("source").validate_in_context(context).is_ok()
 
     def test_validate_in_context__rejects_unknown_fileset(self) -> None:
-        context = make_selection_context(filesets=("source",))
+        context = make_selection_validation_context(filesets=("source",))
 
         assert reference("absent").validate_in_context(context).unwrap_err() == [
             errors.UnknownFileset(context=context.location, fileset=FilesetName("absent"))

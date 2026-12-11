@@ -11,7 +11,7 @@ from depmesh.filesets.tests.make import (
     glob,
     intersection,
     literal,
-    make_selection_context,
+    make_selection_validation_context,
     reference,
     select,
     union,
@@ -48,7 +48,9 @@ class TestSelection:
         )
 
     def test_validate_in_context__returns_first_child_failure(self) -> None:
-        context = make_selection_context(filesets=("source",), properties=("module",), location="rule endpoint")
+        context = make_selection_validation_context(
+            filesets=("source",), properties=("module",), location="rule endpoint"
+        )
         selection = union(
             reference("outer_missing"),
             intersection(
@@ -66,7 +68,9 @@ class TestSelection:
         ]
 
     def test_validate_in_context__parent_failure_precedes_child_failures(self) -> None:
-        context = make_selection_context(filesets=("source",), properties=("module",), location="rule endpoint")
+        context = make_selection_validation_context(
+            filesets=("source",), properties=("module",), location="rule endpoint"
+        )
         selection = difference(exact("@/physical.py"), select("absent", module=variable("M")))
 
         assert selection.validate_in_context(context).unwrap_err() == [
@@ -74,7 +78,9 @@ class TestSelection:
         ]
 
     def test_validate_in_context__returns_first_failing_descendant_after_successful_children(self) -> None:
-        context = make_selection_context(filesets=("source",), properties=("module",), location="rule endpoint")
+        context = make_selection_validation_context(
+            filesets=("source",), properties=("module",), location="rule endpoint"
+        )
         selection = union(
             reference("source"),
             intersection(

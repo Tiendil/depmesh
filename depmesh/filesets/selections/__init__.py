@@ -1,4 +1,4 @@
-"""Selection expressions and their common evaluation and validation interface."""
+"""Selection expressions and their common discovery, evaluation, and validation interface."""
 
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 from depmesh.filesets.selections.difference import DifferenceSelection

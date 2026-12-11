@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pydantic
 import pytest
 from llm_tool_cli.paths import FileGlobPattern, ProjectPathId
 
 from depmesh.filesets import (
+    Bindings,
     DifferenceSelection,
     ExactPathSelection,
     FilesetCatalog,
@@ -14,6 +17,7 @@ from depmesh.filesets import (
     IntersectionSelection,
     PropertySelection,
     PropertyTemplate,
+    SelectionMatches,
     UnionSelection,
 )
 from depmesh.filesets.entities import (
@@ -25,9 +29,62 @@ from depmesh.filesets.entities import (
     PropertyValue,
     VariableConstraint,
 )
+from depmesh.filesets.tests.make import (
+    define,
+    glob,
+    make_bindings,
+    make_files,
+    make_selection_context,
+    make_selection_partition,
+    make_valid_catalog,
+)
 
 
 class TestFilesetDefinition:
+    def test_relevant_binding_names__collects_unique_required_and_optional_references(self) -> None:
+        definition = FilesetDefinition(
+            selection=GlobSelection(pattern=FileGlobPattern("@/{*A}/{*B}/{*unused}.py")),
+            properties={
+                PropertyName("first"): PropertyTemplate("{A}{B?}{A?}"),
+                PropertyName("second"): PropertyTemplate("{B}"),
+                PropertyName("constant"): PropertyTemplate("literal"),
+            },
+        )
+
+        assert definition.relevant_binding_names() == frozenset({BindingName("A"), BindingName("B")})
+
+    def test_relevant_binding_names__no_referenced_names(self) -> None:
+        definition = FilesetDefinition(selection=GlobSelection(pattern=FileGlobPattern("@/{*unused}.py")))
+
+        assert definition.relevant_binding_names() == frozenset()
+
+    @pytest.mark.parametrize(
+        ("properties", "expected"),
+        [({"package": "{package}"}, make_bindings(package="")), ({}, Bindings())],
+    )
+    def test_match__projects_property_bindings_without_rendering(
+        self, tmp_path: Path, properties: dict[str, str], expected: Bindings
+    ) -> None:
+        definition = define(glob("@/src/{**package}/{*module}.py"), **properties)
+        catalog = make_valid_catalog(subject=definition)
+        context = make_selection_context(tmp_path, catalog)
+
+        assert definition.match(context, ProjectPathId("@/src/api.py")).unwrap() == expected
+        assert definition.match(context, ProjectPathId("@/other.py")).unwrap() is None
+
+    def test_discover_matches__groups_property_bindings_without_rendering(self, tmp_path: Path) -> None:
+        definition = define(glob("@/src/{**package}/{*module}.py"), package="{package}")
+        context = make_selection_context(tmp_path, make_valid_catalog(subject=definition))
+
+        assert definition.discover_matches(context).unwrap() == SelectionMatches()
+
+        make_files(tmp_path, "src/api.py", "src/core/one.py", "src/core/two.py", "other.py")
+
+        assert definition.discover_matches(context).unwrap().partitions == (
+            make_selection_partition("@/src/api.py", package=""),
+            make_selection_partition("@/src/core/one.py", "@/src/core/two.py", package="core"),
+        )
+
     def test_model_validate__empty_property_definitions_by_default(self) -> None:
         selection = ExactPathSelection(path=ProjectPathId("@/future.py"))
 

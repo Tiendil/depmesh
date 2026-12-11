@@ -5,11 +5,13 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
+from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.filesets.entities import BindingAvailability, BindingName, Bindings, FilesetName, PropertyName
+from depmesh.filesets.bindings import Bindings, SelectionMatches
+from depmesh.filesets.entities import BindingAvailability, BindingName, FilesetName, PropertyName
 
 if TYPE_CHECKING:
-    from depmesh.filesets.matching import MatchContext
+    from depmesh.filesets.context import SelectionContext
 
 
 class SelectionValidationContext(NamedTuple):
@@ -22,15 +24,28 @@ class SelectionValidationContext(NamedTuple):
 
 
 class Selection(BaseEntity, ABC):
-    """Common interface for selection evaluation and validation."""
+    """Common interface for discovery, evaluation, and validation."""
+
+    @abstractmethod
+    def discover_matches(
+        self,
+        context: SelectionContext,
+        relevant: frozenset[BindingName],
+    ) -> Result[SelectionMatches]:
+        """Discover existing matches, partitioned by their relevant binding assignments.
+
+        Every discovered filename belongs to exactly one returned partition.
+        """
+        ...
 
     @abstractmethod
     def match(
         self,
-        context: MatchContext,
+        context: SelectionContext,
+        identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
-        """Evaluate a validated selection against the context's eligible path.
+        """Evaluate a validated selection against an eligible project path.
 
         Return relevant bindings on success, or None for no match.
         """

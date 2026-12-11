@@ -4,15 +4,20 @@ from typing import TYPE_CHECKING, Annotated
 
 import pydantic
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
-from llm_tool_cli.paths import FileGlobPattern, glob_capture_names, match_glob
+from llm_tool_cli.paths import FileGlobPattern, ProjectPathId, enumerate_files, glob_capture_names, match_glob
 
 from depmesh.filesets import errors
-from depmesh.filesets.bindings import restrict_bindings
-from depmesh.filesets.entities import BindingAvailability, BindingGuarantee, BindingName, Bindings, BindingText
+from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
+from depmesh.filesets.entities import (
+    BindingAvailability,
+    BindingGuarantee,
+    BindingName,
+    BindingText,
+)
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 
 if TYPE_CHECKING:
-    from depmesh.filesets.matching import MatchContext
+    from depmesh.filesets.context import SelectionContext
 
 
 class GlobSelection(Selection):
@@ -27,16 +32,35 @@ class GlobSelection(Selection):
         return value
 
     @unwrap_to_error
+    def discover_matches(
+        self, context: SelectionContext, relevant: frozenset[BindingName]
+    ) -> Result[SelectionMatches]:
+        filenames = enumerate_files(context.root, self.pattern).unwrap()
+        if not filenames:
+            return Ok(SelectionMatches())
+        if not relevant.intersection(self.binding_availability()):
+            partition = SelectionPartition(bindings=Bindings(), filenames=frozenset(filenames))
+            return Ok(SelectionMatches(partitions=(partition,)))
+
+        partitions: list[SelectionPartition] = []
+        for identity in sorted(filenames):
+            bindings = self.match(context, identity, relevant).unwrap()
+            if bindings is not None:
+                partitions.append(SelectionPartition(bindings=bindings, filenames=frozenset({identity})))
+        return Ok(SelectionMatches.from_partitions(partitions))
+
+    @unwrap_to_error
     def match(
         self,
-        context: MatchContext,
+        context: SelectionContext,
+        identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
-        captures = match_glob(context.identity, self.pattern, context.root).unwrap()
+        captures = match_glob(identity, self.pattern, context.root).unwrap()
         if captures is None:
             return Ok(None)
-        bindings = {BindingName(name): BindingText(value) for name, value in captures.items()}
-        return Ok(restrict_bindings(bindings, relevant))
+        bindings = Bindings({BindingName(name): BindingText(value) for name, value in captures.items()})
+        return Ok(bindings.project(relevant))
 
     def binding_availability(self) -> BindingAvailability:
         return {BindingName(name): BindingGuarantee.guaranteed for name in glob_capture_names(self.pattern).unwrap()}

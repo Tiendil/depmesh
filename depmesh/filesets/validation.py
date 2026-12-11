@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 
 from llm_tool_cli.core.errors import EnvironmentErrors
@@ -17,15 +16,6 @@ from depmesh.filesets.entities import (
 from depmesh.filesets.selections import SelectionExpression, SelectionValidationContext
 
 
-def rule_selection_context(selection: SelectionExpression) -> str:
-    description = json.dumps(
-        selection.model_dump(mode="python"),
-        sort_keys=True,
-        default=lambda values: sorted(values, key=repr),
-    )
-    return f"rule selection {description}"
-
-
 def validate_catalog(catalog: FilesetCatalog) -> Result[None]:
     """Validate fileset references, binding availability, and definition context without filesystem access."""
     problems: EnvironmentErrors = []
@@ -38,7 +28,7 @@ def validate_catalog(catalog: FilesetCatalog) -> Result[None]:
             fileset_names=fileset_names,
             property_names=property_names,
             in_fileset=True,
-            location=f"fileset `{name}`",
+            location=errors.describe_scope(name),
         )
         result = definition.selection.validate_in_context(context)
         if result.is_err():
@@ -56,7 +46,7 @@ def validate_rule_selection(catalog: FilesetCatalog, selection: SelectionExpress
         fileset_names=frozenset(catalog.definitions),
         property_names=_property_names(catalog),
         in_fileset=False,
-        location=rule_selection_context(selection),
+        location=errors.describe_scope(selection),
     )
     result = selection.validate_in_context(context)
     problems = result.unwrap_err() if result.is_err() else []
