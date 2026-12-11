@@ -217,6 +217,14 @@ class TestValidateRuleSelection:
         assert isinstance(failure, errors.UnguaranteedSelectionBindings)
         assert failure.bindings == ("M",)
 
+    def test_reports_unknown_fileset_before_unguaranteed_binding(self) -> None:
+        catalog = make_valid_catalog(source=define(exact("@/a.py"), module="code"))
+        selection = union(reference("source"), select("absent", module=variable("M")))
+
+        assert validate_rule_selection(catalog, selection).unwrap_err() == [
+            errors.UnknownFileset(scope=("rule selection",), fileset=FilesetName("absent")),
+        ]
+
     def test_intersection_can_guarantee_variable_not_supplied_by_every_union_branch(self) -> None:
         catalog = make_valid_catalog(source=define(exact("@/a.py"), module="code"))
         binding = select("source", module=variable("M", optional=True))

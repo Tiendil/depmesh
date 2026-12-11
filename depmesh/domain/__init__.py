@@ -4,6 +4,7 @@ from depmesh.domain.entities import (
     Relation,
     RelationDescription,
     RelationId,
+    RelationPair,
 )
 
 __all__ = [
@@ -12,4 +13,5 @@ __all__ = [
     "Relation",
     "RelationDescription",
     "RelationId",
+    "RelationPair",
 ]

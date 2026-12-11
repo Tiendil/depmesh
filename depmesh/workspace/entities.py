@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from functools import cached_property
 from typing import Literal
 
@@ -11,11 +10,8 @@ from llm_tool_cli.core.entities import BaseEntity
 from depmesh.discovery.entities import DependencyRule, DependencyRuleConfig
 from depmesh.domain.entities import (
     Relation,
-    RelationDescription,
     RelationId,
 )
-
-RELATION_ID_RE = re.compile(r"^[a-z0-9_]+$")
 
 
 class RelationConfig(Relation):
@@ -24,20 +20,6 @@ class RelationConfig(Relation):
             id=self.id,
             description=self.description,
         )
-
-    @pydantic.field_validator("id")
-    @classmethod
-    def validate_relation_id(cls, value: str) -> RelationId:
-        if not RELATION_ID_RE.fullmatch(value):
-            raise ValueError("relation id must contain only lowercase ASCII letters, digits, and underscores")
-        return RelationId(value)
-
-    @pydantic.field_validator("description")
-    @classmethod
-    def validate_description(cls, value: str | None) -> RelationDescription | None:
-        if value == "":
-            raise ValueError("relation descriptions must be non-empty when present")
-        return RelationDescription(value) if value is not None else None
 
 
 class Config(BaseEntity):

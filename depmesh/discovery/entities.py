@@ -10,6 +10,7 @@ from depmesh.discovery.sources.base import ArtifactSourceBase
 from depmesh.discovery.sources.compiler import compile_source
 from depmesh.discovery.sources.entities import ArtifactSourceConfig
 from depmesh.domain.entities import ArtifactId, Dependency, RelationId
+from depmesh.filesets import SelectionExpression
 
 
 class DependencyRuleConfig(BaseEntity):
@@ -47,6 +48,14 @@ class DependencyRule(BaseEntity):
     relation: RelationId
     input_predicate: ArtifactPredicateBase
     output_source: ArtifactSourceBase
+
+
+class Rule(BaseEntity):
+    """A canonical relation between two fileset selections."""
+
+    relation: RelationId
+    source: SelectionExpression
+    target: SelectionExpression
 
 
 def compile_dependency_rule(config: DependencyRuleConfig) -> DependencyRule:

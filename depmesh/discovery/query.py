@@ -1,14 +1,17 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
+from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import PathInput, ProjectRootPath, normalize_path
 
 from depmesh.discovery import errors
 from depmesh.discovery.artifacts import EvaluationContext
-from depmesh.discovery.entities import DependencyRule, QueryResult
-from depmesh.domain.entities import ArtifactId, Dependency, Relation, RelationId
+from depmesh.discovery.entities import DependencyRule, QueryResult, Rule
+from depmesh.discovery.rules import evaluate_rule
+from depmesh.domain.entities import ArtifactId, Dependency, Relation, RelationId, RelationPair
+from depmesh.filesets import FilesetCatalog
 
 
 @unwrap_to_error
@@ -48,6 +51,46 @@ def query_dependencies(
     return Ok(QueryResult(dependencies=tuple(sorted(dependencies, key=lambda item: (item.relation, item.dependency)))))
 
 
+# Keep the validated catalog and rules explicit, including the shared mixed-path normalization inputs.
+@unwrap_to_error
+def query_fileset_dependencies(  # noqa: CFQ002
+    root: ProjectRootPath,
+    catalog: FilesetCatalog,
+    relations: tuple[RelationPair, ...],
+    rules: tuple[Rule, ...],
+    artifact: ArtifactId,
+    *,
+    relation_ids: set[RelationId] | None = None,
+    cwd: PathInput | None = None,
+) -> Result[QueryResult]:
+    """Query a validated catalog and relation rules, returning existing dependencies.
+
+    None selects every declared direction; an explicit set selects exactly those ids.
+    """
+    known_ids = {relation_id for relation in relations for relation_id in (relation.id, relation.reverse_id)}
+    selected_ids = known_ids if relation_ids is None else relation_ids
+    unknown_ids = selected_ids - known_ids
+    if unknown_ids:
+        return Err([errors.UnknownRelationFilter(relation=min(unknown_ids))])
+
+    identity = normalize_path(str(artifact), root, cwd=cwd).unwrap()
+    relations_by_id = {relation.id: relation for relation in relations}
+    dependencies: set[Dependency] = set()
+
+    for index, rule in enumerate(rules, start=1):
+        relation = relations_by_id[rule.relation]
+        with error_scope(f"rule {index} (`{rule.relation}`)", environment=True):
+            for relation_id, reverse in ((relation.id, False), (relation.reverse_id, True)):
+                if relation_id not in selected_ids:
+                    continue
+                filenames = evaluate_rule(root, catalog, rule, identity, reverse=reverse).unwrap()
+                dependencies.update(
+                    Dependency(relation=relation_id, dependency=ArtifactId(filename)) for filename in filenames
+                )
+
+    return Ok(QueryResult(dependencies=tuple(sorted(dependencies, key=lambda item: (item.relation, item.dependency)))))
+
+
 @unwrap_to_error
 def normalize_input_artifacts(
     root: ProjectRootPath,
@@ -73,7 +116,7 @@ def normalize_input_artifacts(
 
 def selected_relation_ids(
     relations_by_id: Mapping[RelationId, Relation],
-    relation_filters: list[RelationId] | None,
+    relation_filters: Sequence[str] | None,
 ) -> Result[set[RelationId]]:
     if not relation_filters:
         return Ok(set(relations_by_id))
@@ -81,9 +124,8 @@ def selected_relation_ids(
     selected: set[RelationId] = set()
 
     for relation_filter in relation_filters:
-        relation = relations_by_id.get(relation_filter)
-        if relation is not None:
-            selected.add(relation.id)
+        if relation_filter in relations_by_id:
+            selected.add(relations_by_id[RelationId(relation_filter)].id)
             continue
 
         return Err([errors.UnknownRelationFilter(relation=relation_filter)])

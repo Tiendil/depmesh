@@ -70,6 +70,7 @@ path = "depmesh.discovery"
 depends_on = [
     "depmesh.core",
     "depmesh.domain",
+    "depmesh.filesets",
 ]
 layer = "discovery"
 

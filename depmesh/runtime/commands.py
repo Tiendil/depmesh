@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from llm_tool_cli.cli import errors as cli_errors
 from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.result import Result, unwrap_to_error
@@ -9,7 +11,7 @@ from llm_tool_cli.paths.errors import InvalidProjectPath
 
 from depmesh.discovery.entities import QueryResult
 from depmesh.discovery.query import normalize_input_artifacts, query_dependencies, selected_relation_ids
-from depmesh.domain.entities import ArtifactId, Dependency, RelationId
+from depmesh.domain.entities import ArtifactId, Dependency
 from depmesh.protocol.cells import DependenciesCell, relation_cells
 from depmesh.workspace import Workspace
 
@@ -17,7 +19,7 @@ from depmesh.workspace import Workspace
 @unwrap_to_error
 def dependencies(
     artifacts: list[ArtifactId],
-    relation_filters: list[RelationId],
+    relation_filters: Sequence[str],
     *,
     workspace: Workspace,
     cwd: PathInput,

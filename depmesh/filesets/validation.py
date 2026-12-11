@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from llm_tool_cli.core.errors import EnvironmentErrors, error_scope
-from llm_tool_cli.core.result import Err, Ok, Result
+from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
 from depmesh.filesets import errors
 from depmesh.filesets.catalog import FilesetCatalog, FilesetDefinition
@@ -39,6 +39,7 @@ def validate_catalog(catalog: FilesetCatalog) -> Result[None]:
 
 
 @error_scope("rule selection", environment=True)
+@unwrap_to_error
 def validate_rule_selection(catalog: FilesetCatalog, selection: SelectionExpression) -> Result[None]:
     """Validate a single rule endpoint against a validated catalog, independently of the other endpoint."""
     context = SelectionValidationContext(
@@ -46,15 +47,14 @@ def validate_rule_selection(catalog: FilesetCatalog, selection: SelectionExpress
         property_names=_property_names(catalog),
         in_fileset=False,
     )
-    result = selection.validate_in_context(context)
-    problems = result.unwrap_err() if result.is_err() else []
+    selection.validate_in_context(context).unwrap()
     availability = selection.binding_availability()
     unguaranteed = tuple(
         sorted(name for name, guarantee in availability.items() if guarantee is BindingGuarantee.possible)
     )
     if unguaranteed:
-        problems.append(errors.UnguaranteedSelectionBindings(bindings=unguaranteed))
-    return Err(problems) if problems else Ok(None)
+        return Err([errors.UnguaranteedSelectionBindings(bindings=unguaranteed)])
+    return Ok(None)
 
 
 def _property_names(catalog: FilesetCatalog) -> frozenset[PropertyName]:

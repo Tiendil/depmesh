@@ -112,7 +112,7 @@ class TestDependenciesCell:
     def test_render__empty_result(self, protocol: Protocol) -> None:
         assert DependenciesCell(result=QueryResult(dependencies=()), relations=()).render(protocol) == []
 
-    @pytest.mark.parametrize("description", [None, "", "Artifacts tested by this artifact."])
+    @pytest.mark.parametrize("description", [None, "Artifacts tested by this artifact."])
     def test_render__optional_description(self, description: str | None) -> None:
         cells = DependenciesCell(
             result=QueryResult(dependencies=(dependency("tested_by", "@/a.py"),)),
@@ -163,9 +163,3 @@ class TestRelationCells:
 
     def test_empty(self) -> None:
         assert relation_cells(()) == []
-
-    def test_empty_description_is_preserved(self) -> None:
-        cell = relation_cells((relation("tests", ""),))[0]
-        assert cell.content == ""
-        assert cell.media_type == "text/markdown"
-        assert "description" not in cell.meta

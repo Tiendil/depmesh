@@ -899,14 +899,18 @@ output = {type = "command", command = "printf '@/café.py'; printf 'notice' >&2"
         assert "missing.toml" in result.stdout
         assert result.stderr == ""
 
-    def test_query_error_exit_code(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize("relation_filter", ["missing", "invalid-id"])
+    def test_query_error_exit_code(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relation_filter: str
+    ) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["dependencies", "--relation", "missing", "./src/a.py"])
+        result = CliRunner().invoke(app, ["dependencies", "--relation", relation_filter, "./src/a.py"])
 
         assert result.exit_code == 3
-        assert "unknown relation `missing`" in result.output
+        assert f"unknown relation `{relation_filter}`" in result.stdout
+        assert not result.stderr
 
     def test_automation_error_is_stdout_json(self, tmp_path: Path) -> None:
         config_path = tmp_path / "missing.toml"

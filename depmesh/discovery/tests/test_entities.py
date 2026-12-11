@@ -1,11 +1,20 @@
 from __future__ import annotations
 
+import pydantic
 import pytest
 
-from depmesh.discovery.entities import DependencyRuleConfig, QueryResult, compile_dependency_rule
+from depmesh.discovery.entities import DependencyRuleConfig, QueryResult, Rule, compile_dependency_rule
 from depmesh.discovery.predicates.glob import GlobPredicate
 from depmesh.discovery.sources.list import ListSource
 from depmesh.domain.entities import ArtifactId, Dependency, RelationId
+from depmesh.filesets.tests.make import reference
+
+
+class TestRule:
+    @pytest.mark.parametrize("relation", [None, 42, True, b"tested_by", "", "invalid-id"])
+    def test_rejects_invalid_relation_reference(self, relation: object) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            Rule.model_validate({"relation": relation, "source": reference("source"), "target": reference("target")})
 
 
 class TestDependencyRuleConfig:

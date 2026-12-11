@@ -4,15 +4,11 @@ from typing import Annotated
 
 import typer
 
-from depmesh.domain.entities import ArtifactId, RelationId
+from depmesh.domain.entities import ArtifactId
 
 
 def _parse_artifact(value: str) -> ArtifactId:
     return ArtifactId(value)
-
-
-def _parse_relation(value: str) -> RelationId:
-    return RelationId(value)
 
 
 ArtifactsArgument = Annotated[
@@ -24,10 +20,9 @@ ArtifactsArgument = Annotated[
 ]
 
 RelationOption = Annotated[
-    list[RelationId] | None,
+    list[str] | None,
     typer.Option(
         "-r",
         "--relation",
-        parser=_parse_relation,
     ),
 ]
