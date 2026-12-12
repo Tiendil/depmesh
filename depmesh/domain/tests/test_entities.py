@@ -2,31 +2,41 @@ from __future__ import annotations
 
 import pydantic
 import pytest
+from llm_tool_cli.core.entities import BaseEntity
 
 from depmesh.domain.entities import Relation, RelationDescription, RelationId, RelationPair
 
 
 class TestRelationId:
-    @pytest.mark.parametrize("value", ["tested_by", "tested_by_2", "2_tests", "_"])
-    def test_validate_python__valid_id(self, value: str) -> None:
-        assert pydantic.TypeAdapter(RelationId).validate_python(value) == value
+    class Model(BaseEntity):
+        value: RelationId
 
-    @pytest.mark.parametrize("value", ["", "Upper", "dash-id", "a b", "ñ", 42, True, b"id"])
-    def test_validate_python__invalid_id(self, value: object) -> None:
+    @pytest.mark.parametrize("value", ["tested_by", "tested_by_2", "2_tests", "_"])
+    def test_model_validate__valid_id(self, value: str) -> None:
+        assert self.Model.model_validate({"value": value}).value == value
+
+    def test_model_validate__trims_outer_whitespace(self) -> None:
+        assert self.Model.model_validate({"value": " \ttested_by\n "}).value == "tested_by"
+
+    @pytest.mark.parametrize("value", ["", " \n ", "Upper", "dash-id", "a b", "ñ", 42, True, b"id"])
+    def test_model_validate__invalid_id(self, value: object) -> None:
         with pytest.raises(pydantic.ValidationError):
-            pydantic.TypeAdapter(RelationId).validate_python(value)
+            self.Model.model_validate({"value": value})
 
 
 class TestRelationDescription:
-    def test_validate_python__nonempty_description(self) -> None:
+    class Model(BaseEntity):
+        value: RelationDescription
+
+    def test_model_validate__nonempty_description(self) -> None:
         value = "Tests that verify the artifact."
 
-        assert pydantic.TypeAdapter(RelationDescription).validate_python(value) == value
+        assert self.Model.model_validate({"value": value}).value == value
 
     @pytest.mark.parametrize("value", ["", 42, True, b"description"])
-    def test_validate_python__invalid_description(self, value: object) -> None:
+    def test_model_validate__invalid_description(self, value: object) -> None:
         with pytest.raises(pydantic.ValidationError):
-            pydantic.TypeAdapter(RelationDescription).validate_python(value)
+            self.Model.model_validate({"value": value})
 
 
 class TestRelation:
@@ -38,18 +48,18 @@ class TestRelation:
 
 class TestRelationPair:
     def test_validate_distinct_ids__accepts_lowercase_ascii_ids(self) -> None:
-        relation = RelationPair(id=RelationId(" tested_by_2"), reverse_id=RelationId("2_tests\n"))
+        relation = RelationPair(id=RelationId(" tested_by_2"), reverse_id=RelationId("2_tests "))
 
         assert relation.id == "tested_by_2"
         assert relation.reverse_id == "2_tests"
 
     @pytest.mark.parametrize("reverse_id", ["same", " same "])
-    def test_validate_distinct_ids__rejects_identical_ids(self, reverse_id: str) -> None:
+    def test_validate_distinct_ids__rejects_identical_ids_after_trimming(self, reverse_id: str) -> None:
         with pytest.raises(pydantic.ValidationError, match="canonical and reverse relation ids must differ"):
             RelationPair(id=RelationId("same"), reverse_id=RelationId(reverse_id))
 
     @pytest.mark.parametrize("field", ["id", "reverse_id"])
-    def test_rejects_direction_id_empty_after_normalization(self, field: str) -> None:
+    def test_rejects_direction_id_empty_after_trimming(self, field: str) -> None:
         data: dict[str, object] = {"id": "tested_by", "reverse_id": "tests"}
         data[field] = " \n "
 

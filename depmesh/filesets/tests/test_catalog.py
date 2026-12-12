@@ -131,12 +131,11 @@ class TestFilesetCatalog:
     def test_model_validate__empty_catalog_by_default(self) -> None:
         assert FilesetCatalog.model_validate({}).definitions == {}
 
-    def test_model_validate__names_are_distinct_without_case_or_whitespace_normalization(self) -> None:
+    def test_model_validate__names_are_case_sensitive(self) -> None:
         definition = FilesetDefinition(selection=ExactPathSelection(path=ProjectPathId("@/README.md")))
         definitions = {
             FilesetName("spec.Readme"): definition,
             FilesetName("spec.readme"): definition,
-            FilesetName(" spec.Readme "): definition,
         }
 
         assert FilesetCatalog.model_validate({"definitions": definitions}).definitions == definitions

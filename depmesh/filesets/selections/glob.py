@@ -8,12 +8,7 @@ from llm_tool_cli.paths import FileGlobPattern, ProjectPathId, enumerate_files, 
 
 from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
-from depmesh.filesets.entities import (
-    BindingAvailability,
-    BindingGuarantee,
-    BindingName,
-    BindingText,
-)
+from depmesh.filesets.entities import BindingAvailability, BindingGuarantee, BindingName, BindingText
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 
 if TYPE_CHECKING:
@@ -21,7 +16,7 @@ if TYPE_CHECKING:
 
 
 class GlobSelection(Selection):
-    pattern: Annotated[FileGlobPattern, pydantic.StringConstraints(strict=True, strip_whitespace=False, min_length=1)]
+    pattern: Annotated[FileGlobPattern, pydantic.StringConstraints(strict=True, min_length=1)]
 
     @pydantic.field_validator("pattern")
     @classmethod

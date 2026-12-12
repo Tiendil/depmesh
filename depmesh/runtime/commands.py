@@ -10,7 +10,7 @@ from llm_tool_cli.paths import PathInput, resolve_project_root
 from llm_tool_cli.paths.errors import InvalidProjectPath
 
 from depmesh.discovery.entities import QueryResult
-from depmesh.discovery.query import normalize_input_artifacts, query_dependencies, selected_relation_ids
+from depmesh.discovery.query import normalize_input_artifacts, query_fileset_dependencies, selected_relation_ids
 from depmesh.domain.entities import ArtifactId, Dependency
 from depmesh.protocol.cells import DependenciesCell, relation_cells
 from depmesh.workspace import Workspace
@@ -45,19 +45,19 @@ def dependencies(
     )
 
     for artifact in input_artifacts:
-        result = query_dependencies(
+        result = query_fileset_dependencies(
             project_root,
-            workspace.relations_by_id,
+            workspace.catalog,
+            workspace.relations,
             workspace.rules,
             artifact,
             relation_ids=relation_ids,
-            cwd=cwd,
         ).unwrap()
         dependencies.update(result.dependencies)
 
     result = QueryResult(dependencies=tuple(sorted(dependencies, key=lambda item: (item.relation, item.dependency))))
-    return output.get().emit([DependenciesCell(result=result, relations=workspace.relations)])
+    return output.get().emit([DependenciesCell(result=result, relations=tuple(workspace.relations_by_id.values()))])
 
 
 def relations(*, workspace: Workspace) -> Result[None]:
-    return output.get().emit(list(relation_cells(workspace.relations)))
+    return output.get().emit(list(relation_cells(tuple(workspace.relations_by_id.values()))))

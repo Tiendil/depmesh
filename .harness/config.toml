@@ -67,6 +67,7 @@ fragments = [
   ".vendor/shared-harness/catalog/agents.md.d/behavior/communication.md",
   ".vendor/shared-harness/catalog/agents.md.d/behavior/ask_developer_when.md",
   ".vendor/shared-harness/catalog/agents.md.d/behavior/working_with_text_artifacts.md",
+  ".vendor/shared-harness/catalog/agents.md.d/behavior/editing_specifications.md",
   ".vendor/shared-harness/catalog/agents.md.d/behavior/introducing_changes.md",
   ".harness/agents.md.d/behavior/introducing_changes.md",
   ".vendor/shared-harness/catalog/agents.md.d/behavior/restrictions/intro.md",

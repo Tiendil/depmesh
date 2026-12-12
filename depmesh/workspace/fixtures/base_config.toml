@@ -1,33 +1,27 @@
-version = 1
-
-################################
-# Relation: governed_by / governs
-################################
+version = 2
 
 [[relations]]
 id = "governed_by"
-# Describe what this relation returns for the queried artifact.
-# Use project terms such as specification, test, Python file, source module, or artifact.
+reverse_id = "governs"
 description = "Specifications that apply to the artifact."
+reverse_description = "Artifacts governed by the specification."
 
-[[relations]]
-id = "governs"
-# Reverse relations should get their own wording.
-# Here the queried artifact is a specification.
-description = "Artifacts governed by the specification."
-
-# Example: implementation files are governed by specification documents.
-# Uncomment and adjust this rule when the paths match your project.
+# Uncomment and adjust the filesets and rules you want to use.
 #
+# [filesets]
+# readme = "@/README.md"
+# readme_spec = "@/specs/documentation/readme.md"
+# python_files = { glob = "@/**/*.py" }
+# python_spec = "@/specs/python.md"
+#
+# A specification governs the project README.
 # [[rules]]
 # relation = "governed_by"
-# input = { type = "glob", pattern = "./src/**/*.py" }
-# output = { type = "files", pattern = "./specs/**/*.md" }
-
-# Example: specification documents govern implementation files.
-# Uncomment and adjust this rule when the paths match your project.
+# source = "readme"
+# target = "readme_spec"
 #
+# A Python specification governs every .py file.
 # [[rules]]
-# relation = "governs"
-# input = { type = "glob", pattern = "./specs/**/*.md" }
-# output = { type = "files", pattern = "./src/**/*.py" }
+# relation = "governed_by"
+# source = "python_files"
+# target = "python_spec"

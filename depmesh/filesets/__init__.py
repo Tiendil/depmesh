@@ -18,6 +18,7 @@ from depmesh.filesets.selections import (
     SelectionValidationContext,
     UnionSelection,
 )
+from depmesh.filesets.selections.inputs import SelectionInput
 from depmesh.filesets.validation import validate_catalog, validate_rule_selection
 
 __all__ = [
@@ -35,6 +36,7 @@ __all__ = [
     "Selection",
     "SelectionContext",
     "SelectionExpression",
+    "SelectionInput",
     "SelectionMatches",
     "SelectionPartition",
     "SelectionValidationContext",

@@ -197,22 +197,22 @@ class TestPropertySelection:
         assert selection._match_constraints(ProjectPathId("@/a.py"), properties) == Bindings()
 
     @pytest.mark.parametrize(
-        ("constraint", "expected"),
+        ("constraint", "value", "expected"),
         [
-            (literal("  code  "), Bindings()),
-            (literal("other", "  code  "), Bindings()),
-            (literal("code"), None),
-            (literal("*"), None),
-            (literal(MISSING), None),
-            (variable("M"), make_bindings(M="  code  ")),
-            (variable("M", optional=True), make_bindings(M="  code  ")),
+            (literal("code"), "code", Bindings()),
+            (literal("other", "code"), "code", Bindings()),
+            (literal("code"), "  code  ", None),
+            (literal("*"), "code", None),
+            (literal(MISSING), "code", None),
+            (variable("M"), "  code  ", make_bindings(M="  code  ")),
+            (variable("M", optional=True), "  code  ", make_bindings(M="  code  ")),
         ],
     )
     def test__match_constraints__present_property(
-        self, constraint: PropertyConstraint, expected: Bindings | None
+        self, constraint: PropertyConstraint, value: str, expected: Bindings | None
     ) -> None:
         selection = select("source", module=constraint)
-        properties = {DeclaredPropertyName("module"): PropertyValue("  code  ")}
+        properties = {DeclaredPropertyName("module"): PropertyValue(value)}
 
         assert selection._match_constraints(ProjectPathId("@/a.py"), properties) == expected
 
@@ -416,7 +416,7 @@ class TestPropertySelection:
         with pytest.raises(pydantic.ValidationError):
             PropertySelection.model_validate({"properties": {"identity": constraint}})
 
-    @pytest.mark.parametrize("name", ["", "Kind", " module"])
+    @pytest.mark.parametrize("name", ["", "Kind", "mod ule"])
     def test_model_validate__invalid_property_name(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError):
             PropertySelection.model_validate({"properties": {name: {"values": ["value"]}}})

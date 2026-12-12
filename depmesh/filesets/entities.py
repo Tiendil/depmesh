@@ -35,25 +35,25 @@ def _validate_property_value(value: _PropertyValue) -> _PropertyValue:
 
 FilesetName = Annotated[
     _FilesetName,
-    pydantic.StringConstraints(strict=True, strip_whitespace=False, min_length=1),
+    pydantic.StringConstraints(strict=True, min_length=1),
     pydantic.AfterValidator(_validate_fileset_name),
 ]
 PropertyName = Annotated[
     _PropertyName,
-    pydantic.StringConstraints(strict=True, strip_whitespace=False, pattern=r"^[a-z0-9_]+$"),
+    pydantic.StringConstraints(strict=True, pattern=r"^[a-z0-9_]+$"),
 ]
 IDENTITY_SELECTOR = PropertyName("identity")
 DeclaredPropertyName = Annotated[PropertyName, pydantic.AfterValidator(_validate_declared_property_name)]
 PropertyValue = Annotated[
     _PropertyValue,
-    pydantic.StringConstraints(strict=True, strip_whitespace=False, min_length=1),
+    pydantic.StringConstraints(strict=True, min_length=1),
     pydantic.AfterValidator(_validate_property_value),
 ]
 BindingName = Annotated[
     _BindingName,
-    pydantic.StringConstraints(strict=True, strip_whitespace=False, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$"),
+    pydantic.StringConstraints(strict=True, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$"),
 ]
-BindingText = Annotated[_BindingText, pydantic.StringConstraints(strict=True, strip_whitespace=False)]
+BindingText = Annotated[_BindingText, pydantic.StringConstraints(strict=True)]
 
 
 class MissingValue(NamedTuple):

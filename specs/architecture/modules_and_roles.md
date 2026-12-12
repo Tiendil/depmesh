@@ -7,7 +7,6 @@ This document describes Depmesh's package layout, roles, and dependency rules.
 ## Scope
 
 This specification applies to Python source files under `./depmesh/`, their import boundaries, and ownership of packaged skill and configuration resources.
-It also defines test-support access from the repository's `conftest.py`.
 Observable behavior and repository utility code outside the application package are out of scope.
 
 ## File and package layout
@@ -18,7 +17,7 @@ Each declared module MUST use the Python package whose source path corresponds t
 
 ## Modules
 
-The `depmesh` root module owns application startup.
+The `depmesh` root module owns application startup and package-wide test setup.
 The following modules are its direct children.
 
 - `depmesh.core` owns project error bases and domain-independent utilities.
@@ -42,7 +41,7 @@ The `depmesh.filesets.selections` package is an internal component family owned 
 
 Role placement paths are relative to the root of the most specific owning module.
 
-- **Tests** — Python files below directories named `tests` contain colocated tests and test support code.
+- **Tests** — Python files below directories named `tests` and pytest `conftest.py` files contain tests or test support code.
 - **Entities** — `entities.py` files outside test directories define the module's types, entities, and semantic values.
 - **Errors** — `errors.py` directly inside a declared module defines its error models and internal exceptions, following `./specs/architecture/errors.md`.
 - **Public** — `__init__.py`, `application.py`, `query.py`, `cells.py`, and `commands.py` directly inside a declared module expose module-specific interfaces.
@@ -74,7 +73,6 @@ Named imports follow `./specs/python/language.md`.
 The existing `depmesh.protocol.SkillDocument` facade exposes the definition owned by `depmesh.skills.entities`.
 
 The `tests.make`, `tests.helpers`, and `tests.fixtures` submodules are interfaces for test-only reuse, subject to module dependency rules.
-The repository's `conftest.py` MAY import those interfaces as the pytest entrypoint outside the application layout.
 Production code MUST NOT import test code.
 
 ### Role dependencies
@@ -118,7 +116,7 @@ Tach MUST enforce the declared module paths and an acyclic dependency graph.
 The layers in `tach.toml` MUST preserve the order between module kinds and MAY define finer dependency layers within a kind.
 Within the domain-level kind, `depmesh.filesets` MUST be below both `depmesh.discovery` and `depmesh.workspace`.
 
-The startup module MAY depend only on `depmesh.cli`.
+Production code in the startup module MAY depend only on `depmesh.cli`.
 Tach represents its `__main__.py` separately as `depmesh.__main__`.
 Other modules MUST NOT depend on the startup module.
 

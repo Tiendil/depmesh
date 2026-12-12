@@ -26,7 +26,6 @@ class PropertyTemplate(pydantic.RootModel[str]):
     model_config = pydantic.ConfigDict(
         frozen=True,
         strict=True,
-        str_strip_whitespace=False,
         validate_default=True,
     )
 

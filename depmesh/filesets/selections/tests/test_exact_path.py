@@ -67,13 +67,13 @@ class TestExactPathSelection:
             errors.InvalidSelection(reason="physical selections are not allowed in rules")
         ]
 
-    def test_model_validate__canonical_path_trims_outer_whitespace_and_retains_literal_text(self) -> None:
-        path = " @/prospective dir/a{*name}?.py "
+    def test_model_validate__canonical_path_preserves_literal_text(self) -> None:
+        path = "@/prospective dir/a{*name}?.py"
 
-        assert ExactPathSelection.model_validate({"path": path}).path == "@/prospective dir/a{*name}?.py"
+        assert ExactPathSelection.model_validate({"path": path}).path == path
 
     @pytest.mark.parametrize(
-        "path", ["src/a.py", "@/src//a.py", "@/src/./a.py", "@/src/../a.py", "@/../a.py", "@/src/", "@/src/.. "]
+        "path", ["src/a.py", "@/src//a.py", "@/src/./a.py", "@/src/../a.py", "@/../a.py", "@/src/", "@/src/.."]
     )
     def test_model_validate__invalid_or_noncanonical_path(self, path: str) -> None:
         with pytest.raises(pydantic.ValidationError):

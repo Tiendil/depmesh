@@ -126,7 +126,7 @@ class TestValidateRelationRules:
     def test_accepts_multiple_rules_referencing_one_canonical_relation(self, binding_catalog: FilesetCatalog) -> None:
         rules = (
             make_rule(reference("source"), reference("target")),
-            make_rule(select("source", module=variable("M")), select("target", topic=variable("M")), " tested_by "),
+            make_rule(select("source", module=variable("M")), select("target", topic=variable("M"))),
         )
 
         assert validate_relation_rules(binding_catalog, (make_relation_pair(),), rules).unwrap() is None
@@ -155,19 +155,15 @@ class TestValidateRelationRules:
             errors.DuplicateRelationId(scope=("relation `tests`",), relation=RelationId("tests")),
         ]
 
-    @pytest.mark.parametrize(
-        ("relation_id", "normalized_id"), [("absent", "absent"), ("tests", "tests"), (" tests ", "tests")]
-    )
-    def test_requires_declared_canonical_id(
-        self, binding_catalog: FilesetCatalog, relation_id: str, normalized_id: str
-    ) -> None:
+    @pytest.mark.parametrize("relation_id", ["absent", "tests"])
+    def test_requires_declared_canonical_id(self, binding_catalog: FilesetCatalog, relation_id: str) -> None:
         rule = make_rule(reference("source"), reference("target"), relation_id)
 
         (failure,) = validate_relation_rules(binding_catalog, (make_relation_pair(),), (rule,)).unwrap_err()
 
         assert isinstance(failure, errors.UnknownRuleRelation)
-        assert failure.relation == normalized_id
-        assert failure.scope == (f"rule 1 (`{normalized_id}`)",)
+        assert failure.relation == relation_id
+        assert failure.scope == (f"rule 1 (`{relation_id}`)",)
 
     def test_reports_unknown_relation_before_invalid_endpoint(self, binding_catalog: FilesetCatalog) -> None:
         rules = (make_rule(reference("absent_source"), reference("target"), "absent"),)

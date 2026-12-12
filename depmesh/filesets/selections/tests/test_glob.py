@@ -114,7 +114,7 @@ class TestGlobSelection:
         ]
 
     def test_model_validate__preserves_literal_text_in_capture_glob(self) -> None:
-        pattern = "@/src dir/{**package}/test_{*module}.py "
+        pattern = "@/src dir/{**package}/test_{*module}.py"
 
         assert GlobSelection.model_validate({"pattern": pattern}).pattern == pattern
 

@@ -51,7 +51,6 @@ Coding agents often need to answer practical questions before editing:
 
 - Which tests should be read before changing this file?
 - Which specifications govern this module?
-- Which files import this shared helper?
 - Which artifacts are affected by this specification change?
 
 `depmesh` answers those questions through configured relations.
@@ -59,14 +58,15 @@ Coding agents often need to answer practical questions before editing:
 For example, a project can define relations such as:
 
 - `tested_by` — tests that verify an artifact.
+- `tests` — artifacts verified by a test.
 - `governed_by` — specifications that apply to an artifact.
-- `imports` — Python files imported by an artifact.
-- `imported_by` — Python files that import an artifact.
+- `governs` — artifacts governed by a specification.
 
 ## Features
 
 - **Unified queries** — One interface for discovering project dependencies.
-- **Configurable discovery** — Use path patterns, fixed lists, CLI commands, or project-specific scripts behind the scenes.
+- **Configurable filesets** — Name individual files and groups defined by glob patterns, set operations, or file properties.
+- **Reverse lookups** — Query either direction of a relation from the same rules.
 
 ## Quick Usage
 
@@ -94,7 +94,7 @@ Query several artifacts together:
 depmesh dependencies @/src/app.py @/src/service.py
 ```
 
-Results are merged across inputs, deduplicated within each relation, and sorted by relation and dependency.
+You can query a path before the file exists. Results include existing regular files. Depmesh merges results across inputs, deduplicates entries within each relation, and sorts by relation and dependency.
 Run separate queries when you need to know which input produced each dependency.
 
 Initialize a starter configuration:
@@ -116,7 +116,7 @@ depmesh skill configuration
 depmesh skill initialization
 ```
 
-The [CLI specification](./specs/behavior/cli.md) describes the complete command interface.
+See the option and output contracts in the [CLI specification](./specs/behavior/cli.md).
 
 ### Output protocols
 
@@ -188,40 +188,57 @@ Use a global `--config PATH` to select a file explicitly:
 depmesh --config /path/to/project/depmesh.toml relations
 ```
 
-The configuration declares:
+The configuration has three parts.
 
-- relations that can be queried.
-- rules that match queried artifacts.
-- sources that produce dependency artifacts.
+- Relations give each direction a query ID and an optional description.
+- Named filesets select project files and can define properties of their members.
+- Rules connect files selected by fileset names and properties.
 
-Minimal relation example:
+This example relates the README to its specification and every `.py` file to `@/specs/python.md`. The `@/**/*.py` glob matches files in the project root and its subdirectories.
 
 ```toml
-version = 1
+version = 2
 
 [[relations]]
-id = "tested_by"
-description = "Tests that verify the artifact."
+id = "governed_by"
+reverse_id = "governs"
+description = "Specifications that apply to the artifact."
+reverse_description = "Artifacts governed by the specification."
+
+[filesets]
+readme = "@/README.md"
+readme_spec = "@/specs/documentation/readme.md"
+python_files = { glob = "@/**/*.py" }
+python_spec = "@/specs/python.md"
 
 [[rules]]
-relation = "tested_by"
-input = { type = "glob", pattern = "./src/{**package_path}/{*module}.py" }
-output = { type = "files", pattern = "./src/{package_path?}/tests/test_{module}.py" }
+relation = "governed_by"
+source = "readme"
+target = "readme_spec"
+
+[[rules]]
+relation = "governed_by"
+source = "python_files"
+target = "python_spec"
 ```
 
-This defines one relation named `tested_by`. The rule matches source files like `./src/cli/app.py`, captures `cli` as `package_path` and `app` as `module`, and looks for `./src/cli/tests/test_app.py` as the dependency.
-The `?` in `{package_path?}` permits an empty package path, so the same rule also works for modules directly under `src/`.
+Use an existing Python file and specification to see results in both directions. Adjust `python_spec` and the command paths for your project. Query `governed_by` from a file to find its specification and `governs` from the specification to list the files it governs.
 
-Configured relative paths and patterns use the configuration directory as their base; relative CLI artifact paths use the invocation's current working directory.
-Prefer root-anchored paths such as `@/src/app.py` when a reference should be independent of the current directory.
+```bash
+depmesh dependencies -r governed_by @/src/app.py
+depmesh dependencies -r governs @/specs/python.md
+```
 
-Run `depmesh skill configuration` for the agent-oriented configuration guide.
+Relative configuration patterns use the configuration directory as their base. Relative CLI artifact paths use the invocation's current working directory. Use paths such as `@/src/app.py` to refer to the same file from any directory within the project.
 
-For the full configuration contract, see [the configuration specification](./specs/behavior/config.md).
+Rules can also pair files by naming convention. The `tested_by` example in `depmesh skill configuration` pairs `@/src/app.py` with `@/src/tests/test_app.py` by deriving the module path from the test’s directory and filename. The same rule handles nested modules.
+
+See the configuration file discovery and project root rules in the [configuration specification](./specs/behavior/config.md).
 
 ## Specifications
 
-Project behavior and architecture are specified in [./specs](./specs). Start with the specification index in [AGENTS.md](./AGENTS.md) when looking for the source of truth.
+The [specification index](./AGENTS.md) links to the project's behavior and architecture specs in [./specs](./specs).
+Run `depmesh skill configuration` for configuration syntax and `depmesh skill initialization` for setup.
 
 ## Development
 

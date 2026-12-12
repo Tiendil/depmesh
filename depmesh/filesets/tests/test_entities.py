@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pydantic
 import pytest
+from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets import errors
@@ -22,103 +23,122 @@ from depmesh.filesets.entities import (
 
 
 class TestFilesetName:
-    def test_validate_python__preserves_whitespace_and_case(self) -> None:
-        name = " spec.Readme "
+    class Model(BaseEntity):
+        value: FilesetName
 
-        assert pydantic.TypeAdapter(FilesetName).validate_python(name) == name
+    def test_model_validate__preserves_case(self) -> None:
+        name = "spec.Readme"
+
+        assert self.Model.model_validate({"value": name}).value == name
 
     @pytest.mark.parametrize("name", ["", "@/README.md"])
-    def test_validate_python__invalid_name(self, name: str) -> None:
+    def test_model_validate__invalid_name(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError):
-            pydantic.TypeAdapter(FilesetName).validate_python(name)
+            self.Model.model_validate({"value": name})
 
 
 class TestPropertyName:
-    def test_validate_python__identity_is_allowed(self) -> None:
-        assert pydantic.TypeAdapter(PropertyName).validate_python("identity") == "identity"
+    class Model(BaseEntity):
+        value: PropertyName
 
-    def test_validate_python__invalid_name(self) -> None:
+    def test_model_validate__identity_is_allowed(self) -> None:
+        assert self.Model.model_validate({"value": "identity"}).value == "identity"
+
+    def test_model_validate__invalid_name(self) -> None:
         with pytest.raises(pydantic.ValidationError):
-            pydantic.TypeAdapter(PropertyName).validate_python("Kind")
+            self.Model.model_validate({"value": "Kind"})
 
 
 class TestDeclaredPropertyName:
-    def test_validate_python__valid_name(self) -> None:
-        assert pydantic.TypeAdapter(DeclaredPropertyName).validate_python("module_1") == "module_1"
+    class Model(BaseEntity):
+        value: DeclaredPropertyName
+
+    def test_model_validate__valid_name(self) -> None:
+        assert self.Model.model_validate({"value": "module_1"}).value == "module_1"
 
     @pytest.mark.parametrize("name", ["identity", "Kind"])
-    def test_validate_python__invalid_or_reserved_name(self, name: str) -> None:
+    def test_model_validate__invalid_or_reserved_name(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError):
-            pydantic.TypeAdapter(DeclaredPropertyName).validate_python(name)
+            self.Model.model_validate({"value": name})
 
 
 class TestBindingName:
-    def test_validate_python__valid_name(self) -> None:
-        assert pydantic.TypeAdapter(BindingName).validate_python("_Module1") == "_Module1"
+    class Model(BaseEntity):
+        value: BindingName
 
-    def test_validate_python__invalid_name(self) -> None:
+    def test_model_validate__valid_name(self) -> None:
+        assert self.Model.model_validate({"value": "_Module1"}).value == "_Module1"
+
+    def test_model_validate__invalid_name(self) -> None:
         with pytest.raises(pydantic.ValidationError):
-            pydantic.TypeAdapter(BindingName).validate_python("1Module")
+            self.Model.model_validate({"value": "1Module"})
 
 
 class TestBindingText:
-    @pytest.mark.parametrize("value", ["", "  MISSING  "])
-    def test_validate_python__preserves_literal_text(self, value: str) -> None:
-        assert pydantic.TypeAdapter(BindingText).validate_python(value) == value
+    class Model(BaseEntity):
+        value: BindingText
 
-    def test_validate_python__rejects_bytes(self) -> None:
+    @pytest.mark.parametrize("value", ["", "MISSING"])
+    def test_model_validate__preserves_literal_text(self, value: str) -> None:
+        assert self.Model.model_validate({"value": value}).value == value
+
+    def test_model_validate__rejects_bytes(self) -> None:
         with pytest.raises(pydantic.ValidationError):
-            pydantic.TypeAdapter(BindingText).validate_python(b"text")
+            self.Model.model_validate({"value": b"text"})
 
 
 class TestPropertyValue:
-    @pytest.mark.parametrize("value", ["  literal  ", "@/prospective dir/file.py "])
-    def test_validate_python__preserves_nonempty_literal_value(self, value: str) -> None:
-        assert pydantic.TypeAdapter(PropertyValue).validate_python(value) == value
+    class Model(BaseEntity):
+        value: PropertyValue
+
+    @pytest.mark.parametrize("value", ["literal", "@/prospective dir/file.py"])
+    def test_model_validate__preserves_nonempty_literal_value(self, value: str) -> None:
+        assert self.Model.model_validate({"value": value}).value == value
 
     @pytest.mark.parametrize("value", ["", "@/src/../file.py"])
-    def test_validate_python__invalid_value(self, value: str) -> None:
+    def test_model_validate__invalid_value(self, value: str) -> None:
         with pytest.raises(pydantic.ValidationError):
-            pydantic.TypeAdapter(PropertyValue).validate_python(value)
+            self.Model.model_validate({"value": value})
 
 
 class TestResolvedProperties:
-    def test_validate_python__empty_map(self) -> None:
-        assert pydantic.TypeAdapter(ResolvedProperties).validate_python({}) == {}
+    class Model(BaseEntity):
+        properties: ResolvedProperties
 
-    def test_validate_python__preserves_nonempty_literal_values(self) -> None:
+    def test_model_validate__empty_map(self) -> None:
+        assert self.Model.model_validate({"properties": {}}).properties == {}
+
+    def test_model_validate__preserves_nonempty_literal_values(self) -> None:
         properties = {
-            "module": "  ffun.library  ",
-            "space": " ",
-            "path": "@/src name/file with space ",
+            "module": "ffun.library",
+            "label": "two words",
+            "path": "@/src name/file with space",
             "relative": "a/../b",
         }
 
-        assert pydantic.TypeAdapter(ResolvedProperties).validate_python(properties) == properties
+        assert self.Model.model_validate({"properties": properties}).properties == properties
 
     @pytest.mark.parametrize("value", ["", None, MISSING])
-    def test_validate_python__missing_property_must_be_omitted(self, value: str | MissingValue | None) -> None:
+    def test_model_validate__missing_property_must_be_omitted(self, value: str | MissingValue | None) -> None:
         with pytest.raises(pydantic.ValidationError):
-            pydantic.TypeAdapter(ResolvedProperties).validate_python({"module": value})
+            self.Model.model_validate({"properties": {"module": value}})
 
     @pytest.mark.parametrize("value", ["@/src//a.py", "@/src/./a.py", "@/src/../a.py", "@/../a.py", "@/src/"])
-    def test_validate_python__path_property_requires_canonical_identity(self, value: str) -> None:
+    def test_model_validate__path_property_requires_canonical_identity(self, value: str) -> None:
         with pytest.raises(pydantic.ValidationError):
-            pydantic.TypeAdapter(ResolvedProperties).validate_python({"path": value})
+            self.Model.model_validate({"properties": {"path": value}})
 
     @pytest.mark.parametrize("name", ["identity", "Module"])
-    def test_validate_python__invalid_resolved_property_name(self, name: str) -> None:
+    def test_model_validate__invalid_resolved_property_name(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError):
-            pydantic.TypeAdapter(ResolvedProperties).validate_python({name: "value"})
+            self.Model.model_validate({"properties": {name: "value"}})
 
 
 class TestLiteralConstraint:
     def test_model_validate__missing_and_nonempty_literal_values(self) -> None:
-        constraint = LiteralConstraint.model_validate(
-            {"values": [MISSING, "MISSING", "UNBOUND", "  $M  ", "@/src/a.py"]}
-        )
+        constraint = LiteralConstraint.model_validate({"values": [MISSING, "MISSING", "UNBOUND", "$M", "@/src/a.py"]})
 
-        assert constraint.values == frozenset({MISSING, "MISSING", "UNBOUND", "  $M  ", "@/src/a.py"})
+        assert constraint.values == frozenset({MISSING, "MISSING", "UNBOUND", "$M", "@/src/a.py"})
 
     def test_model_validate__equal_missing_values_form_one_choice(self) -> None:
         constraint = LiteralConstraint.model_validate({"values": [MISSING, MissingValue()]})
@@ -161,7 +181,7 @@ class TestVariableConstraint:
 
         assert not constraint.optional
 
-    @pytest.mark.parametrize("name", ["", "1name", "a-b", "a.b", " name", "ñame", "a\n"])
+    @pytest.mark.parametrize("name", ["", "1name", "a-b", "a.b", "in valid", "ñame", "a\nb"])
     def test_model_validate__invalid_binding_name(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError):
             VariableConstraint.model_validate({"name": name})

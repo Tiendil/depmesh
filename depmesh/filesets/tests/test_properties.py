@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pydantic
 import pytest
+from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.paths import ProjectRootPath
 
 from depmesh.filesets import Bindings, errors
@@ -109,23 +110,28 @@ class TestPropertyTemplate:
 
 
 class TestPropertyDefinitions:
-    def test_validate_python__empty_and_literal_templates(self) -> None:
+    class Model(BaseEntity):
+        definitions: PropertyDefinitions
+
+    def test_model_validate__empty_and_literal_templates(self) -> None:
         definitions = {"kind": "", "module_1": "  ffun.{module?}  ", "2": "@/src/{name}.py"}
-        adapter: pydantic.TypeAdapter[PropertyDefinitions] = pydantic.TypeAdapter(PropertyDefinitions)
 
-        parsed = adapter.validate_python(definitions)
+        model = self.Model.model_validate({"definitions": definitions})
 
-        assert parsed == {DeclaredPropertyName(name): PropertyTemplate(value) for name, value in definitions.items()}
-        assert adapter.dump_python(parsed, mode="json") == definitions
+        expected = {DeclaredPropertyName(name): PropertyTemplate(value) for name, value in definitions.items()}
+        assert model.definitions == expected
+        assert model.model_dump(mode="json") == {"definitions": definitions}
 
-    @pytest.mark.parametrize("name", ["", "Kind", "kind-name", "kind.name", " kind", "módulo", "kind\n", "identity"])
-    def test_validate_python__invalid_declared_property_name(self, name: str) -> None:
+    @pytest.mark.parametrize(
+        "name", ["", "Kind", "kind-name", "kind.name", "kind name", "módulo", "kind\nname", "identity"]
+    )
+    def test_model_validate__invalid_declared_property_name(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError):
-            pydantic.TypeAdapter(PropertyDefinitions).validate_python({name: "value"})
+            self.Model.model_validate({"definitions": {name: "value"}})
 
-    def test_validate_python__does_not_coerce_bytes_to_template(self) -> None:
+    def test_model_validate__does_not_coerce_bytes_to_template(self) -> None:
         with pytest.raises(pydantic.ValidationError):
-            pydantic.TypeAdapter(PropertyDefinitions).validate_python({"kind": b"text"})
+            self.Model.model_validate({"definitions": {"kind": b"text"}})
 
 
 class TestResolvePropertyMap:

@@ -1,139 +1,133 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 import pydantic
 import pytest
+from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.domain.entities import Relation, RelationDescription, RelationId
-from depmesh.workspace.entities import Config, RelationConfig, Workspace
-
-
-class TestRelationConfig:
-    def test_to_relation__returns_domain_relation(self) -> None:
-        relation = RelationConfig.model_validate(
-            {
-                "id": "tests",
-                "description": "Tests related to the input artifacts.",
-            }
-        )
-
-        assert relation.to_relation() == Relation(
-            id=RelationId("tests"),
-            description=RelationDescription("Tests related to the input artifacts."),
-        )
-
-
-class TestWorkspace:
-    def test_relations_by_id__indexes_relations_by_id(self, tmp_path: Path) -> None:
-        relation = Relation(id=RelationId("tests"))
-        workspace = Workspace(relations=(relation,))
-
-        assert workspace.relations_by_id == {RelationId("tests"): relation}
+from depmesh.filesets import ExactPathSelection, PropertySelection
+from depmesh.filesets.entities import BindingName, FilesetName, PropertyName, VariableConstraint
+from depmesh.workspace import Config
 
 
 class TestConfig:
-    def test_model_validate__valid_minimal_config(self) -> None:
+    def test_model_validate__requires_explicit_version(self) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            Config.model_validate({})
+
+    @pytest.mark.parametrize("version", [True, 1, 2.0, "2", 3])
+    def test_model_validate__rejects_other_versions(self, version: object) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            Config.model_validate({"version": version})
+
+    def test_model_validate__normalizes_root_identity_before_classifying_selection(self) -> None:
+        config = Config.model_validate({"version": 2, "filesets": {"a": "  @/a.md  "}})
+
+        assert config.filesets[FilesetName("a")].selection == ExactPathSelection(path=ProjectPathId("@/a.md"))
+
+    @pytest.mark.parametrize(
+        "filesets",
+        [
+            {"a": "unknown"},
+            {"a": "b", "b": "a"},
+            {"a": "@/../outside"},
+            {"a": {"glob": "@/src/{*bad-name}.py"}},
+            {"a": {"intersection": []}},
+            {"a": {"difference": ["@/a.md"]}},
+            {"a": ["@/a.md"]},
+            {"a": {"files": "@/a.md", "unknown": True}},
+            {"a": {"files": "@/a.md", "properties": {"identity": "reserved"}}},
+            {"a": {"files": "@/a.md", "properties": {"label": "{unknown}"}}},
+            {"a": {"files": "@/a.md", "properties": {"label": 3}}},
+            {"a": {"properties": {"label": "literal"}}},
+            {"a": {"path": "@/a.md"}},
+            {"a": {"pattern": "@/src/*.py"}},
+            {"a": "@/a.md", "b": {"fileset": "a"}},
+            {"a": {"alternatives": [{"path": "@/a.md"}]}},
+            {"a": {"operands": [{"path": "@/a.md"}]}},
+            {"a": {"include": {"path": "@/a.md"}, "exclude": {"path": "@/b.md"}}},
+        ],
+    )
+    def test_model_validate__rejects_invalid_filesets(self, filesets: object) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            Config.model_validate({"version": 2, "filesets": filesets})
+
+    @pytest.mark.parametrize(
+        "relations",
+        [
+            [{"id": "test_for"}],
+            [{"id": "test_for", "reverse_id": "test_for"}],
+            [{"id": "test_for", "reverse_id": "TESTS"}],
+            [{"id": "test_for", "reverse_id": " "}],
+            [{"id": "test_for", "reverse_id": "tests", "description": ""}],
+            [{"id": "test_for", "reverse_id": "tests"}, {"id": "tests", "reverse_id": "test"}],
+        ],
+    )
+    def test_model_validate__rejects_invalid_relation_pairs(self, relations: object) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            Config.model_validate({"version": 2, "relations": relations})
+
+    def test_model_validate__rejects_duplicate_direction_ids_after_trimming(self) -> None:
+        with pytest.raises(pydantic.ValidationError, match="duplicate relation id `tests`"):
+            Config.model_validate(
+                {
+                    "version": 2,
+                    "relations": [
+                        {"id": "test_for", "reverse_id": " tests "},
+                        {"id": "tests", "reverse_id": "test"},
+                    ],
+                }
+            )
+
+    def test_model_validate__normalizes_optional_binding_before_classifying_constraint(self) -> None:
         config = Config.model_validate(
             {
-                "relations": [
-                    {
-                        "id": "tests",
-                        "description": "Tests related to the input artifacts.",
-                    }
-                ],
+                "version": 2,
+                "relations": [{"id": "tested_by", "reverse_id": "tests"}],
+                "filesets": {"a": {"files": "@/a.md", "properties": {"module": "a"}}},
                 "rules": [
                     {
-                        "relation": "tests",
-                        "input": {"type": "glob", "pattern": "./src/{*module}.py"},
-                        "output": {"type": "list", "artifacts": ["./tests/test_{module}.py"]},
+                        "relation": "tested_by",
+                        "source": {"fileset": "a", "properties": {"module": "  $M?  "}},
+                        "target": {"fileset": "a", "properties": {"module": "$M"}},
                     }
                 ],
-            },
+            }
         )
 
-        assert config.relations == (
-            RelationConfig(
-                id=RelationId("tests"),
-                description=RelationDescription("Tests related to the input artifacts."),
-            ),
-        )
-        assert config.rules[0].input_predicate.type == "glob"
-        assert config.version == 1
-
-    def test_model_validate__version_omitted_defaults_to_one(self) -> None:
-        config = Config.model_validate(
-            {"relations": [{"id": "tests"}]},
+        (rule,) = config.rules
+        assert rule.source == PropertySelection(
+            fileset=FilesetName("a"),
+            properties={PropertyName("module"): VariableConstraint(name=BindingName("M"), optional=True)},
         )
 
-        assert config.version == 1
-        assert config.relations[0].id == "tests"
-
-    def test_model_validate__relations_omitted_defaults_to_empty(self) -> None:
-        config = Config.model_validate({})
-
-        assert config.relations == ()
-
-    def test_model_validate__relations_empty_is_allowed(self) -> None:
-        config = Config.model_validate({"relations": []})
-
-        assert config.relations == ()
-
-    def test_model_validate__unknown_top_level_field(self) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            Config.model_validate(
-                {"relations": [{"id": "tests"}], "unknown": True},
-            )
-
-    def test_model_validate__unsupported_version(self) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            Config.model_validate(
-                {"version": 2, "relations": [{"id": "tests"}]},
-            )
-
-    def test_model_validate__duplicate_relation_ids(self) -> None:
+    @pytest.mark.parametrize(
+        "rule",
+        [
+            {"relation": "tests", "source": "a", "target": "a"},
+            {"relation": "unknown", "source": "a", "target": "a"},
+            {"relation": "tested_by", "input": {"type": "glob", "pattern": "@/a.py"}, "target": "a"},
+            {"relation": "tested_by", "source": "a", "target": "a", "output": {"type": "list"}},
+            {"relation": "tested_by", "source": "@/a.md", "target": "a"},
+            {"relation": "tested_by", "source": {"union": ["a", {"glob": "@/a.md"}]}, "target": "a"},
+            {"relation": "tested_by", "source": {"properties": {"module": "@/a.md"}}, "target": "a"},
+            {"relation": "tested_by", "source": {"properties": {"module": []}}, "target": "a"},
+            {"relation": "tested_by", "source": {"properties": {"module": ["$M"]}}, "target": "a"},
+            {"relation": "tested_by", "source": {"properties": {"module": "$M"}}, "target": "a"},
+            {"relation": "tested_by", "source": {"properties": {"module": "$invalid-name"}}, "target": "a"},
+            {"relation": "tested_by", "source": {"properties": {"identity": "literal"}}, "target": "a"},
+        ],
+    )
+    def test_model_validate__rejects_invalid_rules(self, rule: object) -> None:
         with pytest.raises(pydantic.ValidationError):
             Config.model_validate(
                 {
-                    "relations": [
-                        {"id": "tests"},
-                        {"id": "tests"},
-                    ]
-                },
+                    "version": 2,
+                    "relations": [{"id": "tested_by", "reverse_id": "tests"}],
+                    "filesets": {"a": {"files": "@/a.md", "properties": {"module": "a"}}},
+                    "rules": [rule],
+                }
             )
 
-    def test_model_validate__rule_references_unknown_relation(self) -> None:
+    def test_model_validate__rejects_unknown_top_level_fields(self) -> None:
         with pytest.raises(pydantic.ValidationError):
-            Config.model_validate(
-                {
-                    "relations": [{"id": "tests"}],
-                    "rules": [
-                        {
-                            "relation": "imports",
-                            "input": {"type": "one_of", "artifacts": ["./src/a.py"]},
-                            "output": {"type": "list", "artifacts": ["./src/b.py"]},
-                        }
-                    ],
-                },
-            )
-
-    def test_model_validate__output_template_must_be_provided_by_every_input_predicate(self) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            Config.model_validate(
-                {
-                    "relations": [{"id": "tests"}],
-                    "rules": [
-                        {
-                            "relation": "tests",
-                            "input": {
-                                "type": "any",
-                                "items": [
-                                    {"type": "glob", "pattern": "./src/{*module}.py"},
-                                    {"type": "one_of", "artifacts": ["./src/special.py"]},
-                                ],
-                            },
-                            "output": {"type": "list", "artifacts": ["./tests/test_{module}.py"]},
-                        }
-                    ],
-                },
-            )
+            Config.model_validate({"version": 2, "unknown": True})

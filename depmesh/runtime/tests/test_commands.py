@@ -6,12 +6,10 @@ from llm_tool_cli.cli.errors import InvalidArguments
 from llm_tool_cli.config import load_config
 from llm_tool_cli.config.project import ProjectConfig, project_config
 from llm_tool_cli.core.result import Err
-from llm_tool_cli.output import output
-from llm_tool_cli.output.tests.helpers import CollectingEmitter, warning_messages
+from llm_tool_cli.output.tests.helpers import CollectingEmitter
 from llm_tool_cli.paths import PathInput, ProjectConfigPath
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
-from llm_tool_cli.protocol.logic_cells.warning import WarningCell
 from pytest_mock import MockerFixture
 
 from depmesh.discovery.errors import UnknownRelationFilter
@@ -24,22 +22,49 @@ from depmesh.workspace import Config, Workspace, construct_workspace
 @pytest.fixture
 def project(tmp_path: Path) -> PathInput:
     (tmp_path / "depmesh.toml").write_text(
-        """[[relations]]
+        """version = 2
+[[relations]]
 id = "tests"
+reverse_id = "tested_by"
 description = "Related tests."
+reverse_description = "Tested modules."
+
 [[relations]]
 id = "docs"
+reverse_id = "docs_for"
+
+[filesets]
+readme = "@/README.md"
+shared_test = "@/tests/shared.py"
+
+[filesets.code]
+files = { glob = "@/src/{*module}.py" }
+properties = { module = "{module}" }
+
+[filesets.named_tests]
+files = { glob = "@/tests/{*module}.py" }
+properties = { module = "{module}" }
+
 [[rules]]
 relation = "tests"
-input = { type = "glob", pattern = "@/src/{*module}.py" }
-output = { type = "list", artifacts = ["@/tests/{module}.py", "@/tests/shared.py"] }
+source = { fileset = "code", properties = { module = "$M" } }
+target = { fileset = "named_tests", properties = { module = "$M" } }
+
+[[rules]]
+relation = "tests"
+source = "code"
+target = "shared_test"
+
 [[rules]]
 relation = "docs"
-input = { type = "glob", pattern = "@/src/*.py" }
-output = { type = "list", artifacts = ["@/README.md"] }
+source = "code"
+target = "readme"
 """,
         encoding="utf-8",
     )
+    (tmp_path / "tests").mkdir()
+    for path in ("README.md", "tests/a.py", "tests/b.py", "tests/shared.py"):
+        (tmp_path / path).touch()
     return PathInput(tmp_path)
 
 
@@ -77,10 +102,12 @@ class TestDependencies:
             Dependency(relation=RelationId("tests"), dependency=ArtifactId("@/tests/b.py")),
             Dependency(relation=RelationId("tests"), dependency=ArtifactId("@/tests/shared.py")),
         )
-        assert [(relation.id, relation.description) for relation in cell.relations] == [
-            ("tests", "Related tests."),
-            ("docs", None),
-        ]
+        assert {relation.id: relation.description for relation in cell.relations} == {
+            "tests": "Related tests.",
+            "tested_by": "Tested modules.",
+            "docs": None,
+            "docs_for": None,
+        }
         assert capsys.readouterr() == ("", "")
 
     def test_filters_relations(
@@ -110,23 +137,6 @@ class TestDependencies:
 
         assert cell.result.dependencies == ()
         assert cell.render(Protocol.automation) == []
-
-    def test_emits_warnings_during_query_and_results_afterwards(
-        self, collected_output: CollectingEmitter, project: PathInput, workspace: Workspace
-    ) -> None:
-        with (project / "depmesh.toml").open("a", encoding="utf-8") as config:
-            config.write(
-                '\n[[rules]]\nrelation = "tests"\n'
-                'input = { type = "glob", pattern = "@/src/*.py" }\n'
-                'output = { type = "files", pattern = "@/../outside" }\n'
-            )
-        output.get().emit([WarningCell(message="earlier warning")]).unwrap()
-        workspace = construct_workspace(load_config(project / "depmesh.toml", Config).unwrap())
-        commands.dependencies([ArtifactId("@/src/a.py")], [], workspace=workspace, cwd=project).unwrap()
-        assert warning_messages()[0] == "earlier warning"
-        assert "outside" in warning_messages()[1]
-        assert len(collected_output.cells) == 3
-        assert isinstance(collected_output.cells[-1], DependenciesCell)
 
     def test_unknown_relation_precedes_input_validation(
         self, collected_output: CollectingEmitter, project: PathInput, workspace: Workspace
@@ -167,7 +177,7 @@ class TestDependencies:
         self, collected_output: CollectingEmitter, project: PathInput, workspace: Workspace, mocker: MockerFixture
     ) -> None:
         error = InvalidProjectPath(path="@/../dependency")
-        mocker.patch.object(commands, "query_dependencies", return_value=Err([error]))
+        mocker.patch.object(commands, "query_fileset_dependencies", return_value=Err([error]))
 
         assert commands.dependencies(
             [ArtifactId("@/src/a.py")], [], workspace=workspace, cwd=project
@@ -183,11 +193,15 @@ class TestRelations:
 
         assert [cell.model_dump()["meta"] for cell in cells] == [
             {"type": "relation", "relation": "docs"},
+            {"type": "relation", "relation": "docs_for"},
+            {"type": "relation", "relation": "tested_by"},
             {"type": "relation", "relation": "tests"},
         ]
-        assert [cell.model_dump()["content"] for cell in cells] == [None, "Related tests."]
+        assert [cell.model_dump()["content"] for cell in cells] == [None, None, "Tested modules.", "Related tests."]
         assert capsys.readouterr() == ("", "")
 
     def test_empty_configuration(self, collected_output: CollectingEmitter) -> None:
-        commands.relations(workspace=Workspace()).unwrap()
+        workspace = construct_workspace(Config(version=2))
+
+        commands.relations(workspace=workspace).unwrap()
         assert collected_output.cells == []

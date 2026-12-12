@@ -105,6 +105,7 @@ depends_on = [
     "depmesh.core",
     "depmesh.discovery",
     "depmesh.domain",
+    "depmesh.filesets",
 ]
 layer = "workspace"
 

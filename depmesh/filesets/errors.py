@@ -1,18 +1,13 @@
 from __future__ import annotations
 
-from typing import Annotated, ClassVar
+from typing import ClassVar
 
 import pydantic
 from llm_tool_cli.core.entities import ExitCode
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.core import errors as core_errors
-from depmesh.filesets.entities import (
-    BindingMap,
-    BindingName,
-    FilesetName,
-    PropertyName,
-)
+from depmesh.filesets.entities import BindingMap, BindingName, FilesetName, PropertyName
 
 
 class InternalError(core_errors.InternalError):
@@ -121,4 +116,4 @@ class RequiredPropertyBinding(EnvironmentError):
     message: str = "template `{error.template}` requires a nonempty binding `{error.binding}`"
     ways_to_fix: list[str] = ["Supply a nonempty value for the binding or make the template reference optional."]
     binding: BindingName
-    template: Annotated[str, pydantic.StringConstraints(strict=True, strip_whitespace=False)]
+    template: pydantic.StrictStr

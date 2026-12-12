@@ -7,48 +7,10 @@ from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import PathInput, ProjectRootPath, normalize_path
 
 from depmesh.discovery import errors
-from depmesh.discovery.artifacts import EvaluationContext
-from depmesh.discovery.entities import DependencyRule, QueryResult, Rule
+from depmesh.discovery.entities import QueryResult, Rule
 from depmesh.discovery.rules import evaluate_rule
 from depmesh.domain.entities import ArtifactId, Dependency, Relation, RelationId, RelationPair
 from depmesh.filesets import FilesetCatalog
-
-
-@unwrap_to_error
-def query_dependencies(
-    root: ProjectRootPath,
-    relations_by_id: Mapping[RelationId, Relation],
-    rules: tuple[DependencyRule, ...],
-    artifact: ArtifactId,
-    *,
-    relation_ids: set[RelationId],
-    cwd: PathInput | None = None,
-) -> Result[QueryResult]:
-    artifact = ArtifactId(
-        normalize_path(
-            str(artifact),
-            root,
-            cwd=cwd,
-        ).unwrap()
-    )
-    dependencies: set[Dependency] = set()
-
-    for rule in rules:
-        if rule.relation not in relation_ids:
-            continue
-
-        captures = rule.input_predicate.match(artifact, root)
-        if captures is None:
-            continue
-
-        relation = relations_by_id.get(rule.relation)
-        if relation is None:
-            continue
-
-        for dependency in _evaluate_rule_dependencies(root, rule, captures).unwrap():
-            dependencies.add(Dependency(relation=relation.id, dependency=dependency))
-
-    return Ok(QueryResult(dependencies=tuple(sorted(dependencies, key=lambda item: (item.relation, item.dependency)))))
 
 
 # Keep the validated catalog and rules explicit, including the shared mixed-path normalization inputs.
@@ -131,17 +93,3 @@ def selected_relation_ids(
         return Err([errors.UnknownRelationFilter(relation=relation_filter)])
 
     return Ok(selected)
-
-
-@unwrap_to_error
-def _evaluate_rule_dependencies(
-    root: ProjectRootPath,
-    rule: DependencyRule,
-    captures: dict[str, str],
-) -> Result[list[ArtifactId]]:
-    dependencies: set[ArtifactId] = set()
-    context = EvaluationContext(root=root, relation_id=rule.relation, captures=captures)
-
-    dependencies.update(rule.output_source.evaluate(context).unwrap())
-
-    return Ok(sorted(dependencies))

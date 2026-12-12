@@ -3,59 +3,112 @@ from __future__ import annotations
 import importlib.resources
 from pathlib import Path
 
+import pytest
 from llm_tool_cli.config import load_config
 from llm_tool_cli.paths import ProjectRootPath
 
-from depmesh.discovery.query import query_dependencies
+from depmesh.discovery.query import query_fileset_dependencies
 from depmesh.domain.entities import ArtifactId, Dependency, Relation, RelationDescription, RelationId
 from depmesh.workspace import Config, construct_workspace
 
 
 class TestConstructWorkspace:
-    def test_converts_relations_without_loading_configuration(self, tmp_path: Path) -> None:
-        config = Config.model_validate(
-            {"relations": [{"id": "tests", "description": "Related tests"}, {"id": "imports"}]}
-        )
+    def test_loads_minimal_configuration(self, tmp_path: Path) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text("version = 2\n", encoding="utf-8")
 
+        config = load_config(config_path, Config).unwrap()
         workspace = construct_workspace(config)
-
-        assert workspace.relations == (
-            Relation(id=RelationId("tests"), description=RelationDescription("Related tests")),
-            Relation(id=RelationId("imports")),
-        )
-
-    def test_compiles_rules_into_usable_runtime_sources(self, tmp_path: Path) -> None:
-        config = Config.model_validate(
-            {
-                "relations": [{"id": "tests"}],
-                "rules": [
-                    {
-                        "relation": "tests",
-                        "input": {"type": "glob", "pattern": "@/src/{*module}.py"},
-                        "output": {"type": "list", "artifacts": ["@/tests/test_{module}.py"]},
-                    }
-                ],
-            }
-        )
-
-        workspace = construct_workspace(config)
-        result = query_dependencies(
-            ProjectRootPath(tmp_path),
-            workspace.relations_by_id,
-            workspace.rules,
-            ArtifactId("@/src/example.py"),
-            relation_ids={RelationId("tests")},
-        ).unwrap()
-
-        assert result.dependencies == (
-            Dependency(relation=RelationId("tests"), dependency=ArtifactId("@/tests/test_example.py")),
-        )
-
-    def test_empty_config(self, tmp_path: Path) -> None:
-        workspace = construct_workspace(Config())
 
         assert not workspace.relations
         assert not workspace.rules
+        assert not workspace.catalog.definitions
+
+    @pytest.mark.parametrize(
+        ("query", "relation", "expected"),
+        [
+            ("@/src/core/main.py", "governed_by", "@/specs/core.md"),
+            ("@/specs/core.md", "governs", "@/src/core/main.py"),
+        ],
+    )
+    def test_compiles_toml_for_bidirectional_query(
+        self, tmp_path: Path, query: str, relation: str, expected: str
+    ) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text(
+            """version = 2
+
+[[relations]]
+id = "governed_by"
+reverse_id = "governs"
+description = "Specifications for the artifact."
+reverse_description = "Artifacts governed by the specification."
+
+[filesets]
+"spec.core" = "@/specs//core.md"
+selected_specs = { intersection = [
+  "spec.core",
+  { fileset = "specs", properties = { ref = "@/specs/a/../core.md", state = ["", "pub"], mark = "$$draft" } },
+] }
+python = { glob = "@/src/**/*.py" }
+production = { difference = ["python", { glob = "@/src/**/tests/*.py" }] }
+
+[filesets.module_sources]
+files = { intersection = ["production", { glob = "@/src/{*module}/**/*.py" }] }
+properties = { module = "{module}" }
+
+[filesets.specs]
+files = { glob = "@/specs/{*module}.md" }
+properties = { module = "{module}", ref = "@/specs/{module}.md", state = "", mark = '$draft' }
+
+[[rules]]
+relation = "governed_by"
+source = { fileset = "module_sources", properties = { module = "$M" } }
+target = { intersection = ["selected_specs", { fileset = "specs", properties = { module = "$M?" } }] }
+""",
+            encoding="utf-8",
+        )
+        for relative_path in ("src/core/main.py", "src/core/tests/unit.py", "src/other/main.py", "specs/core.md"):
+            path = tmp_path / relative_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+
+        config = load_config(config_path, Config).unwrap()
+        workspace = construct_workspace(config)
+        result = query_fileset_dependencies(
+            ProjectRootPath(tmp_path),
+            workspace.catalog,
+            workspace.relations,
+            workspace.rules,
+            ArtifactId(query),
+        ).unwrap()
+
+        assert result.dependencies == (Dependency(relation=RelationId(relation), dependency=ArtifactId(expected)),)
+
+    def test_includes_direction_descriptions(self, tmp_path: Path) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text(
+            """version = 2
+[[relations]]
+id = "governed_by"
+reverse_id = "governs"
+description = "Specifications for the artifact."
+reverse_description = "Artifacts governed by the specification."
+""",
+            encoding="utf-8",
+        )
+
+        config = load_config(config_path, Config).unwrap()
+        workspace = construct_workspace(config)
+
+        assert workspace.relations_by_id == {
+            "governed_by": Relation(
+                id=RelationId("governed_by"), description=RelationDescription("Specifications for the artifact.")
+            ),
+            "governs": Relation(
+                id=RelationId("governs"), description=RelationDescription("Artifacts governed by the specification.")
+            ),
+        }
 
 
 def read_base_config_fixture() -> str:
@@ -70,9 +123,9 @@ class TestBaseConfigFixture:
     def test_content(self) -> None:
         text = read_base_config_fixture()
 
-        assert text.startswith("version = 1\n")
+        assert text.startswith("version = 2\n")
         assert 'id = "governed_by"' in text
-        assert 'id = "governs"' in text
+        assert 'reverse_id = "governs"' in text
 
     def test_valid_config(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
@@ -81,4 +134,6 @@ class TestBaseConfigFixture:
         config = load_config(config_path, Config).unwrap()
         workspace = construct_workspace(config)
 
-        assert tuple(relation.id for relation in workspace.relations) == ("governed_by", "governs")
+        assert tuple(workspace.relations_by_id) == ("governed_by", "governs")
+        assert workspace.rules == ()
+        assert workspace.catalog.definitions == {}

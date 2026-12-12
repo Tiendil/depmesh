@@ -97,7 +97,7 @@ class TestRequiredPropertyBinding:
         error = errors.RequiredPropertyBinding(
             scope=("fileset `subject`", "file `@/src/a.py`", "property `module`"),
             binding=BindingName("M"),
-            template="  ffun.{M}  ",
+            template="ffun.{M}",
         )
 
         record = error.as_record()
@@ -106,6 +106,6 @@ class TestRequiredPropertyBinding:
         assert record["code"] == "required_property_binding"
         assert record["scope"] == ["fileset `subject`", "file `@/src/a.py`", "property `module`"]
         assert record["binding"] == "M"
-        assert record["template"] == "  ffun.{M}  "
-        assert "template `  ffun.{M}  `" in error.format_message()
+        assert record["template"] == "ffun.{M}"
+        assert "template `ffun.{M}`" in error.format_message()
         assert "binding `M`" in error.format_message()

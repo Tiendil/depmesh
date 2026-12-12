@@ -6,7 +6,7 @@ This document describes the architecture of failure handling.
 
 ## Scope
 
-This specification applies to error and warning architecture in `depmesh/` and `conftest.py`.
+This specification applies to error and warning architecture in `depmesh/`.
 
 ## Shared contracts
 
