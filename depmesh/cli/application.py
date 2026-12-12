@@ -18,7 +18,9 @@ from depmesh.protocol import SkillDocument
 from depmesh.runtime import commands
 from depmesh.workspace import Config, construct_workspace
 
-app = create_app(help="Inspect configured relations and dependencies.")
+app = create_app(help="Inspect configured relations, dependencies, and filesets.")
+filesets_app = typer.Typer(help="List filesets and inspect artifact memberships.", no_args_is_help=True)
+app.add_typer(filesets_app, name="filesets")
 register_skill_command(app, package="depmesh.skills", documents=SkillDocument)
 register_version_command(app, distribution="depmesh")
 register_init_command(app, config_class=Config, package="depmesh.workspace", template="base_config.toml")
@@ -46,6 +48,26 @@ def dependencies(
             workspace=workspace,
             cwd=cwd,
         ).unwrap()
+
+
+@filesets_app.command("list")
+def list_filesets(context: typer.Context) -> None:
+    """List configured fileset names and their property templates."""
+    with command_context(context) as command:
+        config = context.with_resource(
+            load_project(Config, cwd=PathInput(Path.cwd()), path=command.config_input)
+        ).unwrap()
+        commands.list_filesets(workspace=construct_workspace(config)).unwrap()
+
+
+@filesets_app.command("inspect")
+def inspect_filesets(context: typer.Context, artifacts: ArtifactsArgument) -> None:
+    """Show fileset memberships and resolved properties for one or more artifact paths."""
+    with command_context(context) as command:
+        cwd = PathInput(Path.cwd())
+        config = context.with_resource(load_project(Config, cwd=cwd, path=command.config_input)).unwrap()
+        workspace = construct_workspace(config)
+        commands.inspect_fileset_memberships(artifacts, workspace=workspace, cwd=cwd).unwrap()
 
 
 @app.command("relations")

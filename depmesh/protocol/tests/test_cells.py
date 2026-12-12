@@ -1,12 +1,15 @@
 import pydantic
 import pytest
+from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.protocol import Protocol
 from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutputCell, LLMOutputCell
 from llm_tool_cli.protocol.output_cells.base import OutputCell
 
 from depmesh.discovery.entities import QueryResult
 from depmesh.domain.entities import ArtifactId, Dependency, Relation, RelationDescription, RelationId
-from depmesh.protocol.cells import DependenciesCell, relation_cells
+from depmesh.filesets import PropertyTemplate
+from depmesh.filesets.entities import DeclaredPropertyName, FilesetName, PropertyValue
+from depmesh.protocol.cells import DependenciesCell, fileset_cell, fileset_membership_cell, relation_cells
 
 
 def dependency(relation: str, artifact: str) -> Dependency:
@@ -163,3 +166,57 @@ class TestRelationCells:
 
     def test_empty(self) -> None:
         assert relation_cells(()) == []
+
+
+class TestFilesetCell:
+    @pytest.mark.parametrize("protocol", list(Protocol))
+    def test_projects_sorted_property_definitions(self, protocol: Protocol) -> None:
+        cell = fileset_cell(
+            FilesetName("modules"),
+            {
+                DeclaredPropertyName("module"): PropertyTemplate("{module}"),
+                DeclaredPropertyName("kind"): PropertyTemplate(" detail=value "),
+            },
+        )
+
+        assert not cell.is_journal
+        assert payloads(cell.render(protocol)) == [
+            {
+                "kind": "fileset",
+                "media_type": None,
+                "content": None,
+                "meta": {
+                    "type": "fileset",
+                    "fileset": "modules",
+                    "properties": ["kind= detail=value ", "module={module}"],
+                },
+            }
+        ]
+
+
+class TestFilesetMembershipCell:
+    @pytest.mark.parametrize("protocol", list(Protocol))
+    def test_projects_sorted_resolved_properties(self, protocol: Protocol) -> None:
+        cell = fileset_membership_cell(
+            ProjectPathId("@/src/api.py"),
+            FilesetName("modules"),
+            {
+                DeclaredPropertyName("module"): PropertyValue("api"),
+                DeclaredPropertyName("kind"): PropertyValue(" detail=value "),
+            },
+        )
+
+        assert not cell.is_journal
+        assert payloads(cell.render(protocol)) == [
+            {
+                "kind": "fileset_membership",
+                "media_type": None,
+                "content": None,
+                "meta": {
+                    "type": "fileset_membership",
+                    "artifact": "@/src/api.py",
+                    "fileset": "modules",
+                    "properties": ["kind= detail=value ", "module=api"],
+                },
+            }
+        ]

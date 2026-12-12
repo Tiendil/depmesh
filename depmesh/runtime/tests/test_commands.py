@@ -205,3 +205,86 @@ class TestRelations:
 
         commands.relations(workspace=workspace).unwrap()
         assert collected_output.cells == []
+
+
+class TestListFilesets:
+    def test_catalog_lists_ordered_definitions(
+        self, collected_output: CollectingEmitter, workspace: Workspace
+    ) -> None:
+        commands.list_filesets(workspace=workspace).unwrap()
+
+        assert [cell.model_dump()["meta"] for cell in collected_output.cells] == [
+            {"type": "fileset", "fileset": "code", "properties": ["module={module}"]},
+            {"type": "fileset", "fileset": "named_tests", "properties": ["module={module}"]},
+            {"type": "fileset", "fileset": "readme", "properties": []},
+            {"type": "fileset", "fileset": "shared_test", "properties": []},
+        ]
+
+    def test_empty_catalog(self, collected_output: CollectingEmitter) -> None:
+        workspace = construct_workspace(Config(version=2))
+
+        commands.list_filesets(workspace=workspace).unwrap()
+
+        assert collected_output.cells == []
+
+
+class TestInspectFilesetMemberships:
+    def test_memberships_use_sorted_distinct_paths(
+        self, collected_output: CollectingEmitter, project: PathInput, workspace: Workspace
+    ) -> None:
+        artifacts = [
+            ArtifactId("@/tests/shared.py"),
+            ArtifactId("src/b.py"),
+            ArtifactId(str(project / "src/b.py")),
+            ArtifactId("@/src/a.py"),
+        ]
+
+        commands.inspect_fileset_memberships(artifacts, workspace=workspace, cwd=project).unwrap()
+
+        assert [cell.model_dump()["meta"] for cell in collected_output.cells] == [
+            {
+                "type": "fileset_membership",
+                "fileset": "code",
+                "artifact": "@/src/a.py",
+                "properties": ["module=a"],
+            },
+            {
+                "type": "fileset_membership",
+                "fileset": "code",
+                "artifact": "@/src/b.py",
+                "properties": ["module=b"],
+            },
+            {
+                "type": "fileset_membership",
+                "fileset": "named_tests",
+                "artifact": "@/tests/shared.py",
+                "properties": ["module=shared"],
+            },
+            {
+                "type": "fileset_membership",
+                "fileset": "shared_test",
+                "artifact": "@/tests/shared.py",
+                "properties": [],
+            },
+        ]
+
+    def test_directory_has_no_memberships(
+        self, collected_output: CollectingEmitter, project: PathInput, workspace: Workspace
+    ) -> None:
+        (project / "src/folder.py").mkdir(parents=True)
+
+        commands.inspect_fileset_memberships(
+            [ArtifactId("@/src/folder.py")], workspace=workspace, cwd=project
+        ).unwrap()
+
+        assert collected_output.cells == []
+
+    def test_invalid_input_becomes_argument_error(
+        self, collected_output: CollectingEmitter, project: PathInput, workspace: Workspace
+    ) -> None:
+        failures = commands.inspect_fileset_memberships(
+            [ArtifactId("@/../outside")], workspace=workspace, cwd=project
+        ).unwrap_err()
+
+        assert failures == [InvalidArguments(reason=InvalidProjectPath(path="@/../outside").format_message())]
+        assert collected_output.cells == []

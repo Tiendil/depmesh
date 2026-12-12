@@ -88,11 +88,11 @@ class ProjectFailure(core_errors.EnvironmentError):
 
 
 class TestCommandContext:
-    @pytest.mark.parametrize("command", ["deps", "relations", "init", "skill", "version"])
+    @pytest.mark.parametrize("command", ["deps", "relations", "filesets", "init", "skill", "version"])
     def test_configuration_lifetimes_through_output(self, mocker: MockerFixture, tmp_path: Path, command: str) -> None:
         path = tmp_path / "depmesh.toml"
         cache_dir = tmp_path / "cache"
-        if command in ("deps", "relations"):
+        if command in ("deps", "relations", "filesets"):
             write_project(tmp_path)
         observed: list[ProjectConfig | None] = []
         write = StreamOutputEmitter.flush
@@ -108,6 +108,8 @@ class TestCommandContext:
         arguments = ["--config", str(path), "--cache-dir", str(cache_dir), "-p", "automation", command]
         if command == "deps":
             arguments.append("@/src/a.py")
+        elif command == "filesets":
+            arguments.append("list")
         previous = RuntimeConfig(protocol=Protocol.llm, cache_dir=CacheRootPath(tmp_path / "previous-cache"))
         with runtime_config.scope(previous):
             result = CliRunner().invoke(app, arguments)
@@ -1285,6 +1287,154 @@ class TestRelations:
         assert result.exit_code == 2
         assert "missing.toml" in result.stdout
         assert result.stderr == ""
+
+
+class TestFilesets:
+    def test_group_help_lists_subcommands(self, tmp_path: Path) -> None:
+        result = CliRunner().invoke(app, ["--config", str(tmp_path / "missing.toml"), "filesets", "--help"])
+
+        assert result.exit_code == 0
+        assert not result.stderr
+        assert {"list", "inspect"} <= set(result.stdout.partition("Commands")[2].split())
+
+    @pytest.mark.parametrize(
+        ("arguments", "diagnostic"), [(["inspect"], "ARTIFACT"), (["list", "@/extra.py"], "@/extra.py")]
+    )
+    def test_subcommand_argument_constraints(self, tmp_path: Path, arguments: list[str], diagnostic: str) -> None:
+        result = CliRunner().invoke(
+            app, ["--config", str(tmp_path / "missing.toml"), "-p", "automation", "filesets", *arguments]
+        )
+
+        assert result.exit_code == 2
+        assert not result.stdout
+        assert diagnostic in result.stderr
+
+    def test_catalog_lists_definitions_without_evaluating_members(self, tmp_path: Path) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text(
+            """version = 2
+[filesets]
+unused = { union = [] }
+
+[filesets.sources]
+files = { glob = "@/src/{**package}/{*module}.py" }
+properties = { package = "{package}", module = "{module}" }
+""",
+            encoding="utf-8",
+        )
+        touch(tmp_path / "src/api.py")
+
+        result = CliRunner().invoke(app, ["--config", str(config_path), "-p", "automation", "filesets", "list"])
+
+        assert result.exit_code == 0
+        assert not result.stderr
+        assert cell_payloads(json_lines(result.stdout)) == [
+            {
+                "type": "fileset",
+                "fileset": "sources",
+                "properties": ["module={module}", "package={package}"],
+                "content": None,
+            },
+            {"type": "fileset", "fileset": "unused", "properties": [], "content": None},
+        ]
+
+    def test_memberships_use_configuration_root_and_invocation_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        config_path = tmp_path / "custom.toml"
+        config_path.write_text(
+            """version = 2
+[filesets]
+python = { glob = "@/src/*.py" }
+
+[filesets.modules]
+files = { glob = "@/src/{*module}.py" }
+properties = { module = "example.{module}", kind = "" }
+
+[filesets.commands]
+files = { union = [
+    { glob = "@/commands/{*package}/{*command}.py" },
+    { glob = "@/src/{*command}.py" },
+] }
+properties = { module = "{command}", package = "{package?}", kind = "command=tool " }
+""",
+            encoding="utf-8",
+        )
+        touch(tmp_path / "src/tool.py")
+        monkeypatch.chdir(tmp_path / "src")
+
+        result = CliRunner().invoke(
+            app, ["--config", "../custom.toml", "-p", "automation", "filesets", "inspect", "tool.py"]
+        )
+
+        assert result.exit_code == 0
+        assert not result.stderr
+        assert cell_payloads(json_lines(result.stdout)) == [
+            {
+                "type": "fileset_membership",
+                "artifact": "@/src/tool.py",
+                "fileset": "commands",
+                "properties": ["kind=command=tool ", "module=tool"],
+                "content": None,
+            },
+            {
+                "type": "fileset_membership",
+                "artifact": "@/src/tool.py",
+                "fileset": "modules",
+                "properties": ["module=example.tool"],
+                "content": None,
+            },
+            {
+                "type": "fileset_membership",
+                "artifact": "@/src/tool.py",
+                "fileset": "python",
+                "properties": [],
+                "content": None,
+            },
+        ]
+
+    @pytest.mark.parametrize("arguments", [["list"], ["inspect", "@/../outside"]])
+    def test_validates_selected_config_first(self, tmp_path: Path, arguments: list[str]) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text("version = 1\n", encoding="utf-8")
+
+        result = CliRunner().invoke(app, ["--config", str(config_path), "-p", "automation", "filesets", *arguments])
+
+        assert result.exit_code == 2
+        assert not result.stderr
+        (record,) = cell_payloads(json_lines(result.stdout))
+        assert record["type"] == "error"
+        assert record["code"] == "config_validation_failed"
+
+    def test_property_failure_suppresses_earlier_memberships(self, tmp_path: Path) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text(
+            """version = 2
+[filesets]
+first = "@/a.py"
+
+[filesets.packages]
+files = { glob = "@/src/{**package}/{*module}.py" }
+properties = { package = "{package}" }
+""",
+            encoding="utf-8",
+        )
+
+        result = CliRunner().invoke(
+            app, ["--config", str(config_path), "-p", "automation", "filesets", "inspect", "@/a.py", "@/src/api.py"]
+        )
+
+        assert result.exit_code == 2
+        assert not result.stderr
+        (record,) = cell_payloads(json_lines(result.stdout))
+        assert record["type"] == "error"
+        assert record["code"] == "required_property_binding"
+        assert record["binding"] == "package"
+        assert record["template"] == "{package}"
+        content = record["content"]
+        assert isinstance(content, str)
+        assert "fileset `packages`" in content
+        assert "file `@/src/api.py`" in content
 
 
 class TestSkill:

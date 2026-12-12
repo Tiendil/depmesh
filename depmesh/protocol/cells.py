@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Literal
 
 import pydantic
+from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.protocol.logic_cells import ContentCell
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
 from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutputCell, LLMOutputCell
@@ -10,6 +12,8 @@ from llm_tool_cli.protocol.output_cells.base import OutputCell
 
 from depmesh.discovery.entities import QueryResult
 from depmesh.domain.entities import Relation
+from depmesh.filesets import PropertyDefinitions
+from depmesh.filesets.entities import FilesetName, ResolvedProperties
 
 
 class DependenciesCell(LogicCell):
@@ -62,3 +66,36 @@ def relation_cells(relations: tuple[Relation, ...]) -> list[ContentCell]:
             )
         )
     return cells
+
+
+class _FilesetCell(ContentCell):
+    model_config = pydantic.ConfigDict(str_strip_whitespace=False)
+
+    def _render(self, cell_type: type[OutputCell]) -> OutputCell:
+        # Output cells trim validated metadata strings, so restore the exact property text.
+        return super()._render(cell_type).replace(meta=deepcopy(self.meta))
+
+
+def fileset_cell(fileset: FilesetName, properties: PropertyDefinitions) -> ContentCell:
+    return _FilesetCell(
+        kind="fileset",
+        meta={"type": "fileset", "fileset": fileset, "properties": _property_metadata(properties)},
+    )
+
+
+def fileset_membership_cell(
+    artifact: ProjectPathId, fileset: FilesetName, properties: ResolvedProperties
+) -> ContentCell:
+    return _FilesetCell(
+        kind="fileset_membership",
+        meta={
+            "type": "fileset_membership",
+            "artifact": artifact,
+            "fileset": fileset,
+            "properties": _property_metadata(properties),
+        },
+    )
+
+
+def _property_metadata(properties: PropertyDefinitions | ResolvedProperties) -> list[str]:
+    return [f"{name}={value}" for name, value in sorted(properties.items())]

@@ -2,7 +2,7 @@
 
 `depmesh` is a command line interface for discovering configured dependency relations between project files.
 
-An artifact is identified by its normalized project path, such as `@/src/app.py`. The `dependencies` and `relations` commands require a project configuration.
+An artifact is identified by its normalized project path, such as `@/src/app.py`. The `dependencies`, `relations`, `filesets list`, and `filesets inspect` commands require a project configuration.
 
 - `depmesh -p llm skill configuration` explains configuration syntax and how to define relationships.
 - `depmesh -p llm skill initialization` explains how to create and fill a starter configuration.
@@ -102,6 +102,22 @@ depmesh -p llm dependencies @/src/app.py @/src/service.py
 Results merge across input artifacts, deduplicate within each relation, and sort by relation ID and dependency path. Run separate queries when you need to know which input produced each result.
 
 Use full command names in agent workflows and notes. For interactive use, `deps` is an alias for `dependencies`, and `rels` is an alias for `relations`.
+
+## Inspect Filesets
+
+List all configured fileset names and their property templates.
+
+```bash
+depmesh -p llm filesets list
+```
+
+Use `filesets inspect` with one or more artifact paths to see each file's fileset memberships and their resolved properties. You can inspect a path before the file exists.
+
+```bash
+depmesh -p llm filesets inspect @/src/app.py
+```
+
+The `properties` array lists `name=value` entries. A fileset or membership with an empty property map shows `[]`.
 
 ## Output Protocols
 
