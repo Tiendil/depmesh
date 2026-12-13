@@ -1433,14 +1433,14 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
         assert not result.stderr
         assert cell_payloads(json_lines(result.stdout)) == [
             {
-                "type": "fileset_membership",
+                "type": "fileset_memberships",
                 "artifact": "@/src/tool.py",
                 "state": "present",
-                "filesets": [
-                    {"fileset": "commands", "properties": ["kind=command=tool", "module=tool"]},
-                    {"fileset": "modules", "properties": ["module=example.tool"]},
-                    {"fileset": "python", "properties": []},
-                ],
+                "memberships": {
+                    "commands": {"kind": "command=tool", "module": "tool"},
+                    "modules": {"module": "example.tool"},
+                    "python": {},
+                },
                 "content": None,
             },
         ]
@@ -1456,8 +1456,10 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
 
         assert result.exit_code == 0
         assert not result.stderr
-        assert f"artifact{separator}@/src/future.py (missing)" in result.stdout
-        assert "- python []" in result.stdout
+        lines = result.stdout.splitlines()
+        assert f"artifact{separator}@/src/future.py" in lines
+        assert f"state{separator}missing" in lines
+        assert "- python []" in lines
 
     @pytest.mark.parametrize(("protocol", "separator"), [("human", ": "), ("llm", "="), ("automation", "")])
     def test_inspects_path_with_trailing_space(self, tmp_path: Path, protocol: str, separator: str) -> None:
@@ -1476,15 +1478,29 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
         if protocol == "automation":
             assert cell_payloads(json_lines(result.stdout)) == [
                 {
-                    "type": "fileset_membership",
+                    "type": "fileset_memberships",
                     "artifact": "@/dir/",
                     "state": "present",
-                    "filesets": [{"fileset": "entries", "properties": []}],
+                    "memberships": {"entries": {}},
                     "content": None,
                 }
             ]
         else:
             assert f"artifact{separator}{artifact}" in result.stdout.splitlines()
+
+    @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
+    def test_inspection_omits_artifacts_without_memberships(self, tmp_path: Path, protocol: str) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text('version = 2\n[filesets]\nreadme = "@/README.md"\n', encoding="utf-8")
+        touch(tmp_path / "unmatched.txt")
+
+        result = CliRunner().invoke(
+            app, ["--config", str(config_path), "-p", protocol, "filesets", "inspect", "@/unmatched.txt"]
+        )
+
+        assert result.exit_code == 0
+        assert result.stdout == ""
+        assert result.stderr == ""
 
     @pytest.mark.parametrize("arguments", [["list"], ["inspect", "@/../outside"]])
     def test_validates_selected_config_first(self, tmp_path: Path, arguments: list[str]) -> None:

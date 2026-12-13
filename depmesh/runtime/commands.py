@@ -79,7 +79,8 @@ def inspect_fileset_memberships(artifacts: list[ArtifactId], *, workspace: Works
                 properties = context.resolve_fileset_properties(name, identity).unwrap()
                 if properties is not None:
                     filesets[name] = properties
-        cells.append(fileset_memberships_cell(identity, state, filesets))
+        if filesets:
+            cells.append(fileset_memberships_cell(identity, state, filesets))
 
     return output.get().emit(cells)
 

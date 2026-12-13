@@ -13,7 +13,6 @@ from llm_tool_cli.paths import PathInput, ProjectConfigPath
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
 from llm_tool_cli.protocol.output_cells.base import RenderContext
-from llm_tool_cli.protocol.tests.helpers import cell_payloads
 from pytest_mock import MockerFixture
 
 from depmesh.discovery.errors import UnknownRelationFilter
@@ -256,38 +255,10 @@ class TestInspectFilesetMemberships:
             for cell in collected_output.cells
             for item in cell.render(Protocol.automation)
         ]
-        assert cell_payloads(records) == [
-            {
-                "type": "fileset_membership",
-                "artifact": "@/src/a.py",
-                "state": "missing",
-                "filesets": [{"fileset": "code", "properties": ["module=a"]}],
-                "content": None,
-            },
-            {
-                "type": "fileset_membership",
-                "artifact": "@/src/b.py",
-                "state": "present",
-                "filesets": [{"fileset": "code", "properties": ["module=b"]}],
-                "content": None,
-            },
-            {
-                "type": "fileset_membership",
-                "artifact": "@/tests/shared.py",
-                "state": "missing",
-                "filesets": [
-                    {"fileset": "named_tests", "properties": ["module=shared"]},
-                    {"fileset": "shared_test", "properties": []},
-                ],
-                "content": None,
-            },
-            {
-                "type": "fileset_membership",
-                "artifact": "@/unmatched.txt",
-                "state": "missing",
-                "filesets": [],
-                "content": None,
-            },
+        assert [(record["artifact"], record["state"], record["memberships"]) for record in records] == [
+            ("@/src/a.py", "missing", {"code": {"module": "a"}}),
+            ("@/src/b.py", "present", {"code": {"module": "b"}}),
+            ("@/tests/shared.py", "missing", {"named_tests": {"module": "shared"}, "shared_test": {}}),
         ]
 
     def test_directory_has_no_memberships(

@@ -9,7 +9,7 @@ from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.protocol.logic_cells import ContentCell
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
 from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutputCell, LLMOutputCell
-from llm_tool_cli.protocol.output_cells.base import MetaValue, OutputCell
+from llm_tool_cli.protocol.output_cells.base import OutputCell
 
 from depmesh.discovery.entities import QueryResult
 from depmesh.domain.entities import FileState, Relation
@@ -113,22 +113,20 @@ class FilesetMembershipsCell(LogicCell):
 def fileset_memberships_cell(
     artifact: ProjectPathId, state: FileState, filesets: Mapping[FilesetName, ResolvedProperties]
 ) -> FilesetMembershipsCell:
-    kind = "fileset_membership"
-    entries = [(name, _property_metadata(properties)) for name, properties in sorted(filesets.items())]
-    meta: dict[str, MetaValue] = {"type": kind, "artifact": _display_file(artifact, state)}
-    if entries:
-        content = "\n".join(f"- {name} {properties}" for name, properties in entries)
-        text_cell = _FilesetCell(kind=kind, meta=meta, media_type="text/markdown", content=content)
-    else:
-        text_cell = _FilesetCell(kind=kind, meta={**meta, "filesets": []})
+    kind = "fileset_memberships"
+    metadata = {"type": kind, "artifact": artifact, "state": state.value}
+    entries = sorted(filesets.items())
+    content = "\n".join(f"- {name} {_property_metadata(properties)}" for name, properties in entries)
+    text_cell = _FilesetCell(kind=kind, meta={**metadata}, media_type="text/markdown", content=content)
 
     return FilesetMembershipsCell(
         text_cell=text_cell,
         automation_record={
-            "type": kind,
-            "artifact": artifact,
-            "state": state.value,
-            "filesets": [{"fileset": name, "properties": list(properties)} for name, properties in entries],
+            **metadata,
+            "memberships": {
+                name: {property_name: value for property_name, value in properties.items()}
+                for name, properties in entries
+            },
         },
     )
 

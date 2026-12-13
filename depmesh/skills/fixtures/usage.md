@@ -111,13 +111,17 @@ List all configured fileset names and their property templates.
 depmesh -p llm filesets list
 ```
 
-`filesets inspect` shows each file’s memberships and resolved properties in one cell, even when the file is missing.
+`filesets inspect` emits one cell per distinct normalized path that belongs to a fileset, including paths of missing files. Each cell has the normalized `artifact` and its `state` (`present` or `missing`). Human and LLM output list each membership and its resolved properties on one line.
 
 ```bash
 depmesh -p llm filesets inspect @/src/app.py
 ```
 
-Automation inspection records contain `artifact`, `state`, and a `filesets` array. Each entry contains a `fileset` name and a `properties` array of `name=value` strings. Both arrays can be empty.
+Automation emits a record of type `fileset_memberships`. The `memberships` object maps each fileset name to its resolved property map. A membership with no resolved properties has an empty object.
+
+```jsonl
+{"artifact":"@/src/app.py","content":null,"id":"<cell-id>","memberships":{"python_files":{}},"state":"present","type":"fileset_memberships"}
+```
 
 ## Output Protocols
 

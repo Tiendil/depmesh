@@ -199,7 +199,38 @@ class TestFilesetCell:
 
 
 class TestFilesetMembershipsCell:
-    def test_projects_sorted_memberships_in_automation(self) -> None:
+    def test_render__automation_preserves_nested_memberships(self) -> None:
+        cell = fileset_memberships_cell(
+            ProjectPathId("@/src/api.py"),
+            FileState.missing,
+            {
+                FilesetName("modules"): {
+                    DeclaredPropertyName("module"): PropertyValue("api"),
+                    DeclaredPropertyName("kind"): PropertyValue("detail = value"),
+                },
+                FilesetName("application"): {},
+            },
+        )
+        context = RenderContext(index=0, total=1, tool_name=ToolName("depmesh"))
+
+        assert not cell.is_journal
+        outputs = cell.render(Protocol.automation)
+        assert [output.kind for output in outputs] == ["fileset_memberships"]
+        assert cell_payloads([json.loads(output.render(context)) for output in outputs]) == [
+            {
+                "type": "fileset_memberships",
+                "artifact": "@/src/api.py",
+                "state": "missing",
+                "memberships": {
+                    "application": {},
+                    "modules": {"kind": "detail = value", "module": "api"},
+                },
+                "content": None,
+            }
+        ]
+
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__text_sorts_memberships_and_reports_state(self, protocol: Protocol) -> None:
         cell = fileset_memberships_cell(
             ProjectPathId("@/src/api.py"),
             FileState.missing,
@@ -211,58 +242,16 @@ class TestFilesetMembershipsCell:
                 FilesetName("application"): {},
             },
         )
-        context = RenderContext(index=0, total=1, tool_name=ToolName("depmesh"))
-
-        assert not cell.is_journal
-        assert cell_payloads([json.loads(output.render(context)) for output in cell.render(Protocol.automation)]) == [
-            {
-                "type": "fileset_membership",
-                "artifact": "@/src/api.py",
-                "state": "missing",
-                "filesets": [
-                    {"fileset": "application", "properties": []},
-                    {"fileset": "modules", "properties": ["kind= detail=value", "module=api"]},
-                ],
-                "content": None,
-            }
-        ]
-
-    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
-    def test_projects_grouped_memberships_and_missing_suffix_in_text(self, protocol: Protocol) -> None:
-        cell = fileset_memberships_cell(
-            ProjectPathId("@/src/api.py"),
-            FileState.missing,
-            {
-                FilesetName("modules"): {DeclaredPropertyName("module"): PropertyValue("api")},
-                FilesetName("application"): {},
-            },
-        )
 
         assert payloads(cell.render(protocol)) == [
             {
-                "kind": "fileset_membership",
+                "kind": "fileset_memberships",
                 "media_type": "text/markdown",
-                "content": "- application []\n- modules ['module=api']",
+                "content": "- application []\n- modules ['kind= detail=value ', 'module=api']",
                 "meta": {
-                    "type": "fileset_membership",
-                    "artifact": "@/src/api.py (missing)",
-                },
-            }
-        ]
-
-    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
-    def test_projects_empty_membership_list_in_text(self, protocol: Protocol) -> None:
-        cell = fileset_memberships_cell(ProjectPathId("@/unmatched.txt"), FileState.present, {})
-
-        assert payloads(cell.render(protocol)) == [
-            {
-                "kind": "fileset_membership",
-                "media_type": None,
-                "content": None,
-                "meta": {
-                    "type": "fileset_membership",
-                    "artifact": "@/unmatched.txt",
-                    "filesets": [],
+                    "type": "fileset_memberships",
+                    "artifact": "@/src/api.py",
+                    "state": "missing",
                 },
             }
         ]
