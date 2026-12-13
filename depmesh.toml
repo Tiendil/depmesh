@@ -109,10 +109,7 @@ application_specs = { union = [
 
 # Sibling tests use the subject's path. The package capture can be empty.
 [filesets.sibling_tests]
-files = { difference = [
-  { glob = "@/depmesh/{**package_path}/tests/test_{*module}.py" },
-  { glob = "@/depmesh/**/tests/**/tests/*.py" },
-] }
+files = { glob = "@/depmesh/{**package_path}/tests/test_{*module}.py" }
 properties = { named_for = "@/depmesh/{package_path?}/{module}.py" }
 
 [[rules]]
