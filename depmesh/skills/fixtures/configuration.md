@@ -53,7 +53,7 @@ Fileset definitions and rule endpoints use the same expression language. A prope
 
 | Expression | Example | Where to use it |
 |---|---|---|
-| Exact path | `"@/README.md"` | Fileset definitions and rules |
+| Exact path | `"@/README.md"` | Fileset definitions |
 | Glob | `{ glob = "@/src/**/*.py" }` | Fileset definitions |
 | Fileset name | `"backend_code"` | Fileset definitions and rules |
 | Scoped property selector | `{ fileset = "backend_code", properties = { module = "$M" } }` | Fileset definitions and rules |

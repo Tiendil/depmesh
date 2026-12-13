@@ -192,7 +192,7 @@ The configuration has three parts.
 
 - Relations give each direction a query ID and an optional description.
 - Named filesets select project files and can define properties of their members.
-- Rules connect files selected by exact paths, fileset names, and properties.
+- Rules connect files through named filesets and property selectors.
 
 This example relates the README to its specification and every `.py` file to `@/specs/python.md`. The `@/**/*.py` glob matches files in the project root and its subdirectories.
 

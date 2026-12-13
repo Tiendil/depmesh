@@ -157,17 +157,28 @@ class TestValidateRuleSelection:
         "selection",
         [
             reference("source"),
-            exact("@/a.py"),
-            union(reference("source"), exact("@/a.py")),
-            difference(reference("source"), exact("@/a.py")),
             select(None, module=variable("M", optional=True), identity=variable("P")),
             select("source", module=variable("M", optional=True)),
         ],
     )
-    def test_exact_and_semantic_selections_are_allowed(self, selection: SelectionExpression) -> None:
+    def test_semantic_selections_are_allowed(self, selection: SelectionExpression) -> None:
         catalog = make_valid_catalog(source=define(exact("@/a.py"), module=""))
 
         assert validate_rule_selection(catalog, selection).is_ok()
+
+    @pytest.mark.parametrize(
+        "selection",
+        [
+            union(reference("source"), exact("@/a.py")),
+            intersection(reference("source"), exact("@/a.py")),
+            difference(reference("source"), exact("@/a.py")),
+        ],
+        ids=["union", "intersection", "difference"],
+    )
+    def test_nested_exact_path_is_prohibited(self, selection: SelectionExpression) -> None:
+        catalog = make_valid_catalog(source=define(exact("@/a.py")))
+
+        assert validate_rule_selection(catalog, selection).is_err(errors.InvalidSelection)
 
     def test_nested_glob_is_prohibited(self) -> None:
         catalog = make_valid_catalog(source=define(exact("@/a.py")))

@@ -155,9 +155,9 @@ class TestQueryFilesetDependencies:
         )
 
     def test_explicit_dependency_keeps_its_identity_when_file_state_changes(self, tmp_path: Path) -> None:
-        catalog = make_valid_catalog()
+        catalog = make_valid_catalog(source=define(exact("@/source.py")), target=define(exact("@/dependency.py")))
         relations = (make_relation_pair(),)
-        rules = (make_rule(exact("@/source.py"), exact("@/dependency.py")),)
+        rules = (make_rule(reference("source"), reference("target")),)
         validate_relation_rules(catalog, relations, rules).unwrap()
 
         def dependency() -> Dependency:

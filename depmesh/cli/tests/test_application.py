@@ -599,11 +599,12 @@ id = "tested_by"
 reverse_id = "tests"
 
 [filesets]
+prospective = "@/prospective.py"
 targets = { union = ["@/present.py", "@/missing.py", "@/directory.py", { glob = "@/glob_only.py" }] }
 
 [[rules]]
 relation = "tested_by"
-source = "@/prospective.py"
+source = "prospective"
 target = "targets"
 """,
             encoding="utf-8",
@@ -1099,6 +1100,12 @@ target = "target"
                 'version = 2\n[[relations]]\nid = "tests"\nreverse_id = "tested_by"\n'
                 '[[relations]]\nid = "tests"\nreverse_id = "targets"\n',
                 "relation `tests` > duplicate relation id `tests`",
+            ),
+            (
+                'version = 2\n[[relations]]\nid = "tests"\nreverse_id = "tested_by"\n'
+                '[filesets]\na = "@/a.py"\n[[rules]]\nrelation = "tests"\n'
+                'source = "a"\ntarget = { union = ["a", "@/b.py"] }\n',
+                "rule 1 (`tests`) > target > rule selection > physical selections are not allowed in rules",
             ),
         ],
     )

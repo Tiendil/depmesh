@@ -1,7 +1,7 @@
 
 ### Migration
 
-- Convert `depmesh.toml` to version 2. Move glob patterns into named filesets. Declare both direction IDs together and write each rule with the canonical ID, `source`, and `target`. See `depmesh skill configuration` for examples.
+- Convert `depmesh.toml` to version 2. Define exact paths and glob patterns in named filesets. Declare both direction IDs together and write each rule with the canonical ID, `source`, and `target`. See `depmesh skill configuration` for examples.
 
 ### Changes
 

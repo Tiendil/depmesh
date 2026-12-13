@@ -9,6 +9,7 @@ from llm_tool_cli.paths.errors import InvalidProjectPath
 
 from depmesh.filesets import Bindings, SelectionMatches
 from depmesh.filesets.entities import BindingName
+from depmesh.filesets.errors import InvalidSelection
 from depmesh.filesets.selections import ExactPathSelection
 from depmesh.filesets.tests.make import (
     exact,
@@ -64,10 +65,10 @@ class TestExactPathSelection:
 
         assert exact("@/README.md").validate_in_context(context).is_ok()
 
-    def test_validate_in_context__allows_exact_path_in_rule(self) -> None:
+    def test_validate_in_context__rejects_exact_path_in_rule(self) -> None:
         context = make_selection_validation_context()
 
-        assert exact("@/README.md").validate_in_context(context).is_ok()
+        assert exact("@/README.md").validate_in_context(context).is_err(InvalidSelection)
 
     def test_model_validate__canonical_path_preserves_literal_text(self) -> None:
         path = "@/prospective dir/a{*name}?.py"
