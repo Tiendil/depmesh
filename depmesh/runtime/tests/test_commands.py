@@ -17,6 +17,7 @@ from pytest_mock import MockerFixture
 
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
+from depmesh.filesets import GlobSelection
 from depmesh.protocol.cells import DependenciesCell
 from depmesh.runtime import commands
 from depmesh.workspace import Config, Workspace, construct_workspace
@@ -114,6 +115,28 @@ class TestDependencies:
             "docs_for": None,
         }
         assert capsys.readouterr() == ("", "")
+
+    def test_discovers_shared_fileset_once_per_invocation(
+        self, collected_output: CollectingEmitter, project: PathInput, workspace: Workspace, mocker: MockerFixture
+    ) -> None:
+        artifacts = [ArtifactId("@/src/a.py"), ArtifactId("@/src/new.py")]
+        discover = mocker.spy(GlobSelection, "discover_matches")
+
+        commands.dependencies(artifacts, [RelationId("tests")], workspace=workspace, cwd=project).unwrap()
+        assert discover.call_count == 1
+
+        (project / "tests/new.py").touch()
+        commands.dependencies(artifacts, [RelationId("tests")], workspace=workspace, cwd=project).unwrap()
+
+        assert discover.call_count == 2
+        initial, updated = collected_output.cells
+        assert isinstance(initial, DependenciesCell)
+        assert isinstance(updated, DependenciesCell)
+        new_test = Dependency(
+            relation=RelationId("tests"), dependency=ArtifactId("@/tests/new.py"), state=FileState.present
+        )
+        assert new_test not in initial.result.dependencies
+        assert new_test in updated.result.dependencies
 
     def test_filters_relations(
         self, collected_output: CollectingEmitter, project: PathInput, workspace: Workspace

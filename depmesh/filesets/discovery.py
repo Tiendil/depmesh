@@ -13,12 +13,11 @@ from depmesh.filesets.selections import SelectionExpression
 
 @error_scope("rule selection", environment=True)
 def discover_selection(
-    root: ProjectRootPath,
-    catalog: FilesetCatalog,
+    context: SelectionContext,
     selection: SelectionExpression,
 ) -> Result[SelectionMatches]:
     """Discover matches of a validated selection with all bindings relevant."""
-    return selection.discover_matches(SelectionContext(root, catalog), frozenset(selection.binding_availability()))
+    return selection.discover_matches(context, frozenset(selection.binding_availability()))
 
 
 @error_scope("fileset query", environment=True)

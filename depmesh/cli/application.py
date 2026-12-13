@@ -32,7 +32,6 @@ def main() -> None:
 
 
 @app.command("dependencies")
-@app.command("deps")
 def dependencies(
     context: typer.Context,
     artifacts: ArtifactsArgument,
@@ -71,7 +70,6 @@ def inspect_filesets(context: typer.Context, artifacts: ArtifactsArgument) -> No
 
 
 @app.command("relations")
-@app.command("rels")
 def relations(context: typer.Context) -> None:
     with command_context(context) as command:
         config = context.with_resource(

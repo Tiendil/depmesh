@@ -33,6 +33,7 @@ from depmesh.filesets.tests.make import (
     intersection,
     literal,
     make_bindings,
+    make_selection_context,
     make_valid_catalog,
     reference,
     select,
@@ -53,7 +54,7 @@ def resolve(
 
 def match(root: Path, catalog: FilesetCatalog, selection: SelectionExpression, path: str) -> Result[Bindings | None]:
     validate_rule_selection(catalog, selection).unwrap()
-    return match_selection(ProjectRootPath(root), catalog, selection, ProjectPathId(path))
+    return match_selection(make_selection_context(root, catalog), selection, ProjectPathId(path))
 
 
 class TestIsFilesetMember:

@@ -2,12 +2,18 @@ from __future__ import annotations
 
 from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
-from llm_tool_cli.paths import ProjectPathId, ProjectRootPath
+from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.discovery import errors
 from depmesh.discovery.entities import Rule
 from depmesh.domain.entities import RelationId, RelationPair
-from depmesh.filesets import FilesetCatalog, discover_selection, match_selection, validate_rule_selection
+from depmesh.filesets import (
+    FilesetCatalog,
+    SelectionContext,
+    discover_selection,
+    match_selection,
+    validate_rule_selection,
+)
 
 
 @unwrap_to_error
@@ -58,8 +64,7 @@ def validate_relation_rules(
 
 @unwrap_to_error
 def evaluate_rule(
-    root: ProjectRootPath,
-    catalog: FilesetCatalog,
+    context: SelectionContext,
     rule: Rule,
     identity: ProjectPathId,
     *,
@@ -68,13 +73,13 @@ def evaluate_rule(
     """Discover related files using a validated rule in either direction."""
     queried, opposite = (rule.target, rule.source) if reverse else (rule.source, rule.target)
     with error_scope("target" if reverse else "source", environment=True):
-        bindings = match_selection(root, catalog, queried, identity).unwrap()
+        bindings = match_selection(context, queried, identity).unwrap()
     if bindings is None:
         return Ok(())
 
     # Match the opposite endpoint independently, so the queried endpoint's bindings cannot hide ambiguities.
     with error_scope("source" if reverse else "target", environment=True):
-        matches = discover_selection(root, catalog, opposite).unwrap()
+        matches = discover_selection(context, opposite).unwrap()
     return Ok(
         tuple(
             sorted(

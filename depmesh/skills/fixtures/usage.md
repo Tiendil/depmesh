@@ -101,8 +101,6 @@ depmesh -p llm dependencies @/src/app.py @/src/service.py
 
 Results merge across input artifacts, deduplicate within each relation, and sort by relation ID and dependency path. Run separate queries when you need to know which input produced each result.
 
-Use full command names in agent workflows and notes. For interactive use, `deps` is an alias for `dependencies`, and `rels` is an alias for `relations`.
-
 ## Inspect Filesets
 
 List all configured fileset names and their property templates.

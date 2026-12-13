@@ -21,6 +21,7 @@ from depmesh.filesets.tests.make import (
     glob,
     intersection,
     make_files,
+    make_selection_context,
     make_valid_catalog,
     reference,
     select,
@@ -86,10 +87,10 @@ class TestQueryFilesetDependencies:
         validate_relation_rules(catalog, relations, rules).unwrap()
 
         canonical = query_fileset_dependencies(
-            project_root(tmp_path), catalog, relations, rules, ArtifactId("@/" + subject)
+            make_selection_context(tmp_path, catalog), relations, rules, ArtifactId("@/" + subject)
         ).unwrap()
         reverse = query_fileset_dependencies(
-            project_root(tmp_path), catalog, relations, rules, ArtifactId("@/" + test)
+            make_selection_context(tmp_path, catalog), relations, rules, ArtifactId("@/" + test)
         ).unwrap()
 
         assert grouped_paths(canonical) == {"tested_by": ["@/" + test]}
@@ -118,7 +119,11 @@ class TestQueryFilesetDependencies:
         validate_relation_rules(catalog, relations, rules).unwrap()
 
         result = query_fileset_dependencies(
-            project_root(tmp_path), catalog, relations, rules, ArtifactId("@/shared.py"), relation_ids=relation_ids
+            make_selection_context(tmp_path, catalog),
+            relations,
+            rules,
+            ArtifactId("@/shared.py"),
+            relation_ids=relation_ids,
         ).unwrap()
 
         assert grouped_paths(result) == expected
@@ -139,7 +144,7 @@ class TestQueryFilesetDependencies:
         validate_relation_rules(catalog, relations, rules).unwrap()
 
         result = query_fileset_dependencies(
-            project_root(tmp_path), catalog, relations, rules, ArtifactId("@/source.py")
+            make_selection_context(tmp_path, catalog), relations, rules, ArtifactId("@/source.py")
         ).unwrap()
 
         assert result.dependencies == (
@@ -163,7 +168,7 @@ class TestQueryFilesetDependencies:
         def dependency() -> Dependency:
             (match,) = (
                 query_fileset_dependencies(
-                    project_root(tmp_path), catalog, relations, rules, ArtifactId("@/source.py")
+                    make_selection_context(tmp_path, catalog), relations, rules, ArtifactId("@/source.py")
                 )
                 .unwrap()
                 .dependencies
@@ -202,10 +207,13 @@ class TestQueryFilesetDependencies:
         relations = (make_relation_pair(),)
         rules = (make_rule(reference("source"), reference("target")),)
         validate_relation_rules(catalog, relations, rules).unwrap()
-        root = project_root(tmp_path)
 
-        forward = query_fileset_dependencies(root, catalog, relations, rules, ArtifactId("@/source.py")).unwrap()
-        reverse = query_fileset_dependencies(root, catalog, relations, rules, ArtifactId("@/deps/future.py")).unwrap()
+        forward = query_fileset_dependencies(
+            make_selection_context(tmp_path, catalog), relations, rules, ArtifactId("@/source.py")
+        ).unwrap()
+        reverse = query_fileset_dependencies(
+            make_selection_context(tmp_path, catalog), relations, rules, ArtifactId("@/deps/future.py")
+        ).unwrap()
 
         missing = Dependency(
             relation=RelationId("tested_by"), dependency=ArtifactId("@/deps/future.py"), state=FileState.missing
@@ -227,7 +235,9 @@ class TestQueryFilesetDependencies:
         rules = (make_rule(reference("source"), reference("target")),)
         validate_relation_rules(catalog, relations, rules).unwrap()
 
-        result = query_fileset_dependencies(project_root(tmp_path), catalog, relations, rules, ArtifactId(artifact))
+        result = query_fileset_dependencies(
+            make_selection_context(tmp_path, catalog), relations, rules, ArtifactId(artifact)
+        )
 
         (failure,) = result.unwrap_err()
         assert isinstance(failure, fileset_errors.AmbiguousSelection)
@@ -247,27 +257,28 @@ class TestQueryFilesetDependencies:
         ]
 
         result = query_fileset_dependencies(
-            project_root(tmp_path), catalog, relations, rules, ArtifactId(artifact), cwd=PathInput(tmp_path / "src")
+            make_selection_context(tmp_path, catalog),
+            relations,
+            rules,
+            ArtifactId(artifact),
+            cwd=PathInput(tmp_path / "src"),
         ).unwrap()
 
         assert grouped_paths(result) == {"tested_by": ["@/target.md"]}
 
     def test_rejects_invalid_input_path(self, tmp_path: Path) -> None:
         assert query_fileset_dependencies(
-            project_root(tmp_path), make_valid_catalog(), (), (), ArtifactId("@/../outside.py")
+            make_selection_context(tmp_path), (), (), ArtifactId("@/../outside.py")
         ).is_err(InvalidProjectPath)
 
     def test_empty_declarations_return_no_dependencies(self, tmp_path: Path) -> None:
-        result = query_fileset_dependencies(
-            project_root(tmp_path), make_valid_catalog(), (), (), ArtifactId("@/a.py")
-        ).unwrap()
+        result = query_fileset_dependencies(make_selection_context(tmp_path), (), (), ArtifactId("@/a.py")).unwrap()
 
         assert result.dependencies == ()
 
     def test_reports_first_unknown_filter_before_path_normalization(self, tmp_path: Path) -> None:
         result = query_fileset_dependencies(
-            project_root(tmp_path),
-            make_valid_catalog(),
+            make_selection_context(tmp_path),
             (make_relation_pair(),),
             (),
             ArtifactId("@/../outside.py"),
@@ -291,8 +302,7 @@ class TestQueryFilesetDependencies:
         validate_relation_rules(catalog, relations, rules).unwrap()
 
         result = query_fileset_dependencies(
-            project_root(tmp_path),
-            catalog,
+            make_selection_context(tmp_path, catalog),
             relations,
             rules,
             ArtifactId("@/source.py"),
@@ -320,7 +330,7 @@ class TestQueryFilesetDependencies:
         validate_relation_rules(catalog, relations, rules).unwrap()
 
         result = query_fileset_dependencies(
-            project_root(tmp_path), catalog, relations, rules, ArtifactId("@/source.py")
+            make_selection_context(tmp_path, catalog), relations, rules, ArtifactId("@/source.py")
         )
         (failure,) = result.unwrap_err()
 
@@ -337,7 +347,7 @@ class TestQueryFilesetDependencies:
 
         def query() -> dict[RelationId, list[ArtifactId]]:
             result = query_fileset_dependencies(
-                project_root(tmp_path), catalog, relations, rules, ArtifactId("@/source.py")
+                make_selection_context(tmp_path, catalog), relations, rules, ArtifactId("@/source.py")
             ).unwrap()
             return grouped_paths(result)
 

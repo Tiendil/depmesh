@@ -34,11 +34,11 @@ def dependencies(
     dependencies: set[Dependency] = set()
 
     input_artifacts = _normalize_artifacts(project_root, artifacts, cwd=cwd).unwrap()
+    context = SelectionContext(project_root, workspace.catalog)
 
     for artifact in input_artifacts:
         result = query_fileset_dependencies(
-            project_root,
-            workspace.catalog,
+            context,
             workspace.relations,
             workspace.rules,
             artifact,

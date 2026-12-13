@@ -31,9 +31,10 @@ Skill, init, and version MUST operate independently of any existing workspace co
 ## Commands
 
 The CLI MUST support the following forms, with optional global options before commands.
+Each command MUST have a single accepted name.
 
-- `dependencies [OPTIONS] ARTIFACT...`, `deps [OPTIONS] ARTIFACT...` — Query one or more artifacts.
-- `relations`, `rels` — List both directions of each configured relation.
+- `dependencies [OPTIONS] ARTIFACT...` — Query one or more artifacts.
+- `relations` — List both directions of each configured relation.
 - `filesets list` — List fileset names and their property definitions.
 - `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
 - `skill [DOCUMENT]` — Read built-in documentation.
@@ -141,7 +142,7 @@ Depmesh MUST NOT create cache storage merely by selecting its location.
 
 ## Dependencies Command
 
-`dependencies` and alias `deps` MUST query one or more artifacts and accept `-r` or `--relation RELATION_ID`.
+`dependencies` MUST query one or more artifacts and accept `-r` or `--relation RELATION_ID`.
 Both directions MUST use the same [relation rules](./config.md#rules).
 
 ### Argument `ARTIFACT...`
@@ -162,7 +163,7 @@ The option MAY repeat.
 Output MUST include matches for every selected direction.
 Omitting the filter MUST query both directions of every relation.
 
-For example, `depmesh deps -r governed_by -r tested_by @/src/main.py` selects both named directions.
+For example, `depmesh dependencies -r governed_by -r tested_by @/src/main.py` selects both named directions.
 
 ### Examples
 
@@ -203,7 +204,7 @@ The automation protocol reports the missing state in its own field.
 
 ## Relations Command
 
-`relations` and alias `rels` MUST list the canonical and reverse IDs of every relation, sorted by ID.
+`relations` MUST list the canonical and reverse IDs of every relation, sorted by ID.
 The command MUST accept no artifact or query arguments and MUST work regardless of whether filesets have members.
 Every protocol MUST emit one `relation` cell per direction with `type = relation`.
 The cell MUST carry the direction's ID in `relation` metadata.

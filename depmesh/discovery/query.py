@@ -10,14 +10,13 @@ from depmesh.discovery import errors
 from depmesh.discovery.entities import QueryResult, Rule
 from depmesh.discovery.rules import evaluate_rule
 from depmesh.domain.entities import ArtifactId, Dependency, Relation, RelationId, RelationPair
-from depmesh.filesets import FilesetCatalog, file_state
+from depmesh.filesets import SelectionContext
 
 
-# Keep the validated catalog and rules explicit, including the shared mixed-path normalization inputs.
+# Keep relation selection and mixed-path normalization inputs explicit.
 @unwrap_to_error
 def query_fileset_dependencies(  # noqa: CFQ002
-    root: ProjectRootPath,
-    catalog: FilesetCatalog,
+    context: SelectionContext,
     relations: tuple[RelationPair, ...],
     rules: tuple[Rule, ...],
     artifact: ArtifactId,
@@ -35,7 +34,7 @@ def query_fileset_dependencies(  # noqa: CFQ002
     if unknown_ids:
         return Err([errors.UnknownRelationFilter(relation=min(unknown_ids))])
 
-    identity = normalize_path(str(artifact), root, cwd=cwd).unwrap()
+    identity = normalize_path(str(artifact), context.root, cwd=cwd).unwrap()
     relations_by_id = {relation.id: relation for relation in relations}
     relations_by_file: dict[ProjectPathId, set[RelationId]] = {}
 
@@ -45,13 +44,13 @@ def query_fileset_dependencies(  # noqa: CFQ002
             for relation_id, reverse in ((relation.id, False), (relation.reverse_id, True)):
                 if relation_id not in selected_ids:
                     continue
-                filenames = evaluate_rule(root, catalog, rule, identity, reverse=reverse).unwrap()
+                filenames = evaluate_rule(context, rule, identity, reverse=reverse).unwrap()
                 for filename in filenames:
                     relations_by_file.setdefault(filename, set()).add(relation_id)
 
     dependencies: list[Dependency] = []
     for filename, matched_relations in sorted(relations_by_file.items()):
-        state = file_state(root, filename).unwrap()
+        state = context.file_state(filename).unwrap()
         if state is not None:
             dependencies.extend(
                 Dependency(relation=relation_id, dependency=ArtifactId(filename), state=state)

@@ -88,11 +88,11 @@ class ProjectFailure(core_errors.EnvironmentError):
 
 
 class TestCommandContext:
-    @pytest.mark.parametrize("command", ["deps", "relations", "filesets", "init", "skill", "version"])
+    @pytest.mark.parametrize("command", ["dependencies", "relations", "filesets", "init", "skill", "version"])
     def test_configuration_lifetimes_through_output(self, mocker: MockerFixture, tmp_path: Path, command: str) -> None:
         path = tmp_path / "depmesh.toml"
         cache_dir = tmp_path / "cache"
-        if command in ("deps", "relations", "filesets"):
+        if command in ("dependencies", "relations", "filesets"):
             write_project(tmp_path)
         observed: list[ProjectConfig | None] = []
         write = StreamOutputEmitter.flush
@@ -106,7 +106,7 @@ class TestCommandContext:
 
         mocker.patch.object(StreamOutputEmitter, "flush", autospec=True, side_effect=observe)
         arguments = ["--config", str(path), "--cache-dir", str(cache_dir), "-p", "automation", command]
-        if command == "deps":
+        if command == "dependencies":
             arguments.append("@/src/a.py")
         elif command == "filesets":
             arguments.append("list")
@@ -129,7 +129,7 @@ class TestCommandContext:
                 str(tmp_path / "missing.toml"),
                 "-p",
                 "automation",
-                "deps",
+                "dependencies",
                 "@/../outside",
                 "--relation",
                 "unknown",
@@ -369,6 +369,14 @@ class TestCommandContext:
 
 
 class TestApp:
+    @pytest.mark.parametrize("command", ["deps", "rels"])
+    def test_rejects_command_aliases(self, command: str) -> None:
+        result = CliRunner().invoke(app, [command])
+
+        assert result.exit_code == 2
+        assert not result.stdout
+        assert "No such command" in result.stderr
+
     @pytest.mark.parametrize("option", ["-h", "--help"])
     @pytest.mark.parametrize("command", [[], ["skill"]])
     def test_shared_help(self, option: str, command: list[str]) -> None:
@@ -973,28 +981,16 @@ target = "target"
             "relation: tested_by\n\nArtifacts tested by the input artifacts.\n\n- @/src/a.py\n\n"
         )
 
-    def test_short_alias(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        write_project(tmp_path)
-        monkeypatch.chdir(tmp_path)
-
-        result = CliRunner().invoke(app, ["deps", "./src/a.py"])
-
-        assert result.exit_code == 0
-        assert normalize_cell_ids(result.output) == (
-            "relation: tests\n\nTests related to the input artifacts.\n\n- @/tests/test_a.py\n\n"
-        )
-
     def test_protocol_is_not_a_dependencies_option(self) -> None:
         result = CliRunner().invoke(app, ["dependencies", "--protocol", "llm", "./src/a.py"])
 
         assert result.exit_code != 0
         assert "--protocol" in result.output
 
-    @pytest.mark.parametrize("command", ["dependencies", "deps"])
     @pytest.mark.parametrize("protocol", [None, "human", "llm", "automation"])
-    def test_requires_artifacts(self, tmp_path: Path, command: str, protocol: str | None) -> None:
+    def test_requires_artifacts(self, tmp_path: Path, protocol: str | None) -> None:
         options = [] if protocol is None else ["-p", protocol]
-        result = CliRunner().invoke(app, [*options, "--config", str(tmp_path / "missing.toml"), command])
+        result = CliRunner().invoke(app, [*options, "--config", str(tmp_path / "missing.toml"), "dependencies"])
 
         assert result.exit_code == 2
         assert not result.stdout
@@ -1290,15 +1286,6 @@ class TestRelations:
             "Tests related to the input artifacts.\n"
             "\n"
         )
-
-    def test_short_alias(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        write_project(tmp_path)
-        monkeypatch.chdir(tmp_path)
-
-        result = CliRunner().invoke(app, ["rels"])
-
-        assert result.exit_code == 0
-        assert "relation: tests\n" in result.output
 
     def test_llm_output(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         write_project(tmp_path)

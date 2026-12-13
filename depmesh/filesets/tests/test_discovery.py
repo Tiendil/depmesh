@@ -31,6 +31,7 @@ from depmesh.filesets.tests.make import (
     intersection,
     literal,
     make_files,
+    make_selection_context,
     make_selection_partition,
     make_valid_catalog,
     reference,
@@ -42,7 +43,7 @@ from depmesh.filesets.tests.make import (
 
 def discover_matches(root: Path, catalog: FilesetCatalog, selection: SelectionExpression) -> Result[SelectionMatches]:
     validate_rule_selection(catalog, selection).unwrap()
-    return discover_selection(ProjectRootPath(root), catalog, selection)
+    return discover_selection(make_selection_context(root, catalog), selection)
 
 
 class TestDiscoverFileset:

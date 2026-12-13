@@ -44,16 +44,15 @@ def resolve_fileset_properties(
 @error_scope("rule selection", environment=True)
 @unwrap_to_error
 def match_selection(
-    root: ProjectRootPath,
-    catalog: FilesetCatalog,
+    context: SelectionContext,
     selection: SelectionExpression,
     identity: ProjectPathId,
 ) -> Result[Bindings | None]:
     """Match a validated rule selection against one file, with all its bindings relevant."""
-    if file_state(root, identity).unwrap() is None:
+    if context.file_state(identity).unwrap() is None:
         return Ok(None)
     return selection.match(
-        SelectionContext(root, catalog),
+        context,
         identity,
         frozenset(selection.binding_availability()),
     )
