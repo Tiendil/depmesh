@@ -7,9 +7,10 @@ from llm_tool_cli.paths import PathInput, ProjectRootPath, resolve_project_root
 from llm_tool_cli.paths.errors import InvalidProjectPath
 
 from depmesh.discovery import errors, query_fileset_dependencies, validate_relation_rules
+from depmesh.discovery.entities import QueryResult
 from depmesh.discovery.query import normalize_input_artifacts, selected_relation_ids
 from depmesh.discovery.tests.make import make_relation_pair, make_rule
-from depmesh.domain.entities import ArtifactId, Dependency, Relation, RelationId
+from depmesh.domain.entities import ArtifactId, Dependency, FileState, Relation, RelationId
 from depmesh.filesets import errors as fileset_errors
 from depmesh.filesets.entities import BindingName
 from depmesh.filesets.tests.make import (
@@ -28,6 +29,13 @@ from depmesh.filesets.tests.make import (
 
 def project_root(path: Path) -> ProjectRootPath:
     return resolve_project_root(PathInput(path)).unwrap()
+
+
+def grouped_paths(result: QueryResult) -> dict[RelationId, list[ArtifactId]]:
+    return {
+        relation: [dependency.dependency for dependency in dependencies]
+        for relation, dependencies in result.grouped().items()
+    }
 
 
 class TestNormalizeInputArtifacts:
@@ -82,8 +90,8 @@ class TestQueryFilesetDependencies:
             project_root(tmp_path), catalog, relations, rules, ArtifactId("@/" + test)
         ).unwrap()
 
-        assert canonical.grouped() == {"tested_by": ["@/" + test]}
-        assert reverse.grouped() == {"tests": ["@/" + subject]}
+        assert grouped_paths(canonical) == {"tested_by": ["@/" + test]}
+        assert grouped_paths(reverse) == {"tests": ["@/" + subject]}
 
     @pytest.mark.parametrize(
         ("relation_ids", "expected"),
@@ -111,7 +119,7 @@ class TestQueryFilesetDependencies:
             project_root(tmp_path), catalog, relations, rules, ArtifactId("@/shared.py"), relation_ids=relation_ids
         ).unwrap()
 
-        assert result.grouped() == expected
+        assert grouped_paths(result) == expected
 
     def test_all_applicable_rules_contribute_deduplicated_and_ordered_dependencies(self, tmp_path: Path) -> None:
         make_files(tmp_path, "source.py", "deps/z.py", "deps/a.py")
@@ -133,10 +141,43 @@ class TestQueryFilesetDependencies:
         ).unwrap()
 
         assert result.dependencies == (
-            Dependency(relation=RelationId("governed_by"), dependency=ArtifactId("@/deps/a.py")),
-            Dependency(relation=RelationId("tested_by"), dependency=ArtifactId("@/deps/a.py")),
-            Dependency(relation=RelationId("tested_by"), dependency=ArtifactId("@/deps/z.py")),
+            Dependency(
+                relation=RelationId("governed_by"), dependency=ArtifactId("@/deps/a.py"), state=FileState.present
+            ),
+            Dependency(
+                relation=RelationId("tested_by"), dependency=ArtifactId("@/deps/a.py"), state=FileState.present
+            ),
+            Dependency(
+                relation=RelationId("tested_by"), dependency=ArtifactId("@/deps/z.py"), state=FileState.present
+            ),
         )
+
+    def test_explicit_dependency_keeps_its_identity_when_file_state_changes(self, tmp_path: Path) -> None:
+        catalog = make_valid_catalog()
+        relations = (make_relation_pair(),)
+        rules = (make_rule(exact("@/source.py"), exact("@/dependency.py")),)
+        validate_relation_rules(catalog, relations, rules).unwrap()
+
+        def dependency() -> Dependency:
+            (match,) = (
+                query_fileset_dependencies(
+                    project_root(tmp_path), catalog, relations, rules, ArtifactId("@/source.py")
+                )
+                .unwrap()
+                .dependencies
+            )
+            return match
+
+        missing = Dependency(
+            relation=RelationId("tested_by"), dependency=ArtifactId("@/dependency.py"), state=FileState.missing
+        )
+        assert dependency() == missing
+
+        make_files(tmp_path, "dependency.py")
+        assert dependency() == missing.replace(state=FileState.present)
+
+        (tmp_path / "dependency.py").unlink()
+        assert dependency() == missing
 
     @pytest.mark.parametrize("form", ["absolute", "relative", "root_anchored"])
     def test_normalizes_input_paths_before_matching(self, tmp_path: Path, form: str) -> None:
@@ -153,7 +194,7 @@ class TestQueryFilesetDependencies:
             project_root(tmp_path), catalog, relations, rules, ArtifactId(artifact), cwd=PathInput(tmp_path / "src")
         ).unwrap()
 
-        assert result.grouped() == {"tested_by": ["@/target.md"]}
+        assert grouped_paths(result) == {"tested_by": ["@/target.md"]}
 
     def test_rejects_invalid_input_path(self, tmp_path: Path) -> None:
         assert query_fileset_dependencies(
@@ -202,7 +243,7 @@ class TestQueryFilesetDependencies:
             relation_ids={RelationId("tested_by")},
         ).unwrap()
 
-        assert result.grouped() == {"tested_by": ["@/target.py"]}
+        assert grouped_paths(result) == {"tested_by": ["@/target.py"]}
 
     def test_reports_failed_rule_and_endpoint_without_partial_results(self, tmp_path: Path) -> None:
         make_files(tmp_path, "source.py", "doc.md", "ambiguous.md")
@@ -239,13 +280,10 @@ class TestQueryFilesetDependencies:
         validate_relation_rules(catalog, relations, rules).unwrap()
 
         def query() -> dict[RelationId, list[ArtifactId]]:
-            return (
-                query_fileset_dependencies(
-                    project_root(tmp_path), catalog, relations, rules, ArtifactId("@/source.py")
-                )
-                .unwrap()
-                .grouped()
-            )
+            result = query_fileset_dependencies(
+                project_root(tmp_path), catalog, relations, rules, ArtifactId("@/source.py")
+            ).unwrap()
+            return grouped_paths(result)
 
         assert query() == {}
 

@@ -7,7 +7,7 @@ import pytest
 from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 
-from depmesh.filesets import Bindings, SelectionMatches, errors
+from depmesh.filesets import Bindings, SelectionMatches
 from depmesh.filesets.entities import BindingName
 from depmesh.filesets.selections import ExactPathSelection
 from depmesh.filesets.tests.make import (
@@ -28,11 +28,15 @@ class TestExactPathSelection:
             context, frozenset({BindingName("unused")})
         ).unwrap().partitions == (make_selection_partition("@/name*.py"),)
 
-    @pytest.mark.parametrize("identity", ["@/missing.py", "@/directory.py", "@/file.py/child", "@/"])
-    def test_discover_matches__absent_or_directory_identity_has_no_matches(
-        self, tmp_path: Path, identity: str
-    ) -> None:
-        make_files(tmp_path, "file.py")
+    def test_discover_matches__keeps_missing_explicit_identity(self, tmp_path: Path) -> None:
+        context = make_selection_context(tmp_path)
+
+        assert exact("@/missing.py").discover_matches(context, frozenset()).unwrap().partitions == (
+            make_selection_partition("@/missing.py"),
+        )
+
+    @pytest.mark.parametrize("identity", ["@/directory.py", "@/"])
+    def test_discover_matches__directory_has_no_matches(self, tmp_path: Path, identity: str) -> None:
         (tmp_path / "directory.py").mkdir()
         context = make_selection_context(tmp_path)
 
@@ -60,12 +64,10 @@ class TestExactPathSelection:
 
         assert exact("@/README.md").validate_in_context(context).is_ok()
 
-    def test_validate_in_context__rejects_exact_path_in_rule(self) -> None:
+    def test_validate_in_context__allows_exact_path_in_rule(self) -> None:
         context = make_selection_validation_context()
 
-        assert exact("@/README.md").validate_in_context(context).unwrap_err() == [
-            errors.InvalidSelection(reason="physical selections are not allowed in rules")
-        ]
+        assert exact("@/README.md").validate_in_context(context).is_ok()
 
     def test_model_validate__canonical_path_preserves_literal_text(self) -> None:
         path = "@/prospective dir/a{*name}?.py"

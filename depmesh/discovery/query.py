@@ -4,13 +4,13 @@ from collections.abc import Mapping, Sequence
 
 from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
-from llm_tool_cli.paths import PathInput, ProjectRootPath, normalize_path
+from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, normalize_path
 
 from depmesh.discovery import errors
 from depmesh.discovery.entities import QueryResult, Rule
 from depmesh.discovery.rules import evaluate_rule
 from depmesh.domain.entities import ArtifactId, Dependency, Relation, RelationId, RelationPair
-from depmesh.filesets import FilesetCatalog
+from depmesh.filesets import FilesetCatalog, file_state
 
 
 # Keep the validated catalog and rules explicit, including the shared mixed-path normalization inputs.
@@ -25,7 +25,7 @@ def query_fileset_dependencies(  # noqa: CFQ002
     relation_ids: set[RelationId] | None = None,
     cwd: PathInput | None = None,
 ) -> Result[QueryResult]:
-    """Query a validated catalog and relation rules, returning existing dependencies.
+    """Query a validated catalog and relation rules, returning dependencies with their file states.
 
     None selects every declared direction; an explicit set selects exactly those ids.
     """
@@ -37,7 +37,7 @@ def query_fileset_dependencies(  # noqa: CFQ002
 
     identity = normalize_path(str(artifact), root, cwd=cwd).unwrap()
     relations_by_id = {relation.id: relation for relation in relations}
-    dependencies: set[Dependency] = set()
+    relations_by_file: dict[ProjectPathId, set[RelationId]] = {}
 
     for index, rule in enumerate(rules, start=1):
         relation = relations_by_id[rule.relation]
@@ -46,9 +46,17 @@ def query_fileset_dependencies(  # noqa: CFQ002
                 if relation_id not in selected_ids:
                     continue
                 filenames = evaluate_rule(root, catalog, rule, identity, reverse=reverse).unwrap()
-                dependencies.update(
-                    Dependency(relation=relation_id, dependency=ArtifactId(filename)) for filename in filenames
-                )
+                for filename in filenames:
+                    relations_by_file.setdefault(filename, set()).add(relation_id)
+
+    dependencies: list[Dependency] = []
+    for filename, matched_relations in sorted(relations_by_file.items()):
+        state = file_state(root, filename).unwrap()
+        if state is not None:
+            dependencies.extend(
+                Dependency(relation=relation_id, dependency=ArtifactId(filename), state=state)
+                for relation_id in matched_relations
+            )
 
     return Ok(QueryResult(dependencies=tuple(sorted(dependencies, key=lambda item: (item.relation, item.dependency)))))
 

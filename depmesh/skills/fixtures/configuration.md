@@ -1,6 +1,6 @@
 # `depmesh` Configuration
 
-`depmesh.toml` defines the files that represent project concepts and the relations between them. Put physical paths and patterns in named filesets. Use those names and their properties in rules.
+`depmesh.toml` defines the files that represent project concepts and the relations between them.
 
 ## Example Configuration
 
@@ -49,11 +49,11 @@ A rule connects a `source` selection to a `target` selection. A rule with no var
 
 ## Selection Expressions
 
-Fileset definitions and rule endpoints use the same expression language. Define paths and globs in filesets. A property selector selects files by their resolved properties. In a rule, omitting `fileset` from a property selector searches all named filesets. Inside a fileset definition, a property selector must name a fileset. Use literal file identities in property constraints only within fileset definitions.
+Fileset definitions and rule endpoints use the same expression language. A property selector selects files by their resolved properties. In a rule, omitting `fileset` from a property selector searches all named filesets. Inside a fileset definition, a property selector must name a fileset. Use literal file identities in property constraints only within fileset definitions.
 
 | Expression | Example | Where to use it |
 |---|---|---|
-| Exact path | `"@/README.md"` | Fileset definitions |
+| Exact path | `"@/README.md"` | Fileset definitions and rules |
 | Glob | `{ glob = "@/src/**/*.py" }` | Fileset definitions |
 | Fileset name | `"backend_code"` | Fileset definitions and rules |
 | Scoped property selector | `{ fileset = "backend_code", properties = { module = "$M" } }` | Fileset definitions and rules |
@@ -81,7 +81,9 @@ An `@/` string selects an exact path. Use a `glob` table for patterns. Globs mat
 
 `{*name}` captures text in one path segment, and `{**name}` can capture text across segments. An omitted directory in a recursive capture supplies an empty string. Capture names start with an ASCII letter or underscore, contain only ASCII letters, digits, and underscores, and must be unique within the pattern.
 
-Queries return existing regular files, including untracked and hidden files. You can query an eligible path before the file exists. Paths must stay inside the project root. Depmesh rejects symlinks below the root when resolving explicit paths or the literal prefix of a glob. Glob discovery skips symlinks encountered during traversal.
+Exact paths can select missing files. Globs discover existing regular files, including untracked and hidden files. An explicitly queried path can match a glob before the file exists.
+
+Paths must stay inside the project root. Depmesh rejects symlinks below the root when resolving explicit paths or the literal prefix of a glob. Glob discovery skips symlinks encountered during traversal.
 
 ## Properties And Bindings
 

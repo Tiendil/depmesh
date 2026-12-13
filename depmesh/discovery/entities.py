@@ -17,10 +17,13 @@ class Rule(BaseEntity):
 class QueryResult(BaseEntity):
     dependencies: tuple[Dependency, ...]
 
-    def grouped(self) -> dict[RelationId, list[ArtifactId]]:
-        grouped: dict[RelationId, set[ArtifactId]] = {}
+    def grouped(self) -> dict[RelationId, list[Dependency]]:
+        grouped: dict[RelationId, dict[ArtifactId, Dependency]] = {}
 
         for dependency in self.dependencies:
-            grouped.setdefault(dependency.relation, set()).add(dependency.dependency)
+            grouped.setdefault(dependency.relation, {})[dependency.dependency] = dependency
 
-        return {relation: sorted(dependencies) for relation, dependencies in sorted(grouped.items())}
+        return {
+            relation: [dependencies[artifact] for artifact in sorted(dependencies)]
+            for relation, dependencies in sorted(grouped.items())
+        }

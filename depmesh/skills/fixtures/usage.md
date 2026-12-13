@@ -50,7 +50,7 @@ Artifacts governed by the specification.
 
 ## Query Dependencies
 
-Supply one or more artifact paths. With no `--relation` filter, Depmesh queries both directions of every relation. Results contain existing regular files. You can also supply a path as input before the file exists.
+Supply one or more artifact paths, even before the files exist. With no `--relation` filter, Depmesh queries both directions of every relation. Exact selections can return missing files. Globs discover existing regular files.
 
 ```bash
 depmesh -p llm dependencies @/src/app.py
@@ -111,13 +111,13 @@ List all configured fileset names and their property templates.
 depmesh -p llm filesets list
 ```
 
-Use `filesets inspect` with one or more artifact paths to see each file's fileset memberships and their resolved properties. You can inspect a path before the file exists.
+`filesets inspect` shows each file’s memberships and resolved properties in one cell, even when the file is missing.
 
 ```bash
 depmesh -p llm filesets inspect @/src/app.py
 ```
 
-The `properties` array lists `name=value` entries. A fileset or membership with an empty property map shows `[]`.
+Automation inspection records contain `artifact`, `state`, and a `filesets` array. Each entry contains a `fileset` name and a `properties` array of `name=value` strings. Both arrays can be empty.
 
 ## Output Protocols
 
@@ -127,14 +127,16 @@ The `properties` array lists `name=value` entries. A fileset or membership with 
 
 Use the global `-p` or `--protocol` option to select a protocol. Without it, `skill` uses `llm` and other commands use `human`.
 
-Human and LLM output group dependency paths into one cell per nonempty relation. Automation emits one cell per dependency with `type`, `relation`, and `dependency` fields. Relation cells use `relation` for the ID and `content` for the optional description. Cell content, metadata, and ordering are deterministic. Generated cell IDs in LLM and automation output may vary. Example IDs are placeholders.
+Human and LLM output group dependencies into one cell per nonempty relation and append `(missing)` to missing paths. Automation emits one record per dependency. Its dependency and inspection records include `state` (`present` or `missing`).
+
+Relation cells use `relation` for the ID and `content` for the optional description. Cell content, metadata, and ordering are deterministic. Generated cell IDs in LLM and automation output may vary. Example IDs are placeholders.
 
 ```bash
 depmesh -p automation dependencies --relation tested_by @/src/app.py
 ```
 
 ```jsonl
-{"content":null,"dependency":"@/tests/test_app.py","id":"<id-1>","relation":"tested_by","type":"dependency"}
+{"content":null,"dependency":"@/tests/test_app.py","id":"<id-1>","relation":"tested_by","state":"present","type":"dependency"}
 ```
 
 Skill cells contain the document text in `content`. The `version` command emits one `type = version` cell with the installed package version in `version` metadata and `null` content in automation output. Both commands work without a project configuration. Help uses plain text.

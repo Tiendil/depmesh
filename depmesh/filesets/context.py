@@ -8,6 +8,7 @@ from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId, ProjectRootPath, resolve_project_path
 from llm_tool_cli.paths.errors import PathResolutionFailed
 
+from depmesh.domain.entities import FileState
 from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches
 from depmesh.filesets.catalog import FilesetCatalog
@@ -79,9 +80,8 @@ class SelectionContext(NamedTuple):
                 )
             )
 
-    def is_existing_file(self, identity: ProjectPathId) -> Result[bool]:
-        """Check whether an identity represents an existing regular project file."""
-        return is_eligible_file(self.root, identity, allow_missing=False)
+    def file_state(self, identity: ProjectPathId) -> Result[FileState | None]:
+        return file_state(self.root, identity)
 
 
 def validate_known_fileset(catalog: FilesetCatalog, fileset: FilesetName) -> Result[None]:
@@ -91,13 +91,13 @@ def validate_known_fileset(catalog: FilesetCatalog, fileset: FilesetName) -> Res
 
 
 @unwrap_to_error
-def is_eligible_file(root: ProjectRootPath, identity: ProjectPathId, *, allow_missing: bool) -> Result[bool]:
-    """Check regular-file eligibility, optionally accepting prospective paths."""
+def file_state(root: ProjectRootPath, identity: ProjectPathId) -> Result[FileState | None]:
+    """Check a project file's state, returning None for existing non-regular paths."""
     path = resolve_project_path(identity, root).unwrap()
     try:
         mode = path.lstat().st_mode
     except (FileNotFoundError, NotADirectoryError):
-        return Ok(allow_missing)
+        return Ok(FileState.missing)
     except OSError as error:
         return Err([PathResolutionFailed(path=str(path), reason=str(error)).with_cause(error)])
-    return Ok(stat.S_ISREG(mode))
+    return Ok(FileState.present if stat.S_ISREG(mode) else None)

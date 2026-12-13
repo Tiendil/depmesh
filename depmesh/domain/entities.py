@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from enum import StrEnum
 from typing import Annotated, NewType
 
 import pydantic
@@ -39,6 +40,12 @@ class RelationPair(BaseEntity):
         return self
 
 
+class FileState(StrEnum):
+    present = "present"
+    missing = "missing"
+
+
 class Dependency(BaseEntity):
     relation: RelationId
     dependency: ArtifactId
+    state: FileState

@@ -17,7 +17,7 @@ def discover_selection(
     catalog: FilesetCatalog,
     selection: SelectionExpression,
 ) -> Result[SelectionMatches]:
-    """Discover existing matches of a validated selection with all bindings relevant."""
+    """Discover matches of a validated selection with all bindings relevant."""
     return selection.discover_matches(SelectionContext(root, catalog), frozenset(selection.binding_availability()))
 
 
@@ -28,6 +28,6 @@ def discover_fileset(
     catalog: FilesetCatalog,
     fileset: FilesetName,
 ) -> Result[tuple[FilesetPartition, ...]]:
-    """Discover existing members and group them by their complete resolved property maps."""
+    """Discover members and group them by their complete resolved property maps."""
     validate_known_fileset(catalog, fileset).unwrap()
     return SelectionContext(root, catalog).discover_fileset(fileset)

@@ -65,7 +65,7 @@ def evaluate_rule(
     *,
     reverse: bool = False,
 ) -> Result[tuple[ProjectPathId, ...]]:
-    """Discover existing related files using a validated rule in either direction."""
+    """Discover related files using a validated rule in either direction."""
     queried, opposite = (rule.target, rule.source) if reverse else (rule.source, rule.target)
     with error_scope("target" if reverse else "source", environment=True):
         bindings = match_selection(root, catalog, queried, identity).unwrap()

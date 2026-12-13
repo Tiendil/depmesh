@@ -9,8 +9,9 @@ from llm_tool_cli.paths import ProjectPathId, ProjectRootPath
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from pytest_mock import MockerFixture
 
-from depmesh.filesets import Bindings, PropertyTemplate, errors
-from depmesh.filesets.context import is_eligible_file, validate_known_fileset
+from depmesh.domain.entities import FileState
+from depmesh.filesets import Bindings, PropertyTemplate, errors, file_state
+from depmesh.filesets.context import validate_known_fileset
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
 from depmesh.filesets.tests.make import (
     ambiguous_selection,
@@ -39,35 +40,49 @@ class TestValidateKnownFileset:
         ]
 
 
-class TestIsEligibleFile:
+class TestFileState:
     @pytest.mark.parametrize(
-        ("identity", "existing", "prospective"),
+        ("identity", "expected"),
         [
-            ("@/a.py", True, True),
-            ("@/missing.py", False, True),
-            ("@/a.py/child", False, True),
-            ("@/directory.py", False, False),
-            ("@/", False, False),
+            ("@/a.py", FileState.present),
+            ("@/missing.py", FileState.missing),
+            ("@/a.py/child", FileState.missing),
+            ("@/directory.py", None),
+            ("@/", None),
         ],
     )
-    def test_distinguishes_existing_and_prospective_file_eligibility(
-        self, tmp_path: Path, identity: str, existing: bool, prospective: bool
+    def test_distinguishes_regular_files_missing_paths_and_directories(
+        self, tmp_path: Path, identity: str, expected: FileState | None
     ) -> None:
         make_files(tmp_path, "a.py")
         (tmp_path / "directory.py").mkdir()
         root = ProjectRootPath(tmp_path)
         path = ProjectPathId(identity)
 
-        assert is_eligible_file(root, path, allow_missing=False).unwrap() == existing
-        assert is_eligible_file(root, path, allow_missing=True).unwrap() == prospective
+        assert file_state(root, path).unwrap() == expected
 
-    @pytest.mark.parametrize("allow_missing", [False, True])
-    def test_symlink_is_not_eligible_under_either_policy(self, tmp_path: Path, allow_missing: bool) -> None:
+    def test_broken_symlink_is_rejected(self, tmp_path: Path) -> None:
         (tmp_path / "link.py").symlink_to(tmp_path / "missing.py")
 
-        assert is_eligible_file(
-            ProjectRootPath(tmp_path), ProjectPathId("@/link.py"), allow_missing=allow_missing
-        ).is_err(InvalidProjectPath)
+        assert file_state(ProjectRootPath(tmp_path), ProjectPathId("@/link.py")).is_err(InvalidProjectPath)
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO creation is unavailable.")
+    def test_nonregular_entry_has_no_state(self, tmp_path: Path) -> None:
+        os.mkfifo(tmp_path / "pipe.py")
+
+        assert file_state(ProjectRootPath(tmp_path), ProjectPathId("@/pipe.py")).unwrap() is None
+
+    def test_propagates_access_failure(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        original_lstat = Path.lstat
+
+        def lstat(path: Path) -> os.stat_result:
+            if path == tmp_path / "locked.py":
+                raise PermissionError("permission denied")
+            return original_lstat(path)
+
+        mocker.patch.object(Path, "lstat", autospec=True, side_effect=lstat)
+
+        assert file_state(ProjectRootPath(tmp_path), ProjectPathId("@/locked.py")).is_err(PathResolutionFailed)
 
 
 class TestSelectionContext:
@@ -192,35 +207,3 @@ class TestSelectionContext:
 
         assert isinstance(failure, errors.RequiredPropertyBinding)
         assert failure.scope == ("fileset `subject`", "file `@/src/a.py`", "property `package`")
-
-    @pytest.mark.parametrize(
-        ("identity", "expected"), [("@/a.py", True), ("@/missing.py", False), ("@/directory.py", False)]
-    )
-    def test_is_existing_file__requires_regular_existing_file(
-        self, tmp_path: Path, identity: str, expected: bool
-    ) -> None:
-        make_files(tmp_path, "a.py")
-        (tmp_path / "directory.py").mkdir()
-        context = make_selection_context(tmp_path)
-
-        assert context.is_existing_file(ProjectPathId(identity)).unwrap() == expected
-
-    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO creation is unavailable.")
-    def test_is_existing_file__rejects_nonregular_entry(self, tmp_path: Path) -> None:
-        os.mkfifo(tmp_path / "pipe.py")
-        context = make_selection_context(tmp_path)
-
-        assert not context.is_existing_file(ProjectPathId("@/pipe.py")).unwrap()
-
-    def test_is_existing_file__propagates_access_failure(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        context = make_selection_context(tmp_path)
-        original_lstat = Path.lstat
-
-        def lstat(path: Path) -> os.stat_result:
-            if path == tmp_path / "locked.py":
-                raise PermissionError("permission denied")
-            return original_lstat(path)
-
-        mocker.patch.object(Path, "lstat", autospec=True, side_effect=lstat)
-
-        assert context.is_existing_file(ProjectPathId("@/locked.py")).is_err(PathResolutionFailed)

@@ -40,7 +40,7 @@ class TestUnionSelection:
         selection = union(exact("@/a.py"), difference(glob("@/*.py"), exact("@/b.py")), union(exact("@/future.py")))
 
         assert selection.discover_matches(context, frozenset()).unwrap().partitions == (
-            make_selection_partition("@/a.py"),
+            make_selection_partition("@/a.py", "@/future.py"),
         )
 
     def test_discover_matches__coalesces_alternatives_with_equal_relevant_values(self, tmp_path: Path) -> None:

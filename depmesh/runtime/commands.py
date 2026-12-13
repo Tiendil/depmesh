@@ -4,6 +4,7 @@ from collections.abc import Sequence
 
 from llm_tool_cli.cli import errors as cli_errors
 from llm_tool_cli.config.project import project_config
+from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Result, unwrap_to_error
 from llm_tool_cli.output import output
 from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, resolve_project_root
@@ -13,8 +14,9 @@ from llm_tool_cli.protocol.logic_cells.base import LogicCell
 from depmesh.discovery.entities import QueryResult
 from depmesh.discovery.query import normalize_input_artifacts, query_fileset_dependencies, selected_relation_ids
 from depmesh.domain.entities import ArtifactId, Dependency
-from depmesh.filesets import resolve_fileset_properties
-from depmesh.protocol.cells import DependenciesCell, fileset_cell, fileset_membership_cell, relation_cells
+from depmesh.filesets import SelectionContext
+from depmesh.filesets.entities import FilesetName, ResolvedProperties
+from depmesh.protocol.cells import DependenciesCell, fileset_cell, fileset_memberships_cell, relation_cells
 from depmesh.workspace import Workspace
 
 
@@ -62,14 +64,22 @@ def inspect_fileset_memberships(artifacts: list[ArtifactId], *, workspace: Works
     catalog = workspace.catalog
     fileset_names = sorted(catalog.definitions)
     project_root = resolve_project_root(PathInput(project_config.get().project_dir)).unwrap()
+    context = SelectionContext(project_root, catalog)
     input_artifacts = _normalize_artifacts(project_root, artifacts, cwd=cwd).unwrap()
     cells: list[LogicCell] = []
     for artifact in input_artifacts:
         identity = ProjectPathId(artifact)
-        for name in fileset_names:
-            properties = resolve_fileset_properties(project_root, catalog, name, identity).unwrap()
-            if properties is not None:
-                cells.append(fileset_membership_cell(identity, name, properties))
+        state = context.file_state(identity).unwrap()
+        if state is None:
+            continue
+
+        filesets: dict[FilesetName, ResolvedProperties] = {}
+        with error_scope("fileset query", environment=True):
+            for name in fileset_names:
+                properties = context.resolve_fileset_properties(name, identity).unwrap()
+                if properties is not None:
+                    filesets[name] = properties
+        cells.append(fileset_memberships_cell(identity, state, filesets))
 
     return output.get().emit(cells)
 

@@ -49,10 +49,11 @@ class TestGlobSelection:
             make_selection_partition("@/src/root.py", package=""),
         )
 
-    def test_discover_matches__no_existing_match(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("pattern", ["@/missing/**/*.py", "@/missing.py"])
+    def test_discover_matches__no_existing_match(self, tmp_path: Path, pattern: str) -> None:
         context = make_selection_context(tmp_path)
 
-        assert glob("@/missing/**/*.py").discover_matches(context, frozenset()).unwrap() == SelectionMatches()
+        assert glob(pattern).discover_matches(context, frozenset()).unwrap() == SelectionMatches()
 
     def test_discover_matches__rejects_explicit_symlink_prefix(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/a.py")

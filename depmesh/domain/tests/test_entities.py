@@ -4,7 +4,7 @@ import pydantic
 import pytest
 from llm_tool_cli.core.entities import BaseEntity
 
-from depmesh.domain.entities import Relation, RelationDescription, RelationId, RelationPair
+from depmesh.domain.entities import Dependency, Relation, RelationDescription, RelationId, RelationPair
 
 
 class TestRelationId:
@@ -96,3 +96,9 @@ class TestRelationPair:
 
         with pytest.raises(pydantic.ValidationError):
             RelationPair.model_validate(data)
+
+
+class TestDependency:
+    def test_model_validate__requires_state(self) -> None:
+        with pytest.raises(pydantic.ValidationError, match="state"):
+            Dependency.model_validate({"relation": "tested_by", "dependency": "@/tests/test_api.py"})

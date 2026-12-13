@@ -443,7 +443,13 @@ class TestDependencies:
         assert result.exit_code == 0
         assert not result.stderr
         assert cell_payloads(json_lines(result.stdout)) == [
-            {"type": "dependency", "relation": "tested_by", "dependency": "@/src/a.py", "content": None}
+            {
+                "type": "dependency",
+                "relation": "tested_by",
+                "dependency": "@/src/a.py",
+                "state": "present",
+                "content": None,
+            }
         ]
 
     def test_property_evaluation_failure_suppresses_dependency_results(self, tmp_path: Path) -> None:
@@ -562,8 +568,20 @@ target = "python"
                 cell_payloads(json_lines(first.stdout))
                 == cell_payloads(json_lines(second.stdout))
                 == [
-                    {"type": "dependency", "relation": "tests", "dependency": "@/tests/test_a.py", "content": None},
-                    {"type": "dependency", "relation": "tests", "dependency": "@/tests/test_b.py", "content": None},
+                    {
+                        "type": "dependency",
+                        "relation": "tests",
+                        "dependency": "@/tests/test_a.py",
+                        "state": "present",
+                        "content": None,
+                    },
+                    {
+                        "type": "dependency",
+                        "relation": "tests",
+                        "dependency": "@/tests/test_b.py",
+                        "state": "present",
+                        "content": None,
+                    },
                 ]
             )
         else:
@@ -571,7 +589,8 @@ target = "python"
             assert first.stdout.count("- @/tests/test_a.py\n") == 1
             assert first.stdout.index("- @/tests/test_a.py") < first.stdout.index("- @/tests/test_b.py")
 
-    def test_discovers_only_existing_regular_targets(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
+    def test_reports_explicit_missing_dependency(self, tmp_path: Path, protocol: str) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 2
@@ -580,12 +599,11 @@ id = "tested_by"
 reverse_id = "tests"
 
 [filesets]
-source = "@/prospective.py"
-targets = { union = ["@/present.py", "@/missing.py", "@/directory.py"] }
+targets = { union = ["@/present.py", "@/missing.py", "@/directory.py", { glob = "@/glob_only.py" }] }
 
 [[rules]]
 relation = "tested_by"
-source = "source"
+source = "@/prospective.py"
 target = "targets"
 """,
             encoding="utf-8",
@@ -594,14 +612,33 @@ target = "targets"
         (tmp_path / "directory.py").mkdir()
 
         result = CliRunner().invoke(
-            app, ["--config", str(config_path), "-p", "automation", "dependencies", "@/prospective.py"]
+            app, ["--config", str(config_path), "-p", protocol, "dependencies", "@/prospective.py"]
         )
 
         assert result.exit_code == 0
         assert not result.stderr
-        assert cell_payloads(json_lines(result.stdout)) == [
-            {"type": "dependency", "relation": "tested_by", "dependency": "@/present.py", "content": None}
-        ]
+        if protocol == "automation":
+            assert cell_payloads(json_lines(result.stdout)) == [
+                {
+                    "type": "dependency",
+                    "relation": "tested_by",
+                    "dependency": "@/missing.py",
+                    "state": "missing",
+                    "content": None,
+                },
+                {
+                    "type": "dependency",
+                    "relation": "tested_by",
+                    "dependency": "@/present.py",
+                    "state": "present",
+                    "content": None,
+                },
+            ]
+        else:
+            assert [line for line in result.stdout.splitlines() if line.startswith("- ")] == [
+                "- @/missing.py (missing)",
+                "- @/present.py",
+            ]
 
     def test_home_relative_input(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         write_project(tmp_path)
@@ -614,7 +651,13 @@ target = "targets"
 
         assert result.exit_code == 0
         assert cell_payloads(json_lines(result.stdout)) == [
-            {"type": "dependency", "relation": "tests", "dependency": "@/tests/test_a.py", "content": None}
+            {
+                "type": "dependency",
+                "relation": "tests",
+                "dependency": "@/tests/test_a.py",
+                "state": "present",
+                "content": None,
+            }
         ]
 
     def test_home_relative_fileset_glob(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -646,7 +689,13 @@ target = "target"
         assert result.exit_code == 0
         assert not result.stderr
         assert cell_payloads(json_lines(result.stdout)) == [
-            {"type": "dependency", "relation": "tests", "dependency": "@/tests/test_a.py", "content": None}
+            {
+                "type": "dependency",
+                "relation": "tests",
+                "dependency": "@/tests/test_a.py",
+                "state": "present",
+                "content": None,
+            }
         ]
 
     def test_home_expansion_failure_uses_shared_diagnostic(self, tmp_path: Path, mocker: MockerFixture) -> None:
@@ -892,7 +941,13 @@ target = "target"
 
         assert result.exit_code == 0
         assert cell_payloads(json_lines(result.output)) == [
-            {"type": "dependency", "relation": "tests", "dependency": "@/tests/test_a.py", "content": None}
+            {
+                "type": "dependency",
+                "relation": "tests",
+                "dependency": "@/tests/test_a.py",
+                "state": "present",
+                "content": None,
+            }
         ]
 
     def test_reverse_relation_query_output(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1373,25 +1428,56 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
             {
                 "type": "fileset_membership",
                 "artifact": "@/src/tool.py",
-                "fileset": "commands",
-                "properties": ["kind=command=tool ", "module=tool"],
-                "content": None,
-            },
-            {
-                "type": "fileset_membership",
-                "artifact": "@/src/tool.py",
-                "fileset": "modules",
-                "properties": ["module=example.tool"],
-                "content": None,
-            },
-            {
-                "type": "fileset_membership",
-                "artifact": "@/src/tool.py",
-                "fileset": "python",
-                "properties": [],
+                "state": "present",
+                "filesets": [
+                    {"fileset": "commands", "properties": ["kind=command=tool", "module=tool"]},
+                    {"fileset": "modules", "properties": ["module=example.tool"]},
+                    {"fileset": "python", "properties": []},
+                ],
                 "content": None,
             },
         ]
+
+    @pytest.mark.parametrize(("protocol", "separator"), [("human", ": "), ("llm", "=")])
+    def test_marks_missing_input_with_its_memberships(self, tmp_path: Path, protocol: str, separator: str) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text('version = 2\n[filesets]\npython = { glob = "@/src/*.py" }\n', encoding="utf-8")
+
+        result = CliRunner().invoke(
+            app, ["--config", str(config_path), "-p", protocol, "filesets", "inspect", "@/src/future.py"]
+        )
+
+        assert result.exit_code == 0
+        assert not result.stderr
+        assert f"artifact{separator}@/src/future.py (missing)" in result.stdout
+        assert "- python []" in result.stdout
+
+    @pytest.mark.parametrize(("protocol", "separator"), [("human", ": "), ("llm", "="), ("automation", "")])
+    def test_inspects_path_with_trailing_space(self, tmp_path: Path, protocol: str, separator: str) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text('version = 2\n[filesets]\nentries = { glob = "@/dir/*" }\n', encoding="utf-8")
+        filename = " "
+        touch(tmp_path / "dir" / filename)
+        artifact = f"@/dir/{filename}"
+
+        result = CliRunner().invoke(
+            app, ["--config", str(config_path), "-p", protocol, "filesets", "inspect", artifact]
+        )
+
+        assert result.exit_code == 0, result.exception
+        assert not result.stderr
+        if protocol == "automation":
+            assert cell_payloads(json_lines(result.stdout)) == [
+                {
+                    "type": "fileset_membership",
+                    "artifact": "@/dir/",
+                    "state": "present",
+                    "filesets": [{"fileset": "entries", "properties": []}],
+                    "content": None,
+                }
+            ]
+        else:
+            assert f"artifact{separator}{artifact}" in result.stdout.splitlines()
 
     @pytest.mark.parametrize("arguments", [["list"], ["inspect", "@/../outside"]])
     def test_validates_selected_config_first(self, tmp_path: Path, arguments: list[str]) -> None:

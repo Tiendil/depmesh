@@ -4,7 +4,7 @@ import pydantic
 import pytest
 
 from depmesh.discovery.entities import QueryResult, Rule
-from depmesh.domain.entities import ArtifactId, Dependency, RelationId
+from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
 from depmesh.filesets.tests.make import reference
 
 
@@ -24,14 +24,9 @@ class TestRule:
 
 class TestQueryResult:
     def test_grouped__deduplicates_and_orders_dependencies(self) -> None:
-        result = QueryResult(
-            dependencies=(
-                Dependency(relation=RelationId("tests"), dependency=ArtifactId("@/tests/test_b.py")),
-                Dependency(relation=RelationId("tests"), dependency=ArtifactId("@/tests/test_a.py")),
-                Dependency(relation=RelationId("tests"), dependency=ArtifactId("@/tests/test_a.py")),
-            )
-        )
+        relation = RelationId("tests")
+        first = Dependency(relation=relation, dependency=ArtifactId("@/tests/test_a.py"), state=FileState.missing)
+        second = Dependency(relation=relation, dependency=ArtifactId("@/tests/test_b.py"), state=FileState.present)
+        result = QueryResult(dependencies=(second, first, first))
 
-        assert result.grouped() == {
-            RelationId("tests"): [ArtifactId("@/tests/test_a.py"), ArtifactId("@/tests/test_b.py")]
-        }
+        assert result.grouped() == {relation: [first, second]}

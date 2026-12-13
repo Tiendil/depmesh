@@ -31,7 +31,7 @@ class Selection(BaseEntity, ABC):
         context: SelectionContext,
         relevant: frozenset[BindingName],
     ) -> Result[SelectionMatches]:
-        """Discover existing matches, partitioned by their relevant binding assignments.
+        """Discover matches partitioned by their relevant binding assignments.
 
         Every discovered filename belongs to exactly one returned partition.
         """

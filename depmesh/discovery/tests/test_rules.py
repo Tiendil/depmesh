@@ -10,7 +10,7 @@ from depmesh.discovery import errors, validate_relation_rules
 from depmesh.discovery.rules import evaluate_rule, validate_rule
 from depmesh.discovery.tests.make import make_relation_pair, make_rule
 from depmesh.domain.entities import RelationId
-from depmesh.filesets import FilesetCatalog, SelectionExpression
+from depmesh.filesets import FilesetCatalog
 from depmesh.filesets import errors as fileset_errors
 from depmesh.filesets.entities import BindingName, FilesetName, PropertyName
 from depmesh.filesets.tests.make import (
@@ -76,10 +76,8 @@ class TestValidateRule:
         ]
 
     @pytest.mark.parametrize("endpoint", ["source", "target"])
-    @pytest.mark.parametrize("invalid_selection", [exact("@/path.py"), glob("@/*.py")])
-    def test_rejects_physical_selections_in_either_endpoint(
-        self, binding_catalog: FilesetCatalog, endpoint: str, invalid_selection: SelectionExpression
-    ) -> None:
+    def test_rejects_globs_in_either_endpoint(self, binding_catalog: FilesetCatalog, endpoint: str) -> None:
+        invalid_selection = glob("@/*.py")
         source = union(reference("source"), invalid_selection) if endpoint == "source" else reference("source")
         target = union(reference("target"), invalid_selection) if endpoint == "target" else reference("target")
 
@@ -302,17 +300,18 @@ class TestEvaluateRule:
 
         assert evaluate_rule(ProjectRootPath(tmp_path), catalog, rule, ProjectPathId("@/other.py")).unwrap() == ()
 
-    def test_prospective_input_discovers_existing_files_only(self, tmp_path: Path) -> None:
+    def test_prospective_input_returns_present_and_explicit_missing_paths(self, tmp_path: Path) -> None:
         make_files(tmp_path, "existing.md")
         catalog = make_valid_catalog(
             source=define(exact("@/future.py")),
-            target=define(union(exact("@/existing.md"), exact("@/future.md"))),
+            target=define(union(glob("@/*.md"), exact("@/future.md"))),
         )
         rule = make_rule(reference("source"), reference("target"))
         validate_rule(catalog, rule).unwrap()
 
         assert evaluate_rule(ProjectRootPath(tmp_path), catalog, rule, ProjectPathId("@/future.py")).unwrap() == (
             "@/existing.md",
+            "@/future.md",
         )
 
     def test_existing_directory_is_ineligible_as_input(self, tmp_path: Path) -> None:

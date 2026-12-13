@@ -107,7 +107,6 @@ class TestConfig:
             {"relation": "unknown", "source": "a", "target": "a"},
             {"relation": "tested_by", "input": {"type": "glob", "pattern": "@/a.py"}, "target": "a"},
             {"relation": "tested_by", "source": "a", "target": "a", "output": {"type": "list"}},
-            {"relation": "tested_by", "source": "@/a.md", "target": "a"},
             {"relation": "tested_by", "source": {"union": ["a", {"glob": "@/a.md"}]}, "target": "a"},
             {"relation": "tested_by", "source": {"properties": {"module": "@/a.md"}}, "target": "a"},
             {"relation": "tested_by", "source": {"properties": {"module": []}}, "target": "a"},

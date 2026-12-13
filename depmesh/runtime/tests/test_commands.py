@@ -1,3 +1,4 @@
+import json
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -5,15 +6,18 @@ import pytest
 from llm_tool_cli.cli.errors import InvalidArguments
 from llm_tool_cli.config import load_config
 from llm_tool_cli.config.project import ProjectConfig, project_config
+from llm_tool_cli.core.entities import ToolName
 from llm_tool_cli.core.result import Err
 from llm_tool_cli.output.tests.helpers import CollectingEmitter
 from llm_tool_cli.paths import PathInput, ProjectConfigPath
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
+from llm_tool_cli.protocol.output_cells.base import RenderContext
+from llm_tool_cli.protocol.tests.helpers import cell_payloads
 from pytest_mock import MockerFixture
 
 from depmesh.discovery.errors import UnknownRelationFilter
-from depmesh.domain.entities import ArtifactId, Dependency, RelationId
+from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
 from depmesh.protocol.cells import DependenciesCell
 from depmesh.runtime import commands
 from depmesh.workspace import Config, Workspace, construct_workspace
@@ -63,7 +67,7 @@ target = "readme"
         encoding="utf-8",
     )
     (tmp_path / "tests").mkdir()
-    for path in ("README.md", "tests/a.py", "tests/b.py", "tests/shared.py"):
+    for path in ("README.md", "tests/a.py", "tests/b.py"):
         (tmp_path / path).touch()
     return PathInput(tmp_path)
 
@@ -97,10 +101,12 @@ class TestDependencies:
         assert isinstance(cell, DependenciesCell)
 
         assert cell.result.dependencies == (
-            Dependency(relation=RelationId("docs"), dependency=ArtifactId("@/README.md")),
-            Dependency(relation=RelationId("tests"), dependency=ArtifactId("@/tests/a.py")),
-            Dependency(relation=RelationId("tests"), dependency=ArtifactId("@/tests/b.py")),
-            Dependency(relation=RelationId("tests"), dependency=ArtifactId("@/tests/shared.py")),
+            Dependency(relation=RelationId("docs"), dependency=ArtifactId("@/README.md"), state=FileState.present),
+            Dependency(relation=RelationId("tests"), dependency=ArtifactId("@/tests/a.py"), state=FileState.present),
+            Dependency(relation=RelationId("tests"), dependency=ArtifactId("@/tests/b.py"), state=FileState.present),
+            Dependency(
+                relation=RelationId("tests"), dependency=ArtifactId("@/tests/shared.py"), state=FileState.missing
+            ),
         )
         assert {relation.id: relation.description for relation in cell.relations} == {
             "tests": "Related tests.",
@@ -120,7 +126,7 @@ class TestDependencies:
         assert isinstance(cell, DependenciesCell)
 
         assert cell.result.dependencies == (
-            Dependency(relation=RelationId("docs"), dependency=ArtifactId("@/README.md")),
+            Dependency(relation=RelationId("docs"), dependency=ArtifactId("@/README.md"), state=FileState.present),
         )
 
     @pytest.mark.parametrize("artifacts", [[], [ArtifactId("@/unmatched")]])
@@ -237,34 +243,50 @@ class TestInspectFilesetMemberships:
             ArtifactId("src/b.py"),
             ArtifactId(str(project / "src/b.py")),
             ArtifactId("@/src/a.py"),
+            ArtifactId("@/unmatched.txt"),
         ]
+        (project / "src").mkdir()
+        (project / "src/b.py").touch()
 
         commands.inspect_fileset_memberships(artifacts, workspace=workspace, cwd=project).unwrap()
 
-        assert [cell.model_dump()["meta"] for cell in collected_output.cells] == [
+        context = RenderContext(index=0, total=1, tool_name=ToolName("depmesh"))
+        records = [
+            json.loads(item.render(context))
+            for cell in collected_output.cells
+            for item in cell.render(Protocol.automation)
+        ]
+        assert cell_payloads(records) == [
             {
                 "type": "fileset_membership",
-                "fileset": "code",
                 "artifact": "@/src/a.py",
-                "properties": ["module=a"],
+                "state": "missing",
+                "filesets": [{"fileset": "code", "properties": ["module=a"]}],
+                "content": None,
             },
             {
                 "type": "fileset_membership",
-                "fileset": "code",
                 "artifact": "@/src/b.py",
-                "properties": ["module=b"],
+                "state": "present",
+                "filesets": [{"fileset": "code", "properties": ["module=b"]}],
+                "content": None,
             },
             {
                 "type": "fileset_membership",
-                "fileset": "named_tests",
                 "artifact": "@/tests/shared.py",
-                "properties": ["module=shared"],
+                "state": "missing",
+                "filesets": [
+                    {"fileset": "named_tests", "properties": ["module=shared"]},
+                    {"fileset": "shared_test", "properties": []},
+                ],
+                "content": None,
             },
             {
                 "type": "fileset_membership",
-                "fileset": "shared_test",
-                "artifact": "@/tests/shared.py",
-                "properties": [],
+                "artifact": "@/unmatched.txt",
+                "state": "missing",
+                "filesets": [],
+                "content": None,
             },
         ]
 

@@ -1,19 +1,23 @@
+import json
+
 import pydantic
 import pytest
+from llm_tool_cli.core.entities import ToolName
 from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.protocol import Protocol
 from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutputCell, LLMOutputCell
-from llm_tool_cli.protocol.output_cells.base import OutputCell
+from llm_tool_cli.protocol.output_cells.base import OutputCell, RenderContext
+from llm_tool_cli.protocol.tests.helpers import cell_payloads
 
 from depmesh.discovery.entities import QueryResult
-from depmesh.domain.entities import ArtifactId, Dependency, Relation, RelationDescription, RelationId
+from depmesh.domain.entities import ArtifactId, Dependency, FileState, Relation, RelationDescription, RelationId
 from depmesh.filesets import PropertyTemplate
 from depmesh.filesets.entities import DeclaredPropertyName, FilesetName, PropertyValue
-from depmesh.protocol.cells import DependenciesCell, fileset_cell, fileset_membership_cell, relation_cells
+from depmesh.protocol.cells import DependenciesCell, fileset_cell, fileset_memberships_cell, relation_cells
 
 
-def dependency(relation: str, artifact: str) -> Dependency:
-    return Dependency(relation=RelationId(relation), dependency=ArtifactId(artifact))
+def dependency(relation: str, artifact: str, state: FileState = FileState.present) -> Dependency:
+    return Dependency(relation=RelationId(relation), dependency=ArtifactId(artifact), state=state)
 
 
 def relation(id_: str, description: str | None = None) -> Relation:
@@ -56,8 +60,8 @@ class TestDependenciesCell:
             dependencies=(
                 dependency("tests", "@/tests/b.py"),
                 dependency("specs", "@/specs/a.md"),
-                dependency("tests", "@/tests/a.py"),
-                dependency("tests", "@/tests/a.py"),
+                dependency("tests", "@/tests/a.py", FileState.missing),
+                dependency("tests", "@/tests/a.py", FileState.missing),
             )
         )
 
@@ -73,7 +77,7 @@ class TestDependenciesCell:
             {
                 "kind": "dependencies",
                 "media_type": "text/markdown",
-                "content": "Tests for café.\n\n- @/tests/a.py\n- @/tests/b.py",
+                "content": "Tests for café.\n\n- @/tests/a.py (missing)\n- @/tests/b.py",
                 "meta": {"type": "dependencies", "relation": "tests"},
             },
         ]
@@ -81,7 +85,7 @@ class TestDependenciesCell:
     def test_render__automation_keeps_individual_structured_dependencies(self) -> None:
         result = QueryResult(
             dependencies=(
-                dependency("tests", "@/b.py"),
+                dependency("tests", "@/b.py", FileState.missing),
                 dependency("imports", "@/a.py"),
                 dependency("tests", "@/a.py"),
                 dependency("tests", "@/a.py"),
@@ -95,19 +99,19 @@ class TestDependenciesCell:
                 "kind": "dependency",
                 "media_type": None,
                 "content": None,
-                "meta": {"type": "dependency", "relation": "imports", "dependency": "@/a.py"},
+                "meta": {"type": "dependency", "relation": "imports", "dependency": "@/a.py", "state": "present"},
             },
             {
                 "kind": "dependency",
                 "media_type": None,
                 "content": None,
-                "meta": {"type": "dependency", "relation": "tests", "dependency": "@/a.py"},
+                "meta": {"type": "dependency", "relation": "tests", "dependency": "@/a.py", "state": "present"},
             },
             {
                 "kind": "dependency",
                 "media_type": None,
                 "content": None,
-                "meta": {"type": "dependency", "relation": "tests", "dependency": "@/b.py"},
+                "meta": {"type": "dependency", "relation": "tests", "dependency": "@/b.py", "state": "missing"},
             },
         ]
 
@@ -194,19 +198,62 @@ class TestFilesetCell:
         ]
 
 
-class TestFilesetMembershipCell:
-    @pytest.mark.parametrize("protocol", list(Protocol))
-    def test_projects_sorted_resolved_properties(self, protocol: Protocol) -> None:
-        cell = fileset_membership_cell(
+class TestFilesetMembershipsCell:
+    def test_projects_sorted_memberships_in_automation(self) -> None:
+        cell = fileset_memberships_cell(
             ProjectPathId("@/src/api.py"),
-            FilesetName("modules"),
+            FileState.missing,
             {
-                DeclaredPropertyName("module"): PropertyValue("api"),
-                DeclaredPropertyName("kind"): PropertyValue(" detail=value "),
+                FilesetName("modules"): {
+                    DeclaredPropertyName("module"): PropertyValue("api"),
+                    DeclaredPropertyName("kind"): PropertyValue(" detail=value "),
+                },
+                FilesetName("application"): {},
+            },
+        )
+        context = RenderContext(index=0, total=1, tool_name=ToolName("depmesh"))
+
+        assert not cell.is_journal
+        assert cell_payloads([json.loads(output.render(context)) for output in cell.render(Protocol.automation)]) == [
+            {
+                "type": "fileset_membership",
+                "artifact": "@/src/api.py",
+                "state": "missing",
+                "filesets": [
+                    {"fileset": "application", "properties": []},
+                    {"fileset": "modules", "properties": ["kind= detail=value", "module=api"]},
+                ],
+                "content": None,
+            }
+        ]
+
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_projects_grouped_memberships_and_missing_suffix_in_text(self, protocol: Protocol) -> None:
+        cell = fileset_memberships_cell(
+            ProjectPathId("@/src/api.py"),
+            FileState.missing,
+            {
+                FilesetName("modules"): {DeclaredPropertyName("module"): PropertyValue("api")},
+                FilesetName("application"): {},
             },
         )
 
-        assert not cell.is_journal
+        assert payloads(cell.render(protocol)) == [
+            {
+                "kind": "fileset_membership",
+                "media_type": "text/markdown",
+                "content": "- application []\n- modules ['module=api']",
+                "meta": {
+                    "type": "fileset_membership",
+                    "artifact": "@/src/api.py (missing)",
+                },
+            }
+        ]
+
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_projects_empty_membership_list_in_text(self, protocol: Protocol) -> None:
+        cell = fileset_memberships_cell(ProjectPathId("@/unmatched.txt"), FileState.present, {})
+
         assert payloads(cell.render(protocol)) == [
             {
                 "kind": "fileset_membership",
@@ -214,9 +261,8 @@ class TestFilesetMembershipCell:
                 "content": None,
                 "meta": {
                     "type": "fileset_membership",
-                    "artifact": "@/src/api.py",
-                    "fileset": "modules",
-                    "properties": ["kind= detail=value ", "module=api"],
+                    "artifact": "@/unmatched.txt",
+                    "filesets": [],
                 },
             }
         ]

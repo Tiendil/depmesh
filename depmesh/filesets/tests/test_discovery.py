@@ -60,7 +60,7 @@ class TestDiscoverFileset:
 
         assert all(partition.fileset == "subject" for partition in partitions)
         assert [(partition.properties, partition.filenames) for partition in partitions] == [
-            ({"kind": "code"}, frozenset({"@/src/root.py"})),
+            ({"kind": "code"}, frozenset({"@/future.py", "@/src/root.py"})),
             ({"kind": "code", "module": "a"}, frozenset({"@/src/a/one.py", "@/src/a/nested/two.py"})),
             ({"kind": "code", "module": "b"}, frozenset({"@/src/b/one.py"})),
         ]
@@ -73,15 +73,16 @@ class TestDiscoverFileset:
 
         assert partition.fileset == "subject"
         assert partition.properties == {}
-        assert partition.filenames == frozenset({"@/src/first.py", "@/src/second.py"})
+        assert partition.filenames == frozenset({"@/missing.py", "@/src/first.py", "@/src/second.py"})
 
-    def test_no_existing_members_has_no_partitions_even_when_membership_matches(self, tmp_path: Path) -> None:
+    def test_explicit_member_can_form_a_partition_before_it_exists(self, tmp_path: Path) -> None:
         catalog = make_valid_catalog(subject=define(union(exact("@/future.py"), glob("@/src/*.py"))))
         root = ProjectRootPath(tmp_path)
         fileset = FilesetName("subject")
 
         assert is_fileset_member(root, catalog, fileset, ProjectPathId("@/future.py")).unwrap()
-        assert discover_fileset(root, catalog, fileset).unwrap() == ()
+        (partition,) = discover_fileset(root, catalog, fileset).unwrap()
+        assert partition.filenames == frozenset({"@/future.py"})
 
     def test_normalizes_path_properties_before_partitioning(self, tmp_path: Path) -> None:
         make_files(tmp_path, "tests/first/test_api.py", "tests/second/test_api.py")
@@ -183,7 +184,7 @@ class TestDiscoverSelection:
             make_selection_partition("@/src/z.py", M=MISSING, P="@/src/z.py"),
         )
 
-    def test_union_deduplicates_existing_matches_and_ignores_missing_paths(self, tmp_path: Path) -> None:
+    def test_union_deduplicates_existing_matches_and_keeps_explicit_missing_paths(self, tmp_path: Path) -> None:
         make_files(tmp_path, "a.py", "b.py", "other.txt")
         catalog = make_valid_catalog(
             first=define(glob("@/*.py")), second=define(union(exact("@/a.py"), exact("@/future.py")))
@@ -192,7 +193,7 @@ class TestDiscoverSelection:
         assert discover_matches(
             tmp_path, catalog, union(reference("first"), reference("second"))
         ).unwrap().partitions == (
-            make_selection_partition("@/a.py", "@/b.py"),
+            make_selection_partition("@/a.py", "@/b.py", "@/future.py"),
         )
 
     @pytest.mark.parametrize(

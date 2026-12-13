@@ -8,7 +8,7 @@ from llm_tool_cli.config import load_config
 from llm_tool_cli.paths import ProjectRootPath
 
 from depmesh.discovery.query import query_fileset_dependencies
-from depmesh.domain.entities import ArtifactId, Dependency, Relation, RelationDescription, RelationId
+from depmesh.domain.entities import ArtifactId, Dependency, FileState, Relation, RelationDescription, RelationId
 from depmesh.workspace import Config, construct_workspace
 
 
@@ -83,7 +83,9 @@ target = { intersection = ["selected_specs", { fileset = "specs", properties = {
             ArtifactId(query),
         ).unwrap()
 
-        assert result.dependencies == (Dependency(relation=RelationId(relation), dependency=ArtifactId(expected)),)
+        assert result.dependencies == (
+            Dependency(relation=RelationId(relation), dependency=ArtifactId(expected), state=FileState.present),
+        )
 
     def test_includes_direction_descriptions(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"

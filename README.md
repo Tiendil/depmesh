@@ -94,7 +94,7 @@ Query several artifacts together:
 depmesh dependencies @/src/app.py @/src/service.py
 ```
 
-You can query a path before the file exists. Results include existing regular files. Depmesh merges results across inputs, deduplicates entries within each relation, and sorts by relation and dependency.
+You can query a path before the file exists. Exact paths can select missing dependencies. Depmesh merges results across inputs, deduplicates entries within each relation, and sorts by relation and dependency.
 Run separate queries when you need to know which input produced each dependency.
 
 Initialize a starter configuration:
@@ -133,7 +133,7 @@ depmesh -p llm dependencies @/src/app.py
 ```
 
 Without `-p`, `skill` uses `llm` and other commands use `human`.
-Human and LLM dependency output groups paths by relation; automation emits one record per dependency.
+Human and LLM output group dependencies by relation and mark missing files with `(missing)`. Automation emits one record per dependency with `state` set to `present` or `missing`.
 
 Ordinary results appear after successful command completion.
 Warnings appear after results or reported errors.
@@ -192,7 +192,7 @@ The configuration has three parts.
 
 - Relations give each direction a query ID and an optional description.
 - Named filesets select project files and can define properties of their members.
-- Rules connect files selected by fileset names and properties.
+- Rules connect files selected by exact paths, fileset names, and properties.
 
 This example relates the README to its specification and every `.py` file to `@/specs/python.md`. The `@/**/*.py` glob matches files in the project root and its subdirectories.
 
