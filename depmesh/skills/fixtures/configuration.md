@@ -107,7 +107,7 @@ Property definitions are string templates. A nonempty constant applies to every 
 
 A selector's `properties` table must contain at least one constraint. All constraints apply to a single member's property map in a fileset. Each property name must be declared in at least one fileset or be the built-in `identity` selector.
 
-- Depmesh trims surrounding whitespace from a literal constraint and then compares it to the resolved property value exactly. Use `""` to match an absent property.
+- Depmesh compares literal constraints to resolved property values exactly. Use `""` to match an absent property.
 - A nonempty array of literal strings matches any of those values, including an absent property if the array contains `""`.
 - `"$M"` requires a property value and binds it to `M`.
 - `"$M?"` binds `M` to the property value or to the distinguished value `MISSING` when the property is absent.

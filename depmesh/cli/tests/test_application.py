@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sys
-from importlib import metadata
+from importlib import metadata, resources
 from pathlib import Path
 
 import pytest
@@ -414,16 +414,9 @@ class TestApp:
 
 
 class TestDependencies:
-    def test_automation_normalizes_configured_ids_and_filter(self, tmp_path: Path) -> None:
+    def test_automation_reverse_filter_limits_results(self, tmp_path: Path) -> None:
         write_project(tmp_path)
         config_path = tmp_path / "depmesh.toml"
-        config = (
-            config_path.read_text(encoding="utf-8")
-            .replace('id = "tests"', 'id = " tests "')
-            .replace('reverse_id = "tested_by"', 'reverse_id = " tested_by "')
-            .replace('relation = "tests"', 'relation = " tests "')
-        )
-        config_path.write_text(config, encoding="utf-8")
 
         result = CliRunner().invoke(
             app,
@@ -434,7 +427,7 @@ class TestDependencies:
                 "automation",
                 "dependencies",
                 "--relation",
-                " tested_by ",
+                "tested_by",
                 "@/src/a.py",
                 "@/tests/test_a.py",
             ],
@@ -526,7 +519,7 @@ reverse_id = "projects"
 
 [filesets]
 input = "@/input"
-python = { glob = "@/**/*.py" }
+python = { glob = "@/**/*.py*" }
 
 [[rules]]
 relation = "files"
@@ -537,6 +530,7 @@ target = "python"
         )
         touch(tmp_path / ".hidden/a.py")
         touch(tmp_path / "ordinary.py")
+        touch(tmp_path / "ordinary.py ")
         (tmp_path / "link.py").symlink_to(tmp_path / "ordinary.py")
         (tmp_path / "cycle").symlink_to(tmp_path)
         monkeypatch.chdir(tmp_path)
@@ -544,7 +538,11 @@ target = "python"
         result = CliRunner().invoke(app, ["-p", "automation", "dependencies", "@/input"])
 
         assert result.exit_code == 0
-        assert [r["dependency"] for r in json_lines(result.stdout)] == ["@/.hidden/a.py", "@/ordinary.py"]
+        assert [r["dependency"] for r in json_lines(result.stdout)] == [
+            "@/.hidden/a.py",
+            "@/ordinary.py",
+            "@/ordinary.py ",
+        ]
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
     def test_repeated_queries_preserve_payloads_with_random_ids(
@@ -1009,7 +1007,7 @@ target = "target"
         assert "missing.toml" in result.stdout
         assert result.stderr == ""
 
-    @pytest.mark.parametrize("relation_filter", ["invalid-id", " "])
+    @pytest.mark.parametrize("relation_filter", ["invalid-id", " ", " tested_by "])
     def test_malformed_relation_filter_is_an_argument_error(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relation_filter: str
     ) -> None:
@@ -1096,6 +1094,11 @@ target = "target"
             ("version = 1\n", "Unsupported configuration version 1; supported version: 2"),
             ("version = true\n", "version must be an integer"),
             ("version = 2.0\n", "version must be an integer"),
+            (
+                'version = 2\n[[relations]]\nid = "tested_by"\nreverse_id = "tests"\n'
+                '[filesets]\na = "@/src/a.py"\n[[rules]]\nrelation = "tested_by "\nsource = "a"\ntarget = "a"\n',
+                ".relation\n  String should match pattern",
+            ),
             (
                 'version = 2\n[[relations]]\nid = "tests"\nreverse_id = "tested_by"\n'
                 '[[relations]]\nid = "tests"\nreverse_id = "targets"\n',
@@ -1323,23 +1326,27 @@ class TestRelations:
             "--DEPMESH-CELL <id> END--\n"
         )
 
-    def test_automation_output(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        write_project(tmp_path)
-        monkeypatch.chdir(tmp_path)
+    def test_automation_output_preserves_descriptions(self, tmp_path: Path) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text(
+            'version = 2\n[[relations]]\nid = "tests"\nreverse_id = "tested_by"\n'
+            'description = "  Tests related to the input artifacts.  "\nreverse_description = "  "\n',
+            encoding="utf-8",
+        )
 
-        result = CliRunner().invoke(app, ["--protocol", "automation", "relations"])
+        result = CliRunner().invoke(app, ["--config", str(config_path), "--protocol", "automation", "relations"])
 
         assert result.exit_code == 0
         assert cell_payloads(json_lines(result.output)) == [
             {
                 "type": "relation",
                 "relation": "tested_by",
-                "content": "Artifacts tested by the input artifacts.",
+                "content": "  ",
             },
             {
                 "type": "relation",
                 "relation": "tests",
-                "content": "Tests related to the input artifacts.",
+                "content": "  Tests related to the input artifacts.  ",
             },
         ]
 
@@ -1437,7 +1444,7 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
                 "artifact": "@/src/tool.py",
                 "state": "present",
                 "memberships": {
-                    "commands": {"kind": "command=tool", "module": "tool"},
+                    "commands": {"kind": "command=tool ", "module": "tool"},
                     "modules": {"module": "example.tool"},
                     "python": {},
                 },
@@ -1479,7 +1486,7 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
             assert cell_payloads(json_lines(result.stdout)) == [
                 {
                     "type": "fileset_memberships",
-                    "artifact": "@/dir/",
+                    "artifact": artifact,
                     "state": "present",
                     "memberships": {"entries": {}},
                     "content": None,
@@ -1639,9 +1646,10 @@ class TestSkill:
         assert len(records) == 1
         assert records[0]["type"] == "skill"
         assert records[0]["document"] == document
-        content = records[0]["content"]
-        assert isinstance(content, str)
-        assert content.startswith(f"# `depmesh` {document.title()}\n")
+        fixture = resources.files("depmesh.skills").joinpath("fixtures", f"{document}.md")
+        expected = fixture.read_text(encoding="utf-8")
+        assert expected.startswith(f"# `depmesh` {document.title()}\n")
+        assert records[0]["content"] == expected
 
     def test_global_config_option_is_accepted(self, tmp_path: Path) -> None:
         result = CliRunner().invoke(app, ["--config", str(tmp_path / "missing.toml"), "skill"])

@@ -33,7 +33,6 @@ The configuration MUST accept these top-level fields.
 - `rules` — an array of relation rules, defaulting to an empty array.
 
 Validation MUST reject unknown schema fields.
-Configured strings MUST use the shared default of stripping surrounding whitespace, with the template and value preservation rules in [Property definitions and values](#property-definitions-and-values).
 
 This configuration relates every `.py` file under the configuration root to `@/specs/python.md`.
 
@@ -76,7 +75,7 @@ A rule MAY establish a relation from an artifact to itself.
 
 Depmesh MUST support project-defined filesets and properties across programming languages and project layouts.
 The `filesets` table maps names to definitions.
-Fileset names MUST be nonempty, unique after string normalization, and case-sensitive.
+Fileset names MUST be nonempty, unique, and case-sensitive.
 Fileset names beginning with `@/` MUST fail validation.
 Dots in names are literal characters.
 Use quoted TOML keys for names that contain dots.
@@ -172,10 +171,8 @@ Each constraint MUST use one of the following forms.
 - `"$NAME"` requires a resolved value and binds that value to `NAME`.
 - `"$NAME?"` binds `NAME` to the resolved value if present or to `MISSING` if absent.
 
-Depmesh MUST strip surrounding whitespace from constraint strings and array entries before interpreting them.
 An initial `$$` escapes one leading dollar and makes the value a literal.
 An initial single dollar introduces a variable, with an optional trailing `?`.
-Depmesh MUST strip surrounding whitespace from the extracted name before validating it.
 All other strings are literals.
 Depmesh MUST compare literals for exact equality without interpreting pattern or template syntax.
 

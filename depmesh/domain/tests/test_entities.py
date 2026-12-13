@@ -15,10 +15,10 @@ class TestRelationId:
     def test_model_validate__valid_id(self, value: str) -> None:
         assert self.Model.model_validate({"value": value}).value == value
 
-    def test_model_validate__trims_outer_whitespace(self) -> None:
-        assert self.Model.model_validate({"value": " \ttested_by\n "}).value == "tested_by"
-
-    @pytest.mark.parametrize("value", ["", " \n ", "Upper", "dash-id", "a b", "ñ", 42, True, b"id"])
+    @pytest.mark.parametrize(
+        "value",
+        ["", " \n ", " tested_by", "tested_by ", "Upper", "dash-id", "a b", "ñ", 42, True, b"id"],
+    )
     def test_model_validate__invalid_id(self, value: object) -> None:
         with pytest.raises(pydantic.ValidationError):
             self.Model.model_validate({"value": value})
@@ -28,9 +28,8 @@ class TestRelationDescription:
     class Model(BaseEntity):
         value: RelationDescription
 
-    def test_model_validate__nonempty_description(self) -> None:
-        value = "Tests that verify the artifact."
-
+    @pytest.mark.parametrize("value", ["  Tests that verify the artifact.  ", " \n "])
+    def test_model_validate__preserves_nonempty_description(self, value: str) -> None:
         assert self.Model.model_validate({"value": value}).value == value
 
     @pytest.mark.parametrize("value", ["", 42, True, b"description"])
@@ -40,28 +39,26 @@ class TestRelationDescription:
 
 
 class TestRelation:
-    @pytest.mark.parametrize("description", ["", " \n "])
-    def test_model_validate__rejects_empty_description(self, description: str) -> None:
+    def test_model_validate__rejects_empty_description(self) -> None:
         with pytest.raises(pydantic.ValidationError):
-            Relation.model_validate({"id": "tested_by", "description": description})
+            Relation.model_validate({"id": "tested_by", "description": ""})
 
 
 class TestRelationPair:
     def test_validate_distinct_ids__accepts_lowercase_ascii_ids(self) -> None:
-        relation = RelationPair(id=RelationId(" tested_by_2"), reverse_id=RelationId("2_tests "))
+        relation = RelationPair(id=RelationId("tested_by_2"), reverse_id=RelationId("2_tests"))
 
         assert relation.id == "tested_by_2"
         assert relation.reverse_id == "2_tests"
 
-    @pytest.mark.parametrize("reverse_id", ["same", " same "])
-    def test_validate_distinct_ids__rejects_identical_ids_after_trimming(self, reverse_id: str) -> None:
+    def test_validate_distinct_ids__rejects_identical_ids(self) -> None:
         with pytest.raises(pydantic.ValidationError, match="canonical and reverse relation ids must differ"):
-            RelationPair(id=RelationId("same"), reverse_id=RelationId(reverse_id))
+            RelationPair(id=RelationId("same"), reverse_id=RelationId("same"))
 
     @pytest.mark.parametrize("field", ["id", "reverse_id"])
-    def test_rejects_direction_id_empty_after_trimming(self, field: str) -> None:
-        data: dict[str, object] = {"id": "tested_by", "reverse_id": "tests"}
-        data[field] = " \n "
+    def test_model_validate__rejects_padded_direction_id(self, field: str) -> None:
+        data = {"id": "tested_by", "reverse_id": "tests"}
+        data[field] = f" {data[field]} "
 
         with pytest.raises(pydantic.ValidationError):
             RelationPair.model_validate(data)
@@ -86,13 +83,13 @@ class TestRelationPair:
             }
         )
 
-        assert relation.description == "Tests that verify the artifact."
-        assert relation.reverse_description == "Artifacts verified by the test."
+        assert relation.description == " Tests that verify the artifact."
+        assert relation.reverse_description == "Artifacts verified by the test. "
 
     @pytest.mark.parametrize("field", ["description", "reverse_description"])
-    def test_rejects_description_empty_after_normalization(self, field: str) -> None:
-        data: dict[str, object] = {"id": "tested_by", "reverse_id": "tests"}
-        data[field] = " \n "
+    def test_model_validate__rejects_empty_description(self, field: str) -> None:
+        data = {"id": "tested_by", "reverse_id": "tests"}
+        data[field] = ""
 
         with pytest.raises(pydantic.ValidationError):
             RelationPair.model_validate(data)

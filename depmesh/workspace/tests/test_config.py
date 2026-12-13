@@ -27,8 +27,8 @@ class TestConstructWorkspace:
     @pytest.mark.parametrize(
         ("query", "relation", "expected"),
         [
-            ("@/src/core/main.py", "governed_by", "@/specs/core.md"),
-            ("@/specs/core.md", "governs", "@/src/core/main.py"),
+            ("@/src/core/main.py", "governed_by", "@/specs/core.md "),
+            ("@/specs/core.md ", "governs", "@/src/core/main.py"),
         ],
     )
     def test_compiles_toml_for_bidirectional_query(
@@ -45,10 +45,10 @@ description = "Specifications for the artifact."
 reverse_description = "Artifacts governed by the specification."
 
 [filesets]
-"spec.core" = "@/specs//core.md"
+"spec.core" = "@/specs//core.md "
 selected_specs = { intersection = [
   "spec.core",
-  { fileset = "specs", properties = { ref = "@/specs/a/../core.md", state = ["", "pub"], mark = "$$draft" } },
+  { fileset = "specs", properties = { ref = "@/specs/a/../core.md ", state = ["  ", "pub"], mark = "$$draft " } },
 ] }
 python = { glob = "@/src/**/*.py" }
 production = { difference = ["python", { glob = "@/src/**/tests/*.py" }] }
@@ -58,8 +58,8 @@ files = { intersection = ["production", { glob = "@/src/{*module}/**/*.py" }] }
 properties = { module = "{module}" }
 
 [filesets.specs]
-files = { glob = "@/specs/{*module}.md" }
-properties = { module = "{module}", ref = "@/specs/{module}.md", state = "", mark = '$draft' }
+files = { glob = "@/specs/{*module}.md " }
+properties = { module = "{module}", ref = "@/specs/{module}.md ", state = "  ", mark = '$draft ' }
 
 [[rules]]
 relation = "governed_by"
@@ -68,7 +68,7 @@ target = { intersection = ["selected_specs", { fileset = "specs", properties = {
 """,
             encoding="utf-8",
         )
-        for relative_path in ("src/core/main.py", "src/core/tests/unit.py", "src/other/main.py", "specs/core.md"):
+        for relative_path in ("src/core/main.py", "src/core/tests/unit.py", "src/other/main.py", "specs/core.md "):
             path = tmp_path / relative_path
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()

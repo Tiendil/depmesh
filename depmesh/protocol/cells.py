@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from copy import deepcopy
 from typing import Literal
 
 import pydantic
@@ -73,16 +72,8 @@ def relation_cells(relations: tuple[Relation, ...]) -> list[ContentCell]:
     return cells
 
 
-class _FilesetCell(ContentCell):
-    model_config = pydantic.ConfigDict(str_strip_whitespace=False)
-
-    def _render(self, cell_type: type[OutputCell]) -> OutputCell:
-        # Output cells trim validated metadata strings, so restore the exact property text.
-        return super()._render(cell_type).replace(meta=deepcopy(self.meta))
-
-
 def fileset_cell(fileset: FilesetName, properties: PropertyDefinitions) -> ContentCell:
-    return _FilesetCell(
+    return ContentCell(
         kind="fileset",
         meta={"type": "fileset", "fileset": fileset, "properties": _property_metadata(properties)},
     )
@@ -117,7 +108,7 @@ def fileset_memberships_cell(
     metadata = {"type": kind, "artifact": artifact, "state": state.value}
     entries = sorted(filesets.items())
     content = "\n".join(f"- {name} {_property_metadata(properties)}" for name, properties in entries)
-    text_cell = _FilesetCell(kind=kind, meta={**metadata}, media_type="text/markdown", content=content)
+    text_cell = ContentCell(kind=kind, meta={**metadata}, media_type="text/markdown", content=content)
 
     return FilesetMembershipsCell(
         text_cell=text_cell,

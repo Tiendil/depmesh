@@ -5,7 +5,7 @@
 
 ### Changes
 
-- Update `llm-tool-cli` to 0.3.5.
+- Update `llm-tool-cli` to 0.3.6.
 - Query both directions from the same fileset rules. Queries accept missing paths as inputs. An exact selection can return a missing file when the path satisfies the full selection expression.
 - List fileset definitions with `depmesh filesets list` and inspect artifact memberships and resolved properties with `depmesh filesets inspect`.
 - Generate a version 2 starter configuration with `depmesh init`.

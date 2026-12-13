@@ -5,7 +5,16 @@ import pytest
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets import ExactPathSelection, PropertySelection
-from depmesh.filesets.entities import BindingName, FilesetName, PropertyName, VariableConstraint
+from depmesh.filesets.entities import (
+    MISSING,
+    BindingName,
+    FilesetName,
+    LiteralConstraint,
+    PropertyConstraint,
+    PropertyName,
+    PropertyValue,
+    VariableConstraint,
+)
 from depmesh.workspace import Config
 
 
@@ -19,10 +28,11 @@ class TestConfig:
         with pytest.raises(pydantic.ValidationError):
             Config.model_validate({"version": version})
 
-    def test_model_validate__normalizes_root_identity_before_classifying_selection(self) -> None:
-        config = Config.model_validate({"version": 2, "filesets": {"a": "  @/a.md  "}})
+    def test_model_validate__preserves_fileset_name_and_path_whitespace(self) -> None:
+        config = Config.model_validate({"version": 2, "filesets": {"a": "@/a.md", " a ": "@//a.md "}})
 
         assert config.filesets[FilesetName("a")].selection == ExactPathSelection(path=ProjectPathId("@/a.md"))
+        assert config.filesets[FilesetName(" a ")].selection == ExactPathSelection(path=ProjectPathId("@/a.md "))
 
     @pytest.mark.parametrize(
         "filesets",
@@ -36,6 +46,7 @@ class TestConfig:
             {"a": ["@/a.md"]},
             {"a": {"files": "@/a.md", "unknown": True}},
             {"a": {"files": "@/a.md", "properties": {"identity": "reserved"}}},
+            {"a": {"files": "@/a.md", "properties": {" label ": "literal"}}},
             {"a": {"files": "@/a.md", "properties": {"label": "{unknown}"}}},
             {"a": {"files": "@/a.md", "properties": {"label": 3}}},
             {"a": {"properties": {"label": "literal"}}},
@@ -59,45 +70,53 @@ class TestConfig:
             [{"id": "test_for", "reverse_id": "TESTS"}],
             [{"id": "test_for", "reverse_id": " "}],
             [{"id": "test_for", "reverse_id": "tests", "description": ""}],
-            [{"id": "test_for", "reverse_id": "tests"}, {"id": "tests", "reverse_id": "test"}],
         ],
     )
     def test_model_validate__rejects_invalid_relation_pairs(self, relations: object) -> None:
         with pytest.raises(pydantic.ValidationError):
             Config.model_validate({"version": 2, "relations": relations})
 
-    def test_model_validate__rejects_duplicate_direction_ids_after_trimming(self) -> None:
+    def test_model_validate__rejects_duplicate_direction_ids(self) -> None:
         with pytest.raises(pydantic.ValidationError, match="duplicate relation id `tests`"):
             Config.model_validate(
                 {
                     "version": 2,
                     "relations": [
-                        {"id": "test_for", "reverse_id": " tests "},
+                        {"id": "test_for", "reverse_id": "tests"},
                         {"id": "tests", "reverse_id": "test"},
                     ],
                 }
             )
 
-    def test_model_validate__normalizes_optional_binding_before_classifying_constraint(self) -> None:
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ("$M?", VariableConstraint(name=BindingName("M"), optional=True)),
+            ("  $M?  ", LiteralConstraint(values=frozenset({PropertyValue("  $M?  ")}))),
+            (["", "  "], LiteralConstraint(values=frozenset({MISSING, PropertyValue("  ")}))),
+        ],
+    )
+    def test_model_validate__classifies_property_constraint(
+        self, value: str | list[str], expected: PropertyConstraint
+    ) -> None:
+        selector = {"fileset": "a", "properties": {"module": value}}
         config = Config.model_validate(
             {
                 "version": 2,
                 "relations": [{"id": "tested_by", "reverse_id": "tests"}],
                 "filesets": {"a": {"files": "@/a.md", "properties": {"module": "a"}}},
-                "rules": [
-                    {
-                        "relation": "tested_by",
-                        "source": {"fileset": "a", "properties": {"module": "  $M?  "}},
-                        "target": {"fileset": "a", "properties": {"module": "$M"}},
-                    }
-                ],
+                "rules": [{"relation": "tested_by", "source": selector, "target": selector}],
             }
         )
 
         (rule,) = config.rules
-        assert rule.source == PropertySelection(
-            fileset=FilesetName("a"),
-            properties={PropertyName("module"): VariableConstraint(name=BindingName("M"), optional=True)},
+        assert (
+            rule.source
+            == rule.target
+            == PropertySelection(
+                fileset=FilesetName("a"),
+                properties={PropertyName("module"): expected},
+            )
         )
 
     @pytest.mark.parametrize(
@@ -113,6 +132,11 @@ class TestConfig:
             {"relation": "tested_by", "source": {"properties": {"module": ["$M"]}}, "target": "a"},
             {"relation": "tested_by", "source": {"properties": {"module": "$M"}}, "target": "a"},
             {"relation": "tested_by", "source": {"properties": {"module": "$invalid-name"}}, "target": "a"},
+            {
+                "relation": "tested_by",
+                "source": {"fileset": "a", "properties": {"module": "$ M?"}},
+                "target": {"fileset": "a", "properties": {"module": "$M"}},
+            },
             {"relation": "tested_by", "source": {"properties": {"identity": "literal"}}, "target": "a"},
         ],
     )

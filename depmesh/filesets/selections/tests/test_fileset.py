@@ -99,11 +99,11 @@ class TestFilesetSelection:
             errors.UnknownFileset(fileset=FilesetName("absent"))
         ]
 
-    @pytest.mark.parametrize("name", ["spec.documentation.Readme", "@file"])
-    def test_model_validate__preserves_exact_case_sensitive_name(self, name: str) -> None:
+    @pytest.mark.parametrize("name", ["spec.documentation.Readme", "@file", " "])
+    def test_model_validate__preserves_literal_fileset_name(self, name: str) -> None:
         assert FilesetSelection.model_validate({"fileset": name}).fileset == name
 
-    @pytest.mark.parametrize("name", ["", " ", "@/", "@/src"])
+    @pytest.mark.parametrize("name", ["", "@/", "@/src"])
     def test_model_validate__invalid_fileset_name(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError):
             FilesetSelection.model_validate({"fileset": name})

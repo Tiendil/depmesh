@@ -4,13 +4,10 @@ from typing import Annotated
 
 import pydantic
 import typer
-from llm_tool_cli.core.entities import BaseEntity
 
 from depmesh.domain.entities import ArtifactId, RelationId
 
-_RELATION_ID_ADAPTER: pydantic.TypeAdapter[RelationId] = pydantic.TypeAdapter(
-    RelationId, config=BaseEntity.model_config
-)
+_RELATION_ID_ADAPTER: pydantic.TypeAdapter[RelationId] = pydantic.TypeAdapter(RelationId)
 
 
 def _parse_artifact(value: str) -> ArtifactId:
