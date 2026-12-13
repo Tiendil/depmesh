@@ -6,7 +6,7 @@ from llm_tool_cli.core.result import Err, Ok, Result
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets import errors
-from depmesh.filesets.entities import BindingMap, BindingName, BindingValue
+from depmesh.filesets.entities import BindingMap, BindingName, BindingValue, FileStates
 
 
 class Bindings:
@@ -56,31 +56,27 @@ class Bindings:
 class SelectionPartition:
     """Files with the same relevant binding assignment in one selection."""
 
-    __slots__ = ("_bindings", "_filenames")
+    __slots__ = ("_bindings", "_files")
 
-    def __init__(self, bindings: Bindings, filenames: frozenset[ProjectPathId]) -> None:
-        if not filenames:
+    def __init__(self, bindings: Bindings, files: FileStates) -> None:
+        if not files:
             raise errors.EmptySelectionPartition(details={"bindings": dict(sorted(bindings.values.items()))})
         self._bindings = bindings
-        self._filenames = filenames
+        self._files = files
 
     @property
     def bindings(self) -> Bindings:
         return self._bindings
 
     @property
-    def filenames(self) -> frozenset[ProjectPathId]:
-        return self._filenames
+    def files(self) -> FileStates:
+        return self._files
 
     def __eq__(self, other: object) -> bool:
-        return (
-            isinstance(other, SelectionPartition)
-            and self.bindings == other.bindings
-            and self.filenames == other.filenames
-        )
+        return isinstance(other, SelectionPartition) and self.bindings == other.bindings and self.files == other.files
 
     def __repr__(self) -> str:
-        return f"SelectionPartition(bindings={self.bindings!r}, filenames={self.filenames!r})"
+        return f"SelectionPartition(bindings={self.bindings!r}, files={self.files!r})"
 
 
 class SelectionMatches:
@@ -97,16 +93,22 @@ class SelectionMatches:
                 raise errors.UncoalescedSelectionPartitions(
                     details={"bindings": dict(sorted(bindings.values.items()))}
                 )
-            overlap = filenames.intersection(partition.filenames)
+            partition_filenames = partition.files.filenames
+            overlap = filenames.intersection(partition_filenames)
             if overlap:
                 raise errors.OverlappingSelectionPartitions(details={"filename": min(overlap)})
             assignments.add(bindings)
-            filenames.update(partition.filenames)
+            filenames.update(partition_filenames)
         self._partitions = partitions
 
     @property
     def partitions(self) -> tuple[SelectionPartition, ...]:
         return self._partitions
+
+    @property
+    def missing_filenames(self) -> frozenset[ProjectPathId]:
+        """Return the discovered identities that are absent from the filesystem."""
+        return frozenset(filename for partition in self.partitions for filename in partition.files.missing_filenames)
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, SelectionMatches) and self.partitions == other.partitions
@@ -117,16 +119,15 @@ class SelectionMatches:
     @classmethod
     def from_partitions(cls, partitions: Iterable[SelectionPartition]) -> SelectionMatches:
         """Construct matches by coalescing nonconflicting partitions."""
-        grouped: dict[Bindings, set[ProjectPathId]] = {}
+        grouped: dict[Bindings, list[FileStates]] = {}
         for partition in partitions:
-            grouped.setdefault(partition.bindings, set()).update(partition.filenames)
+            grouped.setdefault(partition.bindings, []).append(partition.files)
 
-        return cls(
-            partitions=tuple(
-                SelectionPartition(bindings=bindings, filenames=frozenset(filenames))
-                for bindings, filenames in sorted(grouped.items(), key=lambda item: min(item[1]))
-            )
+        combined = (
+            SelectionPartition(bindings=bindings, files=FileStates.merge(collections))
+            for bindings, collections in grouped.items()
         )
+        return cls(tuple(sorted(combined, key=lambda partition: min(partition.files))))
 
     @classmethod
     def union(cls, matches: Iterable[SelectionMatches]) -> Result[SelectionMatches]:
@@ -134,7 +135,7 @@ class SelectionMatches:
         partitions = tuple(partition for match in matches for partition in match.partitions)
         assignments: dict[ProjectPathId, Bindings] = {}
         for partition in partitions:
-            for identity in partition.filenames:
+            for identity in partition.files:
                 first = assignments.setdefault(identity, partition.bindings)
                 if first != partition.bindings:
                     return Err(
@@ -145,7 +146,7 @@ class SelectionMatches:
     def project(self, names: frozenset[BindingName]) -> SelectionMatches:
         """Project binding assignments and coalesce groups that become equal."""
         return self.from_partitions(
-            SelectionPartition(bindings=partition.bindings.project(names), filenames=partition.filenames)
+            SelectionPartition(bindings=partition.bindings.project(names), files=partition.files)
             for partition in self.partitions
         )
 
@@ -159,9 +160,9 @@ class SelectionMatches:
                 bindings = left.bindings.merge(right.bindings)
                 if bindings is None:
                     continue
-                filenames = left.filenames & right.filenames
-                if filenames:
-                    partitions.append(SelectionPartition(bindings=bindings, filenames=filenames))
+                files = left.files.intersect(right.files)
+                if files:
+                    partitions.append(SelectionPartition(bindings=bindings, files=files))
         return self.from_partitions(partitions)
 
     def subtract(self, other: SelectionMatches) -> SelectionMatches:
@@ -170,14 +171,14 @@ class SelectionMatches:
             return self
         partitions: list[SelectionPartition] = []
         for partition in self.partitions:
-            filenames = set(partition.filenames)
-            for exclusion in other.partitions:
-                if partition.bindings.is_compatible(exclusion.bindings):
-                    filenames.difference_update(exclusion.filenames)
-                    if not filenames:
-                        break
-            if filenames:
-                partitions.append(SelectionPartition(bindings=partition.bindings, filenames=frozenset(filenames)))
+            exclusions = (
+                exclusion.files.filenames
+                for exclusion in other.partitions
+                if partition.bindings.is_compatible(exclusion.bindings)
+            )
+            files = partition.files.without(exclusions)
+            if files:
+                partitions.append(SelectionPartition(bindings=partition.bindings, files=files))
         return self.from_partitions(partitions)
 
 

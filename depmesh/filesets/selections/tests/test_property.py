@@ -16,6 +16,7 @@ from depmesh.filesets.entities import (
     DeclaredPropertyName,
     FilesetName,
     FilesetPartition,
+    FileStates,
     LiteralConstraint,
     MissingValue,
     PropertyConstraint,
@@ -124,11 +125,16 @@ class TestPropertySelection:
         partition = FilesetPartition(
             fileset=FilesetName("source"),
             properties={DeclaredPropertyName("target"): PropertyValue("@/a.py")},
-            filenames=frozenset({ProjectPathId("@/a.py"), ProjectPathId("@/b.py")}),
+            files=FileStates(
+                present_filenames=(ProjectPathId("@/b.py"),),
+                missing_filenames=(ProjectPathId("@/a.py"),),
+            ),
         )
         selection = select("source", identity=variable("P"), target=variable("P"))
 
-        assert list(selection._match_partition(partition, frozenset())) == [make_selection_partition("@/a.py")]
+        assert list(selection._match_partition(partition, frozenset())) == [
+            make_selection_partition(missing_filenames=("@/a.py",)),
+        ]
 
     def test_discover_matches__catalog_wide_selector_can_bind_missing_undeclared_property(
         self, tmp_path: Path
@@ -159,6 +165,22 @@ class TestPropertySelection:
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.identity == "@/a.py"
         assert failure.scope == ("property selection",)
+
+    def test_discover_matches__catalog_wide_ambiguity_for_missing_path(self, tmp_path: Path) -> None:
+        make_files(tmp_path, "existing.py")
+        catalog = make_valid_catalog(
+            explicit=define(exact("@/future.py"), module="library"),
+            python=define(glob("@/{*module}.py"), module="{module}"),
+        )
+        context = make_selection_context(tmp_path, catalog)
+        selection = select(None, module=variable("M"))
+
+        (failure,) = selection.discover_matches(context, frozenset({BindingName("M")})).unwrap_err()
+
+        assert isinstance(failure, errors.AmbiguousSelection)
+        assert failure.identity == "@/future.py"
+        assert failure.scope == ("property selection",)
+        assert {failure.first[BindingName("M")], failure.second[BindingName("M")]} == {"library", "future"}
 
     def test_discover_matches__later_property_error_precedes_agreement(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/api.py")

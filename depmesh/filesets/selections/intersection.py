@@ -27,7 +27,8 @@ class IntersectionSelection(Selection):
         combined = matches[0]
         for other in matches[1:]:
             combined = combined.intersect(other)
-        return Ok(combined.project(relevant))
+        missing_filenames = frozenset(filename for match in matches for filename in match.missing_filenames)
+        return self._match_missing(context, relevant, combined.project(relevant), missing_filenames)
 
     @unwrap_to_error
     def match(

@@ -8,7 +8,7 @@ from llm_tool_cli.paths import FileGlobPattern, ProjectPathId, enumerate_files, 
 
 from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
-from depmesh.filesets.entities import BindingAvailability, BindingGuarantee, BindingName, BindingText
+from depmesh.filesets.entities import BindingAvailability, BindingGuarantee, BindingName, BindingText, FileStates
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 
 if TYPE_CHECKING:
@@ -34,14 +34,16 @@ class GlobSelection(Selection):
         if not filenames:
             return Ok(SelectionMatches())
         if not relevant.intersection(self.binding_availability()):
-            partition = SelectionPartition(bindings=Bindings(), filenames=frozenset(filenames))
+            partition = SelectionPartition(bindings=Bindings(), files=FileStates(present_filenames=filenames))
             return Ok(SelectionMatches(partitions=(partition,)))
 
         partitions: list[SelectionPartition] = []
         for identity in sorted(filenames):
             bindings = self.match(context, identity, relevant).unwrap()
             if bindings is not None:
-                partitions.append(SelectionPartition(bindings=bindings, filenames=frozenset({identity})))
+                partitions.append(
+                    SelectionPartition(bindings=bindings, files=FileStates(present_filenames=(identity,)))
+                )
         return Ok(SelectionMatches.from_partitions(partitions))
 
     @unwrap_to_error

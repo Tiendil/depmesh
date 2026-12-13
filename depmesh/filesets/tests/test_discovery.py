@@ -9,6 +9,7 @@ from llm_tool_cli.paths import ProjectPathId, ProjectRootPath
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from pytest_mock import MockerFixture
 
+from depmesh.domain.entities import FileState
 from depmesh.filesets import (
     FilesetCatalog,
     SelectionExpression,
@@ -59,10 +60,13 @@ class TestDiscoverFileset:
         partitions = discover_fileset(ProjectRootPath(tmp_path), catalog, FilesetName("subject")).unwrap()
 
         assert all(partition.fileset == "subject" for partition in partitions)
-        assert [(partition.properties, partition.filenames) for partition in partitions] == [
-            ({"kind": "code"}, frozenset({"@/future.py", "@/src/root.py"})),
-            ({"kind": "code", "module": "a"}, frozenset({"@/src/a/one.py", "@/src/a/nested/two.py"})),
-            ({"kind": "code", "module": "b"}, frozenset({"@/src/b/one.py"})),
+        assert [(partition.properties, dict(partition.files)) for partition in partitions] == [
+            ({"kind": "code"}, {"@/src/root.py": FileState.present, "@/future.py": FileState.missing}),
+            (
+                {"kind": "code", "module": "a"},
+                {"@/src/a/one.py": FileState.present, "@/src/a/nested/two.py": FileState.present},
+            ),
+            ({"kind": "code", "module": "b"}, {"@/src/b/one.py": FileState.present}),
         ]
 
     def test_empty_property_map_still_groups_members(self, tmp_path: Path) -> None:
@@ -73,7 +77,7 @@ class TestDiscoverFileset:
 
         assert partition.fileset == "subject"
         assert partition.properties == {}
-        assert partition.filenames == frozenset({"@/missing.py", "@/src/first.py", "@/src/second.py"})
+        assert partition.files.filenames == frozenset({"@/missing.py", "@/src/first.py", "@/src/second.py"})
 
     def test_explicit_member_can_form_a_partition_before_it_exists(self, tmp_path: Path) -> None:
         catalog = make_valid_catalog(subject=define(union(exact("@/future.py"), glob("@/src/*.py"))))
@@ -82,7 +86,7 @@ class TestDiscoverFileset:
 
         assert is_fileset_member(root, catalog, fileset, ProjectPathId("@/future.py")).unwrap()
         (partition,) = discover_fileset(root, catalog, fileset).unwrap()
-        assert partition.filenames == frozenset({"@/future.py"})
+        assert dict(partition.files) == {"@/future.py": FileState.missing}
 
     def test_normalizes_path_properties_before_partitioning(self, tmp_path: Path) -> None:
         make_files(tmp_path, "tests/first/test_api.py", "tests/second/test_api.py")
@@ -93,7 +97,7 @@ class TestDiscoverFileset:
         (partition,) = discover_fileset(ProjectRootPath(tmp_path), catalog, FilesetName("subject")).unwrap()
 
         assert partition.properties == {"target": "@/src/api.py"}
-        assert partition.filenames == frozenset({"@/tests/first/test_api.py", "@/tests/second/test_api.py"})
+        assert partition.files.filenames == frozenset({"@/tests/first/test_api.py", "@/tests/second/test_api.py"})
 
     def test_applies_nested_membership_and_property_constraints(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/keep.py", "src/other.py", "src/skip.py")
@@ -110,7 +114,7 @@ class TestDiscoverFileset:
         (partition,) = discover_fileset(ProjectRootPath(tmp_path), catalog, FilesetName("subject")).unwrap()
 
         assert partition.properties == {"kind": "selected"}
-        assert partition.filenames == frozenset({"@/src/keep.py"})
+        assert partition.files.filenames == frozenset({"@/src/keep.py"})
 
     def test_unknown_fileset_is_rejected_before_accessing_root(self, tmp_path: Path) -> None:
         root = tmp_path / "loop"
@@ -153,11 +157,11 @@ class TestDiscoverFileset:
 
         make_files(tmp_path, "src/first.py")
         (partition,) = discover_fileset(root, catalog, fileset).unwrap()
-        assert partition.filenames == frozenset({"@/src/first.py"})
+        assert partition.files.filenames == frozenset({"@/src/first.py"})
 
         (tmp_path / "src/first.py").rename(tmp_path / "src/renamed.py")
         (partition,) = discover_fileset(root, catalog, fileset).unwrap()
-        assert partition.filenames == frozenset({"@/src/renamed.py"})
+        assert partition.files.filenames == frozenset({"@/src/renamed.py"})
 
         (tmp_path / "src/renamed.py").unlink()
         assert discover_fileset(root, catalog, fileset).unwrap() == ()
@@ -193,7 +197,7 @@ class TestDiscoverSelection:
         assert discover_matches(
             tmp_path, catalog, union(reference("first"), reference("second"))
         ).unwrap().partitions == (
-            make_selection_partition("@/a.py", "@/b.py", "@/future.py"),
+            make_selection_partition("@/a.py", "@/b.py", missing_filenames=("@/future.py",)),
         )
 
     @pytest.mark.parametrize(

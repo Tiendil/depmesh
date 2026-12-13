@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, assert_never
 
 import pydantic
@@ -20,6 +20,7 @@ from depmesh.filesets.entities import (
     BindingValue,
     FilesetName,
     FilesetPartition,
+    FileStates,
     LiteralConstraint,
     MissingValue,
     PropertyConstraint,
@@ -44,35 +45,36 @@ class PropertySelection(Selection):
             raise ValueError("`identity` must use a variable constraint")
         return self
 
-    @error_scope("property selection", environment=True)
     @unwrap_to_error
     def discover_matches(
         self, context: SelectionContext, relevant: frozenset[BindingName]
     ) -> Result[SelectionMatches]:
-        names = (self.fileset,) if self.fileset is not None else tuple(context.catalog.definitions)
-        matches: list[SelectionMatches] = []
-        for fileset in names:
-            partitions = (
-                match
-                for partition in context.discover_fileset(fileset).unwrap()
-                for match in self._match_partition(partition, relevant)
-            )
-            matches.append(SelectionMatches.from_partitions(partitions))
-        return SelectionMatches.union(matches)
+        with error_scope("property selection", environment=True):
+            names = (self.fileset,) if self.fileset is not None else tuple(context.catalog.definitions)
+            matches: list[SelectionMatches] = []
+            for fileset in names:
+                members = context.discover_fileset(fileset).unwrap()
+                partitions = (match for partition in members for match in self._match_partition(partition, relevant))
+                matches.append(SelectionMatches.from_partitions(partitions))
+            combined = SelectionMatches.union(matches).unwrap()
+        if self.fileset is not None:
+            return Ok(combined)
+        return self._match_missing(context, relevant, combined, combined.missing_filenames)
 
     def _match_partition(
         self, partition: FilesetPartition, relevant: frozenset[BindingName]
     ) -> Iterator[SelectionPartition]:
         # Common properties need one evaluation per partition. Identity constraints need one per file.
-        filename_groups: Iterable[frozenset[ProjectPathId]] = (
-            (frozenset({identity}) for identity in sorted(partition.filenames))
+        members = partition.files
+        file_groups = (
+            ((identity, FileStates.for_file(identity, members[identity])) for identity in sorted(members))
             if IDENTITY_SELECTOR in self.properties
-            else (partition.filenames,)
+            else ((min(members), members),)
         )
-        for filenames in filename_groups:
-            bindings = self._match_constraints(min(filenames), partition.properties)
+        for identity, files in file_groups:
+            bindings = self._match_constraints(identity, partition.properties)
             if bindings is not None:
-                yield SelectionPartition(bindings=bindings.project(relevant), filenames=filenames)
+                yield SelectionPartition(bindings=bindings.project(relevant), files=files)
 
     @error_scope("property selection", environment=True)
     @unwrap_to_error

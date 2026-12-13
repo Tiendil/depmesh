@@ -44,6 +44,19 @@ class TestIntersectionSelection:
             make_selection_partition("@/src/b.py"),
         )
 
+    def test_discover_matches__matches_missing_path_through_property_selectors(self, tmp_path: Path) -> None:
+        make_files(tmp_path, "existing.py")
+        catalog = make_valid_catalog(
+            explicit=define(exact("@/future.py"), module="future"),
+            python=define(glob("@/{*module}.py"), module="{module}"),
+        )
+        context = make_selection_context(tmp_path, catalog)
+        selection = intersection(select("explicit", module=variable("M")), select("python", module=variable("M")))
+
+        assert selection.discover_matches(context, frozenset({BindingName("M")})).unwrap().partitions == (
+            make_selection_partition(missing_filenames=("@/future.py",), M="future"),
+        )
+
     @pytest.mark.parametrize(
         ("relevant", "expected"),
         [

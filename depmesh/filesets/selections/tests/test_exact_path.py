@@ -32,7 +32,7 @@ class TestExactPathSelection:
         context = make_selection_context(tmp_path)
 
         assert exact("@/missing.py").discover_matches(context, frozenset()).unwrap().partitions == (
-            make_selection_partition("@/missing.py"),
+            make_selection_partition(missing_filenames=("@/missing.py",)),
         )
 
     @pytest.mark.parametrize("identity", ["@/directory.py", "@/"])

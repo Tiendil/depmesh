@@ -16,6 +16,7 @@ from depmesh.filesets.entities import (
     DeclaredPropertyName,
     FilesetName,
     FilesetPartition,
+    FileStates,
     PropertyValue,
     ResolvedProperties,
 )
@@ -67,16 +68,20 @@ class SelectionContext(NamedTuple):
         with error_scope(f"fileset `{fileset}`", environment=True):
             definition = self.catalog.definitions[fileset]
             matches = definition.discover_matches(self).unwrap()
-            groups: dict[PropertyMapKey, set[ProjectPathId]] = {}
+            groups: dict[PropertyMapKey, list[FileStates]] = {}
             for partition in matches.partitions:
-                with error_scope(f"file `{min(partition.filenames)}`", environment=True):
+                with error_scope(f"file `{min(partition.files)}`", environment=True):
                     properties = resolve_property_map(self.root, definition.properties, partition.bindings).unwrap()
-                groups.setdefault(tuple(sorted(properties.items())), set()).update(partition.filenames)
+                groups.setdefault(tuple(sorted(properties.items())), []).append(partition.files)
 
             return Ok(
                 tuple(
-                    FilesetPartition(fileset=fileset, properties=dict(key), filenames=frozenset(groups[key]))
-                    for key in sorted(groups)
+                    FilesetPartition(
+                        fileset=fileset,
+                        properties=dict(key),
+                        files=FileStates.merge(collections),
+                    )
+                    for key, collections in sorted(groups.items())
                 )
             )
 

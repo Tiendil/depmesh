@@ -4,9 +4,10 @@ import pytest
 from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.paths import ProjectPathId
 
+from depmesh.domain.entities import FileState
 from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition, agree_matches
-from depmesh.filesets.entities import MISSING, BindingName, BindingText, MissingValue
+from depmesh.filesets.entities import MISSING, BindingName, BindingText, FileStates, MissingValue
 from depmesh.filesets.tests.make import make_bindings, make_selection_partition
 
 
@@ -138,7 +139,7 @@ class TestSelectionPartition:
         bindings = make_bindings(M=MISSING, E="")
 
         with pytest.raises(errors.EmptySelectionPartition) as failure:
-            SelectionPartition(bindings=bindings, filenames=frozenset())
+            SelectionPartition(bindings=bindings, files=FileStates())
 
         assert failure.value.details == {"bindings": {"M": MISSING, "E": ""}}
 
@@ -148,6 +149,7 @@ class TestSelectionPartition:
         assert partition == make_selection_partition("@/b.py", "@/a.py", E="", M=MISSING)
         assert partition != make_selection_partition("@/a.py", "@/b.py", M="", E="")
         assert partition != make_selection_partition("@/a.py", M=MISSING, E="")
+        assert partition != make_selection_partition("@/a.py", missing_filenames=("@/b.py",), M=MISSING, E="")
 
     def test_setattr__fields_are_read_only(self) -> None:
         partition = make_selection_partition("@/a.py", M="original")
@@ -155,7 +157,7 @@ class TestSelectionPartition:
         with pytest.raises(AttributeError):
             setattr(partition, "bindings", Bindings())
         with pytest.raises(AttributeError):
-            setattr(partition, "filenames", frozenset({ProjectPathId("@/b.py")}))
+            setattr(partition, "files", FileStates.for_file(ProjectPathId("@/b.py"), FileState.present))
 
 
 class TestSelectionMatches:
@@ -202,19 +204,22 @@ class TestSelectionMatches:
 
     def test_from_partitions__coalesces_equal_bindings_and_orders_by_smallest_filename(self) -> None:
         partitions = (
-            make_selection_partition("@/z.py", M=MISSING, E=""),
+            make_selection_partition(missing_filenames=("@/z.py",), M=MISSING, E=""),
             make_selection_partition("@/d.py", M="MISSING"),
             make_selection_partition("@/c.py"),
             make_selection_partition("@/b.py", M=""),
             make_selection_partition("@/a.py", "@/z.py", E="", M=MISSING),
         )
 
-        assert SelectionMatches.from_partitions(iter(partitions)).partitions == (
-            make_selection_partition("@/a.py", "@/z.py", M=MISSING, E=""),
+        matches = SelectionMatches.from_partitions(iter(partitions))
+
+        assert matches.partitions == (
+            make_selection_partition("@/a.py", missing_filenames=("@/z.py",), M=MISSING, E=""),
             make_selection_partition("@/b.py", M=""),
             make_selection_partition("@/c.py"),
             make_selection_partition("@/d.py", M="MISSING"),
         )
+        assert matches.missing_filenames == frozenset({ProjectPathId("@/z.py")})
 
     def test_from_partitions__rejects_conflicting_overlaps(self) -> None:
         partitions = (make_selection_partition("@/a.py", M="x"), make_selection_partition("@/a.py", M="y"))
@@ -262,8 +267,9 @@ class TestSelectionMatches:
     )
     def test_union__distinct_binding_states_conflict_on_overlap(self, first: Bindings, second: Bindings) -> None:
         identity = ProjectPathId("@/a.py")
+        files = FileStates.for_file(identity, FileState.present)
         matches = tuple(
-            SelectionMatches(partitions=(SelectionPartition(bindings=bindings, filenames=frozenset({identity})),))
+            SelectionMatches(partitions=(SelectionPartition(bindings=bindings, files=files),))
             for bindings in (first, second)
         )
 
@@ -299,19 +305,19 @@ class TestSelectionMatches:
         matches = SelectionMatches(
             partitions=(
                 make_selection_partition("@/a.py", M=MISSING, unused="first"),
-                make_selection_partition("@/b.py", M=MISSING, unused="second"),
+                make_selection_partition(missing_filenames=("@/b.py",), M=MISSING, unused="second"),
                 make_selection_partition("@/c.py", M=""),
                 make_selection_partition("@/d.py"),
             )
         )
 
         assert matches.project(frozenset({BindingName("M")})).partitions == (
-            make_selection_partition("@/a.py", "@/b.py", M=MISSING),
+            make_selection_partition("@/a.py", missing_filenames=("@/b.py",), M=MISSING),
             make_selection_partition("@/c.py", M=""),
             make_selection_partition("@/d.py"),
         )
         assert matches.project(frozenset()).partitions == (
-            make_selection_partition("@/a.py", "@/b.py", "@/c.py", "@/d.py"),
+            make_selection_partition("@/a.py", "@/c.py", "@/d.py", missing_filenames=("@/b.py",)),
         )
 
     def test_project__empty_matches(self) -> None:
@@ -320,7 +326,7 @@ class TestSelectionMatches:
     def test_intersect__joins_compatible_overlaps_without_merging_conflicting_values(self) -> None:
         left = SelectionMatches(
             partitions=(
-                make_selection_partition("@/a.py", "@/b.py", M="alpha"),
+                make_selection_partition("@/b.py", missing_filenames=("@/a.py",), M="alpha"),
                 make_selection_partition("@/c.py", "@/d.py", M=MISSING),
                 make_selection_partition("@/e.py", "@/f.py", M=""),
                 make_selection_partition("@/g.py"),
@@ -338,7 +344,7 @@ class TestSelectionMatches:
         )
         expected = SelectionMatches(
             partitions=(
-                make_selection_partition("@/a.py", M="alpha"),
+                make_selection_partition(missing_filenames=("@/a.py",), M="alpha"),
                 make_selection_partition("@/b.py", A="x", M="alpha"),
                 make_selection_partition("@/d.py", M=MISSING),
                 make_selection_partition("@/e.py", A="x", M=""),
@@ -371,7 +377,7 @@ class TestSelectionMatches:
     def test_subtract__removes_only_compatible_overlaps_and_keeps_inclusion_bindings(self) -> None:
         inclusion = SelectionMatches(
             partitions=(
-                make_selection_partition("@/a.py", "@/b.py", "@/c.py", "@/d.py", "@/e.py", M="x"),
+                make_selection_partition("@/b.py", "@/c.py", "@/e.py", missing_filenames=("@/a.py", "@/d.py"), M="x"),
                 make_selection_partition("@/f.py", "@/g.py", M=MISSING),
                 make_selection_partition("@/h.py", M=""),
             )
@@ -387,7 +393,7 @@ class TestSelectionMatches:
         )
 
         assert inclusion.subtract(exclusion).partitions == (
-            make_selection_partition("@/b.py", "@/d.py", "@/e.py", M="x"),
+            make_selection_partition("@/b.py", "@/e.py", missing_filenames=("@/d.py",), M="x"),
             make_selection_partition("@/g.py", M=MISSING),
         )
 

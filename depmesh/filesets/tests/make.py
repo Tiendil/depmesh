@@ -28,6 +28,7 @@ from depmesh.filesets.entities import (
     BindingText,
     DeclaredPropertyName,
     FilesetName,
+    FileStates,
     LiteralConstraint,
     MissingValue,
     PropertyConstraint,
@@ -119,9 +120,15 @@ def make_bindings(**values: str | MissingValue) -> Bindings:
     )
 
 
-def make_selection_partition(*filenames: str, **values: str | MissingValue) -> SelectionPartition:
+def make_selection_partition(
+    *present_filenames: str, missing_filenames: tuple[str, ...] = (), **values: str | MissingValue
+) -> SelectionPartition:
     return SelectionPartition(
-        bindings=make_bindings(**values), filenames=frozenset(ProjectPathId(filename) for filename in filenames)
+        bindings=make_bindings(**values),
+        files=FileStates(
+            present_filenames=(ProjectPathId(filename) for filename in present_filenames),
+            missing_filenames=(ProjectPathId(filename) for filename in missing_filenames),
+        ),
     )
 
 

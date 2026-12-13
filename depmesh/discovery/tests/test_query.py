@@ -11,6 +11,7 @@ from depmesh.discovery.entities import QueryResult
 from depmesh.discovery.query import normalize_input_artifacts, selected_relation_ids
 from depmesh.discovery.tests.make import make_relation_pair, make_rule
 from depmesh.domain.entities import ArtifactId, Dependency, FileState, Relation, RelationId
+from depmesh.filesets import SelectionExpression
 from depmesh.filesets import errors as fileset_errors
 from depmesh.filesets.entities import BindingName
 from depmesh.filesets.tests.make import (
@@ -18,6 +19,7 @@ from depmesh.filesets.tests.make import (
     difference,
     exact,
     glob,
+    intersection,
     make_files,
     make_valid_catalog,
     reference,
@@ -178,6 +180,60 @@ class TestQueryFilesetDependencies:
 
         (tmp_path / "dependency.py").unlink()
         assert dependency() == missing
+
+    @pytest.mark.parametrize(
+        ("selection", "includes_missing"),
+        [
+            (intersection(reference("explicit"), reference("python_files")), True),
+            (difference(reference("explicit"), reference("python_files")), False),
+        ],
+        ids=["intersection", "difference"],
+    )
+    def test_composed_selection_matches_missing_path_in_both_directions(
+        self, tmp_path: Path, selection: SelectionExpression, includes_missing: bool
+    ) -> None:
+        make_files(tmp_path, "source.py", "deps/existing.py")
+        catalog = make_valid_catalog(
+            source=define(exact("@/source.py")),
+            explicit=define(exact("@/deps/future.py")),
+            python_files=define(glob("@/deps/*.py")),
+            target=define(selection),
+        )
+        relations = (make_relation_pair(),)
+        rules = (make_rule(reference("source"), reference("target")),)
+        validate_relation_rules(catalog, relations, rules).unwrap()
+        root = project_root(tmp_path)
+
+        forward = query_fileset_dependencies(root, catalog, relations, rules, ArtifactId("@/source.py")).unwrap()
+        reverse = query_fileset_dependencies(root, catalog, relations, rules, ArtifactId("@/deps/future.py")).unwrap()
+
+        missing = Dependency(
+            relation=RelationId("tested_by"), dependency=ArtifactId("@/deps/future.py"), state=FileState.missing
+        )
+        present = Dependency(
+            relation=RelationId("tests"), dependency=ArtifactId("@/source.py"), state=FileState.present
+        )
+        assert forward.dependencies == ((missing,) if includes_missing else ())
+        assert reverse.dependencies == ((present,) if includes_missing else ())
+
+    @pytest.mark.parametrize("artifact", ["@/source.py", "@/deps/future.py"], ids=["forward", "reverse"])
+    def test_union_reports_ambiguous_missing_path_in_both_directions(self, tmp_path: Path, artifact: str) -> None:
+        make_files(tmp_path, "source.py")
+        catalog = make_valid_catalog(
+            source=define(exact("@/source.py")),
+            target=define(union(exact("@/deps/future.py"), glob("@/deps/{*module}.py")), module="{module?}"),
+        )
+        relations = (make_relation_pair(),)
+        rules = (make_rule(reference("source"), reference("target")),)
+        validate_relation_rules(catalog, relations, rules).unwrap()
+
+        result = query_fileset_dependencies(project_root(tmp_path), catalog, relations, rules, ArtifactId(artifact))
+
+        (failure,) = result.unwrap_err()
+        assert isinstance(failure, fileset_errors.AmbiguousSelection)
+        assert failure.identity == "@/deps/future.py"
+        assert {} in (failure.first, failure.second)
+        assert {BindingName("module"): "future"} in (failure.first, failure.second)
 
     @pytest.mark.parametrize("form", ["absolute", "relative", "root_anchored"])
     def test_normalizes_input_paths_before_matching(self, tmp_path: Path, form: str) -> None:

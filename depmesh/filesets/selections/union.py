@@ -18,13 +18,14 @@ if TYPE_CHECKING:
 class UnionSelection(Selection):
     alternatives: tuple[SelectionExpression, ...]
 
-    @error_scope("union", environment=True)
     @unwrap_to_error
     def discover_matches(
         self, context: SelectionContext, relevant: frozenset[BindingName]
     ) -> Result[SelectionMatches]:
-        matches = [alternative.discover_matches(context, relevant).unwrap() for alternative in self.alternatives]
-        return SelectionMatches.union(matches)
+        with error_scope("union", environment=True):
+            matches = [alternative.discover_matches(context, relevant).unwrap() for alternative in self.alternatives]
+            combined = SelectionMatches.union(matches).unwrap()
+        return self._match_missing(context, relevant, combined, combined.missing_filenames)
 
     @error_scope("union", environment=True)
     @unwrap_to_error

@@ -81,7 +81,7 @@ def evaluate_rule(
                 filename
                 for partition in matches.partitions
                 if partition.bindings == bindings
-                for filename in partition.filenames
+                for filename in partition.files
             )
         )
     )

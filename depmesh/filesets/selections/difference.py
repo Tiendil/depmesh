@@ -26,7 +26,8 @@ class DifferenceSelection(Selection):
         comparison = frozenset(self.exclude.binding_availability())
         inclusion = self.include.discover_matches(context, relevant | comparison).unwrap()
         exclusion = self.exclude.discover_matches(context, comparison).unwrap()
-        return Ok(inclusion.subtract(exclusion).project(relevant))
+        matches = inclusion.subtract(exclusion).project(relevant)
+        return self._match_missing(context, relevant, matches, inclusion.missing_filenames)
 
     @unwrap_to_error
     def match(

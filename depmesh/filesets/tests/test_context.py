@@ -193,7 +193,7 @@ class TestSelectionContext:
         (partition,) = context.discover_fileset(FilesetName("subject")).unwrap()
 
         assert partition.properties == {"target": "@/src/api.py"}
-        assert partition.filenames == frozenset(
+        assert partition.files.filenames == frozenset(
             {"@/tests/first/test_api.py", "@/tests/first/nested/test_api.py", "@/tests/second/test_api.py"}
         )
         assert render_spy.call_count == 2

@@ -7,8 +7,8 @@ from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.filesets.bindings import Bindings, SelectionMatches
-from depmesh.filesets.entities import BindingAvailability, BindingName, FilesetName, PropertyName
+from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
+from depmesh.filesets.entities import BindingAvailability, BindingName, FilesetName, FileStates, PropertyName
 
 if TYPE_CHECKING:
     from depmesh.filesets.context import SelectionContext
@@ -36,6 +36,33 @@ class Selection(BaseEntity, ABC):
         Every discovered filename belongs to exactly one returned partition.
         """
         ...
+
+    @unwrap_to_error
+    def _match_missing(
+        self,
+        context: SelectionContext,
+        relevant: frozenset[BindingName],
+        matches: SelectionMatches,
+        candidates: frozenset[ProjectPathId],
+    ) -> Result[SelectionMatches]:
+        """Match each missing candidate against the full selection."""
+        if not candidates:
+            return Ok(matches)
+
+        partitions = []
+        for partition in matches.partitions:
+            files = partition.files.without((candidates,))
+            if files:
+                partitions.append(SelectionPartition(bindings=partition.bindings, files=files))
+
+        for identity in sorted(candidates):
+            bindings = self.match(context, identity, relevant).unwrap()
+            if bindings is not None:
+                partitions.append(
+                    SelectionPartition(bindings=bindings, files=FileStates(missing_filenames=(identity,)))
+                )
+
+        return Ok(SelectionMatches.from_partitions(partitions))
 
     @abstractmethod
     def match(
