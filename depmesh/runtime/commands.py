@@ -7,14 +7,14 @@ from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Result, unwrap_to_error
 from llm_tool_cli.output import output
-from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, resolve_project_root
+from llm_tool_cli.paths import PathInput, ProjectPathId, resolve_project_root
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
 
 from depmesh.discovery.entities import QueryResult
 from depmesh.discovery.query import normalize_input_artifacts, query_fileset_dependencies, selected_relation_ids
 from depmesh.domain.entities import ArtifactId, Dependency
-from depmesh.filesets import SelectionContext
+from depmesh.filesets import SelectionContext, file_state
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
 from depmesh.protocol.cells import DependenciesCell, fileset_cell, fileset_memberships_cell, relation_cells
 from depmesh.workspace import Workspace
@@ -28,13 +28,12 @@ def dependencies(
     workspace: Workspace,
     cwd: PathInput,
 ) -> Result[None]:
-    project_dir = project_config.get().project_dir
-    project_root = resolve_project_root(PathInput(project_dir)).unwrap()
+    resolve_project_root(project_config.get().project_dir).unwrap()
     relation_ids = selected_relation_ids(workspace.relations_by_id, relation_filters).unwrap()
     dependencies: set[Dependency] = set()
 
-    input_artifacts = _normalize_artifacts(project_root, artifacts, cwd=cwd).unwrap()
-    context = SelectionContext(project_root, workspace.catalog)
+    input_artifacts = _normalize_artifacts(artifacts, cwd=cwd).unwrap()
+    context = SelectionContext(workspace.catalog)
 
     for artifact in input_artifacts:
         result = query_fileset_dependencies(
@@ -63,13 +62,13 @@ def list_filesets(*, workspace: Workspace) -> Result[None]:
 def inspect_fileset_memberships(artifacts: list[ArtifactId], *, workspace: Workspace, cwd: PathInput) -> Result[None]:
     catalog = workspace.catalog
     fileset_names = sorted(catalog.definitions)
-    project_root = resolve_project_root(PathInput(project_config.get().project_dir)).unwrap()
-    context = SelectionContext(project_root, catalog)
-    input_artifacts = _normalize_artifacts(project_root, artifacts, cwd=cwd).unwrap()
+    resolve_project_root(project_config.get().project_dir).unwrap()
+    context = SelectionContext(catalog)
+    input_artifacts = _normalize_artifacts(artifacts, cwd=cwd).unwrap()
     cells: list[LogicCell] = []
     for artifact in input_artifacts:
         identity = ProjectPathId(artifact)
-        state = context.file_state(identity).unwrap()
+        state = file_state(identity).unwrap()
         if state is None:
             continue
 
@@ -85,10 +84,8 @@ def inspect_fileset_memberships(artifacts: list[ArtifactId], *, workspace: Works
     return output.get().emit(cells)
 
 
-def _normalize_artifacts(
-    root: ProjectRootPath, artifacts: list[ArtifactId], *, cwd: PathInput
-) -> Result[list[ArtifactId]]:
-    return normalize_input_artifacts(root, artifacts, cwd=cwd).map_err(
+def _normalize_artifacts(artifacts: list[ArtifactId], *, cwd: PathInput) -> Result[list[ArtifactId]]:
+    return normalize_input_artifacts(artifacts, cwd=cwd).map_err(
         lambda failures: [
             (
                 cli_errors.InvalidArguments(reason=error.format_message())

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from llm_tool_cli.paths import FileGlobPattern, ProjectPathId, ProjectRootPath
+from llm_tool_cli.paths import FileGlobPattern, ProjectPathId
 
 from depmesh.filesets import (
     Bindings,
@@ -103,11 +103,8 @@ def make_files(root: Path, *filenames: str) -> None:
         path.touch()
 
 
-def make_selection_context(
-    root: Path,
-    catalog: FilesetCatalog | None = None,
-) -> SelectionContext:
-    return SelectionContext(root=ProjectRootPath(root), catalog=make_valid_catalog() if catalog is None else catalog)
+def make_selection_context(catalog: FilesetCatalog | None = None) -> SelectionContext:
+    return SelectionContext(make_valid_catalog() if catalog is None else catalog)
 
 
 def ambiguous_selection() -> UnionSelection:

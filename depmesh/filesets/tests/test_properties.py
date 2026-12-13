@@ -1,11 +1,8 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 import pydantic
 import pytest
 from llm_tool_cli.core.entities import BaseEntity
-from llm_tool_cli.paths import ProjectRootPath
 
 from depmesh.filesets import Bindings, errors
 from depmesh.filesets.entities import (
@@ -135,12 +132,12 @@ class TestPropertyDefinitions:
 
 
 class TestResolvePropertyMap:
-    def test_checks_all_required_names_before_optional_omission(self, tmp_path: Path) -> None:
+    def test_checks_all_required_names_before_optional_omission(self) -> None:
         template = PropertyTemplate("  {optional?}{B}{C}{A}{B?}  ")
         definitions = {DeclaredPropertyName("value"): template}
         bindings = make_bindings(A=MISSING, B="")
 
-        result = resolve_property_map(ProjectRootPath(tmp_path), definitions, bindings)
+        result = resolve_property_map(definitions, bindings)
 
         assert result.unwrap_err() == [
             errors.RequiredPropertyBinding(
@@ -151,7 +148,7 @@ class TestResolvePropertyMap:
             for name in ("A", "B", "C")
         ]
 
-    def test_renders_literal_values_and_omits_missing_properties(self, tmp_path: Path) -> None:
+    def test_renders_literal_values_and_omits_missing_properties(self) -> None:
         definitions = {
             DeclaredPropertyName("missing"): PropertyTemplate("prefix{M?}"),
             DeclaredPropertyName("unbound"): PropertyTemplate("prefix{U?}"),
@@ -161,6 +158,6 @@ class TestResolvePropertyMap:
         }
         bindings = make_bindings(M=MISSING, E="", L="{E?}$")
 
-        result = resolve_property_map(ProjectRootPath(tmp_path), definitions, bindings)
+        result = resolve_property_map(definitions, bindings)
 
         assert result.unwrap() == {"joined": "beforeafter", "literal": "{E?}$"}

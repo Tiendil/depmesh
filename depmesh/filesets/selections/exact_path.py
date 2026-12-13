@@ -7,6 +7,7 @@ from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
+from depmesh.filesets.context import file_state
 from depmesh.filesets.entities import BindingAvailability, BindingName, FileStates
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 
@@ -21,7 +22,7 @@ class ExactPathSelection(Selection):
     def discover_matches(
         self, context: SelectionContext, relevant: frozenset[BindingName]
     ) -> Result[SelectionMatches]:
-        state = context.file_state(self.path).unwrap()
+        state = file_state(self.path).unwrap()
         if state is None:
             return Ok(SelectionMatches())
         partition = SelectionPartition(bindings=Bindings(), files=FileStates.for_file(self.path, state))

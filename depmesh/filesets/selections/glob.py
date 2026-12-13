@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Annotated
 
 import pydantic
+from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import FileGlobPattern, ProjectPathId, enumerate_files, glob_capture_names, match_glob
 
@@ -30,7 +31,7 @@ class GlobSelection(Selection):
     def discover_matches(
         self, context: SelectionContext, relevant: frozenset[BindingName]
     ) -> Result[SelectionMatches]:
-        filenames = enumerate_files(context.root, self.pattern).unwrap()
+        filenames = enumerate_files(project_config.get().project_dir, self.pattern).unwrap()
         if not filenames:
             return Ok(SelectionMatches())
         if not relevant.intersection(self.binding_availability()):
@@ -53,7 +54,7 @@ class GlobSelection(Selection):
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
-        captures = match_glob(identity, self.pattern, context.root).unwrap()
+        captures = match_glob(identity, self.pattern, project_config.get().project_dir).unwrap()
         if captures is None:
             return Ok(None)
         bindings = Bindings({BindingName(name): BindingText(value) for name, value in captures.items()})

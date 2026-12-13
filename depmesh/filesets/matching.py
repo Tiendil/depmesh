@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
-from llm_tool_cli.paths import ProjectPathId, ProjectRootPath
+from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets.bindings import Bindings
 from depmesh.filesets.catalog import FilesetCatalog
@@ -14,31 +14,35 @@ from depmesh.filesets.selections import SelectionExpression
 @error_scope("fileset query", environment=True)
 @unwrap_to_error
 def is_fileset_member(
-    root: ProjectRootPath,
     catalog: FilesetCatalog,
     fileset: FilesetName,
     identity: ProjectPathId,
 ) -> Result[bool]:
-    """Check membership in a validated catalog without evaluating the fileset's own property templates."""
+    """Check membership in the active project using a validated catalog.
+
+    This check skips rendering the fileset's own property templates.
+    """
     validate_known_fileset(catalog, fileset).unwrap()
-    if file_state(root, identity).unwrap() is None:
+    if file_state(identity).unwrap() is None:
         return Ok(False)
-    return SelectionContext(root, catalog).match_fileset(fileset, identity).map(lambda bindings: bindings is not None)
+    return SelectionContext(catalog).match_fileset(fileset, identity).map(lambda bindings: bindings is not None)
 
 
 @error_scope("fileset query", environment=True)
 @unwrap_to_error
 def resolve_fileset_properties(
-    root: ProjectRootPath,
     catalog: FilesetCatalog,
     fileset: FilesetName,
     identity: ProjectPathId,
 ) -> Result[ResolvedProperties | None]:
-    """Resolve a member of a validated catalog; None means it is not a member."""
+    """Resolve a member's properties in the active project using a validated catalog.
+
+    Return None for paths outside the fileset.
+    """
     validate_known_fileset(catalog, fileset).unwrap()
-    if file_state(root, identity).unwrap() is None:
+    if file_state(identity).unwrap() is None:
         return Ok(None)
-    return SelectionContext(root, catalog).resolve_fileset_properties(fileset, identity)
+    return SelectionContext(catalog).resolve_fileset_properties(fileset, identity)
 
 
 @error_scope("rule selection", environment=True)
@@ -49,7 +53,7 @@ def match_selection(
     identity: ProjectPathId,
 ) -> Result[Bindings | None]:
     """Match a validated rule selection against one file, with all its bindings relevant."""
-    if context.file_state(identity).unwrap() is None:
+    if file_state(identity).unwrap() is None:
         return Ok(None)
     return selection.match(
         context,

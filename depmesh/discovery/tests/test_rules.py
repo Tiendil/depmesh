@@ -197,6 +197,7 @@ class TestValidateRelationRules:
         ]
 
 
+@pytest.mark.usefixtures("project_settings")
 class TestEvaluateRule:
     @pytest.mark.parametrize(
         ("identity", "reverse", "expected"),
@@ -213,9 +214,7 @@ class TestEvaluateRule:
         rule = make_rule(reference("source"), reference("target"))
         validate_rule(catalog, rule).unwrap()
 
-        result = evaluate_rule(
-            make_selection_context(tmp_path, catalog), rule, ProjectPathId(identity), reverse=reverse
-        )
+        result = evaluate_rule(make_selection_context(catalog), rule, ProjectPathId(identity), reverse=reverse)
 
         assert result.unwrap() == expected
 
@@ -235,7 +234,7 @@ class TestEvaluateRule:
         validate_rule(binding_catalog, rule).unwrap()
 
         assert evaluate_rule(
-            make_selection_context(tmp_path, binding_catalog), rule, ProjectPathId("@/src/library/code.py")
+            make_selection_context(binding_catalog), rule, ProjectPathId("@/src/library/code.py")
         ).unwrap() == ("@/specs/library/code.md", "@/specs/library/nested/code.md")
 
     @pytest.mark.parametrize(
@@ -268,9 +267,7 @@ class TestEvaluateRule:
         )
         validate_rule(catalog, rule).unwrap()
 
-        result = evaluate_rule(
-            make_selection_context(tmp_path, catalog), rule, ProjectPathId(identity), reverse=reverse
-        )
+        result = evaluate_rule(make_selection_context(catalog), rule, ProjectPathId(identity), reverse=reverse)
 
         assert result.unwrap() == expected
 
@@ -290,9 +287,7 @@ class TestEvaluateRule:
         )
         validate_rule(catalog, rule).unwrap()
 
-        result = evaluate_rule(
-            make_selection_context(tmp_path, catalog), rule, ProjectPathId(identity), reverse=reverse
-        )
+        result = evaluate_rule(make_selection_context(catalog), rule, ProjectPathId(identity), reverse=reverse)
         (failure,) = result.unwrap_err()
 
         assert isinstance(failure, fileset_errors.AmbiguousSelection)
@@ -300,14 +295,12 @@ class TestEvaluateRule:
         assert failure.scope == ("source", "rule selection", "union")
         assert {failure.first[BindingName("M")], failure.second[BindingName("M")]} == {"library", "storage"}
 
-    def test_nonmatching_input_does_not_enumerate_opposite_endpoint(self, tmp_path: Path) -> None:
+    def test_nonmatching_input_does_not_enumerate_opposite_endpoint(self) -> None:
         catalog = make_valid_catalog(source=define(exact("@/a.py")), target=define(glob("@/../*.py")))
         rule = make_rule(reference("source"), reference("target"))
         validate_rule(catalog, rule).unwrap()
 
-        assert (
-            evaluate_rule(make_selection_context(tmp_path, catalog), rule, ProjectPathId("@/other.py")).unwrap() == ()
-        )
+        assert evaluate_rule(make_selection_context(catalog), rule, ProjectPathId("@/other.py")).unwrap() == ()
 
     def test_prospective_input_returns_present_and_explicit_missing_paths(self, tmp_path: Path) -> None:
         make_files(tmp_path, "existing.md")
@@ -318,9 +311,7 @@ class TestEvaluateRule:
         rule = make_rule(reference("source"), reference("target"))
         validate_rule(catalog, rule).unwrap()
 
-        assert evaluate_rule(
-            make_selection_context(tmp_path, catalog), rule, ProjectPathId("@/future.py")
-        ).unwrap() == (
+        assert evaluate_rule(make_selection_context(catalog), rule, ProjectPathId("@/future.py")).unwrap() == (
             "@/existing.md",
             "@/future.md",
         )
@@ -332,10 +323,7 @@ class TestEvaluateRule:
         rule = make_rule(reference("source"), reference("target"))
         validate_rule(catalog, rule).unwrap()
 
-        assert (
-            evaluate_rule(make_selection_context(tmp_path, catalog), rule, ProjectPathId("@/directory.py")).unwrap()
-            == ()
-        )
+        assert evaluate_rule(make_selection_context(catalog), rule, ProjectPathId("@/directory.py")).unwrap() == ()
 
     def test_existing_directory_is_ineligible_as_dependency(self, tmp_path: Path) -> None:
         make_files(tmp_path, "source.py", "regular.md")
@@ -347,9 +335,9 @@ class TestEvaluateRule:
         rule = make_rule(reference("source"), reference("target"))
         validate_rule(catalog, rule).unwrap()
 
-        assert evaluate_rule(
-            make_selection_context(tmp_path, catalog), rule, ProjectPathId("@/source.py")
-        ).unwrap() == ("@/regular.md",)
+        assert evaluate_rule(make_selection_context(catalog), rule, ProjectPathId("@/source.py")).unwrap() == (
+            "@/regular.md",
+        )
 
     @pytest.mark.parametrize("endpoint", ["source", "target"])
     def test_path_failures_are_not_missing_files(self, tmp_path: Path, endpoint: str) -> None:
@@ -358,9 +346,7 @@ class TestEvaluateRule:
         rule = make_rule(reference("source"), reference("target"))
         validate_rule(catalog, rule).unwrap()
 
-        (failure,) = evaluate_rule(
-            make_selection_context(tmp_path, catalog), rule, ProjectPathId("@/source.py")
-        ).unwrap_err()
+        (failure,) = evaluate_rule(make_selection_context(catalog), rule, ProjectPathId("@/source.py")).unwrap_err()
 
         assert isinstance(failure, InvalidProjectPath)
         assert failure.scope[:2] == (endpoint, "rule selection")

@@ -25,6 +25,7 @@ from depmesh.filesets.tests.make import (
 )
 
 
+@pytest.mark.usefixtures("project_settings")
 class TestFilesetSelection:
     def test_discover_matches__follows_references_and_hides_bindings_without_rendering(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/api.py", "src/other/api.py", "src/excluded/api.py", "other.py")
@@ -34,7 +35,7 @@ class TestFilesetSelection:
                 difference(glob("@/src/{**package}/api.py"), exact("@/src/excluded/api.py")), package="{package}"
             ),
         )
-        context = make_selection_context(tmp_path, catalog)
+        context = make_selection_context(catalog)
 
         assert reference("alias").discover_matches(
             context, frozenset({BindingName("package")})
@@ -42,8 +43,8 @@ class TestFilesetSelection:
             make_selection_partition("@/src/api.py", "@/src/other/api.py"),
         )
 
-    def test_discover_matches__propagates_referenced_discovery_error(self, tmp_path: Path) -> None:
-        context = make_selection_context(tmp_path, make_valid_catalog(source=define(glob("@/../*.py"))))
+    def test_discover_matches__propagates_referenced_discovery_error(self) -> None:
+        context = make_selection_context(make_valid_catalog(source=define(glob("@/../*.py"))))
 
         assert reference("source").discover_matches(context, frozenset()).is_err(InvalidProjectPath)
 
@@ -51,7 +52,7 @@ class TestFilesetSelection:
         make_files(tmp_path, "src/library/storage/operations.py")
         catalog = make_valid_catalog(source=define(ambiguous_selection(), module="{module}"))
         selection = reference("source")
-        context = make_selection_context(tmp_path, catalog)
+        context = make_selection_context(catalog)
 
         (failure,) = selection.discover_matches(context, frozenset()).unwrap_err()
 
@@ -60,21 +61,21 @@ class TestFilesetSelection:
 
     @pytest.mark.parametrize(("identity", "expected"), [("@/src/api.py", Bindings()), ("@/other.py", None)])
     def test_match__hides_bindings_and_does_not_render_properties(
-        self, tmp_path: Path, identity: str, expected: Bindings | None
+        self, identity: str, expected: Bindings | None
     ) -> None:
         catalog = make_valid_catalog(source=define(glob("@/src/{**package}/{*module}.py"), package="{package}"))
         path = ProjectPathId(identity)
-        context = make_selection_context(tmp_path, catalog)
+        context = make_selection_context(catalog)
 
         result = reference("source").match(context, path, frozenset({BindingName("package")}))
 
         assert result.unwrap() == expected
 
-    def test_match__does_not_hide_referenced_ambiguity(self, tmp_path: Path) -> None:
+    def test_match__does_not_hide_referenced_ambiguity(self) -> None:
         catalog = make_valid_catalog(source=define(ambiguous_selection(), module="{module}"))
         selection = reference("source")
         path = ProjectPathId("@/src/library/storage/operations.py")
-        context = make_selection_context(tmp_path, catalog)
+        context = make_selection_context(catalog)
 
         (failure,) = selection.match(context, path, frozenset()).unwrap_err()
 

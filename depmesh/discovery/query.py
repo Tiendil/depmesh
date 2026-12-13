@@ -2,15 +2,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
-from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, normalize_path
+from llm_tool_cli.paths import PathInput, ProjectPathId, normalize_path
 
 from depmesh.discovery import errors
 from depmesh.discovery.entities import QueryResult, Rule
 from depmesh.discovery.rules import evaluate_rule
 from depmesh.domain.entities import ArtifactId, Dependency, Relation, RelationId, RelationPair
-from depmesh.filesets import SelectionContext
+from depmesh.filesets import SelectionContext, file_state
 
 
 # Keep relation selection and mixed-path normalization inputs explicit.
@@ -34,7 +35,7 @@ def query_fileset_dependencies(  # noqa: CFQ002
     if unknown_ids:
         return Err([errors.UnknownRelationFilter(relation=min(unknown_ids))])
 
-    identity = normalize_path(str(artifact), context.root, cwd=cwd).unwrap()
+    identity = normalize_path(str(artifact), project_config.get().project_dir, cwd=cwd).unwrap()
     relations_by_id = {relation.id: relation for relation in relations}
     relations_by_file: dict[ProjectPathId, set[RelationId]] = {}
 
@@ -50,7 +51,7 @@ def query_fileset_dependencies(  # noqa: CFQ002
 
     dependencies: list[Dependency] = []
     for filename, matched_relations in sorted(relations_by_file.items()):
-        state = context.file_state(filename).unwrap()
+        state = file_state(filename).unwrap()
         if state is not None:
             dependencies.extend(
                 Dependency(relation=relation_id, dependency=ArtifactId(filename), state=state)
@@ -62,11 +63,12 @@ def query_fileset_dependencies(  # noqa: CFQ002
 
 @unwrap_to_error
 def normalize_input_artifacts(
-    root: ProjectRootPath,
     artifacts: list[ArtifactId],
     *,
     cwd: PathInput | None = None,
 ) -> Result[list[ArtifactId]]:
+    """Normalize artifact arguments against the active project and invocation directory."""
+    root = project_config.get().project_dir
     return Ok(
         sorted(
             {

@@ -1,17 +1,17 @@
 from __future__ import annotations
 
 import stat
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
+from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
-from llm_tool_cli.paths import ProjectPathId, ProjectRootPath, resolve_project_path
+from llm_tool_cli.paths import ProjectPathId, resolve_project_path
 from llm_tool_cli.paths.errors import PathResolutionFailed
 
 from depmesh.domain.entities import FileState
 from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches
-from depmesh.filesets.catalog import FilesetCatalog
 from depmesh.filesets.entities import (
     DeclaredPropertyName,
     FilesetName,
@@ -22,16 +22,18 @@ from depmesh.filesets.entities import (
 )
 from depmesh.filesets.properties import resolve_property_map
 
+if TYPE_CHECKING:
+    from depmesh.filesets.catalog import FilesetCatalog
+
 PropertyMapKey = tuple[tuple[DeclaredPropertyName, PropertyValue], ...]
 
 
 class SelectionContext:
-    """Evaluate selections and reuse successful discoveries within one operation."""
+    """Evaluate selections in the active project and reuse discoveries within one operation."""
 
-    __slots__ = ("root", "catalog", "_fileset_matches", "_fileset_partitions")
+    __slots__ = ("catalog", "_fileset_matches", "_fileset_partitions")
 
-    def __init__(self, root: ProjectRootPath, catalog: FilesetCatalog) -> None:
-        self.root: Final = root
+    def __init__(self, catalog: FilesetCatalog) -> None:
         self.catalog: Final = catalog
         self._fileset_matches: dict[FilesetName, SelectionMatches] = {}
         self._fileset_partitions: dict[FilesetName, tuple[FilesetPartition, ...]] = {}
@@ -52,7 +54,7 @@ class SelectionContext:
             if bindings is None:
                 return Ok(None)
             with error_scope(f"file `{identity}`", environment=True):
-                return resolve_property_map(self.root, definition.properties, bindings)
+                return resolve_property_map(definition.properties, bindings)
 
     @unwrap_to_error
     def discover_fileset_matches(self, fileset: FilesetName) -> Result[SelectionMatches]:
@@ -75,7 +77,7 @@ class SelectionContext:
             groups: dict[PropertyMapKey, list[FileStates]] = {}
             for partition in matches.partitions:
                 with error_scope(f"file `{min(partition.files)}`", environment=True):
-                    properties = resolve_property_map(self.root, definition.properties, partition.bindings).unwrap()
+                    properties = resolve_property_map(definition.properties, partition.bindings).unwrap()
                 groups.setdefault(tuple(sorted(properties.items())), []).append(partition.files)
 
             partitions = tuple(
@@ -89,9 +91,6 @@ class SelectionContext:
         self._fileset_partitions[fileset] = partitions
         return Ok(partitions)
 
-    def file_state(self, identity: ProjectPathId) -> Result[FileState | None]:
-        return file_state(self.root, identity)
-
 
 def validate_known_fileset(catalog: FilesetCatalog, fileset: FilesetName) -> Result[None]:
     if fileset not in catalog.definitions:
@@ -100,9 +99,9 @@ def validate_known_fileset(catalog: FilesetCatalog, fileset: FilesetName) -> Res
 
 
 @unwrap_to_error
-def file_state(root: ProjectRootPath, identity: ProjectPathId) -> Result[FileState | None]:
-    """Check a project file's state, returning None for existing non-regular paths."""
-    path = resolve_project_path(identity, root).unwrap()
+def file_state(identity: ProjectPathId) -> Result[FileState | None]:
+    """Check a file in the active project, returning None for existing non-regular paths."""
+    path = resolve_project_path(identity, project_config.get().project_dir).unwrap()
     try:
         mode = path.lstat().st_mode
     except (FileNotFoundError, NotADirectoryError):

@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 from llm_tool_cli.config import load_config
-from llm_tool_cli.paths import ProjectRootPath
 
 from depmesh.discovery.query import query_fileset_dependencies
 from depmesh.domain.entities import ArtifactId, Dependency, FileState, Relation, RelationDescription, RelationId
@@ -25,6 +24,7 @@ class TestConstructWorkspace:
         assert not workspace.rules
         assert not workspace.catalog.definitions
 
+    @pytest.mark.usefixtures("project_settings")
     @pytest.mark.parametrize(
         ("query", "relation", "expected"),
         [
@@ -77,7 +77,7 @@ target = { intersection = ["selected_specs", { fileset = "specs", properties = {
         config = load_config(config_path, Config).unwrap()
         workspace = construct_workspace(config)
         result = query_fileset_dependencies(
-            SelectionContext(ProjectRootPath(tmp_path), workspace.catalog),
+            SelectionContext(workspace.catalog),
             workspace.relations,
             workspace.rules,
             ArtifactId(query),
