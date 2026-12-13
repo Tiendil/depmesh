@@ -7,54 +7,39 @@ This document describes Depmesh's command-line interface.
 ## Scope
 
 This specification covers observable behavior through Depmesh's command-line interface.
-The following are out of scope:
-
-- discovery rules.
-- relation properties/semantics.
-- configuration semantics.
-- exact skill prose.
 
 ## General behavior
 
-Depmesh exposes configured artifact dependencies through one CLI, independent of discovery mechanisms.
-Its primary workflows query dependencies and list relations.
-The root MUST expose a command group, never a direct query.
-Global options MUST precede subcommands:
-`depmesh [GLOBAL_OPTIONS] COMMAND [COMMAND_OPTIONS]`.
+Depmesh exposes configured artifact dependencies through one CLI.
+The root MUST be a command group.
+Queries MUST run through a subcommand.
+Global options MUST precede the subcommand in `depmesh [GLOBAL_OPTIONS] COMMAND [COMMAND_OPTIONS]`.
 
-Artifacts initially represent file paths, but CLI syntax MUST NOT prevent future use of:
-
-- directories.
-- URLs.
-- DOIs.
-- ISBNs.
-- other identifiers.
+Artifacts use normalized project-file paths.
+The artifact argument syntax MUST leave room for other identifier types.
 
 All cells MUST use stdout in every protocol, with environment-error delivery following the Command error handling contract in `specs/behavior/cli.md` in `llm-tool-cli`.
-Automation cell/error stdout MUST contain only JSON Lines; help remains plain text.
+Automation cell and error output MUST contain only JSON Lines.
+Help MUST use plain text.
 Framework parsing MAY use ordinary non-JSON stderr diagnostics even under automation.
 
-Payloads and order MUST be deterministic for the same:
-
-- input.
-- configuration.
-- cwd.
-- state.
-
-Cell ids MUST follow `specs/behavior/protocol.md` in `llm-tool-cli` and MAY vary per invocation.
-Configuration-dependent commands MUST select configuration before command behavior.
-Skill, init, and version MUST NOT require existing configuration.
+For a fixed configuration and filesystem state, the same arguments, working directory, and invocation environment MUST produce the same payloads and order.
+Cell IDs MUST follow `specs/behavior/protocol.md` in `llm-tool-cli` and MAY vary per invocation.
+Configuration-dependent commands MUST select and validate the configuration before performing their requested work.
+Skill, init, and version MUST operate independently of any existing workspace configuration.
 
 ## Commands
 
-These forms MUST be supported, with optional global options before commands:
+The CLI MUST support the following forms, with optional global options before commands.
 
 - `dependencies [OPTIONS] ARTIFACT...`, `deps [OPTIONS] ARTIFACT...` — Query one or more artifacts.
-- `relations`, `rels` — List relations.
-- `skill [DOCUMENT]` — Built-in documentation.
-- `init` — Starter configuration.
-- `version` — Tool version.
-- `--help` — Root help.
+- `relations`, `rels` — List both directions of each configured relation.
+- `filesets list` — List fileset names and their property definitions.
+- `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
+- `skill [DOCUMENT]` — Read built-in documentation.
+- `init` — Create a starter configuration.
+- `version` — Show the installed version.
+- `--help` — Show root help.
 
 ## Application identity
 
@@ -64,94 +49,76 @@ The default configuration filename MUST be `depmesh.toml`.
 
 ## Output behavior
 
-Depmesh output MUST follow the cell formatting and delivery contracts in `specs/behavior/protocol.md` in `llm-tool-cli`.
+Depmesh output MUST follow the Cell formatting and Output delivery contracts in `specs/behavior/protocol.md` in `llm-tool-cli`.
 Environment errors MUST follow that specification's Environment-error cells contract.
-Output MUST NOT contain color, styling, or control sequences.
-Expected output-delivery failures MUST be reported as command failures; unexpected failures MUST propagate.
+Output MUST be plain and free of styling and control sequences.
+Expected output-delivery failures MUST be reported as command failures.
+Unexpected failures MUST propagate.
 
-Queries MUST treat input artifacts as relation left sides and return right-side artifacts.
-Reverse queries MUST use separately configured relations/rules.
-Results MUST merge all inputs, group by producing relation, and deduplicate within each relation.
-Groups and their dependencies MUST each sort alphabetically.
-Results MUST NOT group by input; callers needing that SHOULD query separately.
-Relation lists MUST sort alphabetically.
+Dependency results MUST merge across inputs and deduplicate within each relation.
+Relations and their dependency identities MUST each sort alphabetically.
+Callers that need to attribute results to an input SHOULD query each input separately.
 
-Ordinary output MUST appear only after successful command completion; failure MUST suppress pending ordinary results.
-Collected non-fatal problems MUST follow results or fatal diagnostics and SHOULD be warnings.
-Dependency-result cells MUST remain ordinary output and MUST NOT be forwarded as journal events.
+Ordinary output MUST appear only after successful command completion.
+Fatal failures MUST suppress pending ordinary results.
+Collected non-fatal problems SHOULD use warning cells.
+Dependency and fileset cells MUST be delivered only as ordinary output.
+
+### File state
+
+The `state` field MUST have the value `present` for an existing regular file or `missing` for an absent file.
+Dependencies and inspected memberships MUST follow the configuration contract for [file existence](./config.md#file-existence).
 
 ## Output protocols
 
 Depmesh MUST support the `human`, `llm`, and `automation` protocols defined in `specs/behavior/protocol.md` in `llm-tool-cli`.
-Human text SHOULD be compact/scannable; LLM text SHOULD be explicit, stable, and self-contained.
+Human text SHOULD be compact and easy to scan.
+LLM text SHOULD be explicit, stable, and self-contained.
 
 ### Output cells
 
-Equivalent data MUST produce equivalent payloads independent of ids.
-The following projections MUST apply:
+Equivalent data MUST produce equivalent payloads independent of cell IDs.
 
-- Dependency group, human/LLM:
+Human and LLM output MUST emit one Markdown cell of kind and type `dependencies` per relation with matches.
+Each cell MUST identify the queried direction in `relation` metadata.
+The description for that direction, when present, MUST appear before the dependency list.
+An absent description MUST produce neither a placeholder nor a blank description paragraph.
+Each line for a missing dependency MUST end with ` (missing)`.
 
-  - Kind: `dependencies`.
-  - Metadata: `type = dependencies`, `relation`.
-  - Content: one Markdown cell per nonempty group, with optional description then dependency list.
+Automation output MUST contain one `dependency` cell per merged relation and normalized dependency identity.
+Each record MUST have `type = dependency`, `relation`, `dependency`, `state`, `id`, and null `content`.
 
-- Dependency, automation:
-
-  - Kind: `dependency`.
-  - Metadata: `type = dependency`, `relation`, `dependency`.
-  - Content: metadata-only, one per merged entry.
-
-- Warning, all protocols:
-
-  - Kind: `warning`.
-  - Metadata: `type = warning`, `message`.
-  - Content: metadata-only, after dependencies in insertion order.
-
-- Relation, all protocols:
-
-  - Kind: `relation`.
-  - Metadata: `type = relation`, `relation`.
-  - Content: the optional description, using Markdown when present.
-
+Warnings MUST use metadata-only cells with kind and type `warning` and `message` metadata.
+They MUST follow ordinary results or fatal diagnostics in insertion order.
 Empty dependency results without warnings and empty relation lists MUST emit no cells.
-Output records MUST follow these field meanings:
 
-- `id` means generated cell id.
-- relation names use `relation`.
-- document text uses `content`.
-- metadata-only automation retains the protocol contract's absent-content representation.
-
-`type` metadata MUST preserve record type because the protocol contract does not add kind.
-Example ids are placeholders.
+Output records MUST use `id` for the generated cell ID and `content` for cell text.
+Automation metadata-only records MUST use null `content`.
+Example IDs are placeholders.
 
 ### Human output
 
-Human output SHOULD use concise labels and canonical root-anchored paths for project inputs/dependencies.
-It MUST follow the Human cells contract in `specs/behavior/protocol.md` in `llm-tool-cli`, with Depmesh metadata and without cell borders or generated ids.
+Human output SHOULD use concise labels and canonical root-anchored paths for project inputs and dependencies.
+It MUST follow the Human cells contract in `specs/behavior/protocol.md` in `llm-tool-cli`.
 
 ### LLM output
 
 Agents invoking Depmesh as a tool MUST use `llm`.
 LLM output MUST be plain Markdown-compatible text.
-It SHOULD be concise, nonredundant, and prefer stable ids/explicit paths over compact formatting.
-Human/LLM dependency cells MUST identify relations in metadata and put configured descriptions before lists.
-Absent descriptions MUST NOT produce placeholders or blank description paragraphs.
+It SHOULD be concise and favor stable identifiers and explicit paths.
 
 ### Automation output
 
 Automation MUST follow the JSON Lines contract in `specs/behavior/protocol.md` in `llm-tool-cli`, with stable fields and deterministic record order.
-Warnings/errors SHOULD appear as records when part of output.
-Records MUST have `type` identifying their semantic role.
-Dependency, relation, and warning records MUST follow the output-cell contract above; utility-command and error records MUST follow the referenced library protocol contract.
-
-Future fields MAY be added; consumers MUST ignore unknown fields.
+Records MUST have `type` identifying their role.
+Utility-command and error records MUST follow the shared protocol contract.
+Future fields MAY be added.
+Consumers MUST ignore unknown fields.
 
 ## Global options
 
-Global options MUST follow the configuration-option, protocol-option, and cache-directory-option contracts in `specs/behavior/cli.md` in `llm-tool-cli`.
-Each command's output MUST honor its effective protocol and selected project without inheriting another command's pending output.
-Queries MUST use successfully validated configuration consistently through execution and output.
+Each command's output MUST honor its effective protocol and selected project.
+The command MUST start with fresh output state.
 
 ### Help and completion
 
@@ -160,12 +127,12 @@ Help aliases and completion MUST follow the Application setup contract in `specs
 ### `-p`, `--protocol PROTOCOL`
 
 Parsing, defaults, and invalid-value diagnostics MUST follow the Protocol option and Protocol selection contracts in `specs/behavior/cli.md` in `llm-tool-cli`.
-Cells/journals MUST honor the selected protocol.
+Cells and journals MUST honor the selected protocol.
 
 ### `--config PATH`
 
-Parsing MUST defer filesystem validation as specified by the Configuration option contract in `specs/behavior/cli.md` in `llm-tool-cli`.
-Configuration-using commands MUST select configuration using the option; filename/schema/root rules are in `specs/behavior/config.md`.
+Parsing MUST defer filesystem validation under the Configuration option contract in `specs/behavior/cli.md` in `llm-tool-cli`.
+Configuration-dependent commands MUST use the option when selecting the configuration file under [Configuration file discovery](./config.md#configuration-file-discovery).
 
 ### `--cache-dir DIRECTORY`
 
@@ -174,104 +141,135 @@ Depmesh MUST NOT create cache storage merely by selecting its location.
 
 ## Dependencies Command
 
-`dependencies` and alias `deps` MUST query one or more artifacts and accept `-r`/`--relation RELATION_ID`.
+`dependencies` and alias `deps` MUST query one or more artifacts and accept `-r` or `--relation RELATION_ID`.
+Both directions MUST use the same [relation rules](./config.md#rules).
 
 ### Argument `ARTIFACT...`
 
-The command MUST accept one or more artifact identifiers and require at least one.
-Project-file inputs MUST follow the Mixed path normalization contract in `specs/behavior/paths.md` in `llm-tool-cli`, using configuration root and invocation cwd for relative inputs.
-Normalization MUST precede matching/output; missing targets MAY be referenced.
-Examples/output SHOULD prefer canonical root-anchored ids except when demonstrating other forms.
-Original spelling MUST remain in output where it helps identify the request; normalized/resolved ids MAY also appear.
+The command MUST receive one or more artifact identifiers.
+Project-file inputs MUST follow the Mixed path normalization contract in `specs/behavior/paths.md` in `llm-tool-cli`.
+Relative inputs use the invocation directory.
+Root-anchored inputs use the configuration root.
+Normalization MUST precede matching and output.
+The command MUST evaluate eligible input paths even when the file is absent.
+Dependency results MUST use canonical root-anchored identities.
+When a diagnostic identifies the supplied argument, it MUST preserve the argument's spelling under the shared path diagnostic contract.
 
 ### Option `-r`, `--relation RELATION_ID`
 
-Filters MUST name configured relations and use their configured rules.
-The option MAY repeat; output MUST include matches for any selected relation, or all relations when omitted.
-**Example:** `depmesh deps -r imports -r tests @/src/main.py` includes both relations.
+Each filter MUST name the canonical or reverse ID of a configured relation.
+The option MAY repeat.
+Output MUST include matches for every selected direction.
+Omitting the filter MUST query both directions of every relation.
+
+For example, `depmesh deps -r governed_by -r tested_by @/src/main.py` selects both named directions.
 
 ### Examples
 
-**Example:** If two inputs both depend on `@/src/shared.py` through `imports`, querying them together emits it once under `imports`, not once per input.
-A separately configured `imported_by` relation queries the reverse direction.
+If two inputs both relate to `@/specs/behavior/app.md` through `governed_by`, querying them together emits that dependency once.
+Querying `governs` from the specification discovers the two inputs using the same rules.
 
-**Example:** Human output with warnings for `depmesh --protocol human deps @/src/main.py`:
+The following human output shows a missing specification discovered through an exact-path selection.
 
 ```text
-relation: imports
+relation: governed_by
 
-- @/src/shared.py
+Specifications that apply to the artifact.
 
-Warning: skipped unresolved dependency
+- @/specs/documentation/readme.md (missing)
 
 ```
 
-**Example:** Output for the same query with `--protocol llm` and a configured relation description:
+The LLM protocol frames the same result.
 
 ```text
 --DEPMESH-CELL <id-1> BEGIN--
 kind=dependencies
 media_type=text/markdown
-relation=imports
+relation=governed_by
 type=dependencies
 
-Files imported by the input artifacts.
+Specifications that apply to the artifact.
 
-- @/src/shared.py
+- @/specs/documentation/readme.md (missing)
 --DEPMESH-CELL <id-1> END--
---DEPMESH-CELL <id-2> BEGIN--
-kind=warning
-message=skipped unresolved dependency
-type=warning
---DEPMESH-CELL <id-2> END--
 ```
 
-**Example:** Output for the same query with `--protocol automation`:
+The automation protocol reports the missing state in its own field.
 
 ```jsonl
-{"content":null,"dependency":"@/src/shared.py","id":"<id-1>","relation":"imports","type":"dependency"}
-{"content":null,"id":"<id-2>","message":"skipped unresolved dependency","type":"warning"}
+{"content":null,"dependency":"@/specs/documentation/readme.md","id":"<id-1>","relation":"governed_by","state":"missing","type":"dependency"}
 ```
 
 ## Relations Command
 
-`relations` and alias `rels` MUST list all configured relations sorted by id, without artifact/query arguments.
-Every protocol MUST emit one cell per relation under `specs/behavior/protocol.md` in `llm-tool-cli`, with the relation id in metadata and its optional description in content rather than a `description` field.
-Absent descriptions MUST produce no content or media type; automation MUST represent absent or empty content as null.
+`relations` and alias `rels` MUST list the canonical and reverse IDs of every relation, sorted by ID.
+The command MUST accept no artifact or query arguments and MUST work regardless of whether filesets have members.
+Every protocol MUST emit one `relation` cell per direction with `type = relation`.
+The cell MUST carry the direction's ID in `relation` metadata.
+The optional description MUST appear only in Markdown content.
+A cell for an ID without a description MUST omit content and media type.
+Automation MUST represent absent content as null.
 
-**Example:** An automation relation record:
+An automation record for a reverse direction can look like this.
 
-```json
-{"content":"Tests related to the input artifacts.","id":"<id-1>","relation":"tests","type":"relation"}
+```jsonl
+{"content":"Artifacts verified by the test.","id":"<id-1>","relation":"tests","type":"relation"}
+```
+
+## Filesets Command
+
+### List filesets
+
+`filesets list` MUST list every declared fileset and its property templates without enumerating members or resolving individual properties.
+It MUST emit one `fileset` cell per declaration, sorted by fileset name.
+Each cell MUST have `type = fileset`, `fileset` with the declared name, and `properties` with an array of `name=value` strings sorted by property name.
+The values in this array MUST preserve the template text.
+A fileset with no property declarations MUST use an empty array.
+
+```jsonl
+{"content":null,"fileset":"backend_modules","id":"<id-1>","properties":["kind=module_artifacts","module={module}"],"type":"fileset"}
+```
+
+### Inspect memberships
+
+`filesets inspect ARTIFACT...` MUST receive one or more artifact identifiers and use the same path normalization as `dependencies`.
+It MUST evaluate the filesets for each distinct normalized identity, including missing paths.
+It MUST report each membership with its own resolved property map, including empty maps.
+Membership evaluation MUST use the fileset definitions independently of relation rules.
+
+Each distinct normalized identity with at least one membership MUST produce one cell of kind and type `fileset_memberships`.
+Cells MUST be sorted by normalized artifact identity and carry `artifact` and `state` metadata.
+Human and LLM cells MUST list one fileset per content line with its resolved properties, sorted by fileset name and then by property name.
+Automation records MUST contain a `memberships` object keyed by fileset name and null `content`.
+Each entry in `memberships` MUST be that fileset's resolved property map, including `{}` when none of its properties resolve.
+
+```jsonl
+{"artifact":"@/src/library/operations.py","content":null,"id":"<id-1>","memberships":{"backend_modules":{"kind":"module_artifacts","module":"library"},"backend_python":{}},"state":"present","type":"fileset_memberships"}
 ```
 
 ## Skill Command
 
-The command MUST follow the Skill command contract in `specs/behavior/cli.md` in `llm-tool-cli` and offer documents `usage`, `configuration`, and `initialization`.
-Document content MUST follow Depmesh's `specs/behavior/skill_fixtures.md`.
+The command MUST follow the Skill command contract in `specs/behavior/cli.md` in `llm-tool-cli` and offer the documents `usage`, `configuration`, and `initialization`.
+Document content MUST follow [Skill Fixtures](./skill_fixtures.md).
 
 ## Init Command
 
-Init MUST follow the Initialization command contract in `specs/behavior/cli.md` in `llm-tool-cli`, using invocation cwd, optional `--config`, and default filename `depmesh.toml`.
+Init MUST follow the Initialization command contract in `specs/behavior/cli.md` in `llm-tool-cli`, using the invocation directory, optional `--config`, and default filename `depmesh.toml`.
+It MUST create only the configuration file and MUST refuse to overwrite an existing entry.
 The created file MUST pass Depmesh configuration validation before success is reported.
-Failed validation MUST leave the file and report the contract's diagnostics without reporting success.
+Failed validation MUST leave the file and report the shared diagnostics without reporting success.
 
-Generated TOML MUST:
+The generated TOML MUST contain the following.
 
-- be valid.
-- use version `1`.
-- define `governed_by` and `governs`.
-- include commented rule examples.
+- The required integer version `2`.
+- A single relation declaration with canonical ID `governed_by` and reverse ID `governs`.
+- Commented fileset and rule examples.
 
-Success MUST emit the contract's creation acknowledgement with the created configuration path to stdout under the selected protocol.
-The following arguments MUST NOT be accepted:
+Success MUST emit the shared creation acknowledgement with the created configuration path to stdout under the selected protocol.
+The command MUST accept no positional arguments or command-specific options.
 
-- artifact arguments.
-- relation arguments.
-- query arguments.
-- skill arguments.
-
-**Example:** `depmesh --config ./path/to/depmesh.toml init` selects an explicit target.
+For example, `depmesh --config ./path/to/depmesh.toml init` selects an explicit target.
 
 ## Version Command
 
@@ -280,10 +278,10 @@ The command MUST report the installed version of distribution `depmesh` under th
 ## Errors and exit codes
 
 Commands MUST follow the Command error handling and Exit statuses contracts in `specs/behavior/cli.md` in `llm-tool-cli`.
-Configuration diagnostics MUST propagate without translation.
-Protocol-option parsing MUST retain the distinct diagnostics and fallback protocol required by that CLI contract.
+Configuration diagnostics MUST propagate unchanged.
+Protocol-option parsing MUST retain the distinct diagnostics and fallback protocol required by the shared contract.
 
-**Example:** An automation missing-configuration error retains native fields:
+The following automation error for a missing configuration includes the path and reason.
 
 ```jsonl
 {"code":"<diagnostic-code>","content":"/project: depmesh.toml was not found in this directory or its parents","id":"<cell-id>","path":"/project","reason":"depmesh.toml was not found in this directory or its parents","type":"error"}
@@ -291,7 +289,7 @@ Protocol-option parsing MUST retain the distinct diagnostics and fallback protoc
 
 ## Compatibility rules
 
-Compatibility SHOULD preserve:
+Compatibility SHOULD preserve the following.
 
 - command names.
 - options.

@@ -24,9 +24,3 @@ Distinct Depmesh failure cases SHOULD have concrete subclasses.
 Concrete error class names SHOULD be short and descriptive, omitting redundant suffixes when their category remains clear.
 Leaf error classes SHOULD declare their messages and any corrective guidance.
 Call sites SHOULD supply only varying diagnostic context.
-
-## Predicate matching
-
-Predicate matching is exempt from the [result-returning interface convention](../python/errors.results.md): it MUST return captures or `None` and MAY raise evaluation failures.
-Predicate compositions MUST propagate evaluation failures rather than treat them as non-matches.
-Result-returning callers MUST recover helper error values within their propagation scope; unrelated matching exceptions MAY propagate unchanged.

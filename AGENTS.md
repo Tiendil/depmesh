@@ -255,7 +255,7 @@ This index lists the available specifications and their goals.
 - `specs/architecture/errors.md` — the architecture of failure handling.
 - `specs/architecture/modules_and_roles.md` — Depmesh's package layout, roles, and dependency rules.
 - `specs/behavior/cli.md` — Depmesh's command-line interface.
-- `specs/behavior/config.md` — Depmesh configuration, relations, and discovery rules.
+- `specs/behavior/config.md` — Depmesh configuration and the rules that establish relations between members of named filesets.
 - `specs/behavior/skill_fixtures.md` — packaged Markdown documentation printed by `depmesh skill`.
 - `specs/dictionary.md` — project-specific terminology shared by multiple specifications.
 - `specs/documentation/changelog.md` — requirements for changelog documentation.
@@ -494,9 +494,13 @@ The following topics are out of scope:
 - `artifact` — an entity whose dependencies can be queried by `depmesh`.
   Artifacts are currently identified by project paths, but the concept is not limited to path-based identifiers.
 - `dependency` — an artifact related to an input artifact by a configured relation.
-- `relation` — a configured single-direction dependency category that connects artifacts.
-- `relation id` — the identifier used to select a configured relation.
-- `relation description` — optional text configured for a relation and rendered in outputs that need explanatory context.
+- `fileset` — a named collection of file identities.
+- `property definition` — a named string template declared by a fileset.
+- `resolved property` — a named nonempty string value that belongs to a member in a particular fileset.
+- `relation` — a configured dependency category that connects artifacts and supports queries in two directions.
+- `relation id` — the identifier used to query one direction of a configured relation.
+- `relation description` — optional text that describes the results of one query direction.
+- `rule` — a declaration that establishes a relation between artifacts selected by its source and target expressions.
 - `protocol` — a CLI output contract selected by `--protocol`.
 - `human protocol` — output protocol optimized for terminal users.
 - `llm protocol` — output protocol optimized for coding agents that invoke `depmesh` as a tool.
@@ -824,17 +828,17 @@ The following modules are its direct children.
 - `depmesh.domain` owns universal Depmesh concepts and pure shared logic.
   It MUST NOT contain narrower subsystem concepts merely because multiple modules use them.
   It MUST remain independent of subsystem rules, configuration and workspace specifics, and CLI and rendering concerns.
-- `depmesh.discovery` owns dependency rules, predicate matching, templates and captures, artifact source evaluation, dependency queries, and contextual warnings.
+- `depmesh.discovery` owns dependency rules and queries.
 - `depmesh.filesets` owns named filesets, selection expressions, bindings, property definitions and resolution, membership, and member discovery.
   It MUST remain independent of relation rules, workspace loading, and CLI and rendering concerns.
 - `depmesh.workspace` owns the configuration schema, workspace compilation, and the starter configuration under `depmesh/workspace/fixtures/`.
-- `depmesh.protocol` owns dependency and relation cells and their application-specific projections.
+- `depmesh.protocol` owns dependency, relation, and fileset cells and their application-specific projections.
 - `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.
+  It coordinates fileset listing and inspection.
   It MUST NOT parse CLI arguments, select the output protocol, or write output.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.
 - `depmesh.cli` owns argument parsing, runtime invocation, and integration with shared output and error handling.
 
-The `depmesh.discovery.predicates` and `depmesh.discovery.sources` packages are internal component families owned directly by `depmesh.discovery`, not separate architectural modules.
 The `depmesh.filesets.selections` package is an internal component family owned directly by `depmesh.filesets`, not a separate architectural module.
 
 ## Roles
@@ -933,7 +937,6 @@ Depmesh supplies the identity, document definitions, schema, and template define
 Command-facing runtime operations MUST submit complete logic cells directly to shared output and return `Result[None]` when no other value is useful.
 Internal discovery and workspace APIs MAY return typed data.
 CLI code MUST NOT query rules, aggregate results, inspect cell payloads or warning storage, or assemble domain payloads.
-Artifact sources MUST submit warning cells directly to shared output while retaining typed query results.
 
 Logic cells MUST carry projection data without runtime-state reads or output writes.
 Prepared content with identical payloads across protocols, including relation cells, MUST use shared content cells that prohibit journaling.
@@ -944,13 +947,12 @@ Tests of output-producing domain code MUST use a fresh function-scoped collectin
 CLI tests MUST use the setup and finalization provided by `llm_tool_cli` without resetting application buffers themselves.
 Tests SHOULD reuse the automation payload and error assertion helpers provided by `llm_tool_cli` when applicable.
 
-The workspace MUST use shared strict version validation with Depmesh's supported versions and defaults.
+The workspace MUST use shared strict version validation.
 It MUST compile the validated configuration yielded by the shared project scope.
 Compiled workspaces MUST contain domain relations and compiled rules independent of the input file shape and without copies of the active project path or root.
 Runtime query operations MUST receive the compiled workspace explicitly and read the active project root from shared project settings.
 
-Discovery MUST use `llm_tool_cli.paths` for path and glob processing and enumeration.
-It MUST use shared capture validation during schema loading and shared glob matching after template substitution.
-Depmesh owns template substitution, capture-to-output binding, and contextual warnings.
+The filesets module MUST use `llm_tool_cli.paths` for path processing, glob matching, and file enumeration.
+It MUST use shared capture validation during schema loading.
 
 <!-- END SPECIFICATION: specs/architecture/modules_and_roles.md -->

@@ -19,9 +19,13 @@ The following topics are out of scope:
 - `artifact` — an entity whose dependencies can be queried by `depmesh`.
   Artifacts are currently identified by project paths, but the concept is not limited to path-based identifiers.
 - `dependency` — an artifact related to an input artifact by a configured relation.
-- `relation` — a configured single-direction dependency category that connects artifacts.
-- `relation id` — the identifier used to select a configured relation.
-- `relation description` — optional text configured for a relation and rendered in outputs that need explanatory context.
+- `fileset` — a named collection of file identities.
+- `property definition` — a named string template declared by a fileset.
+- `resolved property` — a named nonempty string value that belongs to a member in a particular fileset.
+- `relation` — a configured dependency category that connects artifacts and supports queries in two directions.
+- `relation id` — the identifier used to query one direction of a configured relation.
+- `relation description` — optional text that describes the results of one query direction.
+- `rule` — a declaration that establishes a relation between artifacts selected by its source and target expressions.
 - `protocol` — a CLI output contract selected by `--protocol`.
 - `human protocol` — output protocol optimized for terminal users.
 - `llm protocol` — output protocol optimized for coding agents that invoke `depmesh` as a tool.

@@ -146,7 +146,9 @@ target = { fileset = "module_specs", properties = { module = "$M" } }
 
 Both `@/src/library/operations.py` and `@/specs/modules/library.md` bind `M` to `library`. Query `governed_by` from the source file to find the module specification or `governs` from the specification to find the module's source files.
 
-For relationships to a specific file, match a path-valued property to `identity`. This example links tests in `tests` directories under `@/src/` to members of the `production_code` fileset defined above.
+### Matching by File Reference
+
+Bind a path-valued property and the referenced file's `identity` to the same variable. In this example, the test's filename and package path determine its `named_for` property. The rule matches that path to a member of the `production_code` fileset defined above.
 
 ```toml
 [[relations]]
@@ -166,6 +168,13 @@ target = { fileset = "named_tests", properties = { named_for = "$P" } }
 ```
 
 For `@/src/tests/test_app.py`, the `package` capture is empty. `{package?}` inserts that empty string and path normalization collapses the extra slash, so `named_for` resolves to `@/src/app.py`. For `@/src/library/tests/test_operations.py`, it resolves to `@/src/library/operations.py`.
+
+Query `tested_by` from the module and `tests` from the test.
+
+```bash
+depmesh -p llm dependencies -r tested_by @/src/app.py
+depmesh -p llm dependencies -r tests @/src/tests/test_app.py
+```
 
 ## Validation
 

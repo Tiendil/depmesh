@@ -24,17 +24,17 @@ The following modules are its direct children.
 - `depmesh.domain` owns universal Depmesh concepts and pure shared logic.
   It MUST NOT contain narrower subsystem concepts merely because multiple modules use them.
   It MUST remain independent of subsystem rules, configuration and workspace specifics, and CLI and rendering concerns.
-- `depmesh.discovery` owns dependency rules, predicate matching, templates and captures, artifact source evaluation, dependency queries, and contextual warnings.
+- `depmesh.discovery` owns dependency rules and queries.
 - `depmesh.filesets` owns named filesets, selection expressions, bindings, property definitions and resolution, membership, and member discovery.
   It MUST remain independent of relation rules, workspace loading, and CLI and rendering concerns.
 - `depmesh.workspace` owns the configuration schema, workspace compilation, and the starter configuration under `depmesh/workspace/fixtures/`.
-- `depmesh.protocol` owns dependency and relation cells and their application-specific projections.
+- `depmesh.protocol` owns dependency, relation, and fileset cells and their application-specific projections.
 - `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.
+  It coordinates fileset listing and inspection.
   It MUST NOT parse CLI arguments, select the output protocol, or write output.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.
 - `depmesh.cli` owns argument parsing, runtime invocation, and integration with shared output and error handling.
 
-The `depmesh.discovery.predicates` and `depmesh.discovery.sources` packages are internal component families owned directly by `depmesh.discovery`, not separate architectural modules.
 The `depmesh.filesets.selections` package is an internal component family owned directly by `depmesh.filesets`, not a separate architectural module.
 
 ## Roles
@@ -133,7 +133,6 @@ Depmesh supplies the identity, document definitions, schema, and template define
 Command-facing runtime operations MUST submit complete logic cells directly to shared output and return `Result[None]` when no other value is useful.
 Internal discovery and workspace APIs MAY return typed data.
 CLI code MUST NOT query rules, aggregate results, inspect cell payloads or warning storage, or assemble domain payloads.
-Artifact sources MUST submit warning cells directly to shared output while retaining typed query results.
 
 Logic cells MUST carry projection data without runtime-state reads or output writes.
 Prepared content with identical payloads across protocols, including relation cells, MUST use shared content cells that prohibit journaling.
@@ -144,11 +143,10 @@ Tests of output-producing domain code MUST use a fresh function-scoped collectin
 CLI tests MUST use the setup and finalization provided by `llm_tool_cli` without resetting application buffers themselves.
 Tests SHOULD reuse the automation payload and error assertion helpers provided by `llm_tool_cli` when applicable.
 
-The workspace MUST use shared strict version validation with Depmesh's supported versions and defaults.
+The workspace MUST use shared strict version validation.
 It MUST compile the validated configuration yielded by the shared project scope.
 Compiled workspaces MUST contain domain relations and compiled rules independent of the input file shape and without copies of the active project path or root.
 Runtime query operations MUST receive the compiled workspace explicitly and read the active project root from shared project settings.
 
-Discovery MUST use `llm_tool_cli.paths` for path and glob processing and enumeration.
-It MUST use shared capture validation during schema loading and shared glob matching after template substitution.
-Depmesh owns template substitution, capture-to-output binding, and contextual warnings.
+The filesets module MUST use `llm_tool_cli.paths` for path processing, glob matching, and file enumeration.
+It MUST use shared capture validation during schema loading.
