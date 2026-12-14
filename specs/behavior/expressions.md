@@ -1,22 +1,23 @@
-# Selection expressions
+# Selection and rule expressions
 
 ## Goal of the document
 
-This document describes how Depmesh selection expressions match files and bind values.
+This document describes how Depmesh expressions select files, bind values, and define rule endpoints.
 
 ## Scope
 
-This specification applies to selection expressions in fileset definitions and rule endpoints.
-It covers their validation during configuration loading and their evaluation during dependency queries and fileset inspection.
+This specification applies to expressions in fileset definitions and relation rules.
+It covers validation during configuration loading and selection matching during dependency queries and fileset inspection.
 File discovery, property templates and the conditions for connecting two rule endpoints are out of scope.
 
 ## Expression forms
 
-A selection expression MUST be a TOML string.
-In [fileset definitions](./config.md#filesets), the expression can stand alone or appear in the `files` field of a descriptor.
-In [rules](./config.md#rules), each of `source` and `target` is a selection expression.
+In [fileset definitions](./config.md#filesets), a selection expression MUST be a TOML string, either on its own or in the `files` field of a descriptor.
 For a given path, a successful match MUST produce one unambiguous binding assignment.
 Depmesh MUST compare selections in their normalized forms.
+
+The examples show the TOML quotes around a single selection.
+In a rule, put the quotes around the entire rule expression.
 
 | Expression | Example in TOML | Where allowed |
 |---|---|---|
@@ -67,6 +68,15 @@ documentation = '''
   | (@/docs/**/*.md - @/docs/drafts/**)
 '''
 ```
+
+## Rule expressions
+
+The expression in a [rule](./config.md#rules) MUST be a single TOML string containing two selection expressions separated by exactly one top-level `=>`.
+The left selection is the source and the right selection is the target.
+Each selection MUST independently follow the syntax and restrictions for rule endpoints.
+Whitespace around `=>` is optional and MAY include newlines.
+An arrow inside a quoted name or literal is part of that value.
+In `expression = 'docs[label="a => b"] => guides'`, only the second arrow separates the selections.
 
 ## Fileset references
 
@@ -184,7 +194,8 @@ Names used only in an exclusion operand are unavailable to the enclosing express
 
 Validation MUST reject malformed expressions and trailing input.
 A table or array used as a selection MUST fail validation.
-A syntax error MUST identify the affected field and the line and column within its decoded expression, counting from one.
+A syntax error MUST identify the affected field and the line and column within the full decoded TOML string, counting from one.
+A syntax error in a rule endpoint MUST also identify whether it affects the source or the target.
 
 Depmesh MAY detect an ambiguity that depends on a particular path when it matches that path.
 An ambiguous match MUST be a configuration error when encountered.

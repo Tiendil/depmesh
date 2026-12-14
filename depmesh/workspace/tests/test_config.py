@@ -71,8 +71,10 @@ properties = { module = "{module}", ref = "@/specs/{module}.md ", state = "  ", 
 
 [[rules]]
 relation = "governed_by"
-source = "module_sources[module=$M]"
-target = "selected_specs & specs[module=$M?]"
+expression = '''
+  module_sources[module=$M]
+  => selected_specs & specs[module=$M?]
+'''
 """,
             encoding="utf-8",
         )

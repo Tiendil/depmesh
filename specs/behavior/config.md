@@ -44,8 +44,7 @@ python_spec = "@/specs/python.md"
 
 [[rules]]
 relation = "governed_by"
-source = "python_files"
-target = "python_spec"
+expression = "python_files => python_spec"
 ```
 
 ## Relations
@@ -117,13 +116,11 @@ All other nonempty values MUST retain their surrounding whitespace.
 
 ## Rules
 
-Each rule MUST have exactly three fields.
+Each `[[rules]]` table MUST have exactly two fields.
 
 - `relation` — the canonical ID of a declared relation.
-- `source` — a selection expression for one endpoint.
-- `target` — a selection expression for the other endpoint.
+- `expression` — a [rule expression](./expressions.md#rule-expressions).
 
-Both `source` and `target` MUST follow the [selection expression contract](./expressions.md) for rule endpoints.
 A query using the canonical ID uses the queried artifact as the source.
 A query using the reverse ID uses the queried artifact as the target.
 Both directions MUST use the same rules, selection conditions, and binding equality.
@@ -163,8 +160,7 @@ properties = { named_for = "@/src/{package?}/{module}.py" }
 
 [[rules]]
 relation = "tested_by"
-source = "production[identity=$P]"
-target = "named_tests[named_for=$P]"
+expression = "production[identity=$P] => named_tests[named_for=$P]"
 ```
 
 For `@/src/tests/test_app.py`, the recursive capture supplies an empty string.
@@ -214,7 +210,7 @@ Configuration loading MUST enforce the declaration constraints in the following 
 - [TOML structure](#toml-structure), including the schema version and supported fields.
 - [Relations](#relations), including distinct IDs in both directions.
 - [Filesets](#filesets), including declared names and acyclic references.
-- [Selection expressions](./expressions.md), including context restrictions and binding availability.
+- [Selection and rule expressions](./expressions.md), including context restrictions and binding availability.
 - [Property definitions and values](#property-definitions-and-values), including template references to available bindings.
 - [Rules](#rules), including relation IDs and binding guarantees for both endpoints.
 

@@ -51,18 +51,15 @@ properties = { module = "{module}" }
 
 [[rules]]
 relation = "tests"
-source = "code[module=$M]"
-target = "named_tests[module=$M]"
+expression = "code[module=$M] => named_tests[module=$M]"
 
 [[rules]]
 relation = "tests"
-source = "code"
-target = "shared_test"
+expression = "code => shared_test"
 
 [[rules]]
 relation = "docs"
-source = "code"
-target = "readme"
+expression = "code => readme"
 """,
         encoding="utf-8",
     )

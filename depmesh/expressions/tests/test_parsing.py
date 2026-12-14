@@ -3,8 +3,8 @@ from __future__ import annotations
 import pydantic
 import pytest
 
-from depmesh.expressions import SelectionInput
-from depmesh.expressions.parsing import _Parser, parse_selection
+from depmesh.expressions import RuleExpressionInput, SelectionInput
+from depmesh.expressions.parsing import _Parser, parse_rule_expression, parse_selection
 from depmesh.filesets import SelectionExpression
 from depmesh.filesets.entities import MISSING
 from depmesh.filesets.tests import make
@@ -15,6 +15,47 @@ class TestSelectionInput:
     def test_validate_python__requires_string(self, value: object) -> None:
         with pytest.raises(pydantic.ValidationError):
             pydantic.TypeAdapter(SelectionInput).validate_python(value)
+
+
+class TestRuleExpressionInput:
+    def test_validate_python__parses_source_and_target(self) -> None:
+        assert pydantic.TypeAdapter(RuleExpressionInput).validate_python("docs => guides") == (
+            make.reference("docs"),
+            make.reference("guides"),
+        )
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            b"a => b",
+            True,
+            12,
+            None,
+            ["a", "b"],
+            {"source": "a", "target": "b"},
+            (make.reference("a"), make.reference("b")),
+        ],
+    )
+    def test_validate_python__requires_string(self, value: object) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            pydantic.TypeAdapter(RuleExpressionInput).validate_python(value)
+
+    @pytest.mark.parametrize(
+        ("text", "endpoint", "location"),
+        [
+            ("\n    ) => b", "source", "line 2, column 5"),
+            ("\n  a =>   ", "target", "line 2, column 10"),
+        ],
+    )
+    def test_validate_python__preserves_positions_in_untrimmed_text(
+        self, text: str, endpoint: str, location: str
+    ) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            pydantic.TypeAdapter(RuleExpressionInput).validate_python(text)
+
+        (error,) = caught.value.errors()
+        assert endpoint in error["msg"]
+        assert location in error["msg"]
 
 
 class TestParseSelection:
@@ -92,6 +133,7 @@ class TestParseSelection:
             "a)",
             "a b",
             "a => b",
+            "a=>b",
             "a -> b",
             "a |",
             "a - b - c",
@@ -168,7 +210,95 @@ class TestParseSelection:
             pydantic.TypeAdapter(SelectionInput).validate_python("(" * 129 + "docs" + ")" * 129)
 
 
+class TestParseRuleExpression:
+    @pytest.mark.parametrize("text", ["a=>b", "a => b", "  a\n =>\n  b\t"])
+    def test_arrow_separates_source_and_target(self, text: str) -> None:
+        assert parse_rule_expression(text) == (make.reference("a"), make.reference("b"))
+
+    def test_set_operations_stay_on_their_own_side(self) -> None:
+        assert parse_rule_expression("(a | b) - c => d & e") == (
+            make.difference(make.union(make.reference("a"), make.reference("b")), make.reference("c")),
+            make.intersection(make.reference("d"), make.reference("e")),
+        )
+
+    def test_empty_union_is_a_selection(self) -> None:
+        assert parse_rule_expression("[]=>[]") == (make.union(), make.union())
+
+    def test_arrows_inside_quoted_names(self) -> None:
+        assert parse_rule_expression(r'"a\"=>b"=>"c=>d"') == (
+            make.reference('a"=>b'),
+            make.reference("c=>d"),
+        )
+
+    def test_arrows_inside_literal_constraints(self) -> None:
+        assert parse_rule_expression(r'a[kind="x=>y"] => *[kind in ["\"=>", "=>"]]') == (
+            make.select("a", kind=make.literal("x=>y")),
+            make.select(None, kind=make.literal('"=>', "=>")),
+        )
+
+    @pytest.mark.parametrize(
+        ("text", "column"),
+        [
+            ("a", 2),
+            ("a = > b", 3),
+            ('"a=>b"', 7),
+            ('a[kind="=>"]', 13),
+            ("a=>b=>c", 5),
+            ("a => b => c", 8),
+        ],
+    )
+    def test_requires_exactly_one_arrow(self, text: str, column: int) -> None:
+        with pytest.raises(ValueError) as caught:
+            parse_rule_expression(text)
+
+        assert "=>" in str(caught.value)
+        assert f"line 1, column {column}:" in str(caught.value)
+
+    @pytest.mark.parametrize(
+        ("text", "endpoint", "location"),
+        [
+            ("", "source", "line 1, column 1"),
+            (" => b", "source", "line 1, column 2"),
+            ("a => ", "target", "line 1, column 6"),
+            ("a => => b", "target", "line 1, column 6"),
+            ("(a => b) => c", "source", "line 1, column 4"),
+            ("a => (b => c)", "target", "line 1, column 9"),
+            ("a => b c", "target", "line 1, column 8"),
+            ("a =>\n  b & )", "target", "line 2, column 7"),
+            ("a => b | b", "target", "line 1, column 6"),
+        ],
+    )
+    def test_endpoint_error_in_full_expression(self, text: str, endpoint: str, location: str) -> None:
+        with pytest.raises(ValueError) as caught:
+            parse_rule_expression(text)
+
+        assert endpoint in str(caught.value)
+        assert location in str(caught.value)
+
+
 class TestParser:
+    def test_expression__reads_one_selection_at_a_time(self) -> None:
+        parser = _Parser("  docs | notes =>\n  guides  ")
+
+        assert parser.expression() == make.union(make.reference("docs"), make.reference("notes"))
+        parser.expect("=>")
+        assert parser.expression() == make.reference("guides")
+        parser.expect_end()
+
+    def test_expect__reports_missing_token_position(self) -> None:
+        parser = _Parser("docs\n  guides")
+        parser.expression()
+
+        with pytest.raises(ValueError, match="line 2, column 3"):
+            parser.expect("=>")
+
+    def test_expect_end__rejects_trailing_input(self) -> None:
+        parser = _Parser("docs=>guides")
+        parser.expression()
+
+        with pytest.raises(ValueError, match="line 1, column 5"):
+            parser.expect_end()
+
     def test_expression__union_with_three_operands_has_one_group(self) -> None:
         assert _Parser("a | b | c").expression() == make.union(
             make.reference("a"), make.reference("b"), make.reference("c")

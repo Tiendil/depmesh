@@ -21,13 +21,11 @@ python_spec = "@/specs/python.md"
 
 [[rules]]
 relation = "governed_by"
-source = "readme"
-target = "spec.documentation.readme"
+expression = "readme => spec.documentation.readme"
 
 [[rules]]
 relation = "governed_by"
-source = "python_files"
-target = "python_spec"
+expression = "python_files => python_spec"
 ```
 
 The required `version` field must be the integer `2`. The top-level `relations` and `rules` arrays and the `filesets` table may be omitted and default to empty. Unknown fields fail validation.
@@ -45,11 +43,13 @@ depmesh -p llm dependencies --relation governs @/specs/python.md
 
 Each relation declares a canonical `id` and a `reverse_id`. Both IDs must be unique within the configuration, including across directions. They use one or more lowercase ASCII letters, digits, or underscores. Use the canonical `id` in the rule's `relation` field and the `reverse_id` to query the relationship from its target. The optional `description` and `reverse_description` are nonempty strings that describe the files each direction returns.
 
-A rule connects a `source` selection to a `target` selection. A rule with no variables relates every selected source file to every selected target file. All applicable rules contribute, with duplicate results merged within each relation.
+Each `[[rules]]` table has two fields, `relation` and `expression`. Write `expression = "source => target"` with one selection on each side of the arrow. Spaces around `=>` are optional. An arrow inside a quoted name or literal is part of that value.
+
+A rule with no variables relates every selected source file to every selected target file. All applicable rules contribute, with duplicate results merged within each relation.
 
 ## Selection Expressions
 
-Write each selection as a TOML string. Fileset definitions and rule endpoints use the same expression language. The examples below include the TOML quotes. Single quotes around an expression let you use double quotes for literals inside it.
+Fileset definitions and rule endpoints use the same expression language. The examples below show TOML quotes around one selection. In a rule, quote the entire expression. Single quotes let you use double quotes inside it, as in `expression = 'backend_modules[module="library"] => python_spec'`.
 
 | Expression | Example | Where to use it |
 |---|---|---|
@@ -176,8 +176,7 @@ Each rule endpoint must independently guarantee every variable used in the rule.
 ```toml
 [[rules]]
 relation = "governed_by"
-source = "backend_modules[module=$M]"
-target = "module_specs[module=$M]"
+expression = "backend_modules[module=$M] => module_specs[module=$M]"
 ```
 
 Both `@/src/library/operations.py` and `@/specs/modules/library.md` bind `M` to `library`. Query `governed_by` from the source file to find the module specification or `governs` from the specification to find the module's source files.
@@ -199,8 +198,7 @@ properties = { named_for = "@/src/{package?}/{module}.py" }
 
 [[rules]]
 relation = "tested_by"
-source = "production_code[identity=$P]"
-target = "named_tests[named_for=$P]"
+expression = "production_code[identity=$P] => named_tests[named_for=$P]"
 ```
 
 For `@/src/tests/test_app.py`, the `package` capture is empty. `{package?}` inserts that empty string and path normalization collapses the extra slash, so `named_for` resolves to `@/src/app.py`. For `@/src/library/tests/test_operations.py`, it resolves to `@/src/library/operations.py`.

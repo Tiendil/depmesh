@@ -1,4 +1,4 @@
-"""Parse a selection during configuration validation, without opening any files."""
+"""Parse selection and rule expressions during configuration validation."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ _MAX_NESTING = 128
 
 
 class _Parser:
-    """Recursive descent for the Pydantic validator. Invalid syntax raises ValueError."""
+    """Read selections and delimiters from one string. Invalid syntax raises ValueError."""
 
     __slots__ = ("text", "position", "value_start")
 
@@ -72,9 +72,13 @@ class _Parser:
         self._skip_space()
         return True
 
-    def _expect(self, token: str) -> None:
+    def expect(self, token: str) -> None:
         if not self._take(token):
             self.fail(f"expected {token!r}")
+
+    def expect_end(self) -> None:
+        if self.position != len(self.text):
+            self.fail("unexpected text after selection")
 
     def _read(self, pattern: re.Pattern[str], expected: str) -> str:
         match = pattern.match(self.text, self.position)
@@ -96,7 +100,15 @@ class _Parser:
         self._skip_space()
         return str(value)
 
-    def expression(self, depth: int = 0) -> SelectionExpression:
+    def expression(self) -> SelectionExpression:
+        """Read one selection, leaving the next token for the caller."""
+        try:
+            return self._expression(0)
+        except pydantic.ValidationError as error:
+            reason = error.errors()[0]["msg"].removeprefix("Value error, ")
+            self.fail(reason, at=self.value_start)
+
+    def _expression(self, depth: int) -> SelectionExpression:
         start = self.position
         first = self._atom(depth)
         result: SelectionExpression
@@ -105,7 +117,7 @@ class _Parser:
                 self.text[self.position - 1].isspace() and self.text[self.position + 1 : self.position + 2].isspace()
             ):
                 self.fail("put whitespace on both sides of '-'")
-            self._expect("-")
+            self.expect("-")
             exclude = self._atom(depth)
             self.value_start = start
             result = DifferenceSelection(include=first, exclude=exclude)
@@ -130,12 +142,12 @@ class _Parser:
         if self.text.startswith("(", self.position):
             if depth == _MAX_NESTING:
                 self.fail(f"at most {_MAX_NESTING} nested groups are allowed")
-            self._expect("(")
-            result = self.expression(depth + 1)
-            self._expect(")")
+            self.expect("(")
+            result = self._expression(depth + 1)
+            self.expect(")")
             return result
         if self._take("["):
-            self._expect("]")
+            self.expect("]")
             return UnionSelection(alternatives=())
         if self._take("*"):
             return self._selector(None, start)
@@ -146,10 +158,10 @@ class _Parser:
             if name.startswith("@/"):
                 return self._path(name)
         else:
-            name = self._read(_NAME, "a fileset name, path, selector or group")
+            name = self._read(_NAME, "a selection such as a fileset name")
             if name in ("glob", "exact") and self._take("("):
                 value = self._quoted()
-                self._expect(")")
+                self.expect(")")
                 if name == "glob":
                     return GlobSelection(pattern=value)
                 return ExactPathSelection(path=self._identity(value))
@@ -170,7 +182,7 @@ class _Parser:
         return ExactPathSelection(path=path)
 
     def _selector(self, fileset: FilesetName | None, start: int) -> PropertySelection:
-        self._expect("[")
+        self.expect("[")
         properties: dict[PropertyName, PropertyConstraint] = {}
         while True:
             name = PropertyName(self._read(_PROPERTY, "a property name"))
@@ -179,19 +191,19 @@ class _Parser:
             properties[name] = self._constraint()
             if not self._take(","):
                 break
-        self._expect("]")
+        self.expect("]")
         self.value_start = start
         return PropertySelection(fileset=fileset, properties=properties)
 
     def _constraint(self) -> PropertyConstraint:
         if self._take("in"):
-            self._expect("[")
+            self.expect("[")
             choices = [self._literal()]
             while self._take(","):
                 choices.append(self._literal())
-            self._expect("]")
+            self.expect("]")
             return LiteralConstraint(values=frozenset(choices))
-        self._expect("=")
+        self.expect("=")
         if self.text.startswith("$", self.position):
             variable = self._read(_VARIABLE, "a variable such as $M or $M?")[1:]
             return VariableConstraint(name=BindingName(variable.removesuffix("?")), optional=variable.endswith("?"))
@@ -211,19 +223,30 @@ class _Parser:
 def parse_selection(text: str) -> SelectionExpression:
     """Validate one complete selection string for Pydantic."""
     parser = _Parser(text)
-    try:
-        result = parser.expression()
-    except pydantic.ValidationError as error:
-        reason = error.errors()[0]["msg"].removeprefix("Value error, ")
-        parser.fail(reason, at=parser.value_start)
-    if parser.position != len(text):
-        parser.fail("unexpected text after selection")
+    result = parser.expression()
+    parser.expect_end()
     return result
 
 
-type SelectionInput = Annotated[
-    SelectionExpression,
-    pydantic.ValidateAs(
-        Annotated[str, pydantic.StringConstraints(strict=True, strip_whitespace=False)], parse_selection
-    ),
+def parse_rule_expression(text: str) -> tuple[SelectionExpression, SelectionExpression]:
+    """Validate a rule expression and return its source and target selections."""
+    parser = _Parser(text)
+    endpoint = "source"
+    try:
+        source = parser.expression()
+        parser.expect("=>")
+        endpoint = "target"
+        target = parser.expression()
+        if text.startswith("=>", parser.position):
+            parser.fail("unexpected second '=>'")
+        parser.expect_end()
+    except ValueError as error:
+        raise ValueError(f"{endpoint} {error}") from error
+    return source, target
+
+
+type _ExpressionText = Annotated[str, pydantic.StringConstraints(strict=True, strip_whitespace=False)]
+type SelectionInput = Annotated[SelectionExpression, pydantic.ValidateAs(_ExpressionText, parse_selection)]
+type RuleExpressionInput = Annotated[
+    tuple[SelectionExpression, SelectionExpression], pydantic.ValidateAs(_ExpressionText, parse_rule_expression)
 ]

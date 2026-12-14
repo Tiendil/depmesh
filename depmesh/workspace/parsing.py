@@ -9,7 +9,7 @@ from llm_tool_cli.core.entities import BaseEntity
 
 from depmesh.discovery.entities import Rule
 from depmesh.domain.entities import RelationId
-from depmesh.expressions import SelectionInput
+from depmesh.expressions import RuleExpressionInput, SelectionInput
 from depmesh.filesets import FilesetDefinition, PropertyDefinitions
 
 
@@ -29,14 +29,15 @@ type FilesetInput = Annotated[
 
 class _RuleTable(BaseEntity):
     relation: RelationId
-    source: SelectionInput
-    target: SelectionInput
+    expression: RuleExpressionInput
+
+    def to_rule(self) -> Rule:
+        source, target = self.expression
+        return Rule(relation=self.relation, source=source, target=target)
 
 
 type RuleInput = Annotated[
     Rule,
-    pydantic.ValidateAs(
-        _RuleTable, lambda value: Rule(relation=value.relation, source=value.source, target=value.target)
-    ),
+    pydantic.ValidateAs(_RuleTable, _RuleTable.to_rule),
     pydantic.WrapValidator(lambda value, handler: value if isinstance(value, Rule) else handler(value)),
 ]

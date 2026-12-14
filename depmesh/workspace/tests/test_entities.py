@@ -90,17 +90,25 @@ class TestConfig:
                     "version": 2,
                     "filesets": {"docs": {"files": "a | )"}},
                     "relations": [{"id": "links", "reverse_id": "linked_by"}],
-                    "rules": [{"relation": "links", "source": "a & )", "target": "a - )"}],
+                    "rules": [
+                        {"relation": "links", "expression": "a & ) => b"},
+                        {"relation": "links", "expression": "a => a - )"},
+                        {"relation": "links", "expression": "\n  a =>\n  b & )"},
+                    ],
                 }
             )
 
         errors = caught.value.errors()
         assert [error["loc"] for error in errors] == [
             ("filesets", "docs", "files"),
-            ("rules", 0, "source"),
-            ("rules", 0, "target"),
+            ("rules", 0, "expression"),
+            ("rules", 1, "expression"),
+            ("rules", 2, "expression"),
         ]
-        assert all("line 1, column 5" in error["msg"] for error in errors)
+        assert "line 1, column 5" in errors[0]["msg"]
+        assert "source" in errors[1]["msg"] and "line 1, column 5" in errors[1]["msg"]
+        assert "target" in errors[2]["msg"] and "line 1, column 10" in errors[2]["msg"]
+        assert "target" in errors[3]["msg"] and "line 3, column 7" in errors[3]["msg"]
 
     @pytest.mark.parametrize(
         "relations",
@@ -142,7 +150,7 @@ class TestConfig:
                 "version": 2,
                 "relations": [{"id": "tested_by", "reverse_id": "tests"}],
                 "filesets": {"a": {"files": "@/a.md", "properties": {"module": "a"}}},
-                "rules": [{"relation": "tested_by", "source": selector, "target": selector}],
+                "rules": [{"relation": "tested_by", "expression": f"{selector} => {selector}"}],
             }
         )
 
@@ -159,23 +167,31 @@ class TestConfig:
     @pytest.mark.parametrize(
         "rule",
         [
-            {"relation": "tests", "source": "a", "target": "a"},
-            {"relation": "unknown", "source": "a", "target": "a"},
-            {"relation": "tested_by", "input": {"type": "glob", "pattern": "@/a.py"}, "target": "a"},
-            {"relation": "tested_by", "source": "a", "target": "a", "output": {"type": "list"}},
-            {"relation": "tested_by", "source": {"union": ["a"]}, "target": "a"},
-            {"relation": "tested_by", "source": "a", "target": {"properties": {"module": "a"}}},
-            {"relation": "tested_by", "source": "a | @/src/*.md", "target": "a"},
-            {"relation": "tested_by", "source": "a", "target": 'a - glob("@/a.md")'},
-            {"relation": "tested_by", "source": '*[module="@/a.md"]', "target": "a"},
-            {"relation": "tested_by", "source": '*[module in ["a", "@/a.md"]]', "target": "a"},
-            {"relation": "tested_by", "source": "*[module in []]", "target": "a"},
-            {"relation": "tested_by", "source": "*[module in [$M]]", "target": "a[module=$M]"},
-            {"relation": "tested_by", "source": "*[module=$M]", "target": "a"},
-            {"relation": "tested_by", "source": "*[module=$invalid-name]", "target": "a"},
-            {"relation": "tested_by", "source": "a[module=$ M?]", "target": "a[module=$M]"},
-            {"relation": "tested_by", "source": '*[identity="literal"]', "target": "a"},
-            {"relation": "tested_by", "source": '*[unknown="x"]', "target": "a"},
+            {"expression": "a => a"},
+            {"relation": "tests", "expression": "a => a"},
+            {"relation": "unknown", "expression": "a => a"},
+            {"relation": "tested_by"},
+            {"relation": "tested_by", "source": "a", "target": "a"},
+            {"relation": "tested_by", "expression": "a => a", "source": "a"},
+            {"relation": "tested_by", "expression": "a => a", "target": "a"},
+            {"relation": "tested_by", "expression": "a => a", "output": {"type": "list"}},
+            {"relation": "tested_by", "expression": {"source": "a", "target": "a"}},
+            {"relation": "tested_by", "expression": ["a", "a"]},
+            {"relation": "tested_by", "expression": b"a => a"},
+            {"relation": "tested_by", "expression": "a -> a"},
+            {"relation": "tested_by", "expression": "a | @/src/*.md => a"},
+            {"relation": "tested_by", "expression": 'a => a - glob("@/a.md")'},
+            {"relation": "tested_by", "expression": 'exact("@/a.md") => a'},
+            {"relation": "tested_by", "expression": '*[module="@/a.md"] => a'},
+            {"relation": "tested_by", "expression": 'a => *[module in ["a", "@/a.md"]]'},
+            {"relation": "tested_by", "expression": "*[module in []] => a"},
+            {"relation": "tested_by", "expression": "*[module in [$M]] => a[module=$M]"},
+            {"relation": "tested_by", "expression": "*[module=$M] => a"},
+            {"relation": "tested_by", "expression": "a => *[module=$M]"},
+            {"relation": "tested_by", "expression": "*[module=$invalid-name] => a"},
+            {"relation": "tested_by", "expression": "a[module=$ M?] => a[module=$M]"},
+            {"relation": "tested_by", "expression": '*[identity="literal"] => a'},
+            {"relation": "tested_by", "expression": '*[unknown="x"] => a'},
         ],
     )
     def test_model_validate__rejects_invalid_rules(self, rule: object) -> None:
@@ -200,8 +216,8 @@ class TestConfig:
                 "relations": [{"id": "links", "reverse_id": "linked_by"}],
                 "filesets": {"z": "@/z", "a": "@/a", "both": "z | a"},
                 "rules": [
-                    {"relation": "links", "source": "both", "target": "a"},
-                    {"relation": "links", "source": "z", "target": "both"},
+                    {"relation": "links", "expression": "both => a"},
+                    {"relation": "links", "expression": "z => both"},
                 ],
             }
         )

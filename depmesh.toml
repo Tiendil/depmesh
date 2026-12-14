@@ -112,98 +112,79 @@ properties = { named_for = "@/depmesh/{package_path?}/{module}.py" }
 
 [[rules]]
 relation = "tested_by"
-source = "production_python[identity=$P]"
-target = "sibling_tests[named_for=$P]"
+expression = "production_python[identity=$P] => sibling_tests[named_for=$P]"
 
 # Requirements for specifications.
 [[rules]]
 relation = "governed_by"
-source = "specifications"
-target = "meta_specs"
+expression = "specifications => meta_specs"
 
 [[rules]]
 relation = "governed_by"
-source = "software_specs"
-target = "spec.programming.content"
+expression = "software_specs => spec.programming.content"
 
 [[rules]]
 relation = "governed_by"
-source = "architecture_specs"
-target = "spec.programming.modules_roles"
+expression = "architecture_specs => spec.programming.modules_roles"
 
 [[rules]]
 relation = "governed_by"
-source = "python_error_strategies | spec.architecture.errors"
-target = "spec.programming.errors"
+expression = "python_error_strategies | spec.architecture.errors => spec.programming.errors"
 
 [[rules]]
 relation = "governed_by"
-source = "spec.architecture.errors"
-target = "python_error_strategies"
+expression = "spec.architecture.errors => python_error_strategies"
 
 # Shared code, language, and testing conventions.
 [[rules]]
 relation = "governed_by"
-source = "programming_code_scope"
-target = "spec.programming.code"
+expression = "programming_code_scope => spec.programming.code"
 
 [[rules]]
 relation = "governed_by"
-source = "project_python | spec.architecture.modules_roles"
-target = "shared_python_specs"
+expression = "project_python | spec.architecture.modules_roles => shared_python_specs"
 
 [[rules]]
 relation = "governed_by"
-source = "spec.architecture.modules_roles | spec.python.dto_foundation"
-target = "spec.programming.dto"
+expression = "spec.architecture.modules_roles | spec.python.dto_foundation => spec.programming.dto"
 
 [[rules]]
 relation = "governed_by"
-source = "programming_test_scope"
-target = "spec.programming.tests"
+expression = "programming_test_scope => spec.programming.tests"
 
 [[rules]]
 relation = "governed_by"
-source = "spec.python.pytest"
-target = "spec.python.tests"
+expression = "spec.python.pytest => spec.python.tests"
 
 # Project architecture, behavior, and documentation.
 [[rules]]
 relation = "governed_by"
-source = "application_python"
-target = "application_specs"
+expression = "application_python => application_specs"
 
 [[rules]]
 relation = "governed_by"
-source = "cli_artifacts"
-target = "spec.behavior.cli"
+expression = "cli_artifacts => spec.behavior.cli"
 
 [[rules]]
 relation = "governed_by"
-source = "skill_fixtures"
-target = "spec.behavior.skill_fixtures"
+expression = "skill_fixtures => spec.behavior.skill_fixtures"
 
 [[rules]]
 relation = "governed_by"
-source = "configuration_scope"
-target = "spec.behavior.config"
+expression = "configuration_scope => spec.behavior.config"
 
 [[rules]]
 relation = "governed_by"
-source = "expression_scope"
-target = "spec.behavior.expressions"
+expression = "expression_scope => spec.behavior.expressions"
 
 [[rules]]
 relation = "governed_by"
-source = "module_layout_metadata"
-target = "spec.architecture.modules_roles"
+expression = "module_layout_metadata => spec.architecture.modules_roles"
 
 [[rules]]
 relation = "governed_by"
-source = "readme"
-target = "spec.documentation.readme"
+expression = "readme => spec.documentation.readme"
 
 [[rules]]
 relation = "governed_by"
-source = "changelog"
-target = "spec.documentation.changelog"
+expression = "changelog => spec.documentation.changelog"

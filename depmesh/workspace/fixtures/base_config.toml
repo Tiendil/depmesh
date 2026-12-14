@@ -17,11 +17,9 @@ reverse_description = "Artifacts governed by the specification."
 # A specification governs the project README.
 # [[rules]]
 # relation = "governed_by"
-# source = "readme"
-# target = "readme_spec"
+# expression = "readme => readme_spec"
 #
 # A Python specification governs every .py file.
 # [[rules]]
 # relation = "governed_by"
-# source = "python_files"
-# target = "python_spec"
+# expression = "python_files => python_spec"

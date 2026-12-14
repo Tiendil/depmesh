@@ -192,7 +192,7 @@ The configuration has three parts.
 
 - Relations give each direction a query ID and an optional description.
 - Named filesets select project files and can define properties of their members.
-- Rules connect files through named filesets and property selectors.
+- Rules connect files through named filesets and property selectors. The arrow in `source => target` points in the direction of the relation's canonical ID.
 
 This example relates the README to its specification and every `.py` file to `@/specs/python.md`. The `@/**/*.py` glob matches files in the project root and its subdirectories.
 
@@ -213,13 +213,11 @@ python_spec = "@/specs/python.md"
 
 [[rules]]
 relation = "governed_by"
-source = "readme"
-target = "readme_spec"
+expression = "readme => readme_spec"
 
 [[rules]]
 relation = "governed_by"
-source = "python_files"
-target = "python_spec"
+expression = "python_files => python_spec"
 ```
 
 Use an existing Python file and specification to see results in both directions. Adjust `python_spec` and the command paths for your project. Query `governed_by` from a file to find its specification and `governs` from the specification to list the files it governs.

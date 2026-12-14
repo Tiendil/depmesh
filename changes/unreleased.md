@@ -1,7 +1,7 @@
 
 ### Migration
 
-- Convert `depmesh.toml` to version 2. Define exact paths and glob patterns in named filesets. Declare both direction IDs together and write each rule with the canonical ID, `source`, and `target`. See `depmesh skill configuration` for examples.
+- Convert `depmesh.toml` to version 2. Define exact paths and glob patterns in named filesets. Declare both direction IDs together. In each `[[rules]]` table, put the canonical ID in `relation` and both selections in `expression`, for example `expression = "python_files => python_spec"`. See `depmesh skill configuration` for examples.
 - Write configured glob patterns relative to the project root, with an optional `@/` prefix.
 - When several filesets use the same exact path or glob matcher, declare the selector in one fileset and reference that fileset from the others. Expose capture-derived values as properties for consumers that need to bind them with scoped selectors.
 - Remove duplicate operands from each union.

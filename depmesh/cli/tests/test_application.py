@@ -71,8 +71,7 @@ properties = { module = "{module}" }
 
 [[rules]]
 relation = "tests"
-source = "sources[module=$M]"
-target = "tests[module=$M]"
+expression = "sources[module=$M] => tests[module=$M]"
 """,
         encoding="utf-8",
     )
@@ -489,13 +488,11 @@ properties = { package = "{package}" }
 
 [[rules]]
 relation = "tests"
-source = "valid"
-target = "first"
+expression = "valid => first"
 
 [[rules]]
 relation = "tests"
-source = "sources[package=$P]"
-target = "sources[package=$P]"
+expression = "sources[package=$P] => sources[package=$P]"
 """,
             encoding="utf-8",
         )
@@ -548,8 +545,7 @@ python = "@/**/*.py*"
 
 [[rules]]
 relation = "files"
-source = "input"
-target = "python"
+expression = "input => python"
 """,
             encoding="utf-8",
         )
@@ -627,8 +623,7 @@ targets = '@/present.py | @/missing.py | @/directory.py | glob("@/glob_only.py")
 
 [[rules]]
 relation = "tested_by"
-source = "prospective"
-target = "targets"
+expression = "prospective => targets"
 """,
             encoding="utf-8",
         )
@@ -698,8 +693,7 @@ target = 'glob("~/tests/*.py")'
 
 [[rules]]
 relation = "tests"
-source = "source"
-target = "target"
+expression = "source => target"
 """,
             encoding="utf-8",
         )
@@ -1114,8 +1108,13 @@ target = "target"
             ('version = 2\n[filesets]\na = "source | )"\n', "line 1, column 10"),
             (
                 'version = 2\n[[relations]]\nid = "tested_by"\nreverse_id = "tests"\n'
-                '[filesets]\na = "@/src/a.py"\n[[rules]]\nrelation = "tested_by "\nsource = "a"\ntarget = "a"\n',
+                '[filesets]\na = "@/src/a.py"\n[[rules]]\nrelation = "tested_by "\nexpression = "a => a"\n',
                 ".relation\n  String should match pattern",
+            ),
+            (
+                'version = 2\n[[relations]]\nid = "tests"\nreverse_id = "tested_by"\n'
+                '[filesets]\na = "@/a.py"\n[[rules]]\nrelation = "tests"\nexpression = "a => a | )"\n',
+                "rules.0.expression",
             ),
             (
                 'version = 2\n[[relations]]\nid = "tests"\nreverse_id = "tested_by"\n'
@@ -1125,7 +1124,7 @@ target = "target"
             (
                 'version = 2\n[[relations]]\nid = "tests"\nreverse_id = "tested_by"\n'
                 '[filesets]\na = "@/a.py"\n[[rules]]\nrelation = "tests"\n'
-                'source = "a"\ntarget = "a | @/b.py"\n',
+                'expression = "a => a | @/b.py"\n',
                 "rule 1 (`tests`) > target > rule selection > physical selections are not allowed in rules",
             ),
         ],
@@ -1210,8 +1209,7 @@ search = "docs | guides"
 
 [[rules]]
 relation = "links"
-source = "(guides | docs) - drafts"
-target = "docs | guides"
+expression = "(guides | docs) - drafts => docs | guides"
 """,
             encoding="utf-8",
         )

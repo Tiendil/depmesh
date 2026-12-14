@@ -38,7 +38,7 @@ reverse_description = "Artifacts governed by the specification."
 1. Inspect the project's layout and identify the files that play a role in the relationships you want to query. Common examples are source files, tests, and specifications.
 2. Name those groups as filesets. Use a named singleton for a specific document and a glob for files that follow a shared layout. Use fileset names that describe what members represent.
 3. Give each relation a canonical and reverse ID. Describe the files each direction returns. Use `artifact` for a generic input. If you call the results artifacts, name the input's role, as in “Artifacts governed by the specification.”
-4. Connect the filesets in a rule using the canonical ID, `source`, and `target`. The reverse ID queries the same rule from the other endpoint.
+4. Add a `[[rules]]` table with the canonical ID in `relation` and the two selections in `expression = "source => target"`. The reverse ID queries the same rule from the target.
 5. Add properties and shared variables where many file pairs follow the same convention. Ask a developer to approve new property names or changes to their meaning.
 
 ### Connect Implementation To A Specification
@@ -52,8 +52,7 @@ application_spec = "@/specs/behavior/app.md"
 
 [[rules]]
 relation = "governed_by"
-source = "application"
-target = "application_spec"
+expression = "application => application_spec"
 ```
 
 Use narrow fileset scopes when different specifications govern different parts of the implementation.
@@ -79,8 +78,7 @@ properties = { module = "{module}" }
 
 [[rules]]
 relation = "tested_by"
-source = "modules[module=$M]"
-target = "module_tests[module=$M]"
+expression = "modules[module=$M] => module_tests[module=$M]"
 ```
 
 For `@/src/app.py`, the source binds `M` to `app`, which also matches `@/tests/test_app.py`. The `tests` direction looks up the module from the test with the same binding.

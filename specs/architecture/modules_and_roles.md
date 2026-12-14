@@ -25,7 +25,7 @@ The following modules are its direct children.
   It MUST NOT contain narrower subsystem concepts merely because multiple modules use them.
   It MUST remain independent of subsystem rules, configuration and workspace specifics, and CLI and rendering concerns.
 - `depmesh.discovery` owns dependency rules and queries.
-- `depmesh.expressions` owns the selection expression language and parses configuration strings into typed selections from `depmesh.filesets`.
+- `depmesh.expressions` owns the syntax of selection and rule expressions and parses them into typed selections from `depmesh.filesets`.
   It MUST remain independent of rule declarations, workspace loading, and filesystem access.
 - `depmesh.filesets` owns named filesets, selection expressions, bindings, property definitions and resolution, membership, and member discovery.
   It MUST remain independent of relation rules, workspace loading, and CLI and rendering concerns.
