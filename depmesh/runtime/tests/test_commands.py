@@ -42,17 +42,17 @@ readme = "@/README.md"
 shared_test = "@/tests/shared.py"
 
 [filesets.code]
-files = { glob = "@/src/{*module}.py" }
+files = "@/src/{*module}.py"
 properties = { module = "{module}" }
 
 [filesets.named_tests]
-files = { glob = "@/tests/{*module}.py" }
+files = "@/tests/{*module}.py"
 properties = { module = "{module}" }
 
 [[rules]]
 relation = "tests"
-source = { fileset = "code", properties = { module = "$M" } }
-target = { fileset = "named_tests", properties = { module = "$M" } }
+source = "code[module=$M]"
+target = "named_tests[module=$M]"
 
 [[rules]]
 relation = "tests"

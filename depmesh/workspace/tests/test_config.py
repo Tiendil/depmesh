@@ -53,26 +53,26 @@ description = "Specifications for the artifact."
 reverse_description = "Artifacts governed by the specification."
 
 [filesets]
-"spec.core" = "@/specs//core.md "
-selected_specs = { intersection = [
-  "spec.core",
-  { fileset = "specs", properties = { ref = "@/specs/a/../core.md ", state = ["  ", "pub"], mark = "$$draft " } },
-] }
-python = { glob = "@/src/**/*.py" }
-production = { difference = ["python", { glob = "@/src/**/tests/*.py" }] }
+"spec.core" = '"@/specs//core.md "'
+selected_specs = '''
+  spec.core
+  & specs[ref="@/specs/a/../core.md ", state in ["  ", "pub"], mark="$draft "]
+'''
+python = "@/src/**/*.py"
+production = "python - @/src/**/tests/*.py"
 
 [filesets.module_sources]
-files = { intersection = ["production", { glob = "@/src/{*module}/**/*.py" }] }
+files = "production & @/src/{*module}/**/*.py"
 properties = { module = "{module}" }
 
 [filesets.specs]
-files = { glob = "@/specs/{*module}.md " }
+files = '"@/specs/{*module}.md "'
 properties = { module = "{module}", ref = "@/specs/{module}.md ", state = "  ", mark = '$draft ' }
 
 [[rules]]
 relation = "governed_by"
-source = { fileset = "module_sources", properties = { module = "$M" } }
-target = { intersection = ["selected_specs", { fileset = "specs", properties = { module = "$M?" } }] }
+source = "module_sources[module=$M]"
+target = "selected_specs & specs[module=$M?]"
 """,
             encoding="utf-8",
         )

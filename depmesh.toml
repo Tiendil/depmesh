@@ -13,86 +13,83 @@ description = "Tests that verify the artifact."
 reverse_description = "Artifacts verified by the test."
 
 [filesets]
-application_python = { glob = "@/depmesh/**/*.py" }
-application_tests = { union = [
-  { glob = "@/depmesh/**/tests/**/*.py" },
-  { glob = "@/depmesh/**/conftest.py" },
-] }
-production_python = { difference = ["application_python", "application_tests"] }
-utility_python = { glob = "@/bin/**/*.py" }
-project_python = { union = ["application_python", "utility_python"] }
+application_python = "@/depmesh/**/*.py"
+application_tests = "@/depmesh/**/tests/**/*.py | @/depmesh/**/conftest.py"
+production_python = "application_python - application_tests"
+utility_python = "@/bin/**/*.py"
+project_python = "application_python | utility_python"
 
 readme = "@/README.md"
-changelog = { union = ["@/CHANGELOG.md", { glob = "@/changes/*.md" }] }
+changelog = "@/CHANGELOG.md | @/changes/*.md"
 depmesh_config = "@/depmesh.toml"
-module_layout_metadata = { union = ["depmesh_config", "@/tach.toml"] }
-starter_config = { glob = "@/depmesh/workspace/fixtures/*.toml" }
-skill_fixtures = { glob = "@/depmesh/skills/fixtures/*.md" }
-runtime_python = { glob = "@/depmesh/runtime/**/*.py" }
-cli_artifacts = { union = [
-  { glob = "@/depmesh/cli/**/*.py" },
-  "runtime_python",
-  { glob = "@/depmesh/protocol/**/*.py" },
-  { glob = "@/depmesh/skills/**/*.py" },
-  { glob = "@/depmesh/skills/**/*.md" },
-  "starter_config",
-  "@/depmesh/__init__.py",
-  "@/depmesh/__main__.py",
-] }
-configuration_scope = { union = [
-  "depmesh_config",
-  "skill_fixtures",
-  { glob = "@/depmesh/workspace/**/*.py" },
-  "runtime_python",
-  "starter_config",
-  { glob = "@/depmesh/discovery/**/*.py" },
-] }
-programming_code_scope = { union = [
-  "project_python",
-  { glob = "@/bin/**/*.sh" },
-  "@/mise.toml",
-  { glob = "@/.mise/tasks/*.toml" },
-  "spec.programming.dto",
-] }
-programming_test_scope = { union = [
-  "application_tests",
-  "spec.architecture.modules_roles",
-  "spec.python.tests",
-  "spec.python.pytest",
-] }
+module_layout_metadata = "depmesh_config | @/tach.toml"
+starter_config = "@/depmesh/workspace/fixtures/*.toml"
+skill_fixtures = "@/depmesh/skills/fixtures/*.md"
+runtime_python = "@/depmesh/runtime/**/*.py"
+cli_artifacts = '''
+  @/depmesh/cli/**/*.py
+  | runtime_python
+  | @/depmesh/protocol/**/*.py
+  | @/depmesh/skills/**/*.py
+  | @/depmesh/skills/**/*.md
+  | starter_config
+  | @/depmesh/__init__.py
+  | @/depmesh/__main__.py
+'''
+configuration_scope = '''
+  depmesh_config
+  | skill_fixtures
+  | @/depmesh/workspace/**/*.py
+  | @/depmesh/filesets/**/*.py
+  | runtime_python
+  | starter_config
+  | @/depmesh/discovery/**/*.py
+'''
+expression_scope = "configuration_scope | @/depmesh/expressions/**/*.py"
+programming_code_scope = '''
+  project_python
+  | @/bin/**/*.sh
+  | @/mise.toml
+  | @/.mise/tasks/*.toml
+  | spec.programming.dto
+'''
+programming_test_scope = '''
+  application_tests
+  | spec.architecture.modules_roles
+  | spec.python.tests
+  | spec.python.pytest
+'''
 
-specifications = { glob = "@/specs/**/*.md" }
-meta_specs = { union = [
-  "@/specs/meta/format.md",
-  "@/specs/meta/content.md",
-  "@/specs/meta/directories.md",
-  "@/specs/meta/dictionary.md",
-  "@/specs/meta/language.md",
-] }
-architecture_specs = { glob = "@/specs/architecture/**/*.md" }
-python_specs = { glob = "@/specs/python/**/*.md" }
-software_specs = { union = [
-  "architecture_specs",
-  { glob = "@/specs/behavior/**/*.md" },
-  { glob = "@/specs/programming/**/*.md" },
-  "python_specs",
-] }
-shared_python_specs = { difference = [
-  "python_specs",
-  { glob = "@/specs/python/errors.*.md" },
-] }
-python_error_strategies = { union = ["spec.python.exceptions", "spec.python.results"] }
-application_specs = { union = [
-  { glob = "@/specs/architecture/*.md" },
-  "spec.programming.dto",
-  "spec.programming.errors",
-  "python_error_strategies",
-] }
+specifications = "@/specs/**/*.md"
+meta_specs = '''
+  @/specs/meta/format.md
+  | @/specs/meta/content.md
+  | @/specs/meta/directories.md
+  | @/specs/meta/dictionary.md
+  | @/specs/meta/language.md
+'''
+architecture_specs = "@/specs/architecture/**/*.md"
+python_specs = "@/specs/python/**/*.md"
+software_specs = '''
+  architecture_specs
+  | @/specs/behavior/**/*.md
+  | @/specs/programming/**/*.md
+  | python_specs
+'''
+shared_python_specs = "python_specs - @/specs/python/errors.*.md"
+python_error_strategies = "spec.python.exceptions | spec.python.results"
+application_specs = '''
+  @/specs/architecture/*.md
+  | spec.programming.dto
+  | spec.programming.errors
+  | python_error_strategies
+'''
 
 "spec.architecture.errors" = "@/specs/architecture/errors.md"
 "spec.architecture.modules_roles" = "@/specs/architecture/modules_and_roles.md"
 "spec.behavior.cli" = "@/specs/behavior/cli.md"
 "spec.behavior.config" = "@/specs/behavior/config.md"
+"spec.behavior.expressions" = "@/specs/behavior/expressions.md"
 "spec.behavior.skill_fixtures" = "@/specs/behavior/skill_fixtures.md"
 "spec.documentation.changelog" = "@/specs/documentation/changelog.md"
 "spec.documentation.readme" = "@/specs/documentation/readme.md"
@@ -110,13 +107,13 @@ application_specs = { union = [
 
 # Sibling tests use the subject's path. The package capture can be empty.
 [filesets.sibling_tests]
-files = { glob = "@/depmesh/{**package_path}/tests/test_{*module}.py" }
+files = "@/depmesh/{**package_path}/tests/test_{*module}.py"
 properties = { named_for = "@/depmesh/{package_path?}/{module}.py" }
 
 [[rules]]
 relation = "tested_by"
-source = { fileset = "production_python", properties = { identity = "$P" } }
-target = { fileset = "sibling_tests", properties = { named_for = "$P" } }
+source = "production_python[identity=$P]"
+target = "sibling_tests[named_for=$P]"
 
 # Requirements for specifications.
 [[rules]]
@@ -136,7 +133,7 @@ target = "spec.programming.modules_roles"
 
 [[rules]]
 relation = "governed_by"
-source = { union = ["python_error_strategies", "spec.architecture.errors"] }
+source = "python_error_strategies | spec.architecture.errors"
 target = "spec.programming.errors"
 
 [[rules]]
@@ -152,12 +149,12 @@ target = "spec.programming.code"
 
 [[rules]]
 relation = "governed_by"
-source = { union = ["project_python", "spec.architecture.modules_roles"] }
+source = "project_python | spec.architecture.modules_roles"
 target = "shared_python_specs"
 
 [[rules]]
 relation = "governed_by"
-source = { union = ["spec.architecture.modules_roles", "spec.python.dto_foundation"] }
+source = "spec.architecture.modules_roles | spec.python.dto_foundation"
 target = "spec.programming.dto"
 
 [[rules]]
@@ -190,6 +187,11 @@ target = "spec.behavior.skill_fixtures"
 relation = "governed_by"
 source = "configuration_scope"
 target = "spec.behavior.config"
+
+[[rules]]
+relation = "governed_by"
+source = "expression_scope"
+target = "spec.behavior.expressions"
 
 [[rules]]
 relation = "governed_by"

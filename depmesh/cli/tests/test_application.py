@@ -62,17 +62,17 @@ description = "Tests related to the input artifacts."
 reverse_description = "Artifacts tested by the input artifacts."
 
 [filesets.sources]
-files = { glob = "@/src/{*module}.py" }
+files = "@/src/{*module}.py"
 properties = { module = "{module}" }
 
 [filesets.tests]
-files = { glob = "@/tests/test_{*module}.py" }
+files = "@/tests/test_{*module}.py"
 properties = { module = "{module}" }
 
 [[rules]]
 relation = "tests"
-source = { fileset = "sources", properties = { module = "$M" } }
-target = { fileset = "tests", properties = { module = "$M" } }
+source = "sources[module=$M]"
+target = "tests[module=$M]"
 """,
         encoding="utf-8",
     )
@@ -484,7 +484,7 @@ valid = "@/a.py"
 first = "@/first.py"
 
 [filesets.sources]
-files = { glob = "@/src/{**package}/{*module}.py" }
+files = "@/src/{**package}/{*module}.py"
 properties = { package = "{package}" }
 
 [[rules]]
@@ -494,8 +494,8 @@ target = "first"
 
 [[rules]]
 relation = "tests"
-source = { fileset = "sources", properties = { package = "$P" } }
-target = { fileset = "sources", properties = { package = "$P" } }
+source = "sources[package=$P]"
+target = "sources[package=$P]"
 """,
             encoding="utf-8",
         )
@@ -544,7 +544,7 @@ reverse_id = "projects"
 
 [filesets]
 input = "@/input"
-python = { glob = "@/**/*.py*" }
+python = "@/**/*.py*"
 
 [[rules]]
 relation = "files"
@@ -623,7 +623,7 @@ reverse_id = "tests"
 
 [filesets]
 prospective = "@/prospective.py"
-targets = { union = ["@/present.py", "@/missing.py", "@/directory.py", { glob = "@/glob_only.py" }] }
+targets = '@/present.py | @/missing.py | @/directory.py | glob("@/glob_only.py")'
 
 [[rules]]
 relation = "tested_by"
@@ -693,8 +693,8 @@ id = "tests"
 reverse_id = "tested_by"
 
 [filesets]
-source = { glob = "~/src/*.py" }
-target = { glob = "~/tests/*.py" }
+source = 'glob("~/src/*.py")'
+target = 'glob("~/tests/*.py")'
 
 [[rules]]
 relation = "tests"
@@ -1111,6 +1111,7 @@ target = "target"
             ("version = 1\n", "Unsupported configuration version 1; supported version: 2"),
             ("version = true\n", "version must be an integer"),
             ("version = 2.0\n", "version must be an integer"),
+            ('version = 2\n[filesets]\na = "source | )"\n', "line 1, column 10"),
             (
                 'version = 2\n[[relations]]\nid = "tested_by"\nreverse_id = "tests"\n'
                 '[filesets]\na = "@/src/a.py"\n[[rules]]\nrelation = "tested_by "\nsource = "a"\ntarget = "a"\n',
@@ -1124,7 +1125,7 @@ target = "target"
             (
                 'version = 2\n[[relations]]\nid = "tests"\nreverse_id = "tested_by"\n'
                 '[filesets]\na = "@/a.py"\n[[rules]]\nrelation = "tests"\n'
-                'source = "a"\ntarget = { union = ["a", "@/b.py"] }\n',
+                'source = "a"\ntarget = "a | @/b.py"\n',
                 "rule 1 (`tests`) > target > rule selection > physical selections are not allowed in rules",
             ),
         ],
@@ -1202,15 +1203,15 @@ id = "links"
 reverse_id = "linked_by"
 
 [filesets]
-docs = { glob = "@/docs/*.md" }
-guides = { glob = "@/guides/*.md" }
-drafts = { glob = "@/drafts/*.md" }
-search = { union = ["docs", "guides"] }
+docs = "@/docs/*.md"
+guides = "@/guides/*.md"
+drafts = "@/drafts/*.md"
+search = "docs | guides"
 
 [[rules]]
 relation = "links"
-source = { difference = [{ union = ["guides", "docs"] }, "drafts"] }
-target = { union = ["docs", "guides"] }
+source = "(guides | docs) - drafts"
+target = "docs | guides"
 """,
             encoding="utf-8",
         )
@@ -1236,7 +1237,7 @@ target = { union = ["docs", "guides"] }
             """version = 2
 
 [filesets]
-docs = { union = ["@/docs/./index.md", "@/guide.md", "@/docs/index.md"] }
+docs = "@/docs/./index.md | @/guide.md | @/docs/index.md"
 """,
             encoding="utf-8",
         )
@@ -1260,11 +1261,11 @@ docs = { union = ["@/docs/./index.md", "@/guide.md", "@/docs/index.md"] }
             """version = 2
 
 [filesets.source]
-files = { glob = "@/src/*.py" }
+files = "@/src/*.py"
 properties = { module = "example" }
 
 [filesets.derived]
-files = { fileset = "source", properties = { module = "$M" } }
+files = "source[module=$M]"
 properties = { module_name = "{M}" }
 """,
             encoding="utf-8",
@@ -1294,7 +1295,7 @@ reverse_id = "governs"
 
 [filesets]
 readme = "@/README.md"
-docs = { union = ["@/guide.md", "@/./README.md"] }
+docs = "@/guide.md | @/./README.md"
 """,
             encoding="utf-8",
         )
@@ -1510,10 +1511,10 @@ class TestFilesets:
         config_path.write_text(
             """version = 2
 [filesets]
-unused = { union = [] }
+unused = "[]"
 
 [filesets.sources]
-files = { glob = "@/src/{**package}/{*module}.py" }
+files = "@/src/{**package}/{*module}.py"
 properties = { package = "{package}", module = "{module}" }
 """,
             encoding="utf-8",
@@ -1541,17 +1542,17 @@ properties = { package = "{package}", module = "{module}" }
         config_path.write_text(
             """version = 2
 [filesets]
-python = { fileset = "commands", properties = { package = "" } }
+python = "commands[package=missing]"
 
 [filesets.modules]
-files = { fileset = "commands", properties = { module = "$module", package = "" } }
+files = "commands[module=$module, package=missing]"
 properties = { module = "example.{module}", kind = "" }
 
 [filesets.commands]
-files = { union = [
-    { glob = "@/commands/{*package}/{*command}.py" },
-    { glob = "@/src/{*command}.py" },
-] }
+files = '''
+    @/commands/{*package}/{*command}.py
+    | @/src/{*command}.py
+'''
 properties = { module = "{command}", package = "{package?}", kind = "command=tool " }
 """,
             encoding="utf-8",
@@ -1582,7 +1583,7 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
     @pytest.mark.parametrize(("protocol", "separator"), [("human", ": "), ("llm", "=")])
     def test_marks_missing_input_with_its_memberships(self, tmp_path: Path, protocol: str, separator: str) -> None:
         config_path = tmp_path / "depmesh.toml"
-        config_path.write_text('version = 2\n[filesets]\npython = { glob = "@/src/*.py" }\n', encoding="utf-8")
+        config_path.write_text('version = 2\n[filesets]\npython = "@/src/*.py"\n', encoding="utf-8")
 
         result = CliRunner().invoke(
             app, ["--config", str(config_path), "-p", protocol, "filesets", "inspect", "@/src/future.py"]
@@ -1598,7 +1599,7 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
     @pytest.mark.parametrize(("protocol", "separator"), [("human", ": "), ("llm", "="), ("automation", "")])
     def test_inspects_path_with_trailing_space(self, tmp_path: Path, protocol: str, separator: str) -> None:
         config_path = tmp_path / "depmesh.toml"
-        config_path.write_text('version = 2\n[filesets]\nentries = { glob = "@/dir/*" }\n', encoding="utf-8")
+        config_path.write_text('version = 2\n[filesets]\nentries = "@/dir/*"\n', encoding="utf-8")
         filename = " "
         touch(tmp_path / "dir" / filename)
         artifact = f"@/dir/{filename}"
@@ -1657,7 +1658,7 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
 first = "@/a.py"
 
 [filesets.packages]
-files = { glob = "@/src/{**package}/{*module}.py" }
+files = "@/src/{**package}/{*module}.py"
 properties = { package = "{package}" }
 """,
             encoding="utf-8",

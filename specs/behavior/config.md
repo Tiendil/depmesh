@@ -8,13 +8,6 @@ This document describes Depmesh configuration and the rules that establish relat
 
 This specification applies to the configuration file, its validation, and the observable semantics of filesystem-backed dependency discovery.
 
-## Dictionary
-
-- `configuration root` — the directory containing the selected configuration file.
-- `binding` — a name paired with a string or the distinguished value `MISSING`.
-- `MISSING` — a binding value that represents an absent resolved property.
-- `UNBOUND` — the absence of a binding for a name in a match.
-
 ## Configuration file discovery
 
 Depmesh MUST follow the Path resolution, Existing configuration selection, Configuration loading, and Configuration initialization contracts in `specs/behavior/config.md` in `llm-tool-cli`.
@@ -46,7 +39,7 @@ description = "Specifications that apply to the artifact."
 reverse_description = "Artifacts governed by the specification."
 
 [filesets]
-python_files = { glob = "@/**/*.py" }
+python_files = "@/**/*.py"
 python_spec = "@/specs/python.md"
 
 [[rules]]
@@ -81,6 +74,7 @@ Dots in names are literal characters.
 Use quoted TOML keys for names that contain dots.
 
 A definition MUST be either a selection expression or a descriptor with a required `files` selection expression and an optional `properties` table.
+Both the shorthand and the `files` field MUST follow the [selection expression contract](./expressions.md) for fileset definitions.
 The shorthand expression and a descriptor with no `properties` both declare an empty property map.
 Descriptors MAY use inline or ordinary TOML tables.
 
@@ -95,132 +89,6 @@ Fileset definitions MAY refer to other filesets, including filesets declared lat
 This applies to both bare fileset references and scoped property selectors.
 References MUST name declared filesets and MUST form an acyclic graph.
 
-## Selection expressions
-
-Fileset definitions and rule endpoints MUST use the expression forms below.
-Depmesh MUST compare selections in their normalized forms.
-For a given path, a successful match MUST produce one unambiguous binding assignment.
-
-| Expression | Example | Where allowed |
-|---|---|---|
-| Exact path | `"@/README.md"` | Fileset definitions |
-| Glob | `{ glob = "@/src/**/*.py" }` | Fileset definitions |
-| Bare fileset reference | `"backend_python"` | Fileset definitions and rule endpoints |
-| Scoped property selector | `{ fileset = "backend_modules", properties = { module = "library" } }` | Fileset definitions and rule endpoints |
-| Catalog-wide property selector | `{ properties = { kind = "module_artifacts" } }` | Rule endpoints |
-| Union | `{ union = ["backend_python", "frontend_typescript"] }` | Fileset definitions and rule endpoints |
-| Intersection | `{ intersection = ["backend_python", "backend_tests"] }` | Fileset definitions and rule endpoints |
-| Difference | `{ difference = ["backend_python", "backend_tests"] }` | Fileset definitions and rule endpoints |
-
-The allowed forms and context restrictions MUST apply at every nesting level.
-A set operation in a fileset definition MAY combine exact paths, globs, bare fileset references, and scoped property selectors.
-A set operation MUST use its named form.
-A union MAY have no operands, in which case it selects no paths.
-A union MUST have distinct immediate operands.
-An intersection MUST have at least one operand.
-A difference MUST have two operands, in inclusion and exclusion order.
-
-A bare fileset reference MUST evaluate the named fileset's selection with that definition's relevant bindings.
-It MUST report ambiguous matches and select members without evaluating the referenced fileset's own property templates.
-Property selectors within that fileset's selection still resolve properties from the filesets they select.
-A bare reference supplies no bindings to the enclosing expression and exports no captures or properties.
-
-### Paths and globs
-
-Exact paths MUST follow the Identifiers, Normalization, and Filesystem containment contracts in `specs/behavior/paths.md` in `llm-tool-cli`.
-Configured globs MUST follow the project glob contract under Glob patterns in that specification.
-Depmesh MUST normalize and validate configured globs during configuration loading.
-Configured paths and patterns use the configuration root as their base.
-Configuration and output MUST use `/` as the separator and `@/` to identify a project-root-anchored path.
-A string selection beginning with `@/` is the literal identity of a file.
-Depmesh MUST compare and deduplicate paths by their normalized identities.
-
-Globs match the entire normalized path.
-A glob MAY declare captures using `{*name}` for one segment and `{**name}` for text that can span segments.
-Capture syntax and matching MUST follow the shared Glob patterns contract.
-Each declared capture MUST supply a binding on a match, including when its value is the empty string.
-
-### Bindings
-
-Capture names and property-selector variables MUST start with an ASCII letter or underscore and contain only ASCII letters, ASCII digits, and underscores.
-Names are case-sensitive and local to the containing fileset definition or relation rule.
-Captures and property selectors within that scope use the same binding namespace.
-
-A supplied string, including the empty string, MUST compare equal only to the same string.
-`MISSING` MUST compare equal only to `MISSING`.
-An `UNBOUND` name supplies no value for an equality comparison.
-The strings `"MISSING"` and `"UNBOUND"` are ordinary literal strings in configuration.
-
-For ambiguity checks, a binding is relevant when used by an enclosing expression comparison, a property template, or a shared rule variable.
-Depmesh MUST determine relevant names from the containing fileset definition or rule.
-They MUST be independent of the query, requested properties, and values supplied by the opposite rule endpoint.
-Unused captures MAY differ or be absent across matching alternatives.
-
-### Property selectors
-
-A property selector MUST have a nonempty `properties` table.
-In a fileset definition it MUST name a fileset with the `fileset` field.
-In a rule it MAY omit that field to select across the catalog.
-
-All constraints MUST be satisfied by one member's resolved property map in a fileset, together with the member's `identity` when requested.
-A catalog-wide selector MUST combine the scoped matches under the same ambiguity rules as a union.
-A constraint MUST name a property declared in at least one fileset or the built-in `identity`.
-A member's map can lack a property, including when its fileset leaves that property undeclared.
-Catalog-wide selectors that accept an absent property can match members of these filesets.
-
-Each constraint MUST use one of the following forms.
-
-- A literal string matches an equal resolved value. The empty string matches an absent property.
-- A nonempty array of literal strings matches any of those literals. An empty string entry matches an absent property.
-- `"$NAME"` requires a resolved value and binds that value to `NAME`.
-- `"$NAME?"` binds `NAME` to the resolved value if present or to `MISSING` if absent.
-
-An initial `$$` escapes one leading dollar and makes the value a literal.
-An initial single dollar introduces a variable, with an optional trailing `?`.
-All other strings are literals.
-Depmesh MUST compare literals for exact equality without interpreting pattern or template syntax.
-
-A literal beginning with `@/` MUST be normalized as a file identity.
-Such literals are permitted only in fileset definitions.
-The built-in `identity` supplies the normalized path of an individual member and MUST take a variable constraint.
-The optional form has the same meaning for `identity` because each member has a path.
-
-A selector MUST supply only its explicitly named bindings.
-Repeated names within a selector MUST bind equal values for it to match.
-The selector MUST report an ambiguity in the referenced fileset's selection even when its constraints would accept only one of the conflicting assignments.
-
-### Set operations
-
-Set operations MUST use each evaluated operand's own match and propagate any ambiguity as a configuration error.
-
-A union MUST select a path exactly when at least one operand matches and all matching operands agree on their assignments for every relevant name.
-This agreement MUST include whether each name is bound.
-Depmesh MUST report conflicts regardless of operand order.
-
-An intersection MUST select a path exactly when every operand matches and their supplied bindings agree on shared names.
-An operand in which a name is `UNBOUND` leaves other operands free to supply it.
-The result MUST combine the compatible bindings.
-
-A difference MUST select a path exactly when its inclusion matches and its exclusion has no compatible match for that path.
-The exclusion MAY use only names guaranteed by the inclusion.
-The result MUST contain only the inclusion's bindings.
-
-### Binding availability
-
-Depmesh MUST establish binding guarantees from the expression structure independently of filesystem state.
-
-| Expression | Guaranteed bindings |
-|---|---|
-| Exact path or bare fileset reference | None |
-| Glob | Every capture in the normalized pattern |
-| Property selector | Every required or optional variable in its constraints |
-| Union | Names guaranteed by every operand, with none for an empty union |
-| Intersection | Names guaranteed by any operand |
-| Difference | Names guaranteed by its inclusion operand |
-
-A name can be supplied by some alternatives without being guaranteed.
-Names used only in an exclusion operand are unavailable to the enclosing expression.
-
 ## Property definitions and values
 
 Each fileset MUST have one property definition map.
@@ -233,7 +101,7 @@ A template MAY be a constant or refer to bindings supplied by the fileset's sele
 A property selector in that selection can bind values from another fileset for use in these templates.
 The new fileset resolves only the properties it declares.
 
-A required reference `{name}` MUST name a binding guaranteed by the selection.
+A required reference `{name}` MUST name a [binding guaranteed by the selection](./expressions.md#binding-availability).
 Evaluation MUST require a nonempty string value for the binding.
 An empty string, `MISSING`, or `UNBOUND` MUST cause a required reference to fail, including when an optional reference would omit the same property.
 The diagnostic MUST identify the binding name and the property template.
@@ -255,12 +123,13 @@ Each rule MUST have exactly three fields.
 - `source` — a selection expression for one endpoint.
 - `target` — a selection expression for the other endpoint.
 
+Both `source` and `target` MUST follow the [selection expression contract](./expressions.md) for rule endpoints.
 A query using the canonical ID uses the queried artifact as the source.
 A query using the reverse ID uses the queried artifact as the target.
 Both directions MUST use the same rules, selection conditions, and binding equality.
 
 Variable names are shared across the endpoints, even when they bind different properties.
-Each endpoint MUST independently guarantee every name used by the rule.
+Each endpoint MUST independently [guarantee a binding](./expressions.md#binding-availability) for every name used by the rule.
 An optional selector variable guarantees a binding even when the value is `MISSING`.
 
 **Example:** A rule can bind the same variable to a file's `identity` at one endpoint and a test's `named_for` value at the other.
@@ -284,18 +153,18 @@ id = "tested_by"
 reverse_id = "tests"
 
 [filesets]
-python_files = { glob = "@/src/**/*.py" }
-test_files = { glob = "@/src/**/tests/**/*.py" }
-production = { difference = ["python_files", "test_files"] }
+python_files = "@/src/**/*.py"
+test_files = "@/src/**/tests/**/*.py"
+production = "python_files - test_files"
 
 [filesets.named_tests]
-files = { glob = "@/src/{**package}/tests/test_{*module}.py" }
+files = "@/src/{**package}/tests/test_{*module}.py"
 properties = { named_for = "@/src/{package?}/{module}.py" }
 
 [[rules]]
 relation = "tested_by"
-source = { fileset = "production", properties = { identity = "$P" } }
-target = { fileset = "named_tests", properties = { named_for = "$P" } }
+source = "production[identity=$P]"
+target = "named_tests[named_for=$P]"
 ```
 
 For `@/src/tests/test_app.py`, the recursive capture supplies an empty string.
@@ -345,7 +214,7 @@ Configuration loading MUST enforce the declaration constraints in the following 
 - [TOML structure](#toml-structure), including the schema version and supported fields.
 - [Relations](#relations), including distinct IDs in both directions.
 - [Filesets](#filesets), including declared names and acyclic references.
-- [Selection expressions](#selection-expressions), including context restrictions and binding availability.
+- [Selection expressions](./expressions.md), including context restrictions and binding availability.
 - [Property definitions and values](#property-definitions-and-values), including template references to available bindings.
 - [Rules](#rules), including relation IDs and binding guarantees for both endpoints.
 
@@ -355,7 +224,7 @@ This check MUST compare exact-path and glob selectors declared in different file
 It MUST compare exact paths by their normalized identities and compare globs by their canonical path matchers.
 Exact paths and globs are distinct selector forms because they have different discovery behavior for missing files.
 
-To compare globs, Depmesh MUST use the normalized matcher structure under the contract referenced in [Paths and globs](#paths-and-globs).
+To compare globs, Depmesh MUST use the normalized matcher structure under the contract referenced in [Paths and globs](./expressions.md#paths-and-globs).
 Captured and uncaptured forms of the same wildcard MUST contribute the same matching operation to this comparison, regardless of capture names.
 The comparison MUST preserve wildcard boundaries, character classes, and recursive wildcard behavior.
 
@@ -366,16 +235,16 @@ Each error requires one named fileset to define the shared selector, with refere
 A bare reference to that fileset supplies membership.
 When a consumer needs capture-derived values, use properties of the shared fileset and bind those properties through a scoped selector.
 
-**Example:** With `readme = "@/README.md"` and a declared `guides` fileset, `documentation = { union = ["readme", "guides"] }` includes the README through the shared declaration.
+**Example:** With `readme = "@/README.md"` and a declared `guides` fileset, `documentation = "readme | guides"` includes the README through the shared declaration.
 
-**Counterexample:** With the same `readme` and `guides` filesets, `documentation = { union = ["@/./README.md", "guides"] }` fails configuration loading.
+**Counterexample:** With the same `readme` and `guides` filesets, `documentation = "@/./README.md | guides"` fails configuration loading.
 The nested exact selector normalizes to the identity declared by `readme`.
 
-**Example:** Separate filesets can declare `{ glob = "@/src/{*left}{*right}.py" }` and `{ glob = "@/src/**.py" }`.
+**Example:** Separate filesets can declare `"@/src/{*left}{*right}.py"` and `"@/src/**.py"`.
 The first pattern has two wildcards that each stay within a path segment.
 The recursive wildcard in the second pattern can cross directory boundaries.
 
-**Counterexample:** Declaring `{ glob = "@/src/{**package}/{*module}.py" }` in one fileset and `{ glob = "@/src/**/*.py" }` in another fails configuration loading.
+**Counterexample:** Declaring `"@/src/{**package}/{*module}.py"` in one fileset and `"@/src/**/*.py"` in another fails configuration loading.
 Both patterns have the same canonical matcher.
 
 ### Repeated fixed groups
@@ -395,16 +264,13 @@ The following configuration violates this rule.
 version = 2
 
 [filesets]
-docs = { glob = "@/docs/**/*.md" }
-examples = { glob = "@/examples/**/*.md" }
-guides = { glob = "@/guides/**/*.md" }
+docs = "@/docs/**/*.md"
+examples = "@/examples/**/*.md"
+guides = "@/guides/**/*.md"
 readme = "@/README.md"
-drafts = { glob = "@/**/drafts/**/*.md" }
-search_documents = { union = ["docs", "examples", "guides", "readme"] }
-published_documents = { difference = [
-  { union = ["examples", "docs", "guides", "readme"] },
-  "drafts",
-] }
+drafts = "@/**/drafts/**/*.md"
+search_documents = "docs | examples | guides | readme"
+published_documents = "(examples | docs | guides | readme) - drafts"
 ```
 
 ### Property naming
@@ -414,19 +280,19 @@ If all sources of a copied binding are scoped selectors of the same resolved pro
 Within one fileset, a direct copy of a binding in a given required or optional form MUST be declared under at most one property name.
 A property naming error MUST identify the fileset and the affected properties by name.
 
-**Example:** A fileset using `files = { fileset = "module_sources", properties = { module = "$M" } }` can declare `properties = { module = "{M}" }` to copy the value under the source property name.
+**Example:** A fileset using `files = "module_sources[module=$M]"` can declare `properties = { module = "{M}" }` to copy the value under the source property name.
 The same property map can include `module_label = "Module {M}"` because that template derives a new string.
 
 **Counterexample:** With the same scoped selector, `properties = { module_name = "{M}" }` fails configuration loading because the template copies `module` under a different name.
 
-**Counterexample:** With `files = { glob = "@/modules/{*name}.md" }`, `properties = { module = "{name}", module_name = "{name}" }` fails configuration loading.
+**Counterexample:** With `files = "@/modules/{*name}.md"`, `properties = { module = "{name}", module_name = "{name}" }` fails configuration loading.
 Both property names directly copy the same capture.
 
 ### Errors during matching and discovery
 
-Depmesh MAY detect an ambiguity that depends on a particular path when it matches that path.
-An ambiguous match or conflicting property assignment MUST be a configuration error when encountered.
-The diagnostic MUST identify the file, the affected fileset or rule expression, and the conflicting bindings or property assignments.
+Depmesh MUST report [ambiguous matches](./expressions.md#validation-and-errors) as specified for selection expressions.
+A conflicting property assignment MUST be a configuration error when encountered.
+The diagnostic MUST identify the file, the affected fileset or rule expression, and the conflicting property assignments.
 Template evaluation errors and invalid paths MUST follow the applicable configuration or environment error contracts.
 Filesystem access failures MUST follow the shared environment error contract.
 

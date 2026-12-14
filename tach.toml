@@ -79,6 +79,11 @@ depends_on = []
 layer = "domain"
 
 [[modules]]
+path = "depmesh.expressions"
+depends_on = ["depmesh.filesets"]
+layer = "project"
+
+[[modules]]
 path = "depmesh.filesets"
 depends_on = ["depmesh.core", "depmesh.domain", "depmesh.workspace"]
 layer = "project"
@@ -105,6 +110,7 @@ depends_on = [
     "depmesh.core",
     "depmesh.discovery",
     "depmesh.domain",
+    "depmesh.expressions",
     "depmesh.filesets",
 ]
 layer = "project"

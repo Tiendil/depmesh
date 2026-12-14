@@ -208,7 +208,7 @@ reverse_description = "Artifacts governed by the specification."
 [filesets]
 readme = "@/README.md"
 readme_spec = "@/specs/documentation/readme.md"
-python_files = { glob = "@/**/*.py" }
+python_files = "@/**/*.py"
 python_spec = "@/specs/python.md"
 
 [[rules]]

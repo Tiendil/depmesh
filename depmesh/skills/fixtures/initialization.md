@@ -47,7 +47,7 @@ For a project with an application spec, use one scope for the implementation fil
 
 ```toml
 [filesets]
-application = { glob = "@/src/app/**/*.py" }
+application = "@/src/app/**/*.py"
 application_spec = "@/specs/behavior/app.md"
 
 [[rules]]
@@ -70,17 +70,17 @@ description = "Tests that verify the artifact."
 reverse_description = "Artifacts verified by the test."
 
 [filesets.modules]
-files = { glob = "@/src/{*module}.py" }
+files = "@/src/{*module}.py"
 properties = { module = "{module}" }
 
 [filesets.module_tests]
-files = { glob = "@/tests/test_{*module}.py" }
+files = "@/tests/test_{*module}.py"
 properties = { module = "{module}" }
 
 [[rules]]
 relation = "tested_by"
-source = { fileset = "modules", properties = { module = "$M" } }
-target = { fileset = "module_tests", properties = { module = "$M" } }
+source = "modules[module=$M]"
+target = "module_tests[module=$M]"
 ```
 
 For `@/src/app.py`, the source binds `M` to `app`, which also matches `@/tests/test_app.py`. The `tests` direction looks up the module from the test with the same binding.

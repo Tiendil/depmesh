@@ -9,7 +9,8 @@ from llm_tool_cli.core.entities import BaseEntity
 
 from depmesh.discovery.entities import Rule
 from depmesh.domain.entities import RelationId
-from depmesh.filesets import FilesetDefinition, PropertyDefinitions, SelectionExpression, SelectionInput
+from depmesh.expressions import SelectionInput
+from depmesh.filesets import FilesetDefinition, PropertyDefinitions
 
 
 class _FilesetDescriptor(BaseEntity):
@@ -17,15 +18,12 @@ class _FilesetDescriptor(BaseEntity):
     properties: PropertyDefinitions = pydantic.Field(default_factory=dict)
 
 
-def _fileset_definition(value: _FilesetDescriptor | SelectionExpression) -> FilesetDefinition:
-    if isinstance(value, _FilesetDescriptor):
-        return FilesetDefinition(selection=value.files, properties=value.properties)
-    return FilesetDefinition(selection=value)
-
-
 type FilesetInput = Annotated[
     FilesetDefinition,
-    pydantic.ValidateAs(_FilesetDescriptor | SelectionInput, _fileset_definition),
+    pydantic.ValidateAs(
+        _FilesetDescriptor, lambda value: FilesetDefinition(selection=value.files, properties=value.properties)
+    ),
+    pydantic.BeforeValidator(lambda value: {"files": value} if isinstance(value, str) else value),
 ]
 
 
@@ -35,9 +33,10 @@ class _RuleTable(BaseEntity):
     target: SelectionInput
 
 
-type RuleInput = pydantic.InstanceOf[Rule] | Annotated[
+type RuleInput = Annotated[
     Rule,
     pydantic.ValidateAs(
         _RuleTable, lambda value: Rule(relation=value.relation, source=value.source, target=value.target)
     ),
+    pydantic.WrapValidator(lambda value, handler: value if isinstance(value, Rule) else handler(value)),
 ]

@@ -19,7 +19,12 @@ The following topics are out of scope:
 - `artifact` — an entity whose dependencies can be queried by `depmesh`.
   Artifacts are currently identified by project paths, but the concept is not limited to path-based identifiers.
 - `dependency` — an artifact related to an input artifact by a configured relation.
+- `configuration root` — the directory containing the selected configuration file.
 - `fileset` — a named collection of file identities.
+- `selection expression` — a condition that selects file identities and supplies bindings for each match.
+- `binding` — a name paired with a string or the distinguished value `MISSING`.
+- `MISSING` — a binding value that represents an absent resolved property.
+- `UNBOUND` — the absence of a binding for a name in a match.
 - `property definition` — a named string template declared by a fileset.
 - `resolved property` — a named nonempty string value that belongs to a member in a particular fileset.
 - `relation` — a configured dependency category that connects artifacts and supports queries in two directions.

@@ -16,7 +16,7 @@ reverse_description = "Artifacts governed by the specification."
 [filesets]
 readme = "@/README.md"
 "spec.documentation.readme" = "@/specs/documentation/readme.md"
-python_files = { glob = "@/**/*.py" }
+python_files = "@/**/*.py"
 python_spec = "@/specs/python.md"
 
 [[rules]]
@@ -32,7 +32,7 @@ target = "python_spec"
 
 The required `version` field must be the integer `2`. The top-level `relations` and `rules` arrays and the `filesets` table may be omitted and default to empty. Unknown fields fail validation.
 
-The directory containing the active configuration is the project root. Prefer `@/` to anchor paths and glob patterns at that root. Use `/` as the separator. Relative configuration patterns use the project root, and relative CLI arguments use the invocation directory. Dependency output uses normalized root-anchored paths.
+The directory containing the active configuration is the project root. Use `@/` to anchor paths and glob patterns at that root. Use `/` as the separator. Relative patterns in `glob()` use the project root, and relative CLI arguments use the invocation directory. Dependency output uses normalized root-anchored paths.
 
 The Python rule covers `.py` files in the project root and its subdirectories. Query a Python file to find its specification, or query the specification to list the Python files it governs.
 
@@ -49,29 +49,36 @@ A rule connects a `source` selection to a `target` selection. A rule with no var
 
 ## Selection Expressions
 
-Fileset definitions and rule endpoints use the same expression language. A property selector selects files by their resolved properties. In a rule, omitting `fileset` from a property selector searches all named filesets. Inside a fileset definition, a property selector must name a fileset. Use literal file identities in property constraints only within fileset definitions.
+Write each selection as a TOML string. Fileset definitions and rule endpoints use the same expression language. The examples below include the TOML quotes. Single quotes around an expression let you use double quotes for literals inside it.
 
 | Expression | Example | Where to use it |
 |---|---|---|
 | Exact path | `"@/README.md"` | Fileset definitions |
-| Glob | `{ glob = "@/src/**/*.py" }` | Fileset definitions |
+| Glob | `"@/src/**/*.py"` | Fileset definitions |
 | Fileset name | `"backend_code"` | Fileset definitions and rules |
-| Scoped property selector | `{ fileset = "backend_code", properties = { module = "$M" } }` | Fileset definitions and rules |
-| Catalog-wide property selector | `{ properties = { kind = "module_specification", module = "$M" } }` | Rules |
-| Union | `{ union = ["backend_code", "frontend_code"] }` | Fileset definitions and rules |
-| Intersection | `{ intersection = ["backend_code", "tests"] }` | Fileset definitions and rules |
-| Difference | `{ difference = ["backend_code", "tests"] }` | Fileset definitions and rules |
+| Scoped property selector | `"backend_modules[module=$M]"` | Fileset definitions and rules |
+| Catalog-wide property selector | `'*[kind="module_specification", module=$M]'` | Rules |
+| Union | See `release_files` below | Fileset definitions and rules |
+| Intersection | `"backend_code & tests"` | Fileset definitions and rules |
+| Difference | `"backend_code - tests"` | Fileset definitions and rules |
+| Empty selection | `"[]"` | Fileset definitions and rules |
 
-Set operations accept nested expressions. An empty union selects nothing. The immediate operands of each union must be distinct after normalization. An intersection requires at least one operand. A difference takes exactly two operands in inclusion, exclusion order.
+The restrictions in the table apply at every nesting level. A rule can use `*[kind="module_code"]` to search every named fileset. Inside a fileset definition, a property selector must name a fileset. Literal file identities in property constraints are allowed only within fileset definitions.
+
+Use `|` for union. Use parentheses when mixing operators, as in `(backend_code | frontend_code) - tests`, or nesting differences. You can nest parentheses up to 128 levels. You can chain unions or intersections. The immediate operands of each union must be distinct after normalization. A difference takes exactly two operands and excludes the second from the first. Put spaces around `-` because a hyphen can be part of a name.
 
 ```toml
 [filesets]
-backend_code = { glob = "@/src/**/*.py" }
-tests = { glob = "@/src/**/tests/**/*.py" }
-production_code = { difference = ["backend_code", "tests"] }
+backend_code = "@/src/**/*.py"
+tests = "@/src/**/tests/**/*.py"
+production_code = "backend_code - tests"
+release_files = '''
+  (production_code | @/tools/**/*.py)
+  - @/**/drafts/**
+'''
 ```
 
-Fileset names are nonempty and case-sensitive. The `@/` prefix is reserved for paths. Quote TOML keys containing dots so each is one name. Forward references are allowed. Circular references fail validation.
+Fileset names are nonempty and case-sensitive. The `@/` prefix is reserved for paths. Quote TOML keys containing dots so each is one name. Dots in expressions are part of the name. Bare names may contain ASCII letters, digits, underscores, dots and hyphens, with no leading hyphen. For other names and paths containing spaces or operator characters, use a double-quoted JSON string inside the expression, as in `notes = '"@/docs/Project notes.md"'`. Forward references are allowed. Circular references fail validation.
 
 A bare fileset name selects the referenced fileset's members. Use a property selector to filter by their properties or bind property values to variables. Each file has a separate property map in each fileset it belongs to.
 
@@ -83,22 +90,22 @@ Define a repeated fixed group once in a named fileset and reference it wherever 
 
 ```toml
 [filesets]
-docs = { glob = "@/docs/**/*.md" }
-guides = { glob = "@/guides/**/*.md" }
-drafts = { glob = "@/**/drafts/**/*.md" }
-all_documents = { union = ["docs", "guides"] }
-published_documents = { difference = ["all_documents", "drafts"] }
+docs = "@/docs/**/*.md"
+guides = "@/guides/**/*.md"
+drafts = "@/**/drafts/**/*.md"
+all_documents = "docs | guides"
+published_documents = "all_documents - drafts"
 ```
 
 If a consumer needs values captured by the group, expose them as properties of the shared fileset and bind them with a scoped property selector.
 
 ### Paths And Globs
 
-An `@/` string selects an exact path. Use a `glob` table for patterns. Globs match the entire normalized path and are case-sensitive. `*` and `?` stay within one segment, and `**` can cross directories. `**/` also matches zero directory levels. Bracket classes and escapes such as `[*]` are supported.
+An `@/` path selects an exact file unless it contains glob syntax. Globs match the entire normalized path and are case-sensitive. `*` and `?` stay within one segment, and `**` can cross directories. `**/` also matches zero directory levels. Bracket classes and escapes such as `[*]` are supported.
 
 `{*name}` captures text in one path segment, and `{**name}` can capture text across segments. An omitted directory in a recursive capture supplies an empty string. Capture names start with an ASCII letter or underscore, contain only ASCII letters, digits, and underscores, and must be unique within the pattern.
 
-Exact paths can select missing files. Globs discover existing regular files, including untracked and hidden files. An explicitly queried path can match a glob before the file exists.
+Exact paths can select missing files. Globs discover existing regular files, including untracked and hidden files. An explicitly queried path can match a glob before the file exists. Use `exact("@/docs/v[1].md")` to treat the brackets as literal filename characters. Use `glob("@/README.md")` to discover the README only when it exists.
 
 Paths must stay inside the project root. Depmesh rejects symlinks below the root when resolving explicit paths or the literal prefix of a glob. Glob discovery skips symlinks encountered during traversal.
 
@@ -110,15 +117,15 @@ For this check, Depmesh treats each captured wildcard as its uncaptured form, re
 
 ## Properties And Bindings
 
-Use a fileset descriptor with a `files` expression and an optional `properties` table. A shorthand selection such as `backend_code = { glob = "@/src/**/*.py" }` defines a fileset with an empty property map. Use the same descriptor syntax in inline or ordinary TOML tables.
+Use a fileset descriptor with a `files` expression and an optional `properties` table. A shorthand selection such as `backend_code = "@/src/**/*.py"` defines a fileset with an empty property map. Use the same descriptor syntax in inline or ordinary TOML tables.
 
 ```toml
 [filesets.backend_modules]
-files = { glob = "@/src/{*module}/**/*.py" }
+files = "@/src/{*module}/**/*.py"
 properties = { kind = "module_code", module = "{module}" }
 
 [filesets.module_specs]
-files = { glob = "@/specs/modules/{*module}.md" }
+files = "@/specs/modules/{*module}.md"
 properties = { kind = "module_specification", module = "{module}" }
 ```
 
@@ -128,13 +135,13 @@ Property definitions are string templates. A nonempty constant applies to every 
 
 ### Property Selectors
 
-A selector's `properties` table must contain at least one constraint. All constraints apply to a single member's property map in a fileset. Each property name must be declared in at least one fileset or be the built-in `identity` selector.
+Place one or more comma-separated constraints in brackets after a fileset name or `*`. All constraints apply to a single member's property map in a fileset. Each property name must be declared in at least one fileset or be the built-in `identity` selector.
 
-- Depmesh compares literal constraints to resolved property values exactly. Use `""` to match an absent property.
-- A nonempty array of literal strings matches any of those values, including an absent property if the array contains `""`.
-- `"$M"` requires a property value and binds it to `M`.
-- `"$M?"` binds `M` to the property value or to the distinguished value `MISSING` when the property is absent.
-- Use `$$` to escape a leading dollar sign. `"$$M"` matches `$M`, and `"app.$M"` matches `app.$M`.
+- `module="library"` matches a literal value exactly. Quoted `"$M"` matches the literal text `$M`.
+- `module=missing` matches an absent property. An empty string is invalid in a constraint.
+- `module in ["library", "cli", missing]` matches any listed value, including an absent property. The list must be nonempty and cannot contain variables.
+- `module=$M` requires a property value and binds it to `M`.
+- `module=$M?` binds `M` to the property value or to the distinguished value `MISSING` when the property is absent.
 
 Variable names use the same allowed characters as capture names. Repeated names must bind equal values. `MISSING` compares equal only to `MISSING`. A name that a branch never supplies is unbound. An empty string supplied by a glob capture is a separate value.
 
@@ -144,7 +151,7 @@ A new fileset can reuse an existing property by binding a variable in a selector
 
 ```toml
 [filesets.library_code]
-files = { fileset = "backend_modules", properties = { kind = "$K", module = "library" } }
+files = 'backend_modules[kind=$K, module="library"]'
 properties = { kind = "{K}" }
 ```
 
@@ -152,7 +159,7 @@ properties = { kind = "{K}" }
 
 A template directly copies a binding when the entire template is a single reference. For each binding, a fileset can declare at most one required copy (`"{module}"`) and one optional copy (`"{module?}"`). A template with additional text, such as `"Module {module}"`, derives a value and falls outside these naming rules.
 
-If a binding comes only from scoped selectors that all bind the same resolved property name, a direct copy must keep that name. This applies even when the selectors use different filesets. In `library_code` above, `kind = "$K"` supplies `K`, so the direct copy keeps the name `kind` in `kind = "{K}"`.
+If a binding comes only from scoped selectors that all bind the same resolved property name, a direct copy must keep that name. This applies even when the selectors use different filesets. In `library_code` above, `kind=$K` supplies `K`, so the direct copy keeps the name `kind` in `kind = "{K}"`.
 
 ### Combining Bindings
 
@@ -169,8 +176,8 @@ Each rule endpoint must independently guarantee every variable used in the rule.
 ```toml
 [[rules]]
 relation = "governed_by"
-source = { fileset = "backend_modules", properties = { module = "$M" } }
-target = { fileset = "module_specs", properties = { module = "$M" } }
+source = "backend_modules[module=$M]"
+target = "module_specs[module=$M]"
 ```
 
 Both `@/src/library/operations.py` and `@/specs/modules/library.md` bind `M` to `library`. Query `governed_by` from the source file to find the module specification or `governs` from the specification to find the module's source files.
@@ -187,13 +194,13 @@ description = "Tests that verify the artifact."
 reverse_description = "Artifacts verified by the test."
 
 [filesets.named_tests]
-files = { glob = "@/src/{**package}/tests/test_{*module}.py" }
+files = "@/src/{**package}/tests/test_{*module}.py"
 properties = { named_for = "@/src/{package?}/{module}.py" }
 
 [[rules]]
 relation = "tested_by"
-source = { fileset = "production_code", properties = { identity = "$P" } }
-target = { fileset = "named_tests", properties = { named_for = "$P" } }
+source = "production_code[identity=$P]"
+target = "named_tests[named_for=$P]"
 ```
 
 For `@/src/tests/test_app.py`, the `package` capture is empty. `{package?}` inserts that empty string and path normalization collapses the extra slash, so `named_for` resolves to `@/src/app.py`. For `@/src/library/tests/test_operations.py`, it resolves to `@/src/library/operations.py`.

@@ -256,6 +256,7 @@ This index lists the available specifications and their goals.
 - `specs/architecture/modules_and_roles.md` — Depmesh's package layout, roles, and dependency rules.
 - `specs/behavior/cli.md` — Depmesh's command-line interface.
 - `specs/behavior/config.md` — Depmesh configuration and the rules that establish relations between members of named filesets.
+- `specs/behavior/expressions.md` — how Depmesh selection expressions match files and bind values.
 - `specs/behavior/skill_fixtures.md` — packaged Markdown documentation printed by `depmesh skill`.
 - `specs/dictionary.md` — project-specific terminology shared by multiple specifications.
 - `specs/documentation/changelog.md` — requirements for changelog documentation.
@@ -494,7 +495,12 @@ The following topics are out of scope:
 - `artifact` — an entity whose dependencies can be queried by `depmesh`.
   Artifacts are currently identified by project paths, but the concept is not limited to path-based identifiers.
 - `dependency` — an artifact related to an input artifact by a configured relation.
+- `configuration root` — the directory containing the selected configuration file.
 - `fileset` — a named collection of file identities.
+- `selection expression` — a condition that selects file identities and supplies bindings for each match.
+- `binding` — a name paired with a string or the distinguished value `MISSING`.
+- `MISSING` — a binding value that represents an absent resolved property.
+- `UNBOUND` — the absence of a binding for a name in a match.
 - `property definition` — a named string template declared by a fileset.
 - `resolved property` — a named nonempty string value that belongs to a member in a particular fileset.
 - `relation` — a configured dependency category that connects artifacts and supports queries in two directions.
@@ -829,6 +835,8 @@ The following modules are its direct children.
   It MUST NOT contain narrower subsystem concepts merely because multiple modules use them.
   It MUST remain independent of subsystem rules, configuration and workspace specifics, and CLI and rendering concerns.
 - `depmesh.discovery` owns dependency rules and queries.
+- `depmesh.expressions` owns the selection expression language and parses configuration strings into typed selections from `depmesh.filesets`.
+  It MUST remain independent of rule declarations, workspace loading, and filesystem access.
 - `depmesh.filesets` owns named filesets, selection expressions, bindings, property definitions and resolution, membership, and member discovery.
   It MUST remain independent of relation rules, workspace loading, and CLI and rendering concerns.
 - `depmesh.workspace` owns the configuration schema, workspace compilation, and the starter configuration under `depmesh/workspace/fixtures/`.
@@ -907,7 +915,7 @@ The following kinds are ordered from the highest to the lowest dependency layer.
 - Edge — `depmesh.cli`.
 - Coordination — `depmesh.runtime`.
 - Projection — `depmesh.protocol`.
-- Domain-level — `depmesh.workspace`, `depmesh.discovery`, and `depmesh.filesets`.
+- Domain-level — `depmesh.workspace`, `depmesh.discovery`, `depmesh.expressions`, and `depmesh.filesets`.
 - Foundational — `depmesh.domain`, `depmesh.skills`, and `depmesh.core`.
 
 The root startup module `depmesh` is outside the declared kinds and follows the explicit startup dependency rule below.
@@ -920,9 +928,11 @@ Tach MUST enforce the declared module paths and dependency directions.
 The layers in `tach.toml` MUST preserve the order between module kinds and MAY define finer dependency layers within a kind.
 The domain-level modules MUST share one layer.
 
-A module dependency cycle MAY occur as an exception to the acyclicity requirement in `./specs/programming/modules_and_roles.md` when it involves only `depmesh.workspace`, `depmesh.discovery`, and `depmesh.filesets` and includes the `depmesh.filesets` dependency on `depmesh.workspace` for access to the active workspace.
+**Exception** The dependency of `depmesh.filesets` on `depmesh.workspace` for access to the active workspace MAY form the following cycles under the acyclicity requirement in `./specs/programming/modules_and_roles.md`.
 
-**Exception** The permitted cycles are `filesets → workspace → filesets` and `filesets → workspace → discovery → filesets`.
+- `filesets → workspace → filesets`
+- `filesets → workspace → discovery → filesets`
+- `filesets → workspace → expressions → filesets`
 
 Production code in the startup module MAY depend only on `depmesh.cli`.
 Tach represents its `__main__.py` separately as `depmesh.__main__`.

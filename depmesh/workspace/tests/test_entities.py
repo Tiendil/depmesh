@@ -45,7 +45,7 @@ class TestConfig:
             Config.model_validate({"version": version})
 
     def test_model_validate__preserves_fileset_name_and_path_whitespace(self) -> None:
-        config = Config.model_validate({"version": 2, "filesets": {"a": "@/a.md", " a ": "@//a.md "}})
+        config = Config.model_validate({"version": 2, "filesets": {"a": "@/a.md", " a ": '"@//a.md "'}})
 
         assert config.filesets[FilesetName("a")].selection == ExactPathSelection(path=ProjectPathId("@/a.md"))
         assert config.filesets[FilesetName(" a ")].selection == ExactPathSelection(path=ProjectPathId("@/a.md "))
@@ -56,10 +56,14 @@ class TestConfig:
             {"a": "unknown"},
             {"a": "b", "b": "a"},
             {"a": "@/../outside"},
-            {"a": {"glob": "@/src/{*bad-name}.py"}},
-            {"a": {"glob": "@/../*.py"}},
-            {"a": {"intersection": []}},
-            {"a": {"difference": ["@/a.md"]}},
+            {"a": "@/src/{*bad-name}.py"},
+            {"a": "@/../*.py"},
+            {"a": {"glob": "@/src/*.py"}},
+            {"a": {"union": ["@/a.md", "@/b.md"]}},
+            {"a": {"intersection": ["@/a.md", "@/b.md"]}},
+            {"a": {"difference": ["@/a.md", "@/b.md"]}},
+            {"a": {"files": {"glob": "@/src/*.py"}}},
+            {"a": {"files": "@/a.md", "properties": {"module": "a"}}, "b": 'a | *[module="a"]'},
             {"a": ["@/a.md"]},
             {"a": {"files": "@/a.md", "unknown": True}},
             {"a": {"files": "@/a.md", "properties": {"identity": "reserved"}}},
@@ -78,6 +82,25 @@ class TestConfig:
     def test_model_validate__rejects_invalid_filesets(self, filesets: object) -> None:
         with pytest.raises(pydantic.ValidationError):
             Config.model_validate({"version": 2, "filesets": filesets})
+
+    def test_model_validate__locates_each_invalid_selection_once(self) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            Config.model_validate(
+                {
+                    "version": 2,
+                    "filesets": {"docs": {"files": "a | )"}},
+                    "relations": [{"id": "links", "reverse_id": "linked_by"}],
+                    "rules": [{"relation": "links", "source": "a & )", "target": "a - )"}],
+                }
+            )
+
+        errors = caught.value.errors()
+        assert [error["loc"] for error in errors] == [
+            ("filesets", "docs", "files"),
+            ("rules", 0, "source"),
+            ("rules", 0, "target"),
+        ]
+        assert all("line 1, column 5" in error["msg"] for error in errors)
 
     @pytest.mark.parametrize(
         "relations",
@@ -106,17 +129,14 @@ class TestConfig:
             )
 
     @pytest.mark.parametrize(
-        ("value", "expected"),
+        ("selector", "expected"),
         [
-            ("$M?", VariableConstraint(name=BindingName("M"), optional=True)),
-            ("  $M?  ", LiteralConstraint(values=frozenset({PropertyValue("  $M?  ")}))),
-            (["", "  "], LiteralConstraint(values=frozenset({MISSING, PropertyValue("  ")}))),
+            ("a[module=$M?]", VariableConstraint(name=BindingName("M"), optional=True)),
+            ('a[module="  $M?  "]', LiteralConstraint(values=frozenset({PropertyValue("  $M?  ")}))),
+            ('a[module in [missing, "  "]]', LiteralConstraint(values=frozenset({MISSING, PropertyValue("  ")}))),
         ],
     )
-    def test_model_validate__classifies_property_constraint(
-        self, value: str | list[str], expected: PropertyConstraint
-    ) -> None:
-        selector = {"fileset": "a", "properties": {"module": value}}
+    def test_model_validate__classifies_property_constraint(self, selector: str, expected: PropertyConstraint) -> None:
         config = Config.model_validate(
             {
                 "version": 2,
@@ -143,18 +163,19 @@ class TestConfig:
             {"relation": "unknown", "source": "a", "target": "a"},
             {"relation": "tested_by", "input": {"type": "glob", "pattern": "@/a.py"}, "target": "a"},
             {"relation": "tested_by", "source": "a", "target": "a", "output": {"type": "list"}},
-            {"relation": "tested_by", "source": {"union": ["a", {"glob": "@/a.md"}]}, "target": "a"},
-            {"relation": "tested_by", "source": {"properties": {"module": "@/a.md"}}, "target": "a"},
-            {"relation": "tested_by", "source": {"properties": {"module": []}}, "target": "a"},
-            {"relation": "tested_by", "source": {"properties": {"module": ["$M"]}}, "target": "a"},
-            {"relation": "tested_by", "source": {"properties": {"module": "$M"}}, "target": "a"},
-            {"relation": "tested_by", "source": {"properties": {"module": "$invalid-name"}}, "target": "a"},
-            {
-                "relation": "tested_by",
-                "source": {"fileset": "a", "properties": {"module": "$ M?"}},
-                "target": {"fileset": "a", "properties": {"module": "$M"}},
-            },
-            {"relation": "tested_by", "source": {"properties": {"identity": "literal"}}, "target": "a"},
+            {"relation": "tested_by", "source": {"union": ["a"]}, "target": "a"},
+            {"relation": "tested_by", "source": "a", "target": {"properties": {"module": "a"}}},
+            {"relation": "tested_by", "source": "a | @/src/*.md", "target": "a"},
+            {"relation": "tested_by", "source": "a", "target": 'a - glob("@/a.md")'},
+            {"relation": "tested_by", "source": '*[module="@/a.md"]', "target": "a"},
+            {"relation": "tested_by", "source": '*[module in ["a", "@/a.md"]]', "target": "a"},
+            {"relation": "tested_by", "source": "*[module in []]", "target": "a"},
+            {"relation": "tested_by", "source": "*[module in [$M]]", "target": "a[module=$M]"},
+            {"relation": "tested_by", "source": "*[module=$M]", "target": "a"},
+            {"relation": "tested_by", "source": "*[module=$invalid-name]", "target": "a"},
+            {"relation": "tested_by", "source": "a[module=$ M?]", "target": "a[module=$M]"},
+            {"relation": "tested_by", "source": '*[identity="literal"]', "target": "a"},
+            {"relation": "tested_by", "source": '*[unknown="x"]', "target": "a"},
         ],
     )
     def test_model_validate__rejects_invalid_rules(self, rule: object) -> None:
@@ -177,7 +198,7 @@ class TestConfig:
             {
                 "version": 2,
                 "relations": [{"id": "links", "reverse_id": "linked_by"}],
-                "filesets": {"z": "@/z", "a": "@/a", "both": {"union": ["z", "a"]}},
+                "filesets": {"z": "@/z", "a": "@/a", "both": "z | a"},
                 "rules": [
                     {"relation": "links", "source": "both", "target": "a"},
                     {"relation": "links", "source": "z", "target": "both"},

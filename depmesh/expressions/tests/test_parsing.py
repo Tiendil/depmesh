@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+import pydantic
+import pytest
+
+from depmesh.expressions import SelectionInput
+from depmesh.expressions.parsing import _Parser, parse_selection
+from depmesh.filesets import SelectionExpression
+from depmesh.filesets.entities import MISSING
+from depmesh.filesets.tests import make
+
+
+class TestSelectionInput:
+    @pytest.mark.parametrize("value", [b"docs", True, 12, None, ["docs"], {"glob": "@/src/*.py"}])
+    def test_validate_python__requires_string(self, value: object) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            pydantic.TypeAdapter(SelectionInput).validate_python(value)
+
+
+class TestParseSelection:
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("docs", make.reference("docs")),
+            ("glob", make.reference("glob")),
+            ("exact", make.reference("exact")),
+            ('"-docs"', make.reference("-docs")),
+            ("  spec.Doc-1 \n", make.reference("spec.Doc-1")),
+            ('" name | another "', make.reference(" name | another ")),
+            ('"*"', make.reference("*")),
+            ('"@/docs/notes (1).md "', make.exact("@/docs/notes (1).md ")),
+            ("@/docs/./misc/../note-1.md", make.exact("@/docs/note-1.md")),
+            ("@/src/*.py", make.glob("@/src/*.py")),
+            ("@/tmp*/../readme.md", make.exact("@/readme.md")),
+            ("@/src/[() |&].py", make.glob("@/src/[() |&].py")),
+            ("@/src/[]a].py", make.glob("@/src/[]a].py")),
+            ("@/src/[!]].py", make.glob("@/src/[!]].py")),
+            ("@/src/[a/b].py", make.exact("@/src/[a/b].py")),
+            ("@/src/**/*.py", make.glob("@/src/**/*.py")),
+            ("@/src/?.py", make.glob("@/src/?.py")),
+            ("@/src/[a-z].py", make.glob("@/src/[a-z].py")),
+            ("@/src/[*].py", make.glob("@/src/[*].py")),
+            ("@/src/[.py", make.exact("@/src/[.py")),
+            ("@/src/{**pkg}/test_{*name}.py", make.glob("@/src/{**pkg}/test_{*name}.py")),
+            ('"@/src with spaces/?.py"', make.glob("@/src with spaces/?.py")),
+            ('exact("@/dir/../[a]*?.py")', make.exact("@/[a]*?.py")),
+            ('glob("@/README.md")', make.glob("@/README.md")),
+            ('glob("docs/read me/*.md")', make.glob("@/docs/read me/*.md")),
+            ("[]", make.union()),
+        ],
+    )
+    def test_atoms(self, text: str, expected: SelectionExpression) -> None:
+        assert parse_selection(text) == expected
+
+    def test_scoped_bindings_and_literals(self) -> None:
+        result = parse_selection(
+            '"some files"[identity=$P, module=$M?, kind in ["module", "cli", missing], label="$M"]'
+        )
+        assert result == make.select(
+            "some files",
+            identity=make.variable("P"),
+            module=make.variable("M", optional=True),
+            kind=make.literal("module", "cli", MISSING),
+            label=make.literal("$M"),
+        )
+
+    def test_catalog_selector(self) -> None:
+        assert parse_selection("*[named_for=$P]") == make.select(None, named_for=make.variable("P"))
+
+    def test_absence_and_a_literal_named_missing(self) -> None:
+        assert parse_selection('docs[module=missing, label="missing"]') == make.select(
+            "docs", module=make.literal(MISSING), label=make.literal("missing")
+        )
+
+    def test_property_path_literals_are_normalized(self) -> None:
+        assert parse_selection('docs[ref="@/src/../file", links in ["@//file", "@/./other"]]') == make.select(
+            "docs", ref=make.literal("@/file"), links=make.literal("@/file", "@/other")
+        )
+
+    def test_json_escapes_and_syntax_in_literals(self) -> None:
+        assert parse_selection(r'files[label=" \"line\n\\x\" | = => ] "]') == make.select(
+            "files", label=make.literal(' "line\n\\x" | = => ] ')
+        )
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "",
+            " ",
+            "()",
+            "(a | b",
+            "a)",
+            "a b",
+            "a => b",
+            "a -> b",
+            "a |",
+            "a - b - c",
+            "(a)- b",
+            "a -(b)",
+            "-docs",
+            "a | b & c",
+            "a & b - c",
+            "a - b | c",
+            "(a | b) [label=$A]",
+            '""',
+            '"unterminated',
+            r'"invalid\q"',
+            'glob("@/missing"',
+            "glob(@/a.py)",
+            'exact("relative/path")',
+            'unknown("@/a.py")',
+            "@/src/{*bad-name}",
+            "@/../outside",
+            "*",
+            "*[]",
+            "docs[]",
+            "docs[kind=$A, kind=$B]",
+            'docs[Kind="x"]',
+            "docs[kind=$1]",
+            "docs[kind=$]",
+            "docs[kind=$ M]",
+            "docs[kind=$M??]",
+            "docs[kind=$M,]",
+            "docs[kind=$M other=$K]",
+            "docs[kind=bare]",
+            'docs[kind=""]',
+            "docs[kind in []]",
+            "docs[kind in [$M]]",
+            'docs[kind in ["x", ""]]',
+            'docs[kind in ["x", "y"]',
+            'docs[identity="literal"]',
+            'docs[ref="@/../outside"]',
+        ],
+    )
+    def test_malformed_input(self, text: str) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            pydantic.TypeAdapter(SelectionInput).validate_python(text)
+
+    @pytest.mark.parametrize("operand", [")", '""', "@/src/{*bad-name}"])
+    def test_syntax_error_position_in_multiline_input(self, operand: str) -> None:
+        with pytest.raises(pydantic.ValidationError, match="line 2, column 4"):
+            pydantic.TypeAdapter(SelectionInput).validate_python(f"docs |\n   {operand}")
+
+    @pytest.mark.parametrize(
+        ("text", "reason"),
+        [
+            ("docs & (a | a | b)", "duplicate union operands"),
+            ('other | docs[identity="bad", kind=$K]', "`identity` must use a variable constraint"),
+        ],
+    )
+    def test_model_error_reports_start_of_invalid_selection(self, text: str, reason: str) -> None:
+        with pytest.raises(pydantic.ValidationError, match=f"line 1, column 9: {reason}"):
+            pydantic.TypeAdapter(SelectionInput).validate_python(text)
+
+    def test_duplicated_property_reports_second_name_position(self) -> None:
+        with pytest.raises(pydantic.ValidationError, match="line 1, column 16"):
+            pydantic.TypeAdapter(SelectionInput).validate_python('docs[kind="x", kind="y"]')
+
+    def test_invalid_exact_path_reports_opening_quote_position(self) -> None:
+        with pytest.raises(pydantic.ValidationError, match="line 1, column 7"):
+            pydantic.TypeAdapter(SelectionInput).validate_python('exact("invalid")')
+
+    def test_maximum_nesting(self) -> None:
+        assert parse_selection("(" * 128 + "docs" + ")" * 128) == make.reference("docs")
+
+    def test_excessive_nesting_reports_a_validation_error(self) -> None:
+        with pytest.raises(pydantic.ValidationError, match="line 1, column 129"):
+            pydantic.TypeAdapter(SelectionInput).validate_python("(" * 129 + "docs" + ")" * 129)
+
+
+class TestParser:
+    def test_expression__union_with_three_operands_has_one_group(self) -> None:
+        assert _Parser("a | b | c").expression() == make.union(
+            make.reference("a"), make.reference("b"), make.reference("c")
+        )
+
+    def test_expression__intersection_with_three_operands_has_one_group(self) -> None:
+        assert _Parser("a & b & c").expression() == make.intersection(
+            make.reference("a"), make.reference("b"), make.reference("c")
+        )
+
+    def test_expression__parentheses_preserve_nested_union(self) -> None:
+        assert _Parser("a|(b|c)").expression() == make.union(
+            make.reference("a"), make.union(make.reference("b"), make.reference("c"))
+        )
+
+    def test_expression__parenthesized_difference(self) -> None:
+        assert _Parser("(a - b) - c").expression() == make.difference(
+            make.difference(make.reference("a"), make.reference("b")), make.reference("c")
+        )
+
+    def test_expression__nested_multiline_operations(self) -> None:
+        result = _Parser("""
+            (python - (tests | @/src/**/migrations/*.py))
+            | (frontend & @/site/*.ts)
+            """).expression()
+        assert result == make.union(
+            make.difference(
+                make.reference("python"), make.union(make.reference("tests"), make.glob("@/src/**/migrations/*.py"))
+            ),
+            make.intersection(make.reference("frontend"), make.glob("@/site/*.ts")),
+        )
