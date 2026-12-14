@@ -2,7 +2,14 @@ from __future__ import annotations
 
 import pytest
 
-from depmesh.filesets import FilesetCatalog, SelectionExpression, errors, validate_catalog, validate_rule_selection
+from depmesh.filesets import (
+    FilesetCatalog,
+    SelectionExpression,
+    errors,
+    validate_catalog,
+    validate_physical_selectors,
+    validate_rule_selection,
+)
 from depmesh.filesets.entities import (
     MISSING,
     BindingName,
@@ -150,6 +157,81 @@ class TestValidateCatalog:
         catalog = make_catalog(subject=define(ambiguous_selection(), module="{module}"))
 
         assert validate_catalog(catalog).is_ok()
+
+
+class TestValidatePhysicalSelectors:
+    def test_empty_catalog_is_valid(self) -> None:
+        assert validate_physical_selectors(make_catalog()).is_ok()
+
+    def test_reports_all_occurrences_of_a_path_declared_in_multiple_filesets(self) -> None:
+        readme = exact("@/README.md")
+        catalog = make_catalog(
+            readme=define(readme),
+            docs=define(union(readme, intersection(reference("readme"), difference(exact("@/guide.md"), readme)))),
+        )
+
+        (failure,) = validate_physical_selectors(catalog).unwrap_err()
+
+        assert isinstance(failure, errors.DuplicatePhysicalSelector)
+        assert failure.locations == (
+            "fileset `readme` > exact path `@/README.md`",
+            "fileset `docs` > union[0] > exact path `@/README.md`",
+            "fileset `docs` > union[1] > intersection[1] > difference[1] > exact path `@/README.md`",
+        )
+
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            ("@/src/{**package}/{*module}.py", "src/**/./*.py"),
+            ("@/src/{*left}{*right}.py", "@/src/{*prefix}{*suffix}.py"),
+        ],
+        ids=["captured_and_uncaptured", "different_capture_names"],
+    )
+    def test_rejects_globs_with_the_same_capture_free_matcher(self, first: str, second: str) -> None:
+        first_glob = glob(first)
+        second_glob = glob(second)
+        catalog = make_catalog(first=define(first_glob), second=define(union(second_glob)))
+
+        (failure,) = validate_physical_selectors(catalog).unwrap_err()
+
+        assert isinstance(failure, errors.DuplicatePhysicalSelector)
+        assert failure.locations == (
+            f"fileset `first` > glob `{first_glob.pattern}`",
+            f"fileset `second` > union[0] > glob `{second_glob.pattern}`",
+        )
+
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            (glob("@/src/{*left}{*right}.py"), glob("@/src/**.py")),
+            (glob("@/src/[ab].py"), glob("@/src/?.py")),
+            (glob("@/src/**/a.py"), glob("@/src/**a.py")),
+            (exact("@/src/a.py"), glob("@/src/a.py")),
+        ],
+        ids=["wildcard_boundaries", "character_class", "recursive_separator", "exact_path_and_glob"],
+    )
+    def test_accepts_distinct_selectors_with_overlapping_matches(
+        self, first: SelectionExpression, second: SelectionExpression
+    ) -> None:
+        catalog = make_catalog(first=define(first), second=define(second))
+
+        assert validate_physical_selectors(catalog).is_ok()
+
+    def test_allows_repeated_selectors_within_one_fileset(self) -> None:
+        path = exact("@/a.py")
+        pattern = glob("@/src/*.py")
+        catalog = make_catalog(subject=define(union(path, pattern, path, pattern)))
+
+        assert validate_physical_selectors(catalog).is_ok()
+
+    def test_allows_fileset_reuse_by_bare_reference_and_scoped_selector(self) -> None:
+        catalog = make_catalog(
+            source=define(exact("@/README.md"), ref="@/README.md"),
+            bare=define(reference("source")),
+            scoped=define(select("source", ref=literal("@/README.md"))),
+        )
+
+        assert validate_physical_selectors(catalog).is_ok()
 
 
 class TestValidateRuleSelection:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
 from llm_tool_cli.core.errors import error_scope
@@ -7,7 +8,13 @@ from llm_tool_cli.core.result import Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets.bindings import Bindings, SelectionMatches, agree_matches
-from depmesh.filesets.entities import BindingAvailability, BindingGuarantee, BindingName
+from depmesh.filesets.entities import (
+    BindingAvailability,
+    BindingGuarantee,
+    BindingName,
+    PhysicalSelectorOccurrence,
+    SelectionLocation,
+)
 from depmesh.filesets.selections.base import Selection
 
 if TYPE_CHECKING:
@@ -51,3 +58,6 @@ class UnionSelection(Selection):
 
     def children(self) -> tuple[SelectionExpression, ...]:
         return self.alternatives
+
+    def physical_selectors(self, location: SelectionLocation) -> Iterator[PhysicalSelectorOccurrence]:
+        return self._physical_selectors_in_children(location, "union")

@@ -9,7 +9,15 @@ from llm_tool_cli.paths.errors import FilesUnreadable, InvalidProjectPath
 from pytest_mock import MockerFixture
 
 from depmesh.filesets import Bindings, FilesetDiscovery, SelectionMatches, errors
-from depmesh.filesets.entities import BindingGuarantee, BindingName
+from depmesh.filesets.entities import (
+    BindingGuarantee,
+    BindingName,
+    FilesetName,
+    PhysicalSelectorKey,
+    PhysicalSelectorOccurrence,
+    SelectionLocation,
+    SelectorStep,
+)
 from depmesh.filesets.selections import GlobSelection
 from depmesh.filesets.tests.make import (
     glob,
@@ -99,6 +107,18 @@ class TestGlobSelection:
         selection = glob("src/{*removed}/../{*module}.py")
 
         assert selection.binding_availability() == {BindingName("module"): BindingGuarantee.guaranteed}
+
+    def test_physical_selectors__locates_normalized_glob_and_uses_capture_free_key(self) -> None:
+        selection = glob("src/./kind:{*module}.py")
+        matcher = ProjectGlobPattern.parse("@/src/kind:*.py").unwrap().matcher()
+        location = SelectionLocation(FilesetName("source"))
+
+        (occurrence,) = selection.physical_selectors(location)
+
+        assert occurrence == PhysicalSelectorOccurrence(
+            key=PhysicalSelectorKey(f"glob:{matcher.flags}:{matcher.pattern}"),
+            location=SelectionLocation(location.fileset, (SelectorStep("glob", "@/src/kind:{*module}.py"),)),
+        )
 
     def test_validate_in_context__allows_glob_in_fileset(self) -> None:
         context = make_selection_validation_context(in_fileset=True)

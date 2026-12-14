@@ -12,6 +12,10 @@ from depmesh.filesets.entities import (
     BindingAvailability,
     BindingGuarantee,
     BindingName,
+    FilesetName,
+    OperandStep,
+    SelectionLocation,
+    SelectorStep,
 )
 from depmesh.filesets.selections import SelectionExpression, UnionSelection
 from depmesh.filesets.tests.make import (
@@ -178,6 +182,21 @@ class TestUnionSelection:
     @pytest.mark.parametrize("alternatives", [(), (exact("@/a.py"), reference("source"))])
     def test_children__returns_alternatives_in_order(self, alternatives: tuple[SelectionExpression, ...]) -> None:
         assert union(*alternatives).children() == alternatives
+
+    def test_physical_selectors__locates_alternatives(self) -> None:
+        selection = union(exact("@/a.py"), glob("@/src/*.py"))
+        fileset = FilesetName("source")
+        location = SelectionLocation(fileset)
+
+        assert [occurrence.location for occurrence in selection.physical_selectors(location)] == [
+            SelectionLocation(fileset, (OperandStep("union", 0), SelectorStep("exact path", "@/a.py"))),
+            SelectionLocation(fileset, (OperandStep("union", 1), SelectorStep("glob", "@/src/*.py"))),
+        ]
+
+    def test_physical_selectors__empty_union(self) -> None:
+        location = SelectionLocation(FilesetName("source"))
+
+        assert list(union().physical_selectors(location)) == []
 
     def test_validate_in_context__empty_union_is_valid(self) -> None:
         assert union().validate_in_context(make_selection_validation_context()).is_ok()

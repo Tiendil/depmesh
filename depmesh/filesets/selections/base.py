@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
 from llm_tool_cli.core.entities import BaseEntity
@@ -8,7 +9,16 @@ from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
-from depmesh.filesets.entities import BindingAvailability, BindingName, FilesetName, FileStates, PropertyName
+from depmesh.filesets.entities import (
+    BindingAvailability,
+    BindingName,
+    FilesetName,
+    FileStates,
+    OperandStep,
+    PhysicalSelectorOccurrence,
+    PropertyName,
+    SelectionLocation,
+)
 
 if TYPE_CHECKING:
     from depmesh.filesets.discovery import FilesetDiscovery
@@ -83,6 +93,16 @@ class Selection(BaseEntity, ABC):
     def children(self) -> tuple[Selection, ...]:
         """Return immediate child selections."""
         return ()
+
+    def physical_selectors(self, location: SelectionLocation) -> Iterator[PhysicalSelectorOccurrence]:
+        """Yield physical selectors written in this selection at the given location."""
+        return iter(())
+
+    def _physical_selectors_in_children(
+        self, location: SelectionLocation, field: str
+    ) -> Iterator[PhysicalSelectorOccurrence]:
+        for index, child in enumerate(self.children()):
+            yield from child.physical_selectors(location.add(OperandStep(field, index)))
 
     def referenced_filesets(self) -> frozenset[FilesetName]:
         """Return the names of all filesets referenced by this selection."""

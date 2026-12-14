@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
@@ -8,7 +9,15 @@ from llm_tool_cli.paths import ProjectPathId
 from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
 from depmesh.filesets.context import file_state
-from depmesh.filesets.entities import BindingAvailability, BindingName, FileStates
+from depmesh.filesets.entities import (
+    BindingAvailability,
+    BindingName,
+    FileStates,
+    PhysicalSelectorKey,
+    PhysicalSelectorOccurrence,
+    SelectionLocation,
+    SelectorStep,
+)
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 
 if TYPE_CHECKING:
@@ -37,6 +46,12 @@ class ExactPathSelection(Selection):
 
     def binding_availability(self) -> BindingAvailability:
         return {}
+
+    def physical_selectors(self, location: SelectionLocation) -> Iterator[PhysicalSelectorOccurrence]:
+        yield PhysicalSelectorOccurrence(
+            key=PhysicalSelectorKey(f"path:{self.path}"),
+            location=location.add(SelectorStep(label="exact path", text=self.path)),
+        )
 
     def _validate_self(self, context: SelectionValidationContext) -> Result[None]:
         if context.in_fileset:

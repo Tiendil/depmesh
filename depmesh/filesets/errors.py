@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-from typing import ClassVar
+from collections.abc import Iterable
+from typing import ClassVar, Self
 
 import pydantic
 from llm_tool_cli.core.entities import ExitCode
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.core import errors as core_errors
-from depmesh.filesets.entities import BindingMap, BindingName, FilesetName, PropertyName
+from depmesh.filesets.entities import BindingMap, BindingName, FilesetName, PhysicalSelectorOccurrence, PropertyName
 
 
 class InternalError(core_errors.InternalError):
@@ -49,6 +50,20 @@ class CircularFilesetReference(EnvironmentError):
     message: str = "circular fileset reference: {error.cycle}"
     ways_to_fix: list[str] = ["Change the fileset references to remove the cycle."]
     cycle: tuple[FilesetName, ...]
+
+
+class DuplicatePhysicalSelector(EnvironmentError):
+    code: str = "duplicate_physical_selector"
+    message: str = "duplicate physical selector declared at {error.locations}"
+    ways_to_fix: list[str] = [
+        "Declare the selector in one named fileset and reference it at the other locations.",
+        "Expose capture-derived values as properties and bind them with scoped property selectors.",
+    ]
+    locations: tuple[str, ...]
+
+    @classmethod
+    def from_occurrences(cls, occurrences: Iterable[PhysicalSelectorOccurrence]) -> Self:
+        return cls(locations=tuple(occurrence.location.format_diagnostic() for occurrence in occurrences))
 
 
 class UnknownProperty(EnvironmentError):

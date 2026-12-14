@@ -11,7 +11,7 @@ from llm_tool_cli.core.entities import BaseEntity
 from depmesh.discovery import validate_relation_rules
 from depmesh.discovery.entities import Rule
 from depmesh.domain.entities import Relation, RelationId, RelationPair
-from depmesh.filesets import FilesetCatalog, validate_catalog
+from depmesh.filesets import FilesetCatalog, validate_catalog, validate_physical_selectors
 from depmesh.filesets.entities import FilesetName
 from depmesh.workspace.parsing import FilesetInput, RuleInput
 
@@ -27,6 +27,8 @@ class Config(BaseConfig[Literal[2]]):
         validation = validate_catalog(catalog)
         if validation.is_ok():
             validation = validate_relation_rules(catalog, self.relations, self.rules)
+        if validation.is_ok():
+            validation = validate_physical_selectors(catalog)
         if validation.is_err():
             messages = [" > ".join((*error.scope, error.format_message())) for error in validation.unwrap_err()]
             raise ValueError("\n".join(messages))

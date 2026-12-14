@@ -17,9 +17,12 @@ from depmesh.filesets.entities import (
     FileStates,
     LiteralConstraint,
     MissingValue,
+    OperandStep,
     PropertyName,
     PropertyValue,
     ResolvedProperties,
+    SelectionLocation,
+    SelectorStep,
     VariableConstraint,
 )
 
@@ -37,6 +40,42 @@ class TestFilesetName:
     def test_model_validate__invalid_name(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError):
             self.Model.model_validate({"value": name})
+
+
+class TestOperandStep:
+    def test_format_diagnostic__includes_field_and_index(self) -> None:
+        assert OperandStep("union", 1).format_diagnostic() == "union[1]"
+
+
+class TestSelectorStep:
+    def test_format_diagnostic__quotes_selector_text(self) -> None:
+        assert SelectorStep("glob", "@/src/*.py").format_diagnostic() == "glob `@/src/*.py`"
+
+
+class TestSelectionLocation:
+    def test_add__returns_extended_copy(self) -> None:
+        fileset = FilesetName("source")
+        parent_step = OperandStep("union", 0)
+        child_step = SelectorStep("exact path", "@/a.py")
+        location = SelectionLocation(fileset, (parent_step,))
+
+        extended = location.add(child_step)
+
+        assert location == SelectionLocation(fileset, (parent_step,))
+        assert extended == SelectionLocation(fileset, (parent_step, child_step))
+
+    def test_format_diagnostic__fileset_only(self) -> None:
+        location = SelectionLocation(FilesetName("source"))
+
+        assert location.format_diagnostic() == "fileset `source`"
+
+    def test_format_diagnostic__renders_steps_in_order(self) -> None:
+        location = SelectionLocation(
+            FilesetName("docs"),
+            (OperandStep("union", 1), SelectorStep("glob", "@/src/*.py")),
+        )
+
+        assert location.format_diagnostic() == "fileset `docs` > union[1] > glob `@/src/*.py`"
 
 
 class TestPropertyName:

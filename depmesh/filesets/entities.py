@@ -58,6 +58,52 @@ BindingName = Annotated[
 BindingText = Annotated[_BindingText, pydantic.StringConstraints(strict=True)]
 
 
+class OperandStep(NamedTuple):
+    field: str
+    operand_index: int
+
+    def format_diagnostic(self) -> str:
+        return f"{self.field}[{self.operand_index}]"
+
+
+class SelectorStep(NamedTuple):
+    """The selector description at the end of a selection location."""
+
+    label: str
+    text: str
+
+    def format_diagnostic(self) -> str:
+        return f"{self.label} `{self.text}`"
+
+
+type SelectionStep = OperandStep | SelectorStep
+
+
+class SelectionLocation(NamedTuple):
+    """A fileset and the steps from its root selection."""
+
+    fileset: FilesetName
+    steps: tuple[SelectionStep, ...] = ()
+
+    def add(self, step: SelectionStep) -> SelectionLocation:
+        return SelectionLocation(self.fileset, (*self.steps, step))
+
+    def format_diagnostic(self) -> str:
+        parts = [f"fileset `{self.fileset}`"]
+        parts.extend(step.format_diagnostic() for step in self.steps)
+        return " > ".join(parts)
+
+
+PhysicalSelectorKey = NewType("PhysicalSelectorKey", str)
+
+
+class PhysicalSelectorOccurrence(NamedTuple):
+    """A physical selector's comparison key and completed location."""
+
+    key: PhysicalSelectorKey
+    location: SelectionLocation
+
+
 class MissingValue(NamedTuple):
     """A unit value for a missing property; compare by value, not identity."""
 

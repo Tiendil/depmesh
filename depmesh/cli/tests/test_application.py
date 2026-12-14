@@ -1193,6 +1193,34 @@ output = { type = "files", pattern = "@/tests/test_{module}.py" }
 
 
 class TestRelations:
+    def test_rejects_duplicate_selectors_in_unused_filesets(self, tmp_path: Path) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text(
+            """version = 2
+[[relations]]
+id = "governed_by"
+reverse_id = "governs"
+
+[filesets]
+readme = "@/README.md"
+docs = { union = ["@/guide.md", "@/./README.md"] }
+""",
+            encoding="utf-8",
+        )
+
+        result = CliRunner().invoke(app, ["--config", str(config_path), "-p", "automation", "relations"])
+
+        assert result.exit_code == 2
+        assert not result.stderr
+        (record,) = cell_payloads(json_lines(result.stdout))
+        assert record["type"] == "error"
+        assert record["code"] == "config_validation_failed"
+        assert record["path"] == str(config_path)
+        reason = record["reason"]
+        assert isinstance(reason, str)
+        assert "fileset `readme` > exact path `@/README.md`" in reason
+        assert "fileset `docs` > union[1] > exact path `@/README.md`" in reason
+
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
     def test_absent_description_omits_content_and_media_type(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol: str
@@ -1422,10 +1450,10 @@ properties = { package = "{package}", module = "{module}" }
         config_path.write_text(
             """version = 2
 [filesets]
-python = { glob = "@/src/*.py" }
+python = { fileset = "commands", properties = { package = "" } }
 
 [filesets.modules]
-files = { glob = "@/src/{*module}.py" }
+files = { fileset = "commands", properties = { module = "$module", package = "" } }
 properties = { module = "example.{module}", kind = "" }
 
 [filesets.commands]

@@ -5,7 +5,16 @@ from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets import errors
-from depmesh.filesets.entities import MISSING, BindingName, FilesetName
+from depmesh.filesets.entities import (
+    MISSING,
+    BindingName,
+    FilesetName,
+    OperandStep,
+    PhysicalSelectorKey,
+    PhysicalSelectorOccurrence,
+    SelectionLocation,
+    SelectorStep,
+)
 from depmesh.filesets.tests.make import make_bindings
 
 
@@ -39,6 +48,28 @@ class TestOverlappingSelectionPartitions:
 
         assert "must have disjoint filenames" in str(error)
         assert "'@/src/a.py' belongs to multiple partitions" in str(error)
+
+
+class TestDuplicatePhysicalSelector:
+    def test_from_occurrences__renders_fileset_and_nested_operand_locations(self) -> None:
+        path = ProjectPathId("@/README.md")
+        key = PhysicalSelectorKey(f"path:{path}")
+        selector = SelectorStep("exact path", path)
+        first = PhysicalSelectorOccurrence(
+            key=key,
+            location=SelectionLocation(FilesetName("readme"), (selector,)),
+        )
+        nested_location = SelectionLocation(
+            FilesetName("docs"), (OperandStep("union", 1), OperandStep("difference", 0), selector)
+        )
+        second = PhysicalSelectorOccurrence(key=key, location=nested_location)
+
+        error = errors.DuplicatePhysicalSelector.from_occurrences(iter((first, second)))
+
+        assert error.locations == (
+            "fileset `readme` > exact path `@/README.md`",
+            "fileset `docs` > union[1] > difference[0] > exact path `@/README.md`",
+        )
 
 
 class TestAmbiguousSelection:

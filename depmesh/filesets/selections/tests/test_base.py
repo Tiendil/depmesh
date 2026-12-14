@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from depmesh.filesets import errors
-from depmesh.filesets.entities import BindingName, FilesetName
+from depmesh.filesets.entities import BindingName, FilesetName, OperandStep, SelectionLocation, SelectorStep
 from depmesh.filesets.selections import SelectionExpression
 from depmesh.filesets.tests.make import (
     difference,
@@ -26,6 +26,24 @@ class TestSelection:
     )
     def test_children__leaf_selections_have_no_children(self, selection: SelectionExpression) -> None:
         assert selection.children() == ()
+
+    @pytest.mark.parametrize("selection", [reference("source"), select("source", kind=literal("code"))])
+    def test_physical_selectors__references_supply_no_occurrences(self, selection: SelectionExpression) -> None:
+        location = SelectionLocation(FilesetName("source"))
+
+        assert list(selection.physical_selectors(location)) == []
+
+    def test__physical_selectors_in_children__preserves_declared_operand_positions(self) -> None:
+        fileset = FilesetName("source")
+        parent_step = OperandStep("intersection", 0)
+        location = SelectionLocation(fileset, (parent_step,))
+        selection = union(reference("source"), exact("@/a.py"))
+
+        (occurrence,) = selection._physical_selectors_in_children(location, field="members")
+
+        assert occurrence.location == SelectionLocation(
+            fileset, (parent_step, OperandStep("members", 1), SelectorStep("exact path", "@/a.py"))
+        )
 
     @pytest.mark.parametrize("selection", [exact("@/a.py"), glob("@/*.py"), union()])
     def test_referenced_filesets__no_references(self, selection: SelectionExpression) -> None:

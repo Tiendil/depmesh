@@ -11,7 +11,10 @@ from depmesh.filesets.entities import (
     IDENTITY_SELECTOR,
     BindingGuarantee,
     FilesetName,
+    PhysicalSelectorKey,
+    PhysicalSelectorOccurrence,
     PropertyName,
+    SelectionLocation,
 )
 from depmesh.filesets.selections import SelectionExpression, SelectionValidationContext
 
@@ -35,6 +38,20 @@ def validate_catalog(catalog: FilesetCatalog) -> Result[None]:
         graph[name] = definition.selection.referenced_filesets()
 
     problems.extend(_cycle_errors(graph))
+    return Err(problems) if problems else Ok(None)
+
+
+def validate_physical_selectors(catalog: FilesetCatalog) -> Result[None]:
+    """Reject duplicate physical selectors declared in different filesets."""
+    by_selector: dict[PhysicalSelectorKey, list[PhysicalSelectorOccurrence]] = {}
+    for fileset, definition in catalog.definitions.items():
+        for occurrence in definition.selection.physical_selectors(SelectionLocation(fileset)):
+            by_selector.setdefault(occurrence.key, []).append(occurrence)
+
+    problems: EnvironmentErrors = []
+    for occurrences in by_selector.values():
+        if len({occurrence.location.fileset for occurrence in occurrences}) > 1:
+            problems.append(errors.DuplicatePhysicalSelector.from_occurrences(occurrences))
     return Err(problems) if problems else Ok(None)
 
 

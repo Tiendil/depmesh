@@ -8,7 +8,14 @@ from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 
 from depmesh.filesets import Bindings, FilesetDiscovery, SelectionMatches, SelectionPartition, errors
-from depmesh.filesets.entities import BindingGuarantee, BindingName
+from depmesh.filesets.entities import (
+    BindingGuarantee,
+    BindingName,
+    FilesetName,
+    OperandStep,
+    SelectionLocation,
+    SelectorStep,
+)
 from depmesh.filesets.selections import DifferenceSelection, SelectionExpression
 from depmesh.filesets.tests.make import (
     ambiguous_selection,
@@ -164,6 +171,16 @@ class TestDifferenceSelection:
         exclude = glob("@/tests/*.py")
 
         assert difference(include, exclude).children() == (include, exclude)
+
+    def test_physical_selectors__locates_inclusion_and_exclusion(self) -> None:
+        selection = difference(glob("@/src/*.py"), exact("@/src/a.py"))
+        fileset = FilesetName("source")
+        location = SelectionLocation(fileset)
+
+        assert [occurrence.location for occurrence in selection.physical_selectors(location)] == [
+            SelectionLocation(fileset, (OperandStep("difference", 0), SelectorStep("glob", "@/src/*.py"))),
+            SelectionLocation(fileset, (OperandStep("difference", 1), SelectorStep("exact path", "@/src/a.py"))),
+        ]
 
     def test_validate_in_context__accepts_guaranteed_exclusion_bindings(self) -> None:
         context = make_selection_validation_context(in_fileset=True)

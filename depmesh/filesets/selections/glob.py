@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Annotated
 
 import pydantic
@@ -9,7 +10,17 @@ from llm_tool_cli.paths import ProjectGlobPattern, ProjectPathId, enumerate_file
 
 from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
-from depmesh.filesets.entities import BindingAvailability, BindingGuarantee, BindingName, BindingText, FileStates
+from depmesh.filesets.entities import (
+    BindingAvailability,
+    BindingGuarantee,
+    BindingName,
+    BindingText,
+    FileStates,
+    PhysicalSelectorKey,
+    PhysicalSelectorOccurrence,
+    SelectionLocation,
+    SelectorStep,
+)
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 
 if TYPE_CHECKING:
@@ -72,6 +83,13 @@ class GlobSelection(Selection):
     def binding_availability(self) -> BindingAvailability:
         pattern = ProjectGlobPattern.parse(self.pattern).unwrap()
         return {BindingName(name): BindingGuarantee.guaranteed for name in pattern.capture_names}
+
+    def physical_selectors(self, location: SelectionLocation) -> Iterator[PhysicalSelectorOccurrence]:
+        matcher = ProjectGlobPattern.parse(self.pattern).unwrap().matcher(include_captures=False)
+        yield PhysicalSelectorOccurrence(
+            key=PhysicalSelectorKey(f"glob:{matcher.flags}:{matcher.pattern}"),
+            location=location.add(SelectorStep(label="glob", text=self.pattern)),
+        )
 
     def _validate_self(self, context: SelectionValidationContext) -> Result[None]:
         if context.in_fileset:

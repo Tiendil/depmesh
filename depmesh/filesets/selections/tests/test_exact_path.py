@@ -8,7 +8,14 @@ from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 
 from depmesh.filesets import Bindings, FilesetDiscovery, SelectionMatches
-from depmesh.filesets.entities import BindingName
+from depmesh.filesets.entities import (
+    BindingName,
+    FilesetName,
+    PhysicalSelectorKey,
+    PhysicalSelectorOccurrence,
+    SelectionLocation,
+    SelectorStep,
+)
 from depmesh.filesets.errors import InvalidSelection
 from depmesh.filesets.selections import ExactPathSelection
 from depmesh.filesets.tests.make import (
@@ -58,6 +65,17 @@ class TestExactPathSelection:
 
     def test_binding_availability__no_bindings(self) -> None:
         assert exact("@/README.md").binding_availability() == {}
+
+    def test_physical_selectors__locates_the_exact_path(self) -> None:
+        path = ProjectPathId("@/name*.py")
+        location = SelectionLocation(FilesetName("source"))
+
+        (occurrence,) = exact(path).physical_selectors(location)
+
+        assert occurrence == PhysicalSelectorOccurrence(
+            key=PhysicalSelectorKey(f"path:{path}"),
+            location=SelectionLocation(location.fileset, (SelectorStep("exact path", path),)),
+        )
 
     def test_validate_in_context__allows_exact_path_in_fileset(self) -> None:
         context = make_selection_validation_context(in_fileset=True)

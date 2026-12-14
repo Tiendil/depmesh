@@ -70,14 +70,15 @@ meta_specs = { union = [
   "@/specs/meta/language.md",
 ] }
 architecture_specs = { glob = "@/specs/architecture/**/*.md" }
+python_specs = { glob = "@/specs/python/**/*.md" }
 software_specs = { union = [
   "architecture_specs",
   { glob = "@/specs/behavior/**/*.md" },
   { glob = "@/specs/programming/**/*.md" },
-  { glob = "@/specs/python/**/*.md" },
+  "python_specs",
 ] }
 shared_python_specs = { difference = [
-  { glob = "@/specs/python/**/*.md" },
+  "python_specs",
   { glob = "@/specs/python/errors.*.md" },
 ] }
 python_error_strategies = { union = ["spec.python.exceptions", "spec.python.results"] }
