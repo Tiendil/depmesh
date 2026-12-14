@@ -11,7 +11,7 @@ from depmesh.filesets.entities import BindingAvailability, BindingGuarantee, Bin
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 
 if TYPE_CHECKING:
-    from depmesh.filesets.context import SelectionContext
+    from depmesh.filesets.discovery import FilesetDiscovery
     from depmesh.filesets.selections import SelectionExpression
 
 
@@ -21,24 +21,23 @@ class DifferenceSelection(Selection):
 
     @unwrap_to_error
     def discover_matches(
-        self, context: SelectionContext, relevant: frozenset[BindingName]
+        self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]
     ) -> Result[SelectionMatches]:
         comparison = frozenset(self.exclude.binding_availability())
-        inclusion = self.include.discover_matches(context, relevant | comparison).unwrap()
-        exclusion = self.exclude.discover_matches(context, comparison).unwrap()
+        inclusion = self.include.discover_matches(discovery, relevant | comparison).unwrap()
+        exclusion = self.exclude.discover_matches(discovery, comparison).unwrap()
         matches = inclusion.subtract(exclusion).project(relevant)
-        return self._match_missing(context, relevant, matches, inclusion.missing_filenames)
+        return self._match_missing(relevant, matches, inclusion.missing_filenames)
 
     @unwrap_to_error
     def match(
         self,
-        context: SelectionContext,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
         comparison = frozenset(self.exclude.binding_availability())
-        inclusion = self.include.match(context, identity, relevant | comparison).unwrap()
-        exclusion = self.exclude.match(context, identity, comparison).unwrap()
+        inclusion = self.include.match(identity, relevant | comparison).unwrap()
+        exclusion = self.exclude.match(identity, comparison).unwrap()
         if inclusion is None:
             return Ok(None)
         if exclusion is not None and inclusion.is_compatible(exclusion):

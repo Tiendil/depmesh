@@ -2,9 +2,14 @@
 
 from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
 from depmesh.filesets.catalog import FilesetCatalog, FilesetDefinition
-from depmesh.filesets.context import SelectionContext, file_state
-from depmesh.filesets.discovery import discover_fileset, discover_selection
-from depmesh.filesets.matching import is_fileset_member, match_selection, resolve_fileset_properties
+from depmesh.filesets.context import file_state
+from depmesh.filesets.discovery import FilesetDiscovery, discover_fileset, discover_selection
+from depmesh.filesets.matching import (
+    is_fileset_member,
+    match_selection,
+    resolve_fileset_properties,
+    resolve_member_properties,
+)
 from depmesh.filesets.properties import PropertyDefinitions, PropertyTemplate
 from depmesh.filesets.selections import (
     DifferenceSelection,
@@ -27,6 +32,7 @@ __all__ = [
     "ExactPathSelection",
     "FilesetCatalog",
     "FilesetDefinition",
+    "FilesetDiscovery",
     "FilesetSelection",
     "GlobSelection",
     "IntersectionSelection",
@@ -34,7 +40,6 @@ __all__ = [
     "PropertySelection",
     "PropertyTemplate",
     "Selection",
-    "SelectionContext",
     "SelectionExpression",
     "SelectionInput",
     "SelectionMatches",
@@ -47,6 +52,7 @@ __all__ = [
     "is_fileset_member",
     "match_selection",
     "resolve_fileset_properties",
+    "resolve_member_properties",
     "validate_catalog",
     "validate_rule_selection",
 ]

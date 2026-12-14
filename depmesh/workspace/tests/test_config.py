@@ -8,7 +8,7 @@ from llm_tool_cli.config import load_config
 
 from depmesh.discovery.query import query_fileset_dependencies
 from depmesh.domain.entities import ArtifactId, Dependency, FileState, Relation, RelationDescription, RelationId
-from depmesh.filesets import SelectionContext
+from depmesh.filesets import FilesetDiscovery
 from depmesh.workspace import Config, construct_workspace, workspace
 
 
@@ -78,7 +78,7 @@ target = { intersection = ["selected_specs", { fileset = "specs", properties = {
         with workspace.scope(construct_workspace(config)):
             compiled_workspace = workspace.get()
             result = query_fileset_dependencies(
-                SelectionContext(),
+                FilesetDiscovery(),
                 compiled_workspace.relations,
                 compiled_workspace.rules,
                 ArtifactId(query),

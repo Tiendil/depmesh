@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 import pytest
+from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Result
 from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
@@ -12,7 +13,6 @@ from pytest_mock import MockerFixture
 from depmesh.filesets import (
     Bindings,
     FilesetCatalog,
-    SelectionContext,
     SelectionExpression,
     errors,
     is_fileset_member,
@@ -20,11 +20,13 @@ from depmesh.filesets import (
     resolve_fileset_properties,
     validate_rule_selection,
 )
+from depmesh.filesets.context import validate_known_fileset
 from depmesh.filesets.entities import (
     BindingName,
     FilesetName,
     ResolvedProperties,
 )
+from depmesh.filesets.matching import match_fileset, resolve_member_properties
 from depmesh.filesets.tests.make import (
     ambiguous_selection,
     define,
@@ -47,18 +49,51 @@ pytestmark = pytest.mark.usefixtures("project_settings")
 
 def member(catalog: FilesetCatalog, path: str, fileset: str = "subject") -> Result[bool]:
     with workspace_scope(catalog):
-        return is_fileset_member(SelectionContext(), FilesetName(fileset), ProjectPathId(path))
+        return is_fileset_member(FilesetName(fileset), ProjectPathId(path))
 
 
 def resolve(catalog: FilesetCatalog, path: str, fileset: str = "subject") -> Result[ResolvedProperties | None]:
     with workspace_scope(catalog):
-        return resolve_fileset_properties(SelectionContext(), FilesetName(fileset), ProjectPathId(path))
+        return resolve_fileset_properties(FilesetName(fileset), ProjectPathId(path))
 
 
 def match(catalog: FilesetCatalog, selection: SelectionExpression, path: str) -> Result[Bindings | None]:
     validate_rule_selection(catalog, selection).unwrap()
     with workspace_scope(catalog):
-        return match_selection(SelectionContext(), selection, ProjectPathId(path))
+        return match_selection(selection, ProjectPathId(path))
+
+
+class TestMatchFileset:
+    def test_reads_workspace_when_matching(self) -> None:
+        catalog = make_valid_catalog(subject=define(exact("@/a.py")))
+
+        with workspace_scope(catalog):
+            assert match_fileset(FilesetName("subject"), ProjectPathId("@/a.py")).unwrap() == Bindings()
+
+    @pytest.mark.parametrize(
+        ("identity", "expected"), [("@/src/api.py", make_bindings(package="")), ("@/other.py", None)]
+    )
+    def test_projects_template_bindings_without_rendering(self, identity: str, expected: Bindings | None) -> None:
+        catalog = make_valid_catalog(subject=define(glob("@/src/{**package}/{*module}.py"), package="{package}"))
+        path = ProjectPathId(identity)
+
+        with workspace_scope(catalog):
+            assert match_fileset(FilesetName("subject"), path).unwrap() == expected
+
+    def test_reports_nested_ambiguity_without_changing_parent_scope(self) -> None:
+        catalog = make_valid_catalog(
+            subject=define(reference("source")), source=define(ambiguous_selection(), module="{module}")
+        )
+        path = ProjectPathId("@/src/library/storage/operations.py")
+
+        with workspace_scope(catalog):
+            with error_scope("rule selection", environment=True):
+                (failure,) = match_fileset(FilesetName("subject"), path).unwrap_err()
+                (following,) = validate_known_fileset(FilesetName("absent")).unwrap_err()
+
+        assert isinstance(failure, errors.AmbiguousSelection)
+        assert failure.scope == ("rule selection", "fileset `subject`", "fileset `source`", "union")
+        assert following.scope == ("rule selection",)
 
 
 class TestIsFilesetMember:
@@ -159,6 +194,34 @@ class TestIsFilesetMember:
         catalog = make_valid_catalog(subject=define(glob("@/../*.py")))
 
         assert member(catalog, "@/a.py").is_err(InvalidProjectPath)
+
+
+class TestResolveMemberProperties:
+    @pytest.mark.parametrize(
+        ("identity", "expected"), [("@/src/api.py", {"target": "@/src/api.py"}), ("@/other.py", None)]
+    )
+    def test_renders_only_members(self, identity: str, expected: ResolvedProperties | None) -> None:
+        catalog = make_valid_catalog(subject=define(glob("@/src/{*module}.py"), target="@/src/./{module}.py"))
+        path = ProjectPathId(identity)
+
+        with workspace_scope(catalog):
+            assert resolve_member_properties(FilesetName("subject"), path).unwrap() == expected
+
+    def test_propagates_render_error(self) -> None:
+        catalog = make_valid_catalog(subject=define(glob("@/src/{**package}/{*module}.py"), package="{package}"))
+        path = ProjectPathId("@/src/api.py")
+
+        with workspace_scope(catalog):
+            result = resolve_member_properties(FilesetName("subject"), path)
+
+        assert result.is_err(errors.RequiredPropertyBinding)
+
+    def test_propagates_matching_error(self) -> None:
+        catalog = make_valid_catalog(subject=define(ambiguous_selection(), module="{module}"))
+        path = ProjectPathId("@/src/library/storage/operations.py")
+
+        with workspace_scope(catalog):
+            assert resolve_member_properties(FilesetName("subject"), path).is_err(errors.AmbiguousSelection)
 
 
 class TestResolveFilesetProperties:

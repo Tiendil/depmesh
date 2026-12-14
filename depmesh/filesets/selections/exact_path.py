@@ -12,7 +12,7 @@ from depmesh.filesets.entities import BindingAvailability, BindingName, FileStat
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 
 if TYPE_CHECKING:
-    from depmesh.filesets.context import SelectionContext
+    from depmesh.filesets.discovery import FilesetDiscovery
 
 
 class ExactPathSelection(Selection):
@@ -20,7 +20,7 @@ class ExactPathSelection(Selection):
 
     @unwrap_to_error
     def discover_matches(
-        self, context: SelectionContext, relevant: frozenset[BindingName]
+        self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]
     ) -> Result[SelectionMatches]:
         state = file_state(self.path).unwrap()
         if state is None:
@@ -30,7 +30,6 @@ class ExactPathSelection(Selection):
 
     def match(
         self,
-        context: SelectionContext,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:

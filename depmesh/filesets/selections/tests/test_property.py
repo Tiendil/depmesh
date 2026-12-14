@@ -8,7 +8,7 @@ from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from pytest_mock import MockerFixture
 
-from depmesh.filesets import Bindings, SelectionContext, SelectionMatches, SelectionPartition, errors
+from depmesh.filesets import Bindings, FilesetDiscovery, SelectionMatches, SelectionPartition, errors
 from depmesh.filesets.entities import (
     MISSING,
     BindingGuarantee,
@@ -70,16 +70,18 @@ class TestPropertySelection:
         selection = select(fileset, module=literal("library", "other"))
 
         with workspace_scope(catalog):
-            context = SelectionContext()
-            assert selection.discover_matches(context, frozenset()).unwrap().partitions == expected
+            discovery = FilesetDiscovery()
+            assert selection.discover_matches(discovery, frozenset()).unwrap().partitions == expected
 
     def test_discover_matches__empty_catalog(self, tmp_path: Path) -> None:
         make_files(tmp_path, "unclassified.py")
 
         with workspace_scope():
-            context = SelectionContext()
+            discovery = FilesetDiscovery()
             assert (
-                select(None, identity=variable("P")).discover_matches(context, frozenset({BindingName("P")})).unwrap()
+                select(None, identity=variable("P"))
+                .discover_matches(discovery, frozenset({BindingName("P")}))
+                .unwrap()
                 == SelectionMatches()
             )
 
@@ -90,11 +92,11 @@ class TestPropertySelection:
         whole_catalog = select(None, module=literal("code"))
 
         with workspace_scope(catalog):
-            context = SelectionContext()
-            assert scoped.discover_matches(context, frozenset()).unwrap().partitions == (
+            discovery = FilesetDiscovery()
+            assert scoped.discover_matches(discovery, frozenset()).unwrap().partitions == (
                 make_selection_partition("@/a.py"),
             )
-            assert whole_catalog.discover_matches(context, frozenset()).is_err(InvalidProjectPath)
+            assert whole_catalog.discover_matches(discovery, frozenset()).is_err(InvalidProjectPath)
 
     def test_discover_matches__evaluates_constraints_once_per_complete_property_partition(
         self, tmp_path: Path, mocker: MockerFixture
@@ -107,8 +109,8 @@ class TestPropertySelection:
         constraint_spy = mocker.spy(PropertySelection, "_match_constraints")
 
         with workspace_scope(catalog):
-            context = SelectionContext()
-            assert selection.discover_matches(context, frozenset({BindingName("P")})).unwrap().partitions == (
+            discovery = FilesetDiscovery()
+            assert selection.discover_matches(discovery, frozenset({BindingName("P")})).unwrap().partitions == (
                 make_selection_partition("@/tests/first/test_api.py", "@/tests/second/test_api.py", P="@/src/api.py"),
                 make_selection_partition("@/tests/third/test_other.py", P="@/src/other.py"),
             )
@@ -123,8 +125,8 @@ class TestPropertySelection:
         selection = select("source", kind=literal("code"), identity=variable("P", optional=optional))
 
         with workspace_scope(catalog):
-            context = SelectionContext()
-            assert selection.discover_matches(context, frozenset({BindingName("P")})).unwrap().partitions == (
+            discovery = FilesetDiscovery()
+            assert selection.discover_matches(discovery, frozenset({BindingName("P")})).unwrap().partitions == (
                 make_selection_partition("@/a.py", P="@/a.py"),
                 make_selection_partition("@/b.py", P="@/b.py"),
             )
@@ -152,8 +154,8 @@ class TestPropertySelection:
         selection = select(None, module=variable("M", optional=True))
 
         with workspace_scope(catalog):
-            context = SelectionContext()
-            assert selection.discover_matches(context, frozenset({BindingName("M")})).unwrap().partitions == (
+            discovery = FilesetDiscovery()
+            assert selection.discover_matches(discovery, frozenset({BindingName("M")})).unwrap().partitions == (
                 make_selection_partition("@/a.py", M=MISSING),
                 make_selection_partition("@/b.py", M="other"),
             )
@@ -167,12 +169,12 @@ class TestPropertySelection:
         selection = select(None, module=variable("M"), kind=variable("K"))
 
         with workspace_scope(catalog):
-            context = SelectionContext()
-            assert selection.discover_matches(context, frozenset({BindingName("M")})).unwrap().partitions == (
+            discovery = FilesetDiscovery()
+            assert selection.discover_matches(discovery, frozenset({BindingName("M")})).unwrap().partitions == (
                 make_selection_partition("@/a.py", "@/b.py", M="library"),
             )
             (failure,) = selection.discover_matches(
-                context, frozenset({BindingName("M"), BindingName("K")})
+                discovery, frozenset({BindingName("M"), BindingName("K")})
             ).unwrap_err()
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.identity == "@/a.py"
@@ -187,8 +189,8 @@ class TestPropertySelection:
         selection = select(None, module=variable("M"))
 
         with workspace_scope(catalog):
-            context = SelectionContext()
-            (failure,) = selection.discover_matches(context, frozenset({BindingName("M")})).unwrap_err()
+            discovery = FilesetDiscovery()
+            (failure,) = selection.discover_matches(discovery, frozenset({BindingName("M")})).unwrap_err()
 
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.identity == "@/future.py"
@@ -205,8 +207,8 @@ class TestPropertySelection:
         selection = select(None, module=variable("M"))
 
         with workspace_scope(catalog):
-            context = SelectionContext()
-            (failure,) = selection.discover_matches(context, frozenset({BindingName("M")})).unwrap_err()
+            discovery = FilesetDiscovery()
+            (failure,) = selection.discover_matches(discovery, frozenset({BindingName("M")})).unwrap_err()
 
         assert isinstance(failure, errors.RequiredPropertyBinding)
         assert failure.scope == ("property selection", "fileset `last`", "file `@/src/api.py`", "property `module`")
@@ -299,8 +301,7 @@ class TestPropertySelection:
         selection = select("second", module=variable("M"))
 
         with workspace_scope(catalog):
-            context = SelectionContext()
-            assert selection.match(context, path, frozenset({BindingName("M")})).unwrap() == expected
+            assert selection.match(path, frozenset({BindingName("M")})).unwrap() == expected
 
     def test_match__catalog_wide_missing_selector_accepts_undeclared_property_in_member(self) -> None:
         catalog = make_valid_catalog(source=define(exact("@/a.py")), other=define(exact("@/b.py"), module="other"))
@@ -308,8 +309,7 @@ class TestPropertySelection:
         selection = select(None, module=variable("M", optional=True))
 
         with workspace_scope(catalog):
-            context = SelectionContext()
-            assert selection.match(context, path, frozenset({BindingName("M")})).unwrap() == make_bindings(M=MISSING)
+            assert selection.match(path, frozenset({BindingName("M")})).unwrap() == make_bindings(M=MISSING)
 
     def test_match__catalog_wide_selector_does_not_merge_property_maps(self) -> None:
         catalog = make_valid_catalog(
@@ -319,8 +319,7 @@ class TestPropertySelection:
         selection = select(None, kind=literal("code"), module=variable("M"))
 
         with workspace_scope(catalog):
-            context = SelectionContext()
-            assert selection.match(context, path, frozenset({BindingName("M")})).unwrap() is None
+            assert selection.match(path, frozenset({BindingName("M")})).unwrap() is None
 
     def test_match__catalog_wide_matches_ignore_irrelevant_binding_differences(self) -> None:
         catalog = make_valid_catalog(
@@ -331,9 +330,8 @@ class TestPropertySelection:
         path = ProjectPathId("@/a.py")
 
         with workspace_scope(catalog):
-            context = SelectionContext()
-            assert selection.match(context, path, frozenset({BindingName("M")})).unwrap() == make_bindings(M="library")
-            (failure,) = selection.match(context, path, frozenset({BindingName("M"), BindingName("K")})).unwrap_err()
+            assert selection.match(path, frozenset({BindingName("M")})).unwrap() == make_bindings(M="library")
+            (failure,) = selection.match(path, frozenset({BindingName("M"), BindingName("K")})).unwrap_err()
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.scope == ("property selection",)
 
@@ -343,8 +341,7 @@ class TestPropertySelection:
         selection = select("source", first=variable("M"), second=variable("M"))
 
         with workspace_scope(catalog):
-            context = SelectionContext()
-            assert selection.match(context, path, frozenset()).unwrap() is None
+            assert selection.match(path, frozenset()).unwrap() is None
 
     @pytest.mark.parametrize(
         "selection", [select("source", module=literal("library")), select("source", kind=literal("code"))]
@@ -356,8 +353,7 @@ class TestPropertySelection:
         path = ProjectPathId("@/src/library/storage/operations.py")
 
         with workspace_scope(catalog):
-            context = SelectionContext()
-            assert selection.match(context, path, frozenset()).is_err(errors.AmbiguousSelection)
+            assert selection.match(path, frozenset()).is_err(errors.AmbiguousSelection)
 
     def test_match__later_property_error_precedes_agreement(self) -> None:
         catalog = make_valid_catalog(
@@ -369,8 +365,7 @@ class TestPropertySelection:
         selection = select(None, module=variable("M"))
 
         with workspace_scope(catalog):
-            context = SelectionContext()
-            (failure,) = selection.match(context, path, frozenset({BindingName("M")})).unwrap_err()
+            (failure,) = selection.match(path, frozenset({BindingName("M")})).unwrap_err()
 
         assert isinstance(failure, errors.RequiredPropertyBinding)
         assert failure.scope == ("property selection", "fileset `last`", "file `@/src/api.py`", "property `module`")

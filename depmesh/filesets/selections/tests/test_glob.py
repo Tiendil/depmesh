@@ -8,7 +8,7 @@ from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import FilesUnreadable, InvalidProjectPath
 from pytest_mock import MockerFixture
 
-from depmesh.filesets import Bindings, SelectionContext, SelectionMatches, errors
+from depmesh.filesets import Bindings, FilesetDiscovery, SelectionMatches, errors
 from depmesh.filesets.entities import BindingGuarantee, BindingName
 from depmesh.filesets.selections import GlobSelection
 from depmesh.filesets.tests.make import (
@@ -30,20 +30,20 @@ class TestGlobSelection:
         (tmp_path / "src/directory.py").mkdir()
         (tmp_path / "src/link.py").symlink_to(tmp_path / "src/root.py")
         (tmp_path / "src/linked").symlink_to(tmp_path / "other")
-        context = SelectionContext()
+        discovery = FilesetDiscovery()
         match_spy = mocker.spy(GlobSelection, "match")
 
-        assert glob(pattern).discover_matches(context, frozenset({BindingName("unused")})).unwrap().partitions == (
+        assert glob(pattern).discover_matches(discovery, frozenset({BindingName("unused")})).unwrap().partitions == (
             make_selection_partition("@/src/root.py", "@/src/.hidden/file.py", "@/src/.dot.py"),
         )
         assert match_spy.call_count == 0
 
     def test_discover_matches__groups_by_relevant_captures_including_empty_text(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/root.py", "src/a/one.py", "src/a/two.py", "src/b/one.py")
-        context = SelectionContext()
+        discovery = FilesetDiscovery()
         selection = glob("@/src/{**package}/{*module}.py")
 
-        assert selection.discover_matches(context, frozenset({BindingName("package")})).unwrap().partitions == (
+        assert selection.discover_matches(discovery, frozenset({BindingName("package")})).unwrap().partitions == (
             make_selection_partition("@/src/a/one.py", "@/src/a/two.py", package="a"),
             make_selection_partition("@/src/b/one.py", package="b"),
             make_selection_partition("@/src/root.py", package=""),
@@ -51,22 +51,22 @@ class TestGlobSelection:
 
     @pytest.mark.parametrize("pattern", ["@/missing/**/*.py", "@/missing.py"])
     def test_discover_matches__no_existing_match(self, pattern: str) -> None:
-        context = SelectionContext()
+        discovery = FilesetDiscovery()
 
-        assert glob(pattern).discover_matches(context, frozenset()).unwrap() == SelectionMatches()
+        assert glob(pattern).discover_matches(discovery, frozenset()).unwrap() == SelectionMatches()
 
     def test_discover_matches__rejects_explicit_symlink_prefix(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/a.py")
         (tmp_path / "link").symlink_to(tmp_path / "src")
-        context = SelectionContext()
+        discovery = FilesetDiscovery()
 
-        assert glob("@/link/**/*.py").discover_matches(context, frozenset()).is_err(InvalidProjectPath)
+        assert glob("@/link/**/*.py").discover_matches(discovery, frozenset()).is_err(InvalidProjectPath)
 
     def test_discover_matches__propagates_enumeration_error(self, mocker: MockerFixture) -> None:
-        context = SelectionContext()
+        discovery = FilesetDiscovery()
         mocker.patch.object(Path, "iterdir", side_effect=PermissionError("cannot enumerate"))
 
-        assert glob("@/*.py").discover_matches(context, frozenset()).is_err(FilesUnreadable)
+        assert glob("@/*.py").discover_matches(discovery, frozenset()).is_err(FilesUnreadable)
 
     @pytest.mark.parametrize(
         ("identity", "relevant", "expected"),
@@ -81,18 +81,16 @@ class TestGlobSelection:
         self, identity: str, relevant: tuple[str, ...], expected: Bindings | None
     ) -> None:
         path = ProjectPathId(identity)
-        context = SelectionContext()
         selection = glob("@/src/{**package}/{*module}.py")
 
-        result = selection.match(context, path, frozenset(BindingName(name) for name in relevant))
+        result = selection.match(path, frozenset(BindingName(name) for name in relevant))
 
         assert result.unwrap() == expected
 
     def test_match__propagates_invalid_glob_path(self) -> None:
         path = ProjectPathId("@/a.py")
-        context = SelectionContext()
 
-        assert glob("@/../*.py").match(context, path, frozenset()).is_err(InvalidProjectPath)
+        assert glob("@/../*.py").match(path, frozenset()).is_err(InvalidProjectPath)
 
     def test_binding_availability__captures_are_guaranteed(self) -> None:
         selection = glob("@/src/{**package}/{*module}.py")

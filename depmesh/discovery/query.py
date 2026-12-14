@@ -11,13 +11,13 @@ from depmesh.discovery import errors
 from depmesh.discovery.entities import QueryResult, Rule
 from depmesh.discovery.rules import evaluate_rule
 from depmesh.domain.entities import ArtifactId, Dependency, Relation, RelationId, RelationPair
-from depmesh.filesets import SelectionContext, file_state
+from depmesh.filesets import FilesetDiscovery, file_state
 
 
 # Keep relation selection and mixed-path normalization inputs explicit.
 @unwrap_to_error
 def query_fileset_dependencies(  # noqa: CFQ002
-    context: SelectionContext,
+    discovery: FilesetDiscovery,
     relations: tuple[RelationPair, ...],
     rules: tuple[Rule, ...],
     artifact: ArtifactId,
@@ -45,7 +45,7 @@ def query_fileset_dependencies(  # noqa: CFQ002
             for relation_id, reverse in ((relation.id, False), (relation.reverse_id, True)):
                 if relation_id not in selected_ids:
                     continue
-                filenames = evaluate_rule(context, rule, identity, reverse=reverse).unwrap()
+                filenames = evaluate_rule(discovery, rule, identity, reverse=reverse).unwrap()
                 for filename in filenames:
                     relations_by_file.setdefault(filename, set()).add(relation_id)
 

@@ -11,7 +11,7 @@ from depmesh.filesets.entities import BindingAvailability, BindingGuarantee, Bin
 from depmesh.filesets.selections.base import Selection
 
 if TYPE_CHECKING:
-    from depmesh.filesets.context import SelectionContext
+    from depmesh.filesets.discovery import FilesetDiscovery
     from depmesh.filesets.selections import SelectionExpression
 
 
@@ -20,22 +20,21 @@ class UnionSelection(Selection):
 
     @unwrap_to_error
     def discover_matches(
-        self, context: SelectionContext, relevant: frozenset[BindingName]
+        self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]
     ) -> Result[SelectionMatches]:
         with error_scope("union", environment=True):
-            matches = [alternative.discover_matches(context, relevant).unwrap() for alternative in self.alternatives]
+            matches = [alternative.discover_matches(discovery, relevant).unwrap() for alternative in self.alternatives]
             combined = SelectionMatches.union(matches).unwrap()
-        return self._match_missing(context, relevant, combined, combined.missing_filenames)
+        return self._match_missing(relevant, combined, combined.missing_filenames)
 
     @error_scope("union", environment=True)
     @unwrap_to_error
     def match(
         self,
-        context: SelectionContext,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
-        matches = [alternative.match(context, identity, relevant).unwrap() for alternative in self.alternatives]
+        matches = [alternative.match(identity, relevant).unwrap() for alternative in self.alternatives]
         return agree_matches(identity, matches)
 
     def binding_availability(self) -> BindingAvailability:

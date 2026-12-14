@@ -12,12 +12,12 @@ from depmesh.filesets import (
     ExactPathSelection,
     FilesetCatalog,
     FilesetDefinition,
+    FilesetDiscovery,
     FilesetSelection,
     GlobSelection,
     IntersectionSelection,
     PropertySelection,
     PropertyTemplate,
-    SelectionContext,
     SelectionMatches,
     UnionSelection,
 )
@@ -66,21 +66,20 @@ class TestFilesetDefinition:
         self, properties: dict[str, str], expected: Bindings
     ) -> None:
         definition = define(glob("@/src/{**package}/{*module}.py"), **properties)
-        context = SelectionContext()
 
-        assert definition.match(context, ProjectPathId("@/src/api.py")).unwrap() == expected
-        assert definition.match(context, ProjectPathId("@/other.py")).unwrap() is None
+        assert definition.match(ProjectPathId("@/src/api.py")).unwrap() == expected
+        assert definition.match(ProjectPathId("@/other.py")).unwrap() is None
 
     @pytest.mark.usefixtures("project_settings")
     def test_discover_matches__groups_property_bindings_without_rendering(self, tmp_path: Path) -> None:
         definition = define(glob("@/src/{**package}/{*module}.py"), package="{package}")
-        context = SelectionContext()
+        discovery = FilesetDiscovery()
 
-        assert definition.discover_matches(context).unwrap() == SelectionMatches()
+        assert definition.discover_matches(discovery).unwrap() == SelectionMatches()
 
         make_files(tmp_path, "src/api.py", "src/core/one.py", "src/core/two.py", "other.py")
 
-        assert definition.discover_matches(context).unwrap().partitions == (
+        assert definition.discover_matches(discovery).unwrap().partitions == (
             make_selection_partition("@/src/api.py", package=""),
             make_selection_partition("@/src/core/one.py", "@/src/core/two.py", package="core"),
         )

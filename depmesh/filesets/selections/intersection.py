@@ -11,7 +11,7 @@ from depmesh.filesets.entities import BindingAvailability, BindingGuarantee, Bin
 from depmesh.filesets.selections.base import Selection
 
 if TYPE_CHECKING:
-    from depmesh.filesets.context import SelectionContext
+    from depmesh.filesets.discovery import FilesetDiscovery
     from depmesh.filesets.selections import SelectionExpression
 
 
@@ -20,25 +20,24 @@ class IntersectionSelection(Selection):
 
     @unwrap_to_error
     def discover_matches(
-        self, context: SelectionContext, relevant: frozenset[BindingName]
+        self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]
     ) -> Result[SelectionMatches]:
         operand_names = relevant | self.shared_binding_names()
-        matches = [operand.discover_matches(context, operand_names).unwrap() for operand in self.operands]
+        matches = [operand.discover_matches(discovery, operand_names).unwrap() for operand in self.operands]
         combined = matches[0]
         for other in matches[1:]:
             combined = combined.intersect(other)
         missing_filenames = frozenset(filename for match in matches for filename in match.missing_filenames)
-        return self._match_missing(context, relevant, combined.project(relevant), missing_filenames)
+        return self._match_missing(relevant, combined.project(relevant), missing_filenames)
 
     @unwrap_to_error
     def match(
         self,
-        context: SelectionContext,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
         operand_names = relevant | self.shared_binding_names()
-        matches = [operand.match(context, identity, operand_names).unwrap() for operand in self.operands]
+        matches = [operand.match(identity, operand_names).unwrap() for operand in self.operands]
         successful = [bindings for bindings in matches if bindings is not None]
         if len(successful) != len(matches):
             return Ok(None)

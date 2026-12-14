@@ -9,7 +9,7 @@ from depmesh.discovery.entities import Rule
 from depmesh.domain.entities import RelationId, RelationPair
 from depmesh.filesets import (
     FilesetCatalog,
-    SelectionContext,
+    FilesetDiscovery,
     discover_selection,
     match_selection,
     validate_rule_selection,
@@ -64,7 +64,7 @@ def validate_relation_rules(
 
 @unwrap_to_error
 def evaluate_rule(
-    context: SelectionContext,
+    discovery: FilesetDiscovery,
     rule: Rule,
     identity: ProjectPathId,
     *,
@@ -73,13 +73,13 @@ def evaluate_rule(
     """Discover related files using a validated rule in either direction."""
     queried, opposite = (rule.target, rule.source) if reverse else (rule.source, rule.target)
     with error_scope("target" if reverse else "source", environment=True):
-        bindings = match_selection(context, queried, identity).unwrap()
+        bindings = match_selection(queried, identity).unwrap()
     if bindings is None:
         return Ok(())
 
     # Match the opposite endpoint independently, so the queried endpoint's bindings cannot hide ambiguities.
     with error_scope("source" if reverse else "target", environment=True):
-        matches = discover_selection(context, opposite).unwrap()
+        matches = discover_selection(discovery, opposite).unwrap()
     return Ok(
         tuple(
             sorted(

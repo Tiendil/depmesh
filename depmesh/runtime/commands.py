@@ -14,7 +14,7 @@ from llm_tool_cli.protocol.logic_cells.base import LogicCell
 from depmesh.discovery.entities import QueryResult
 from depmesh.discovery.query import normalize_input_artifacts, query_fileset_dependencies, selected_relation_ids
 from depmesh.domain.entities import ArtifactId, Dependency
-from depmesh.filesets import SelectionContext, file_state
+from depmesh.filesets import FilesetDiscovery, file_state, resolve_member_properties
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
 from depmesh.protocol.cells import DependenciesCell, fileset_cell, fileset_memberships_cell, relation_cells
 from depmesh.workspace import workspace
@@ -33,11 +33,11 @@ def dependencies(
     dependencies: set[Dependency] = set()
 
     input_artifacts = _normalize_artifacts(artifacts, cwd=cwd).unwrap()
-    context = SelectionContext()
+    discovery = FilesetDiscovery()
 
     for artifact in input_artifacts:
         result = query_fileset_dependencies(
-            context,
+            discovery,
             compiled_workspace.relations,
             compiled_workspace.rules,
             artifact,
@@ -63,7 +63,6 @@ def list_filesets() -> Result[None]:
 
 @unwrap_to_error
 def inspect_fileset_memberships(artifacts: list[ArtifactId], *, cwd: PathInput) -> Result[None]:
-    context = SelectionContext()
     fileset_names = sorted(workspace.get().catalog.definitions)
     resolve_project_root(project_config.get().project_dir).unwrap()
     input_artifacts = _normalize_artifacts(artifacts, cwd=cwd).unwrap()
@@ -77,7 +76,7 @@ def inspect_fileset_memberships(artifacts: list[ArtifactId], *, cwd: PathInput) 
         filesets: dict[FilesetName, ResolvedProperties] = {}
         with error_scope("fileset query", environment=True):
             for name in fileset_names:
-                properties = context.resolve_fileset_properties(name, identity).unwrap()
+                properties = resolve_member_properties(name, identity).unwrap()
                 if properties is not None:
                     filesets[name] = properties
         if filesets:

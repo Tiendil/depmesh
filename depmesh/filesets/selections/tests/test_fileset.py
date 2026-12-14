@@ -7,7 +7,7 @@ import pytest
 from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 
-from depmesh.filesets import Bindings, SelectionContext, errors
+from depmesh.filesets import Bindings, FilesetDiscovery, errors
 from depmesh.filesets.entities import BindingName, FilesetName
 from depmesh.filesets.selections import FilesetSelection
 from depmesh.filesets.tests.make import (
@@ -37,17 +37,17 @@ class TestFilesetSelection:
         )
 
         with workspace_scope(catalog):
-            context = SelectionContext()
+            discovery = FilesetDiscovery()
             assert reference("alias").discover_matches(
-                context, frozenset({BindingName("package")})
+                discovery, frozenset({BindingName("package")})
             ).unwrap().partitions == (
                 make_selection_partition("@/src/api.py", "@/src/other/api.py"),
             )
 
     def test_discover_matches__propagates_referenced_discovery_error(self) -> None:
         with workspace_scope(make_valid_catalog(source=define(glob("@/../*.py")))):
-            context = SelectionContext()
-            assert reference("source").discover_matches(context, frozenset()).is_err(InvalidProjectPath)
+            discovery = FilesetDiscovery()
+            assert reference("source").discover_matches(discovery, frozenset()).is_err(InvalidProjectPath)
 
     def test_discover_matches__does_not_hide_referenced_ambiguity(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/library/storage/operations.py")
@@ -55,8 +55,8 @@ class TestFilesetSelection:
         selection = reference("source")
 
         with workspace_scope(catalog):
-            context = SelectionContext()
-            (failure,) = selection.discover_matches(context, frozenset()).unwrap_err()
+            discovery = FilesetDiscovery()
+            (failure,) = selection.discover_matches(discovery, frozenset()).unwrap_err()
 
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.scope == ("fileset `source`", "union")
@@ -69,8 +69,7 @@ class TestFilesetSelection:
         path = ProjectPathId(identity)
 
         with workspace_scope(catalog):
-            context = SelectionContext()
-            result = reference("source").match(context, path, frozenset({BindingName("package")}))
+            result = reference("source").match(path, frozenset({BindingName("package")}))
 
         assert result.unwrap() == expected
 
@@ -80,8 +79,7 @@ class TestFilesetSelection:
         path = ProjectPathId("@/src/library/storage/operations.py")
 
         with workspace_scope(catalog):
-            context = SelectionContext()
-            (failure,) = selection.match(context, path, frozenset()).unwrap_err()
+            (failure,) = selection.match(path, frozenset()).unwrap_err()
 
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.scope == ("fileset `source`", "union")

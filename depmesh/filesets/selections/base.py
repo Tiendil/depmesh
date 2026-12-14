@@ -11,7 +11,7 @@ from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionParti
 from depmesh.filesets.entities import BindingAvailability, BindingName, FilesetName, FileStates, PropertyName
 
 if TYPE_CHECKING:
-    from depmesh.filesets.context import SelectionContext
+    from depmesh.filesets.discovery import FilesetDiscovery
 
 
 class SelectionValidationContext(NamedTuple):
@@ -28,7 +28,7 @@ class Selection(BaseEntity, ABC):
     @abstractmethod
     def discover_matches(
         self,
-        context: SelectionContext,
+        discovery: FilesetDiscovery,
         relevant: frozenset[BindingName],
     ) -> Result[SelectionMatches]:
         """Discover matches partitioned by their relevant binding assignments.
@@ -40,7 +40,6 @@ class Selection(BaseEntity, ABC):
     @unwrap_to_error
     def _match_missing(
         self,
-        context: SelectionContext,
         relevant: frozenset[BindingName],
         matches: SelectionMatches,
         candidates: frozenset[ProjectPathId],
@@ -56,7 +55,7 @@ class Selection(BaseEntity, ABC):
                 partitions.append(SelectionPartition(bindings=partition.bindings, files=files))
 
         for identity in sorted(candidates):
-            bindings = self.match(context, identity, relevant).unwrap()
+            bindings = self.match(identity, relevant).unwrap()
             if bindings is not None:
                 partitions.append(
                     SelectionPartition(bindings=bindings, files=FileStates(missing_filenames=(identity,)))
@@ -67,7 +66,6 @@ class Selection(BaseEntity, ABC):
     @abstractmethod
     def match(
         self,
-        context: SelectionContext,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:

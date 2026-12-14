@@ -13,7 +13,7 @@ from depmesh.filesets.entities import BindingAvailability, BindingGuarantee, Bin
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 
 if TYPE_CHECKING:
-    from depmesh.filesets.context import SelectionContext
+    from depmesh.filesets.discovery import FilesetDiscovery
 
 
 class GlobSelection(Selection):
@@ -29,7 +29,7 @@ class GlobSelection(Selection):
 
     @unwrap_to_error
     def discover_matches(
-        self, context: SelectionContext, relevant: frozenset[BindingName]
+        self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]
     ) -> Result[SelectionMatches]:
         filenames = enumerate_files(project_config.get().project_dir, self.pattern).unwrap()
         if not filenames:
@@ -40,7 +40,7 @@ class GlobSelection(Selection):
 
         partitions: list[SelectionPartition] = []
         for identity in sorted(filenames):
-            bindings = self.match(context, identity, relevant).unwrap()
+            bindings = self.match(identity, relevant).unwrap()
             if bindings is not None:
                 partitions.append(
                     SelectionPartition(bindings=bindings, files=FileStates(present_filenames=(identity,)))
@@ -50,7 +50,6 @@ class GlobSelection(Selection):
     @unwrap_to_error
     def match(
         self,
-        context: SelectionContext,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:

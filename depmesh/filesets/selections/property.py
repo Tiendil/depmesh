@@ -29,10 +29,11 @@ from depmesh.filesets.entities import (
     ResolvedProperties,
     VariableConstraint,
 )
+from depmesh.filesets.matching import resolve_member_properties
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 
 if TYPE_CHECKING:
-    from depmesh.filesets.context import SelectionContext
+    from depmesh.filesets.discovery import FilesetDiscovery
 
 
 class PropertySelection(Selection):
@@ -47,7 +48,7 @@ class PropertySelection(Selection):
 
     @unwrap_to_error
     def discover_matches(
-        self, context: SelectionContext, relevant: frozenset[BindingName]
+        self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]
     ) -> Result[SelectionMatches]:
         from depmesh.workspace import workspace
 
@@ -55,13 +56,13 @@ class PropertySelection(Selection):
             names = (self.fileset,) if self.fileset is not None else workspace.get().catalog.definitions
             matches: list[SelectionMatches] = []
             for fileset in names:
-                members = context.discover_fileset(fileset).unwrap()
+                members = discovery.discover_fileset(fileset).unwrap()
                 partitions = (match for partition in members for match in self._match_partition(partition, relevant))
                 matches.append(SelectionMatches.from_partitions(partitions))
             combined = SelectionMatches.union(matches).unwrap()
         if self.fileset is not None:
             return Ok(combined)
-        return self._match_missing(context, relevant, combined, combined.missing_filenames)
+        return self._match_missing(relevant, combined, combined.missing_filenames)
 
     def _match_partition(
         self, partition: FilesetPartition, relevant: frozenset[BindingName]
@@ -82,7 +83,6 @@ class PropertySelection(Selection):
     @unwrap_to_error
     def match(
         self,
-        context: SelectionContext,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
@@ -91,7 +91,7 @@ class PropertySelection(Selection):
         names = (self.fileset,) if self.fileset is not None else workspace.get().catalog.definitions
         matches: list[Bindings] = []
         for fileset in names:
-            properties = context.resolve_fileset_properties(fileset, identity).unwrap()
+            properties = resolve_member_properties(fileset, identity).unwrap()
             if properties is not None:
                 bindings = self._match_constraints(identity, properties)
                 if bindings is not None:
