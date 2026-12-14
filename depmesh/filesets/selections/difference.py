@@ -12,6 +12,7 @@ from depmesh.filesets.entities import (
     BindingAvailability,
     BindingGuarantee,
     BindingName,
+    BindingSource,
     PhysicalSelectorOccurrence,
     SelectionLocation,
 )
@@ -53,6 +54,9 @@ class DifferenceSelection(Selection):
 
     def binding_availability(self) -> BindingAvailability:
         return self.include.binding_availability()
+
+    def binding_sources(self) -> Iterator[BindingSource]:
+        return self.include.binding_sources()
 
     def children(self) -> tuple[SelectionExpression, ...]:
         return self.include, self.exclude

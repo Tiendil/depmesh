@@ -49,6 +49,14 @@ class TestPropertyTemplate:
             (BindingName("_name1"), False),
         )
 
+    @pytest.mark.parametrize(("template", "optional"), [("{_M1}", False), ("{_M1?}", True)])
+    def test_direct_reference__returns_binding_and_form(self, template: str, optional: bool) -> None:
+        assert PropertyTemplate(template).direct_reference() == (BindingName("_M1"), optional)
+
+    @pytest.mark.parametrize("template", ["", "literal", " {_M1}", "{_M1?}\n", "Module {_M1}", "{_M1}{_M1}"])
+    def test_direct_reference__requires_the_reference_to_fill_the_template(self, template: str) -> None:
+        assert PropertyTemplate(template).direct_reference() is None
+
     def test_render__required_failures_are_sorted_and_unique_before_optional_omission(self) -> None:
         template = PropertyTemplate("  {optional?}{B}{C}{A}{B?}{B}  ")
         bindings = make_bindings(A=MISSING, B="")

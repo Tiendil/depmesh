@@ -97,6 +97,30 @@ class InvalidTemplateBinding(EnvironmentError):
     reason: str
 
 
+class DuplicatePropertyCopy(EnvironmentError):
+    code: str = "duplicate_property_copy"
+    message: str = "properties {error.properties} directly copy the same reference `{error.reference}`"
+    ways_to_fix: list[str] = ["Use one property name for each direct binding reference."]
+    binding: BindingName
+    optional: bool
+    properties: tuple[PropertyName, ...]
+
+    @property
+    def reference(self) -> str:
+        suffix = "?" if self.optional else ""
+        return f"{{{self.binding}{suffix}}}"
+
+
+class RenamedPropertyCopy(EnvironmentError):
+    code: str = "renamed_property_copy"
+    message: str = (
+        "property `{error.property_name}` directly copies `{error.source_property}` and must use that property's name"
+    )
+    ways_to_fix: list[str] = ["Declare the direct copy under the selected property name."]
+    property_name: PropertyName
+    source_property: PropertyName
+
+
 class UnguaranteedSelectionBindings(EnvironmentError):
     code: str = "unguaranteed_selection_bindings"
     message: str = "bindings not guaranteed by every matching alternative: {error.bindings}"

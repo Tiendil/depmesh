@@ -4,12 +4,14 @@
 - Convert `depmesh.toml` to version 2. Define exact paths and glob patterns in named filesets. Declare both direction IDs together and write each rule with the canonical ID, `source`, and `target`. See `depmesh skill configuration` for examples.
 - Write configured glob patterns relative to the project root, with an optional `@/` prefix.
 - When several filesets use the same exact path or glob matcher, declare the selector in one fileset and reference that fileset from the others. Expose capture-derived values as properties for consumers that need to bind them with scoped selectors.
+- Use one property name per binding and reference form for direct copies. When every binding source is a scoped selector of the same resolved property name, use that name on the copy.
 - Replace `deps` with `dependencies` and `rels` with `relations` in Depmesh invocations.
 
 ### Changes
 
 - Update `llm-tool-cli` to 0.3.8.
 - Reject duplicate exact paths and equivalent glob matchers across filesets when loading configuration.
+- Validate property names for direct binding copies when loading configuration.
 - Query both directions from the same fileset rules. Queries accept missing paths as inputs. An exact selection can return a missing file when the path satisfies the full selection expression.
 - List fileset definitions with `depmesh filesets list` and inspect artifact memberships and resolved properties with `depmesh filesets inspect`.
 - Generate a version 2 starter configuration with `depmesh init`.

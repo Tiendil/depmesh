@@ -16,6 +16,7 @@ from depmesh.filesets.entities import (
     BindingAvailability,
     BindingGuarantee,
     BindingName,
+    BindingSource,
     BindingText,
     BindingValue,
     FilesetName,
@@ -130,11 +131,13 @@ class PropertySelection(Selection):
         return Bindings(bindings)
 
     def binding_availability(self) -> BindingAvailability:
-        return {
-            constraint.name: BindingGuarantee.guaranteed
-            for constraint in self.properties.values()
-            if isinstance(constraint, VariableConstraint)
-        }
+        return {name: BindingGuarantee.guaranteed for name, _ in self.binding_sources()}
+
+    def binding_sources(self) -> Iterator[BindingSource]:
+        for name, constraint in self.properties.items():
+            if isinstance(constraint, VariableConstraint):
+                source_property = name if self.fileset is not None and name != IDENTITY_SELECTOR else None
+                yield constraint.name, source_property
 
     def referenced_filesets(self) -> frozenset[FilesetName]:
         return frozenset() if self.fileset is None else frozenset({self.fileset})

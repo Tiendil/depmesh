@@ -3,7 +3,14 @@ from __future__ import annotations
 import pytest
 
 from depmesh.filesets import errors
-from depmesh.filesets.entities import BindingName, FilesetName, OperandStep, SelectionLocation, SelectorStep
+from depmesh.filesets.entities import (
+    BindingName,
+    FilesetName,
+    OperandStep,
+    PropertyName,
+    SelectionLocation,
+    SelectorStep,
+)
 from depmesh.filesets.selections import SelectionExpression
 from depmesh.filesets.tests.make import (
     difference,
@@ -26,6 +33,25 @@ class TestSelection:
     )
     def test_children__leaf_selections_have_no_children(self, selection: SelectionExpression) -> None:
         assert selection.children() == ()
+
+    @pytest.mark.parametrize("selection", [exact("@/a.py"), reference("source"), union()])
+    def test_binding_sources__empty_child_list_has_no_sources(self, selection: SelectionExpression) -> None:
+        assert list(selection.binding_sources()) == []
+
+    def test_binding_sources__collects_output_sources_from_nested_children(self) -> None:
+        selection = union(
+            select("source", module=variable("M")),
+            intersection(
+                glob("@/src/{*M}.py"),
+                difference(select("other", module_name=variable("M")), select("excluded", module_label=variable("M"))),
+            ),
+        )
+
+        assert set(selection.binding_sources()) == {
+            (BindingName("M"), PropertyName("module")),
+            (BindingName("M"), None),
+            (BindingName("M"), PropertyName("module_name")),
+        }
 
     @pytest.mark.parametrize("selection", [reference("source"), select("source", kind=literal("code"))])
     def test_physical_selectors__references_supply_no_occurrences(self, selection: SelectionExpression) -> None:

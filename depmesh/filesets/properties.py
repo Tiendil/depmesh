@@ -39,6 +39,13 @@ class PropertyTemplate(pydantic.RootModel[str]):
         """Return each referenced name and whether its reference is optional."""
         return tuple((BindingName(name), bool(optional)) for name, optional in REFERENCE_RE.findall(self.root))
 
+    def direct_reference(self) -> tuple[BindingName, bool] | None:
+        """Return the binding reference when it occupies the entire template."""
+        match = REFERENCE_RE.fullmatch(self.root)
+        if match is None:
+            return None
+        return BindingName(match.group(1)), bool(match.group(2))
+
     def render(self, bindings: Bindings) -> Result[str | None]:
         """Check required bindings before rendering literal text.
 

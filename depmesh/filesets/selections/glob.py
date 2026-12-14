@@ -14,6 +14,7 @@ from depmesh.filesets.entities import (
     BindingAvailability,
     BindingGuarantee,
     BindingName,
+    BindingSource,
     BindingText,
     FileStates,
     PhysicalSelectorKey,
@@ -83,6 +84,9 @@ class GlobSelection(Selection):
     def binding_availability(self) -> BindingAvailability:
         pattern = ProjectGlobPattern.parse(self.pattern).unwrap()
         return {BindingName(name): BindingGuarantee.guaranteed for name in pattern.capture_names}
+
+    def binding_sources(self) -> Iterator[BindingSource]:
+        return ((name, None) for name in self.binding_availability())
 
     def physical_selectors(self, location: SelectionLocation) -> Iterator[PhysicalSelectorOccurrence]:
         matcher = ProjectGlobPattern.parse(self.pattern).unwrap().matcher(include_captures=False)

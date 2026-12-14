@@ -13,6 +13,7 @@ from depmesh.filesets.entities import (
     BindingName,
     FilesetName,
     OperandStep,
+    PropertyName,
     SelectionLocation,
     SelectorStep,
 )
@@ -32,6 +33,7 @@ from depmesh.filesets.tests.make import (
     reference,
     select,
     union,
+    variable,
     workspace_scope,
 )
 
@@ -165,6 +167,14 @@ class TestDifferenceSelection:
         selection = difference(glob("@/{*A}.py"), glob("@/{*B}.py"))
 
         assert selection.binding_availability() == {BindingName("A"): BindingGuarantee.guaranteed}
+
+    def test_binding_sources__only_inclusion_supplies_sources(self) -> None:
+        selection = difference(
+            select("source", module=variable("M")),
+            select("other", module_name=variable("M")),
+        )
+
+        assert list(selection.binding_sources()) == [(BindingName("M"), PropertyName("module"))]
 
     def test_children__returns_inclusion_then_exclusion(self) -> None:
         include = reference("source")

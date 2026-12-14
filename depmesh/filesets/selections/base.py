@@ -12,6 +12,7 @@ from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionParti
 from depmesh.filesets.entities import (
     BindingAvailability,
     BindingName,
+    BindingSource,
     FilesetName,
     FileStates,
     OperandStep,
@@ -89,6 +90,14 @@ class Selection(BaseEntity, ABC):
     def binding_availability(self) -> BindingAvailability:
         """Determine the binding names this selection can and must supply."""
         ...
+
+    def binding_sources(self) -> Iterator[BindingSource]:
+        """Yield the sources of output bindings with their scoped property names.
+
+        Captures, the built-in identity, and catalog-wide selectors use None for the property name.
+        """
+        for child in self.children():
+            yield from child.binding_sources()
 
     def children(self) -> tuple[Selection, ...]:
         """Return immediate child selections."""

@@ -1193,6 +1193,36 @@ output = { type = "files", pattern = "@/tests/test_{module}.py" }
 
 
 class TestRelations:
+    def test_rejects_renamed_property_copy_in_unused_fileset(self, tmp_path: Path) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text(
+            """version = 2
+
+[filesets.source]
+files = { glob = "@/src/*.py" }
+properties = { module = "example" }
+
+[filesets.derived]
+files = { fileset = "source", properties = { module = "$M" } }
+properties = { module_name = "{M}" }
+""",
+            encoding="utf-8",
+        )
+
+        result = CliRunner().invoke(app, ["--config", str(config_path), "-p", "automation", "relations"])
+
+        assert result.exit_code == 2
+        assert not result.stderr
+        (record,) = cell_payloads(json_lines(result.stdout))
+        assert record["type"] == "error"
+        assert record["code"] == "config_validation_failed"
+        assert record["path"] == str(config_path)
+        reason = record["reason"]
+        assert isinstance(reason, str)
+        assert "fileset `derived`" in reason
+        assert "`module_name`" in reason
+        assert "`module`" in reason
+
     def test_rejects_duplicate_selectors_in_unused_filesets(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(

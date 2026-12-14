@@ -108,6 +108,14 @@ class TestGlobSelection:
 
         assert selection.binding_availability() == {BindingName("module"): BindingGuarantee.guaranteed}
 
+    def test_binding_sources__yields_normalized_captures_without_property_names(self) -> None:
+        selection = glob("src/{*removed}/../{**package}/{*module}.py")
+
+        assert set(selection.binding_sources()) == {(BindingName("package"), None), (BindingName("module"), None)}
+
+    def test_binding_sources__uncaptured_glob_has_no_sources(self) -> None:
+        assert list(glob("@/src/*.py").binding_sources()) == []
+
     def test_physical_selectors__locates_normalized_glob_and_uses_capture_free_key(self) -> None:
         selection = glob("src/./kind:{*module}.py")
         matcher = ProjectGlobPattern.parse("@/src/kind:*.py").unwrap().matcher()

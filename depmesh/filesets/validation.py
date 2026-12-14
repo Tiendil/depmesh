@@ -10,6 +10,7 @@ from depmesh.filesets.catalog import FilesetCatalog, FilesetDefinition
 from depmesh.filesets.entities import (
     IDENTITY_SELECTOR,
     BindingGuarantee,
+    BindingName,
     FilesetName,
     PhysicalSelectorKey,
     PhysicalSelectorOccurrence,
@@ -20,7 +21,7 @@ from depmesh.filesets.selections import SelectionExpression, SelectionValidation
 
 
 def validate_catalog(catalog: FilesetCatalog) -> Result[None]:
-    """Validate fileset references, binding availability, and definition context without filesystem access."""
+    """Validate fileset references, selections, and property definitions without filesystem access."""
     problems: EnvironmentErrors = []
     context = SelectionValidationContext(
         fileset_names=frozenset(catalog.definitions),
@@ -35,6 +36,8 @@ def validate_catalog(catalog: FilesetCatalog) -> Result[None]:
             if result.is_err():
                 problems.extend(result.unwrap_err())
             problems.extend(_template_errors(definition))
+            if result.is_ok():
+                problems.extend(_property_naming_errors(definition))
         graph[name] = definition.selection.referenced_filesets()
 
     problems.extend(_cycle_errors(graph))
@@ -96,6 +99,38 @@ def _template_errors(definition: FilesetDefinition) -> EnvironmentErrors:
                 else:
                     continue
                 problems.append(errors.InvalidTemplateBinding(binding=name, reason=reason))
+    return problems
+
+
+def _property_naming_errors(definition: FilesetDefinition) -> EnvironmentErrors:
+    copies: dict[tuple[BindingName, bool], list[PropertyName]] = {}
+    for property_name, template in definition.properties.items():
+        reference = template.direct_reference()
+        if reference is not None:
+            copies.setdefault(reference, []).append(property_name)
+    if not copies:
+        return []
+
+    binding_sources: dict[BindingName, set[PropertyName | None]] = {}
+    for binding, source_property in definition.selection.binding_sources():
+        binding_sources.setdefault(binding, set()).add(source_property)
+
+    problems: EnvironmentErrors = []
+    for (binding, optional), properties in copies.items():
+        if len(properties) > 1:
+            problems.append(
+                errors.DuplicatePropertyCopy(binding=binding, optional=optional, properties=tuple(properties))
+            )
+        sources = binding_sources.get(binding)
+        if sources is None or len(sources) != 1:
+            continue
+        (source_property,) = sources
+        if source_property is not None:
+            problems.extend(
+                errors.RenamedPropertyCopy(property_name=name, source_property=source_property)
+                for name in properties
+                if name != source_property
+            )
     return problems
 
 

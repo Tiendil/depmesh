@@ -31,6 +31,7 @@ from depmesh.filesets.tests.make import (
     union,
     variable,
 )
+from depmesh.filesets.validation import _property_naming_errors
 
 
 class TestValidateCatalog:
@@ -153,10 +154,90 @@ class TestValidateCatalog:
             errors.InvalidExclusionBindings(scope=("fileset `subject`",), bindings=(BindingName("M"),))
         ]
 
+    def test_reports_a_property_rename_alongside_an_unavailable_template_binding(self) -> None:
+        catalog = make_catalog(
+            source=define(exact("@/a.py"), module="example"),
+            subject=define(
+                select("source", module=variable("M")),
+                module_name="{M}",
+                module_label="{unknown}",
+            ),
+        )
+
+        assert {type(problem) for problem in validate_catalog(catalog).unwrap_err()} == {
+            errors.InvalidTemplateBinding,
+            errors.RenamedPropertyCopy,
+        }
+
     def test_potential_ambiguity_does_not_require_enumeration_during_validation(self) -> None:
         catalog = make_catalog(subject=define(ambiguous_selection(), module="{module}"))
 
         assert validate_catalog(catalog).is_ok()
+
+
+class TestPropertyNamingErrors:
+    @pytest.mark.parametrize(("template", "optional"), [("{M}", False), ("{M?}", True)])
+    def test_rejects_multiple_copies_of_one_reference_form(self, template: str, optional: bool) -> None:
+        definition = define(glob("@/src/{*M}.py"), module=template, module_name=template)
+
+        assert _property_naming_errors(definition) == [
+            errors.DuplicatePropertyCopy(
+                binding=BindingName("M"),
+                optional=optional,
+                properties=(PropertyName("module"), PropertyName("module_name")),
+            )
+        ]
+
+    def test_allows_one_copy_of_each_reference_form(self) -> None:
+        definition = define(glob("@/src/{*M}.py"), module="{M}", module_name="{M?}")
+
+        assert _property_naming_errors(definition) == []
+
+    @pytest.mark.parametrize("template", ["{M}", "{M?}"])
+    def test_rejects_renaming_a_property_shared_by_scoped_sources(self, template: str) -> None:
+        selection = union(
+            select("source", module=variable("M")),
+            select("other", module=variable("M", optional=True)),
+        )
+        definition = define(selection, module_name=template)
+
+        assert _property_naming_errors(definition) == [
+            errors.RenamedPropertyCopy(
+                property_name=PropertyName("module_name"), source_property=PropertyName("module")
+            )
+        ]
+
+    def test_requires_source_property_name_when_an_alternative_is_unbound(self) -> None:
+        selection = union(select("source", module=variable("M")), reference("other"))
+        definition = define(selection, module_name="{M?}")
+
+        assert _property_naming_errors(definition) == [
+            errors.RenamedPropertyCopy(
+                property_name=PropertyName("module_name"), source_property=PropertyName("module")
+            )
+        ]
+
+    def test_allows_derived_templates_under_other_names(self) -> None:
+        definition = define(
+            select("source", module=variable("M")),
+            module="{M}",
+            module_name="{M} ",
+            module_label="Module {M}",
+        )
+
+        assert _property_naming_errors(definition) == []
+
+    @pytest.mark.parametrize(
+        "selection",
+        [
+            select("source", module=variable("M"), module_name=variable("M")),
+            intersection(glob("@/src/{*M}.py"), select("source", module=variable("M"))),
+            select("source", identity=variable("M")),
+        ],
+        ids=["mixed_properties", "mixed_capture_and_property", "identity"],
+    )
+    def test_allows_a_copy_without_a_unique_resolved_property_source(self, selection: SelectionExpression) -> None:
+        assert _property_naming_errors(define(selection, module_label="{M}")) == []
 
 
 class TestValidatePhysicalSelectors:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 from llm_tool_cli.core.entities import ExitCode
 from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.paths import ProjectPathId
@@ -12,6 +13,7 @@ from depmesh.filesets.entities import (
     OperandStep,
     PhysicalSelectorKey,
     PhysicalSelectorOccurrence,
+    PropertyName,
     SelectionLocation,
     SelectorStep,
 )
@@ -70,6 +72,37 @@ class TestDuplicatePhysicalSelector:
             "fileset `readme` > exact path `@/README.md`",
             "fileset `docs` > union[1] > difference[0] > exact path `@/README.md`",
         )
+
+
+class TestDuplicatePropertyCopy:
+    @pytest.mark.parametrize(("optional", "reference"), [(False, "{M}"), (True, "{M?}")])
+    def test_format_message__identifies_properties_and_reference(self, optional: bool, reference: str) -> None:
+        error = errors.DuplicatePropertyCopy(
+            binding=BindingName("M"),
+            optional=optional,
+            properties=(PropertyName("module"), PropertyName("module_name")),
+        )
+
+        assert error.reference == reference
+        assert error.cli_exit_code == ExitCode.configuration_error
+        assert error.code == "duplicate_property_copy"
+        message = error.format_message()
+        assert f"`{reference}`" in message
+        assert "'module'" in message
+        assert "'module_name'" in message
+
+
+class TestRenamedPropertyCopy:
+    def test_format_message__identifies_both_property_names(self) -> None:
+        error = errors.RenamedPropertyCopy(
+            property_name=PropertyName("module_name"), source_property=PropertyName("module")
+        )
+
+        assert error.cli_exit_code == ExitCode.configuration_error
+        assert error.code == "renamed_property_copy"
+        message = error.format_message()
+        assert "`module`" in message
+        assert "`module_name`" in message
 
 
 class TestAmbiguousSelection:

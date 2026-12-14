@@ -379,6 +379,26 @@ class TestPropertySelection:
             BindingName("I"): BindingGuarantee.guaranteed,
         }
 
+    def test_binding_sources__yields_sources_for_each_scoped_variable_constraint(self) -> None:
+        selection = select(
+            "source",
+            module=variable("M", optional=True),
+            module_name=variable("M"),
+            kind=literal("code"),
+            identity=variable("I"),
+        )
+
+        assert set(selection.binding_sources()) == {
+            (BindingName("M"), PropertyName("module")),
+            (BindingName("M"), PropertyName("module_name")),
+            (BindingName("I"), None),
+        }
+
+    def test_binding_sources__catalog_wide_binding_has_no_scoped_property_name(self) -> None:
+        selection = select(None, module=variable("M"))
+
+        assert list(selection.binding_sources()) == [(BindingName("M"), None)]
+
     @pytest.mark.parametrize(
         ("fileset", "expected"), [(None, frozenset()), ("unknown", frozenset({FilesetName("unknown")}))]
     )

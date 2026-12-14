@@ -124,6 +124,7 @@ class BindingGuarantee(StrEnum):
 
 
 BindingAvailability = Mapping[BindingName, BindingGuarantee]
+type BindingSource = tuple[BindingName, PropertyName | None]
 
 
 ResolvedProperties = Mapping[DeclaredPropertyName, PropertyValue]
