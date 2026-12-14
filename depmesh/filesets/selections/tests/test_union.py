@@ -6,7 +6,7 @@ import pytest
 from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 
-from depmesh.filesets import Bindings, SelectionMatches, errors
+from depmesh.filesets import Bindings, SelectionContext, SelectionMatches, errors
 from depmesh.filesets.entities import (
     MISSING,
     BindingAvailability,
@@ -22,7 +22,6 @@ from depmesh.filesets.tests.make import (
     glob,
     make_bindings,
     make_files,
-    make_selection_context,
     make_selection_partition,
     make_selection_validation_context,
     make_valid_catalog,
@@ -30,6 +29,7 @@ from depmesh.filesets.tests.make import (
     select,
     union,
     variable,
+    workspace_scope,
 )
 
 
@@ -37,7 +37,7 @@ from depmesh.filesets.tests.make import (
 class TestUnionSelection:
     def test_discover_matches__combines_nested_matches_without_duplicates(self, tmp_path: Path) -> None:
         make_files(tmp_path, "a.py", "b.py", "other.txt")
-        context = make_selection_context()
+        context = SelectionContext()
         selection = union(exact("@/a.py"), difference(glob("@/*.py"), exact("@/b.py")), union(exact("@/future.py")))
 
         assert selection.discover_matches(context, frozenset()).unwrap().partitions == (
@@ -46,7 +46,7 @@ class TestUnionSelection:
 
     def test_discover_matches__coalesces_alternatives_with_equal_relevant_values(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/library/foo.py", "src/library/bar.py", "src/storage/foo.py")
-        context = make_selection_context()
+        context = SelectionContext()
         selection = union(glob("@/src/{*M}/*.py"), glob("@/src/{*M}/foo.py"))
 
         assert selection.discover_matches(context, frozenset({BindingName("M")})).unwrap().partitions == (
@@ -57,23 +57,24 @@ class TestUnionSelection:
     def test_discover_matches__conflicting_assignments_are_ambiguous_only_when_relevant(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/api.py")
         catalog = make_valid_catalog(metadata=define(exact("@/src/api.py"), module=""))
-        context = make_selection_context(catalog)
         selection = union(glob("@/src/{**M}/api.py"), select("metadata", module=variable("M", optional=True)))
 
-        assert selection.discover_matches(context, frozenset({BindingName("M")})).is_err(errors.AmbiguousSelection)
-        assert selection.discover_matches(context, frozenset()).unwrap().partitions == (
-            make_selection_partition("@/src/api.py"),
-        )
+        with workspace_scope(catalog):
+            context = SelectionContext()
+            assert selection.discover_matches(context, frozenset({BindingName("M")})).is_err(errors.AmbiguousSelection)
+            assert selection.discover_matches(context, frozenset()).unwrap().partitions == (
+                make_selection_partition("@/src/api.py"),
+            )
 
     def test_discover_matches__empty_union(self, tmp_path: Path) -> None:
         make_files(tmp_path, "a.py")
-        context = make_selection_context()
+        context = SelectionContext()
 
         assert union().discover_matches(context, frozenset()).unwrap() == SelectionMatches()
 
     def test_discover_matches__later_alternative_error_precedes_agreement(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/library/storage/operations.py")
-        context = make_selection_context()
+        context = SelectionContext()
         selection = union(*ambiguous_selection().alternatives, glob("@/../*.py"))
 
         assert selection.discover_matches(context, frozenset({BindingName("module")})).is_err(InvalidProjectPath)
@@ -81,13 +82,13 @@ class TestUnionSelection:
     @pytest.mark.parametrize("selection", [union(), union(exact("@/b.py"), glob("@/other/*.py"))])
     def test_match__no_matching_alternative(self, selection: UnionSelection) -> None:
         path = ProjectPathId("@/a.py")
-        context = make_selection_context()
+        context = SelectionContext()
 
         assert selection.match(context, path, frozenset()).unwrap() is None
 
     def test_match__alternatives_agree_on_relevant_bindings(self) -> None:
         path = ProjectPathId("@/src/library/storage/operations.py")
-        context = make_selection_context()
+        context = SelectionContext()
         selection = union(
             glob("@/src/{*module}/{*unused}/*.py"), glob("@/src/{*module}/*/{*unused}.py"), exact("@/other.py")
         )
@@ -102,7 +103,7 @@ class TestUnionSelection:
         if reverse_order:
             selection = union(*reversed(selection.alternatives))
         path = ProjectPathId("@/src/library/storage/operations.py")
-        context = make_selection_context()
+        context = SelectionContext()
 
         (failure,) = selection.match(context, path, frozenset({BindingName("module")})).unwrap_err()
 
@@ -126,24 +127,26 @@ class TestUnionSelection:
     def test_match__relevant_missing_empty_and_unbound_alternatives_conflict(self, selection: UnionSelection) -> None:
         catalog = make_valid_catalog(metadata=define(exact("@/src/api.py"), module=""))
         path = ProjectPathId("@/src/api.py")
-        context = make_selection_context(catalog)
 
-        assert selection.match(context, path, frozenset({BindingName("M")})).is_err(errors.AmbiguousSelection)
-        assert selection.match(context, path, frozenset()).unwrap() == Bindings()
+        with workspace_scope(catalog):
+            context = SelectionContext()
+            assert selection.match(context, path, frozenset({BindingName("M")})).is_err(errors.AmbiguousSelection)
+            assert selection.match(context, path, frozenset()).unwrap() == Bindings()
 
     def test_match__agrees_when_both_alternatives_bind_missing(self) -> None:
         catalog = make_valid_catalog(first=define(exact("@/a.py"), module=""), second=define(exact("@/a.py")))
         path = ProjectPathId("@/a.py")
-        context = make_selection_context(catalog)
         selection = union(
             select("first", module=variable("M", optional=True)), select("second", module=variable("M", optional=True))
         )
 
-        assert selection.match(context, path, frozenset({BindingName("M")})).unwrap() == make_bindings(M=MISSING)
+        with workspace_scope(catalog):
+            context = SelectionContext()
+            assert selection.match(context, path, frozenset({BindingName("M")})).unwrap() == make_bindings(M=MISSING)
 
     def test_match__later_evaluation_error_precedes_agreement(self) -> None:
         path = ProjectPathId("@/src/library/storage/operations.py")
-        context = make_selection_context()
+        context = SelectionContext()
         selection = union(*ambiguous_selection().alternatives, glob("@/../*.py"))
 
         assert selection.match(context, path, frozenset({BindingName("module")})).is_err(InvalidProjectPath)

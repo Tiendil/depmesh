@@ -13,6 +13,7 @@ from pytest_mock import MockerFixture
 from depmesh.domain.entities import FileState
 from depmesh.filesets import (
     FilesetCatalog,
+    SelectionContext,
     SelectionExpression,
     SelectionMatches,
     SelectionPartition,
@@ -32,13 +33,13 @@ from depmesh.filesets.tests.make import (
     intersection,
     literal,
     make_files,
-    make_selection_context,
     make_selection_partition,
     make_valid_catalog,
     reference,
     select,
     union,
     variable,
+    workspace_scope,
 )
 
 pytestmark = pytest.mark.usefixtures("project_settings")
@@ -46,7 +47,8 @@ pytestmark = pytest.mark.usefixtures("project_settings")
 
 def discover_matches(catalog: FilesetCatalog, selection: SelectionExpression) -> Result[SelectionMatches]:
     validate_rule_selection(catalog, selection).unwrap()
-    return discover_selection(make_selection_context(catalog), selection)
+    with workspace_scope(catalog):
+        return discover_selection(SelectionContext(), selection)
 
 
 class TestDiscoverFileset:
@@ -61,7 +63,8 @@ class TestDiscoverFileset:
             )
         )
 
-        partitions = discover_fileset(catalog, FilesetName("subject")).unwrap()
+        with workspace_scope(catalog):
+            partitions = discover_fileset(SelectionContext(), FilesetName("subject")).unwrap()
 
         assert all(partition.fileset == "subject" for partition in partitions)
         assert [(partition.properties, dict(partition.files)) for partition in partitions] == [
@@ -77,7 +80,8 @@ class TestDiscoverFileset:
         make_files(tmp_path, "src/first.py", "src/second.py")
         catalog = make_valid_catalog(subject=define(union(glob("@/src/*"), exact("@/missing.py"))))
 
-        (partition,) = discover_fileset(catalog, FilesetName("subject")).unwrap()
+        with workspace_scope(catalog):
+            (partition,) = discover_fileset(SelectionContext(), FilesetName("subject")).unwrap()
 
         assert partition.fileset == "subject"
         assert partition.properties == {}
@@ -87,8 +91,10 @@ class TestDiscoverFileset:
         catalog = make_valid_catalog(subject=define(union(exact("@/future.py"), glob("@/src/*.py"))))
         fileset = FilesetName("subject")
 
-        assert is_fileset_member(catalog, fileset, ProjectPathId("@/future.py")).unwrap()
-        (partition,) = discover_fileset(catalog, fileset).unwrap()
+        with workspace_scope(catalog):
+            context = SelectionContext()
+            assert is_fileset_member(context, fileset, ProjectPathId("@/future.py")).unwrap()
+            (partition,) = discover_fileset(context, fileset).unwrap()
         assert dict(partition.files) == {"@/future.py": FileState.missing}
 
     def test_normalizes_path_properties_before_partitioning(self, tmp_path: Path) -> None:
@@ -97,7 +103,8 @@ class TestDiscoverFileset:
             subject=define(glob("@/tests/{*case}/test_{*module}.py"), target="@/src/{case}/../{module}.py")
         )
 
-        (partition,) = discover_fileset(catalog, FilesetName("subject")).unwrap()
+        with workspace_scope(catalog):
+            (partition,) = discover_fileset(SelectionContext(), FilesetName("subject")).unwrap()
 
         assert partition.properties == {"target": "@/src/api.py"}
         assert partition.files.filenames == frozenset({"@/tests/first/test_api.py", "@/tests/second/test_api.py"})
@@ -114,7 +121,8 @@ class TestDiscoverFileset:
             ),
         )
 
-        (partition,) = discover_fileset(catalog, FilesetName("subject")).unwrap()
+        with workspace_scope(catalog):
+            (partition,) = discover_fileset(SelectionContext(), FilesetName("subject")).unwrap()
 
         assert partition.properties == {"kind": "selected"}
         assert partition.files.filenames == frozenset({"@/src/keep.py"})
@@ -123,21 +131,24 @@ class TestDiscoverFileset:
         root = tmp_path / "loop"
         root.symlink_to(root)
 
-        with project_config.scope(ProjectConfig(config_path=ProjectConfigPath(root / "depmesh.toml"))):
-            assert discover_fileset(make_valid_catalog(), FilesetName("absent")).unwrap_err() == [
-                errors.UnknownFileset(scope=("fileset query",), fileset=FilesetName("absent"))
-            ]
+        with workspace_scope():
+            with project_config.scope(ProjectConfig(config_path=ProjectConfigPath(root / "depmesh.toml"))):
+                assert discover_fileset(SelectionContext(), FilesetName("absent")).unwrap_err() == [
+                    errors.UnknownFileset(scope=("fileset query",), fileset=FilesetName("absent"))
+                ]
 
     def test_propagates_selection_discovery_error(self) -> None:
         catalog = make_valid_catalog(subject=define(glob("@/../*.py")))
 
-        assert discover_fileset(catalog, FilesetName("subject")).is_err(InvalidProjectPath)
+        with workspace_scope(catalog):
+            assert discover_fileset(SelectionContext(), FilesetName("subject")).is_err(InvalidProjectPath)
 
     def test_reports_required_template_error_for_discovered_member(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/api.py")
         catalog = make_valid_catalog(subject=define(glob("@/src/{**package}/{*module}"), package="{package}"))
 
-        (failure,) = discover_fileset(catalog, FilesetName("subject")).unwrap_err()
+        with workspace_scope(catalog):
+            (failure,) = discover_fileset(SelectionContext(), FilesetName("subject")).unwrap_err()
 
         assert isinstance(failure, errors.RequiredPropertyBinding)
         assert failure.scope == ("fileset query", "fileset `subject`", "file `@/src/api.py`", "property `package`")
@@ -147,7 +158,8 @@ class TestDiscoverFileset:
         make_files(tmp_path, "src/library/storage/operations.py")
         catalog = make_valid_catalog(subject=define(ambiguous_selection(), module="{module}"))
 
-        (failure,) = discover_fileset(catalog, FilesetName("subject")).unwrap_err()
+        with workspace_scope(catalog):
+            (failure,) = discover_fileset(SelectionContext(), FilesetName("subject")).unwrap_err()
 
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.identity == "@/src/library/storage/operations.py"
@@ -156,18 +168,19 @@ class TestDiscoverFileset:
     def test_subsequent_queries_observe_filesystem_changes(self, tmp_path: Path) -> None:
         catalog = make_valid_catalog(subject=define(glob("@/src/*.py")))
         fileset = FilesetName("subject")
-        assert discover_fileset(catalog, fileset).unwrap() == ()
+        with workspace_scope(catalog):
+            assert discover_fileset(SelectionContext(), fileset).unwrap() == ()
 
-        make_files(tmp_path, "src/first.py")
-        (partition,) = discover_fileset(catalog, fileset).unwrap()
-        assert partition.files.filenames == frozenset({"@/src/first.py"})
+            make_files(tmp_path, "src/first.py")
+            (partition,) = discover_fileset(SelectionContext(), fileset).unwrap()
+            assert partition.files.filenames == frozenset({"@/src/first.py"})
 
-        (tmp_path / "src/first.py").rename(tmp_path / "src/renamed.py")
-        (partition,) = discover_fileset(catalog, fileset).unwrap()
-        assert partition.files.filenames == frozenset({"@/src/renamed.py"})
+            (tmp_path / "src/first.py").rename(tmp_path / "src/renamed.py")
+            (partition,) = discover_fileset(SelectionContext(), fileset).unwrap()
+            assert partition.files.filenames == frozenset({"@/src/renamed.py"})
 
-        (tmp_path / "src/renamed.py").unlink()
-        assert discover_fileset(catalog, fileset).unwrap() == ()
+            (tmp_path / "src/renamed.py").unlink()
+            assert discover_fileset(SelectionContext(), fileset).unwrap() == ()
 
 
 class TestDiscoverSelection:

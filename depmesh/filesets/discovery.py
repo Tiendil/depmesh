@@ -4,7 +4,6 @@ from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Result, unwrap_to_error
 
 from depmesh.filesets.bindings import SelectionMatches
-from depmesh.filesets.catalog import FilesetCatalog
 from depmesh.filesets.context import SelectionContext, validate_known_fileset
 from depmesh.filesets.entities import FilesetName, FilesetPartition
 from depmesh.filesets.selections import SelectionExpression
@@ -22,9 +21,9 @@ def discover_selection(
 @error_scope("fileset query", environment=True)
 @unwrap_to_error
 def discover_fileset(
-    catalog: FilesetCatalog,
+    context: SelectionContext,
     fileset: FilesetName,
 ) -> Result[tuple[FilesetPartition, ...]]:
     """Discover members in the active project and group them by their complete resolved property maps."""
-    validate_known_fileset(catalog, fileset).unwrap()
-    return SelectionContext(catalog).discover_fileset(fileset)
+    validate_known_fileset(fileset).unwrap()
+    return context.discover_fileset(fileset)

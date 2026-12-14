@@ -112,9 +112,13 @@ The root startup module `depmesh` is outside the declared kinds and follows the 
 
 Module dependencies MUST go to a module of the same kind or a lower kind, subject to the public-interface and role rules.
 Every permitted direct module dependency MUST be declared explicitly in `tach.toml`.
-Tach MUST enforce the declared module paths and an acyclic dependency graph.
+Tach MUST enforce the declared module paths and dependency directions.
 The layers in `tach.toml` MUST preserve the order between module kinds and MAY define finer dependency layers within a kind.
-Within the domain-level kind, `depmesh.filesets` MUST be below both `depmesh.discovery` and `depmesh.workspace`.
+The domain-level modules MUST share one layer.
+
+A module dependency cycle MAY occur as an exception to the acyclicity requirement in `./specs/programming/modules_and_roles.md` when it involves only `depmesh.workspace`, `depmesh.discovery`, and `depmesh.filesets` and includes the `depmesh.filesets` dependency on `depmesh.workspace` for access to the active workspace.
+
+**Exception** The permitted cycles are `filesets → workspace → filesets` and `filesets → workspace → discovery → filesets`.
 
 Production code in the startup module MAY depend only on `depmesh.cli`.
 Tach represents its `__main__.py` separately as `depmesh.__main__`.
@@ -146,7 +150,11 @@ Tests SHOULD reuse the automation payload and error assertion helpers provided b
 The workspace MUST use shared strict version validation.
 It MUST compile the validated configuration yielded by the shared project scope.
 Compiled workspaces MUST contain domain relations and compiled rules independent of the input file shape and without copies of the active project path or root.
-Runtime query operations MUST receive the compiled workspace explicitly and read the active project root from shared project settings.
+Each configuration-dependent command MUST bind one compiled workspace through a shared context value.
+The workspace binding MUST remain active through command execution and output finalization.
+Runtime access to the compiled workspace and its catalog definitions MUST go through the active binding.
+Runtime query operations MUST read the active project root from shared project settings.
 
 The filesets module MUST use `llm_tool_cli.paths` for path processing, glob matching, and file enumeration.
 It MUST use shared capture validation during schema loading.
+Fileset discovery caches MUST belong to a single selection operation.

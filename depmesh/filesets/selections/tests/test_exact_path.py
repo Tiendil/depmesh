@@ -7,14 +7,13 @@ import pytest
 from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 
-from depmesh.filesets import Bindings, SelectionMatches
+from depmesh.filesets import Bindings, SelectionContext, SelectionMatches
 from depmesh.filesets.entities import BindingName
 from depmesh.filesets.errors import InvalidSelection
 from depmesh.filesets.selections import ExactPathSelection
 from depmesh.filesets.tests.make import (
     exact,
     make_files,
-    make_selection_context,
     make_selection_partition,
     make_selection_validation_context,
 )
@@ -24,14 +23,14 @@ from depmesh.filesets.tests.make import (
 class TestExactPathSelection:
     def test_discover_matches__existing_identity_is_literal_not_glob(self, tmp_path: Path) -> None:
         make_files(tmp_path, "name*.py", "name_a.py")
-        context = make_selection_context()
+        context = SelectionContext()
 
         assert exact("@/name*.py").discover_matches(
             context, frozenset({BindingName("unused")})
         ).unwrap().partitions == (make_selection_partition("@/name*.py"),)
 
     def test_discover_matches__keeps_missing_explicit_identity(self) -> None:
-        context = make_selection_context()
+        context = SelectionContext()
 
         assert exact("@/missing.py").discover_matches(context, frozenset()).unwrap().partitions == (
             make_selection_partition(missing_filenames=("@/missing.py",)),
@@ -40,21 +39,21 @@ class TestExactPathSelection:
     @pytest.mark.parametrize("identity", ["@/directory.py", "@/"])
     def test_discover_matches__directory_has_no_matches(self, tmp_path: Path, identity: str) -> None:
         (tmp_path / "directory.py").mkdir()
-        context = make_selection_context()
+        context = SelectionContext()
 
         assert exact(identity).discover_matches(context, frozenset()).unwrap() == SelectionMatches()
 
     def test_discover_matches__rejects_explicit_symlink(self, tmp_path: Path) -> None:
         make_files(tmp_path, "target.py")
         (tmp_path / "link.py").symlink_to(tmp_path / "target.py")
-        context = make_selection_context()
+        context = SelectionContext()
 
         assert exact("@/link.py").discover_matches(context, frozenset()).is_err(InvalidProjectPath)
 
     @pytest.mark.parametrize(("identity", "expected"), [("@/a.py", Bindings()), ("@/b.py", None)])
     def test_match__compares_exact_identity(self, identity: str, expected: Bindings | None) -> None:
         path = ProjectPathId(identity)
-        context = make_selection_context()
+        context = SelectionContext()
 
         assert exact("@/a.py").match(context, path, frozenset({BindingName("M")})).unwrap() == expected
 

@@ -17,7 +17,7 @@ from depmesh.domain.entities import ArtifactId, Dependency
 from depmesh.filesets import SelectionContext, file_state
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
 from depmesh.protocol.cells import DependenciesCell, fileset_cell, fileset_memberships_cell, relation_cells
-from depmesh.workspace import Workspace
+from depmesh.workspace import workspace
 
 
 @unwrap_to_error
@@ -25,45 +25,47 @@ def dependencies(
     artifacts: list[ArtifactId],
     relation_filters: Sequence[str],
     *,
-    workspace: Workspace,
     cwd: PathInput,
 ) -> Result[None]:
+    compiled_workspace = workspace.get()
     resolve_project_root(project_config.get().project_dir).unwrap()
-    relation_ids = selected_relation_ids(workspace.relations_by_id, relation_filters).unwrap()
+    relation_ids = selected_relation_ids(compiled_workspace.relations_by_id, relation_filters).unwrap()
     dependencies: set[Dependency] = set()
 
     input_artifacts = _normalize_artifacts(artifacts, cwd=cwd).unwrap()
-    context = SelectionContext(workspace.catalog)
+    context = SelectionContext()
 
     for artifact in input_artifacts:
         result = query_fileset_dependencies(
             context,
-            workspace.relations,
-            workspace.rules,
+            compiled_workspace.relations,
+            compiled_workspace.rules,
             artifact,
             relation_ids=relation_ids,
         ).unwrap()
         dependencies.update(result.dependencies)
 
     result = QueryResult(dependencies=tuple(sorted(dependencies, key=lambda item: (item.relation, item.dependency))))
-    return output.get().emit([DependenciesCell(result=result, relations=tuple(workspace.relations_by_id.values()))])
+    return output.get().emit(
+        [DependenciesCell(result=result, relations=tuple(compiled_workspace.relations_by_id.values()))]
+    )
 
 
-def relations(*, workspace: Workspace) -> Result[None]:
-    return output.get().emit(list(relation_cells(tuple(workspace.relations_by_id.values()))))
+def relations() -> Result[None]:
+    directions = tuple(workspace.get().relations_by_id.values())
+    return output.get().emit(list(relation_cells(directions)))
 
 
-def list_filesets(*, workspace: Workspace) -> Result[None]:
-    definitions = sorted(workspace.catalog.definitions.items())
+def list_filesets() -> Result[None]:
+    definitions = sorted(workspace.get().catalog.definitions.items())
     return output.get().emit([fileset_cell(name, definition.properties) for name, definition in definitions])
 
 
 @unwrap_to_error
-def inspect_fileset_memberships(artifacts: list[ArtifactId], *, workspace: Workspace, cwd: PathInput) -> Result[None]:
-    catalog = workspace.catalog
-    fileset_names = sorted(catalog.definitions)
+def inspect_fileset_memberships(artifacts: list[ArtifactId], *, cwd: PathInput) -> Result[None]:
+    context = SelectionContext()
+    fileset_names = sorted(workspace.get().catalog.definitions)
     resolve_project_root(project_config.get().project_dir).unwrap()
-    context = SelectionContext(catalog)
     input_artifacts = _normalize_artifacts(artifacts, cwd=cwd).unwrap()
     cells: list[LogicCell] = []
     for artifact in input_artifacts:

@@ -49,8 +49,10 @@ class PropertySelection(Selection):
     def discover_matches(
         self, context: SelectionContext, relevant: frozenset[BindingName]
     ) -> Result[SelectionMatches]:
+        from depmesh.workspace import workspace
+
         with error_scope("property selection", environment=True):
-            names = (self.fileset,) if self.fileset is not None else tuple(context.catalog.definitions)
+            names = (self.fileset,) if self.fileset is not None else workspace.get().catalog.definitions
             matches: list[SelectionMatches] = []
             for fileset in names:
                 members = context.discover_fileset(fileset).unwrap()
@@ -84,7 +86,9 @@ class PropertySelection(Selection):
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
-        names = (self.fileset,) if self.fileset is not None else tuple(context.catalog.definitions)
+        from depmesh.workspace import workspace
+
+        names = (self.fileset,) if self.fileset is not None else workspace.get().catalog.definitions
         matches: list[Bindings] = []
         for fileset in names:
             properties = context.resolve_fileset_properties(fileset, identity).unwrap()

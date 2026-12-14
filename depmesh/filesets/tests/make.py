@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 from llm_tool_cli.paths import FileGlobPattern, ProjectPathId
@@ -15,7 +16,6 @@ from depmesh.filesets import (
     IntersectionSelection,
     PropertySelection,
     PropertyTemplate,
-    SelectionContext,
     SelectionExpression,
     SelectionPartition,
     SelectionValidationContext,
@@ -36,6 +36,7 @@ from depmesh.filesets.entities import (
     PropertyValue,
     VariableConstraint,
 )
+from depmesh.workspace import Workspace, workspace
 
 
 def exact(path: str) -> ExactPathSelection:
@@ -103,8 +104,9 @@ def make_files(root: Path, *filenames: str) -> None:
         path.touch()
 
 
-def make_selection_context(catalog: FilesetCatalog | None = None) -> SelectionContext:
-    return SelectionContext(make_valid_catalog() if catalog is None else catalog)
+def workspace_scope(catalog: FilesetCatalog | None = None) -> AbstractContextManager[None]:
+    compiled_workspace = Workspace(catalog=FilesetCatalog() if catalog is None else catalog, relations=(), rules=())
+    return workspace.scope(compiled_workspace)
 
 
 def ambiguous_selection() -> UnionSelection:

@@ -28,6 +28,7 @@ from depmesh.core import errors as core_errors
 from depmesh.discovery import errors as discovery_errors
 from depmesh.domain.entities import RelationId
 from depmesh.runtime import commands
+from depmesh.workspace import Config, construct_workspace, workspace
 
 
 def normalize_cell_ids(text: str) -> str:
@@ -88,11 +89,26 @@ class ProjectFailure(core_errors.EnvironmentError):
 
 
 class TestCommandContext:
-    @pytest.mark.parametrize("command", ["dependencies", "relations", "filesets", "init", "skill", "version"])
-    def test_configuration_lifetimes_through_output(self, mocker: MockerFixture, tmp_path: Path, command: str) -> None:
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            ["dependencies", "@/src/a.py"],
+            ["relations"],
+            ["filesets", "list"],
+            ["filesets", "inspect", "@/src/a.py"],
+            ["init"],
+            ["skill"],
+            ["version"],
+        ],
+    )
+    def test_configuration_lifetimes_through_output(
+        self, mocker: MockerFixture, tmp_path: Path, arguments: list[str]
+    ) -> None:
         path = tmp_path / "depmesh.toml"
         cache_dir = tmp_path / "cache"
-        if command in ("dependencies", "relations", "filesets"):
+        command = arguments[0]
+        uses_workspace = command in ("dependencies", "relations", "filesets")
+        if uses_workspace:
             write_project(tmp_path)
         observed: list[ProjectConfig | None] = []
         write = StreamOutputEmitter.flush
@@ -102,23 +118,24 @@ class TestCommandContext:
             assert runtime_config.get().protocol == Protocol.automation
             assert runtime_config.get().cache_dir == cache_dir
             observed.append(project_config.get() if project_config.is_set() else None)
+            if uses_workspace:
+                assert tuple(sorted(workspace.get().catalog.definitions)) == ("sources", "tests")
+            else:
+                assert not workspace.is_set()
             write(emitter)
 
         mocker.patch.object(StreamOutputEmitter, "flush", autospec=True, side_effect=observe)
-        arguments = ["--config", str(path), "--cache-dir", str(cache_dir), "-p", "automation", command]
-        if command == "dependencies":
-            arguments.append("@/src/a.py")
-        elif command == "filesets":
-            arguments.append("list")
+        options = ["--config", str(path), "--cache-dir", str(cache_dir), "-p", "automation"]
         previous = RuntimeConfig(protocol=Protocol.llm, cache_dir=CacheRootPath(tmp_path / "previous-cache"))
         with runtime_config.scope(previous):
-            result = CliRunner().invoke(app, arguments)
+            result = CliRunner().invoke(app, [*options, *arguments])
             assert runtime_config.get() == previous
 
         assert result.exit_code == 0, result.exception
         expected = None if command in ("skill", "version") else ProjectConfig(config_path=ProjectConfigPath(path))
         assert observed == [expected]
         assert not project_config.is_set()
+        assert not workspace.is_set()
         assert not cache_dir.exists()
 
     def test_config_failure_precedes_query_validation(self, tmp_path: Path) -> None:
@@ -1022,8 +1039,13 @@ target = "target"
     def test_unknown_relation_filter_is_a_query_error(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
+        previous = construct_workspace(
+            Config.model_validate({"version": 2, "relations": [{"id": "missing", "reverse_id": "missing_reverse"}]})
+        )
 
-        result = CliRunner().invoke(app, ["dependencies", "--relation", "missing", "./src/a.py"])
+        with workspace.scope(previous):
+            result = CliRunner().invoke(app, ["dependencies", "--relation", "missing", "./src/a.py"])
+            assert workspace.get() is previous
 
         assert result.exit_code == 3
         assert "unknown relation `missing`" in result.stdout

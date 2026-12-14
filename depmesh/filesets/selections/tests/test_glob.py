@@ -8,14 +8,13 @@ from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import FilesUnreadable, InvalidProjectPath
 from pytest_mock import MockerFixture
 
-from depmesh.filesets import Bindings, SelectionMatches, errors
+from depmesh.filesets import Bindings, SelectionContext, SelectionMatches, errors
 from depmesh.filesets.entities import BindingGuarantee, BindingName
 from depmesh.filesets.selections import GlobSelection
 from depmesh.filesets.tests.make import (
     glob,
     make_bindings,
     make_files,
-    make_selection_context,
     make_selection_partition,
     make_selection_validation_context,
 )
@@ -31,7 +30,7 @@ class TestGlobSelection:
         (tmp_path / "src/directory.py").mkdir()
         (tmp_path / "src/link.py").symlink_to(tmp_path / "src/root.py")
         (tmp_path / "src/linked").symlink_to(tmp_path / "other")
-        context = make_selection_context()
+        context = SelectionContext()
         match_spy = mocker.spy(GlobSelection, "match")
 
         assert glob(pattern).discover_matches(context, frozenset({BindingName("unused")})).unwrap().partitions == (
@@ -41,7 +40,7 @@ class TestGlobSelection:
 
     def test_discover_matches__groups_by_relevant_captures_including_empty_text(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/root.py", "src/a/one.py", "src/a/two.py", "src/b/one.py")
-        context = make_selection_context()
+        context = SelectionContext()
         selection = glob("@/src/{**package}/{*module}.py")
 
         assert selection.discover_matches(context, frozenset({BindingName("package")})).unwrap().partitions == (
@@ -52,19 +51,19 @@ class TestGlobSelection:
 
     @pytest.mark.parametrize("pattern", ["@/missing/**/*.py", "@/missing.py"])
     def test_discover_matches__no_existing_match(self, pattern: str) -> None:
-        context = make_selection_context()
+        context = SelectionContext()
 
         assert glob(pattern).discover_matches(context, frozenset()).unwrap() == SelectionMatches()
 
     def test_discover_matches__rejects_explicit_symlink_prefix(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/a.py")
         (tmp_path / "link").symlink_to(tmp_path / "src")
-        context = make_selection_context()
+        context = SelectionContext()
 
         assert glob("@/link/**/*.py").discover_matches(context, frozenset()).is_err(InvalidProjectPath)
 
     def test_discover_matches__propagates_enumeration_error(self, mocker: MockerFixture) -> None:
-        context = make_selection_context()
+        context = SelectionContext()
         mocker.patch.object(Path, "iterdir", side_effect=PermissionError("cannot enumerate"))
 
         assert glob("@/*.py").discover_matches(context, frozenset()).is_err(FilesUnreadable)
@@ -82,7 +81,7 @@ class TestGlobSelection:
         self, identity: str, relevant: tuple[str, ...], expected: Bindings | None
     ) -> None:
         path = ProjectPathId(identity)
-        context = make_selection_context()
+        context = SelectionContext()
         selection = glob("@/src/{**package}/{*module}.py")
 
         result = selection.match(context, path, frozenset(BindingName(name) for name in relevant))
@@ -91,7 +90,7 @@ class TestGlobSelection:
 
     def test_match__propagates_invalid_glob_path(self) -> None:
         path = ProjectPathId("@/a.py")
-        context = make_selection_context()
+        context = SelectionContext()
 
         assert glob("@/../*.py").match(context, path, frozenset()).is_err(InvalidProjectPath)
 

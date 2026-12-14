@@ -9,7 +9,7 @@ from llm_tool_cli.config import load_config
 from depmesh.discovery.query import query_fileset_dependencies
 from depmesh.domain.entities import ArtifactId, Dependency, FileState, Relation, RelationDescription, RelationId
 from depmesh.filesets import SelectionContext
-from depmesh.workspace import Config, construct_workspace
+from depmesh.workspace import Config, construct_workspace, workspace
 
 
 class TestConstructWorkspace:
@@ -18,11 +18,11 @@ class TestConstructWorkspace:
         config_path.write_text("version = 2\n", encoding="utf-8")
 
         config = load_config(config_path, Config).unwrap()
-        workspace = construct_workspace(config)
+        compiled_workspace = construct_workspace(config)
 
-        assert not workspace.relations
-        assert not workspace.rules
-        assert not workspace.catalog.definitions
+        assert not compiled_workspace.relations
+        assert not compiled_workspace.rules
+        assert not compiled_workspace.catalog.definitions
 
     @pytest.mark.usefixtures("project_settings")
     @pytest.mark.parametrize(
@@ -75,13 +75,14 @@ target = { intersection = ["selected_specs", { fileset = "specs", properties = {
             path.touch()
 
         config = load_config(config_path, Config).unwrap()
-        workspace = construct_workspace(config)
-        result = query_fileset_dependencies(
-            SelectionContext(workspace.catalog),
-            workspace.relations,
-            workspace.rules,
-            ArtifactId(query),
-        ).unwrap()
+        with workspace.scope(construct_workspace(config)):
+            compiled_workspace = workspace.get()
+            result = query_fileset_dependencies(
+                SelectionContext(),
+                compiled_workspace.relations,
+                compiled_workspace.rules,
+                ArtifactId(query),
+            ).unwrap()
 
         assert result.dependencies == (
             Dependency(relation=RelationId(relation), dependency=ArtifactId(expected), state=FileState.present),
@@ -101,9 +102,9 @@ reverse_description = "Artifacts governed by the specification."
         )
 
         config = load_config(config_path, Config).unwrap()
-        workspace = construct_workspace(config)
+        compiled_workspace = construct_workspace(config)
 
-        assert workspace.relations_by_id == {
+        assert compiled_workspace.relations_by_id == {
             "governed_by": Relation(
                 id=RelationId("governed_by"), description=RelationDescription("Specifications for the artifact.")
             ),
@@ -134,8 +135,8 @@ class TestBaseConfigFixture:
         config_path.write_text(read_base_config_fixture(), encoding="utf-8")
 
         config = load_config(config_path, Config).unwrap()
-        workspace = construct_workspace(config)
+        compiled_workspace = construct_workspace(config)
 
-        assert tuple(workspace.relations_by_id) == ("governed_by", "governs")
-        assert workspace.rules == ()
-        assert workspace.catalog.definitions == {}
+        assert tuple(compiled_workspace.relations_by_id) == ("governed_by", "governs")
+        assert compiled_workspace.rules == ()
+        assert compiled_workspace.catalog.definitions == {}

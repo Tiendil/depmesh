@@ -12,6 +12,7 @@ from pytest_mock import MockerFixture
 from depmesh.filesets import (
     Bindings,
     FilesetCatalog,
+    SelectionContext,
     SelectionExpression,
     errors,
     is_fileset_member,
@@ -33,28 +34,31 @@ from depmesh.filesets.tests.make import (
     intersection,
     literal,
     make_bindings,
-    make_selection_context,
     make_valid_catalog,
     reference,
     select,
     union,
     variable,
+    workspace_scope,
 )
 
 pytestmark = pytest.mark.usefixtures("project_settings")
 
 
 def member(catalog: FilesetCatalog, path: str, fileset: str = "subject") -> Result[bool]:
-    return is_fileset_member(catalog, FilesetName(fileset), ProjectPathId(path))
+    with workspace_scope(catalog):
+        return is_fileset_member(SelectionContext(), FilesetName(fileset), ProjectPathId(path))
 
 
 def resolve(catalog: FilesetCatalog, path: str, fileset: str = "subject") -> Result[ResolvedProperties | None]:
-    return resolve_fileset_properties(catalog, FilesetName(fileset), ProjectPathId(path))
+    with workspace_scope(catalog):
+        return resolve_fileset_properties(SelectionContext(), FilesetName(fileset), ProjectPathId(path))
 
 
 def match(catalog: FilesetCatalog, selection: SelectionExpression, path: str) -> Result[Bindings | None]:
     validate_rule_selection(catalog, selection).unwrap()
-    return match_selection(make_selection_context(catalog), selection, ProjectPathId(path))
+    with workspace_scope(catalog):
+        return match_selection(SelectionContext(), selection, ProjectPathId(path))
 
 
 class TestIsFilesetMember:

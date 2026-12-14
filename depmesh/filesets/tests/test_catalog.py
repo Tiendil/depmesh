@@ -17,6 +17,7 @@ from depmesh.filesets import (
     IntersectionSelection,
     PropertySelection,
     PropertyTemplate,
+    SelectionContext,
     SelectionMatches,
     UnionSelection,
 )
@@ -34,9 +35,7 @@ from depmesh.filesets.tests.make import (
     glob,
     make_bindings,
     make_files,
-    make_selection_context,
     make_selection_partition,
-    make_valid_catalog,
 )
 
 
@@ -67,8 +66,7 @@ class TestFilesetDefinition:
         self, properties: dict[str, str], expected: Bindings
     ) -> None:
         definition = define(glob("@/src/{**package}/{*module}.py"), **properties)
-        catalog = make_valid_catalog(subject=definition)
-        context = make_selection_context(catalog)
+        context = SelectionContext()
 
         assert definition.match(context, ProjectPathId("@/src/api.py")).unwrap() == expected
         assert definition.match(context, ProjectPathId("@/other.py")).unwrap() is None
@@ -76,7 +74,7 @@ class TestFilesetDefinition:
     @pytest.mark.usefixtures("project_settings")
     def test_discover_matches__groups_property_bindings_without_rendering(self, tmp_path: Path) -> None:
         definition = define(glob("@/src/{**package}/{*module}.py"), package="{package}")
-        context = make_selection_context(make_valid_catalog(subject=definition))
+        context = SelectionContext()
 
         assert definition.discover_matches(context).unwrap() == SelectionMatches()
 

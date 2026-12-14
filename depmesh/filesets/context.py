@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import stat
-from typing import TYPE_CHECKING, Final
 
 from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.errors import error_scope
@@ -22,34 +21,34 @@ from depmesh.filesets.entities import (
 )
 from depmesh.filesets.properties import resolve_property_map
 
-if TYPE_CHECKING:
-    from depmesh.filesets.catalog import FilesetCatalog
-
 PropertyMapKey = tuple[tuple[DeclaredPropertyName, PropertyValue], ...]
 
 
 class SelectionContext:
     """Evaluate selections in the active project and reuse discoveries within one operation."""
 
-    __slots__ = ("catalog", "_fileset_matches", "_fileset_partitions")
+    __slots__ = ("_fileset_matches", "_fileset_partitions")
 
-    def __init__(self, catalog: FilesetCatalog) -> None:
-        self.catalog: Final = catalog
+    def __init__(self) -> None:
         self._fileset_matches: dict[FilesetName, SelectionMatches] = {}
         self._fileset_partitions: dict[FilesetName, tuple[FilesetPartition, ...]] = {}
 
     def match_fileset(self, fileset: FilesetName, identity: ProjectPathId) -> Result[Bindings | None]:
         """Match a declared fileset without rendering its own properties."""
+        from depmesh.workspace import workspace
+
         with error_scope(f"fileset `{fileset}`", environment=True):
-            return self.catalog.definitions[fileset].match(self, identity)
+            return workspace.get().catalog.definitions[fileset].match(self, identity)
 
     @unwrap_to_error
     def resolve_fileset_properties(
         self, fileset: FilesetName, identity: ProjectPathId
     ) -> Result[ResolvedProperties | None]:
         """Resolve the properties of a member of a declared fileset."""
+        from depmesh.workspace import workspace
+
         with error_scope(f"fileset `{fileset}`", environment=True):
-            definition = self.catalog.definitions[fileset]
+            definition = workspace.get().catalog.definitions[fileset]
             bindings = definition.match(self, identity).unwrap()
             if bindings is None:
                 return Ok(None)
@@ -60,8 +59,10 @@ class SelectionContext:
     def discover_fileset_matches(self, fileset: FilesetName) -> Result[SelectionMatches]:
         """Discover a declared fileset's matches without rendering its own properties."""
         if fileset not in self._fileset_matches:
+            from depmesh.workspace import workspace
+
             with error_scope(f"fileset `{fileset}`", environment=True):
-                matches = self.catalog.definitions[fileset].discover_matches(self).unwrap()
+                matches = workspace.get().catalog.definitions[fileset].discover_matches(self).unwrap()
                 self._fileset_matches[fileset] = matches
         return Ok(self._fileset_matches[fileset])
 
@@ -71,9 +72,11 @@ class SelectionContext:
         if fileset in self._fileset_partitions:
             return Ok(self._fileset_partitions[fileset])
 
+        from depmesh.workspace import workspace
+
         matches = self.discover_fileset_matches(fileset).unwrap()
         with error_scope(f"fileset `{fileset}`", environment=True):
-            definition = self.catalog.definitions[fileset]
+            definition = workspace.get().catalog.definitions[fileset]
             groups: dict[PropertyMapKey, list[FileStates]] = {}
             for partition in matches.partitions:
                 with error_scope(f"file `{min(partition.files)}`", environment=True):
@@ -92,8 +95,10 @@ class SelectionContext:
         return Ok(partitions)
 
 
-def validate_known_fileset(catalog: FilesetCatalog, fileset: FilesetName) -> Result[None]:
-    if fileset not in catalog.definitions:
+def validate_known_fileset(fileset: FilesetName) -> Result[None]:
+    from depmesh.workspace import workspace
+
+    if fileset not in workspace.get().catalog.definitions:
         return Err([errors.UnknownFileset(fileset=fileset)])
     return Ok(None)
 
