@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+import itertools
+from collections.abc import Iterable, Mapping
 
 from llm_tool_cli.core.errors import EnvironmentErrors, error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
@@ -16,6 +17,8 @@ from depmesh.filesets.entities import (
     PhysicalSelectorOccurrence,
     PropertyName,
     SelectionLocation,
+    StructuralSelectorKey,
+    fileset_owner,
 )
 from depmesh.filesets.selections import SelectionExpression, SelectionValidationContext
 
@@ -46,15 +49,34 @@ def validate_catalog(catalog: FilesetCatalog) -> Result[None]:
 
 def validate_physical_selectors(catalog: FilesetCatalog) -> Result[None]:
     """Reject duplicate physical selectors declared in different filesets."""
-    by_selector: dict[PhysicalSelectorKey, list[PhysicalSelectorOccurrence]] = {}
+    type OccurrencesByFileset = dict[FilesetName, list[PhysicalSelectorOccurrence]]
+
+    by_selector: dict[PhysicalSelectorKey, OccurrencesByFileset] = {}
     for fileset, definition in catalog.definitions.items():
-        for occurrence in definition.selection.physical_selectors(SelectionLocation(fileset)):
-            by_selector.setdefault(occurrence.key, []).append(occurrence)
+        for occurrence in definition.selection.physical_selectors(SelectionLocation(fileset_owner(fileset))):
+            by_fileset = by_selector.setdefault(occurrence.key, {})
+            by_fileset.setdefault(fileset, []).append(occurrence)
 
     problems: EnvironmentErrors = []
-    for occurrences in by_selector.values():
-        if len({occurrence.location.fileset for occurrence in occurrences}) > 1:
+    for by_fileset in by_selector.values():
+        if len(by_fileset) > 1:
+            occurrences = itertools.chain.from_iterable(by_fileset.values())
             problems.append(errors.DuplicatePhysicalSelector.from_occurrences(occurrences))
+    return Err(problems) if problems else Ok(None)
+
+
+def validate_fixed_groups(selections: Iterable[tuple[SelectionExpression, SelectionLocation]]) -> Result[None]:
+    """Reject repeated fixed groups across all declared selections without following references."""
+    by_group: dict[StructuralSelectorKey, list[SelectionLocation]] = {}
+    for selection, location in selections:
+        for occurrence in selection.fixed_groups(location):
+            by_group.setdefault(occurrence.key, []).append(occurrence.location)
+
+    problems: EnvironmentErrors = [
+        errors.RepeatedFixedGroup(locations=tuple(location.format_diagnostic() for location in locations))
+        for locations in by_group.values()
+        if len(locations) > 1
+    ]
     return Err(problems) if problems else Ok(None)
 
 

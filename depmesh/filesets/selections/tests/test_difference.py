@@ -16,6 +16,7 @@ from depmesh.filesets.entities import (
     PropertyName,
     SelectionLocation,
     SelectorStep,
+    fileset_owner,
 )
 from depmesh.filesets.selections import DifferenceSelection, SelectionExpression
 from depmesh.filesets.tests.make import (
@@ -191,11 +192,13 @@ class TestDifferenceSelection:
     def test_physical_selectors__locates_inclusion_and_exclusion(self) -> None:
         selection = difference(glob("@/src/*.py"), exact("@/src/a.py"))
         fileset = FilesetName("source")
-        location = SelectionLocation(fileset)
+        location = SelectionLocation(fileset_owner(fileset))
 
         assert [occurrence.location for occurrence in selection.physical_selectors(location)] == [
-            SelectionLocation(fileset, (OperandStep("difference", 0), SelectorStep("glob", "@/src/*.py"))),
-            SelectionLocation(fileset, (OperandStep("difference", 1), SelectorStep("exact path", "@/src/a.py"))),
+            SelectionLocation(location.owner, (OperandStep("difference", 0), SelectorStep("glob", "@/src/*.py"))),
+            SelectionLocation(
+                location.owner, (OperandStep("difference", 1), SelectorStep("exact path", "@/src/a.py"))
+            ),
         ]
 
     def test_validate_in_context__accepts_guaranteed_exclusion_bindings(self) -> None:

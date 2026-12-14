@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
 from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
@@ -15,6 +15,7 @@ from depmesh.filesets.entities import (
     BindingSource,
     FilesetName,
     FileStates,
+    FixedGroupOccurrence,
     OperandStep,
     PhysicalSelectorOccurrence,
     PropertyName,
@@ -117,15 +118,18 @@ class Selection(BaseEntity, ABC):
         """Frame each component by its length so any string can be a key part."""
         return "".join(f"{len(part)}:{part}" for part in parts)
 
+    @abstractmethod
+    def is_fixed_operand(self) -> bool:
+        """Return whether this selection may be an operand of a fixed group."""
+        ...
+
+    def fixed_groups(self, location: SelectionLocation) -> Iterator[FixedGroupOccurrence]:
+        """Yield fixed groups written in this selection, with nested groups first."""
+        return iter(())
+
     def physical_selectors(self, location: SelectionLocation) -> Iterator[PhysicalSelectorOccurrence]:
         """Yield physical selectors written in this selection at the given location."""
         return iter(())
-
-    def _physical_selectors_in_children(
-        self, location: SelectionLocation, field: str
-    ) -> Iterator[PhysicalSelectorOccurrence]:
-        for index, child in enumerate(self.children()):
-            yield from child.physical_selectors(location.add(OperandStep(field, index)))
 
     def referenced_filesets(self) -> frozenset[FilesetName]:
         """Return the names of all filesets referenced by this selection."""
@@ -142,3 +146,29 @@ class Selection(BaseEntity, ABC):
     def _validate_self(self, context: SelectionValidationContext) -> Result[None]:
         """Validate this selection without validating its children."""
         return Ok(None)
+
+
+class SetOperation(Selection):
+    """A selection with operands addressed by field name and position."""
+
+    operand_field: ClassVar[str]
+
+    def located_children(self, location: SelectionLocation) -> Iterator[tuple[Selection, SelectionLocation]]:
+        """Visit operands in declaration order, even when comparison ignores order."""
+        for index, child in enumerate(self.children()):
+            yield child, location.add(OperandStep(self.operand_field, index))
+
+    def is_fixed_operand(self) -> bool:
+        return all(child.is_fixed_operand() for child in self.children())
+
+    def fixed_groups(self, location: SelectionLocation) -> Iterator[FixedGroupOccurrence]:
+        for child, child_location in self.located_children(location):
+            yield from child.fixed_groups(child_location)
+
+        # An empty union can belong to a fixed group without being one itself.
+        if self.children() and self.is_fixed_operand():
+            yield FixedGroupOccurrence(key=self.comparison_key(), location=location)
+
+    def physical_selectors(self, location: SelectionLocation) -> Iterator[PhysicalSelectorOccurrence]:
+        for child, child_location in self.located_children(location):
+            yield from child.physical_selectors(child_location)

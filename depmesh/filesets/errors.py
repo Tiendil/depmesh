@@ -66,6 +66,20 @@ class DuplicatePhysicalSelector(EnvironmentError):
         return cls(locations=tuple(occurrence.location.format_diagnostic() for occurrence in occurrences))
 
 
+class RepeatedFixedGroup(EnvironmentError):
+    code: str = "repeated_fixed_group"
+    message: str = (
+        "repeated fixed group at\n  {error.formatted_locations}\n"
+        "Define the group in one named fileset and reference it at the other locations. "
+        "If you need captured values, expose them as properties and bind them with scoped property selectors."
+    )
+    locations: tuple[str, ...]
+
+    @property
+    def formatted_locations(self) -> str:
+        return "\n  ".join(self.locations)
+
+
 class UnknownProperty(EnvironmentError):
     code: str = "unknown_property"
     message: str = "unknown property `{error.property_name}`"

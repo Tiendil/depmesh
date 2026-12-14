@@ -62,7 +62,7 @@ Fileset definitions and rule endpoints use the same expression language. A prope
 | Intersection | `{ intersection = ["backend_code", "tests"] }` | Fileset definitions and rules |
 | Difference | `{ difference = ["backend_code", "tests"] }` | Fileset definitions and rules |
 
-Set operations accept nested expressions. An empty union selects nothing. A union must have distinct operands after normalization. An intersection requires at least one operand. A difference takes exactly two operands in inclusion, exclusion order.
+Set operations accept nested expressions. An empty union selects nothing. The immediate operands of each union must be distinct after normalization. An intersection requires at least one operand. A difference takes exactly two operands in inclusion, exclusion order.
 
 ```toml
 [filesets]
@@ -75,6 +75,23 @@ Fileset names are nonempty and case-sensitive. The `@/` prefix is reserved for p
 
 A bare fileset name selects the referenced fileset's members. Use a property selector to filter by their properties or bind property values to variables. Each file has a separate property map in each fileset it belongs to.
 
+### Reusing Fixed Groups
+
+A fixed group is a union, intersection, or difference with at least one operand. All its operands must be bare fileset names, exact paths, globs, or nested set operations using those same forms. An empty union can appear inside a fixed group. A property selector excludes its enclosing groups from this check. Depmesh still checks nested groups independently.
+
+Define a repeated fixed group once in a named fileset and reference it wherever you need the group, including in rule endpoints. Depmesh compares whole groups after normalization. Reordering a union or intersection still repeats the same group. The order of a difference matters.
+
+```toml
+[filesets]
+docs = { glob = "@/docs/**/*.md" }
+guides = { glob = "@/guides/**/*.md" }
+drafts = { glob = "@/**/drafts/**/*.md" }
+all_documents = { union = ["docs", "guides"] }
+published_documents = { difference = ["all_documents", "drafts"] }
+```
+
+If a consumer needs values captured by the group, expose them as properties of the shared fileset and bind them with a scoped property selector.
+
 ### Paths And Globs
 
 An `@/` string selects an exact path. Use a `glob` table for patterns. Globs match the entire normalized path and are case-sensitive. `*` and `?` stay within one segment, and `**` can cross directories. `**/` also matches zero directory levels. Bracket classes and escapes such as `[*]` are supported.
@@ -84,6 +101,12 @@ An `@/` string selects an exact path. Use a `glob` table for patterns. Globs mat
 Exact paths can select missing files. Globs discover existing regular files, including untracked and hidden files. An explicitly queried path can match a glob before the file exists.
 
 Paths must stay inside the project root. Depmesh rejects symlinks below the root when resolving explicit paths or the literal prefix of a glob. Glob discovery skips symlinks encountered during traversal.
+
+### Reusing Physical Selectors
+
+Two filesets cannot declare the same normalized exact path or the same normalized glob, even inside nested set operations. Depmesh compares exact paths and globs separately. Distinct selectors may match the same files.
+
+For this check, Depmesh treats each captured wildcard as its uncaptured form, regardless of the capture name. For example, `@/src/{*module}.py` and `@/src/*.py` count as the same glob. Declare the glob once in a named fileset and reference that fileset elsewhere. If consumers need the captures, expose them as properties and bind them with scoped property selectors.
 
 ## Properties And Bindings
 
@@ -124,6 +147,12 @@ A new fileset can reuse an existing property by binding a variable in a selector
 files = { fileset = "backend_modules", properties = { kind = "$K", module = "library" } }
 properties = { kind = "{K}" }
 ```
+
+### Property Naming
+
+A template directly copies a binding when the entire template is a single reference. For each binding, a fileset can declare at most one required copy (`"{module}"`) and one optional copy (`"{module?}"`). A template with additional text, such as `"Module {module}"`, derives a value and falls outside these naming rules.
+
+If a binding comes only from scoped selectors that all bind the same resolved property name, a direct copy must keep that name. This applies even when the selectors use different filesets. In `library_code` above, `kind = "$K"` supplies `K`, so the direct copy keeps the name `kind` in `kind = "{K}"`.
 
 ### Combining Bindings
 

@@ -93,6 +93,9 @@ class GlobSelection(Selection):
         matcher = ProjectGlobPattern.parse(self.pattern).unwrap().matcher()
         return self._structural_key(str(matcher.flags), matcher.pattern)
 
+    def is_fixed_operand(self) -> bool:
+        return True
+
     def physical_selectors(self, location: SelectionLocation) -> Iterator[PhysicalSelectorOccurrence]:
         matcher = ProjectGlobPattern.parse(self.pattern).unwrap().matcher(include_captures=False)
         yield PhysicalSelectorOccurrence(

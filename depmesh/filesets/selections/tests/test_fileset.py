@@ -89,6 +89,9 @@ class TestFilesetSelection:
     def test_binding_availability__no_bindings(self) -> None:
         assert reference("readme").binding_availability() == {}
 
+    def test_is_fixed_operand__does_not_follow_reference(self) -> None:
+        assert reference("readme").is_fixed_operand()
+
     def test_comparison_key__uses_literal_fileset_name(self) -> None:
         key = reference("source").comparison_key()
 

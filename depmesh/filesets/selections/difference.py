@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
@@ -13,18 +13,18 @@ from depmesh.filesets.entities import (
     BindingGuarantee,
     BindingName,
     BindingSource,
-    PhysicalSelectorOccurrence,
-    SelectionLocation,
     StructuralSelectorKey,
 )
-from depmesh.filesets.selections.base import Selection, SelectionValidationContext
+from depmesh.filesets.selections.base import SelectionValidationContext, SetOperation
 
 if TYPE_CHECKING:
     from depmesh.filesets.discovery import FilesetDiscovery
     from depmesh.filesets.selections import SelectionExpression
 
 
-class DifferenceSelection(Selection):
+class DifferenceSelection(SetOperation):
+    operand_field: ClassVar[str] = "difference"
+
     include: SelectionExpression
     exclude: SelectionExpression
 
@@ -64,9 +64,6 @@ class DifferenceSelection(Selection):
 
     def comparison_key(self) -> StructuralSelectorKey:
         return self._structural_key(self.include.comparison_key(), self.exclude.comparison_key())
-
-    def physical_selectors(self, location: SelectionLocation) -> Iterator[PhysicalSelectorOccurrence]:
-        return self._physical_selectors_in_children(location, "difference")
 
     def _validate_self(self, context: SelectionValidationContext) -> Result[None]:
         inclusion = self.include.binding_availability()

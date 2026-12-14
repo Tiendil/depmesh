@@ -17,6 +17,7 @@ from depmesh.filesets.entities import (
     OperandStep,
     SelectionLocation,
     SelectorStep,
+    fileset_owner,
 )
 from depmesh.filesets.selections import IntersectionSelection, SelectionExpression
 from depmesh.filesets.tests.make import (
@@ -279,11 +280,13 @@ class TestIntersectionSelection:
     def test_physical_selectors__locates_operands(self) -> None:
         selection = intersection(glob("@/src/*.py"), exact("@/src/a.py"))
         fileset = FilesetName("source")
-        location = SelectionLocation(fileset)
+        location = SelectionLocation(fileset_owner(fileset))
 
         assert [occurrence.location for occurrence in selection.physical_selectors(location)] == [
-            SelectionLocation(fileset, (OperandStep("intersection", 0), SelectorStep("glob", "@/src/*.py"))),
-            SelectionLocation(fileset, (OperandStep("intersection", 1), SelectorStep("exact path", "@/src/a.py"))),
+            SelectionLocation(location.owner, (OperandStep("intersection", 0), SelectorStep("glob", "@/src/*.py"))),
+            SelectionLocation(
+                location.owner, (OperandStep("intersection", 1), SelectorStep("exact path", "@/src/a.py"))
+            ),
         ]
 
     def test_validate_in_context__allows_valid_nested_operands(self) -> None:

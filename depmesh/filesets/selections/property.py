@@ -153,6 +153,9 @@ class PropertySelection(Selection):
                     assert_never(constraint)
         return self._structural_key(self.fileset or "", *constraints)
 
+    def is_fixed_operand(self) -> bool:
+        return False
+
     def referenced_filesets(self) -> frozenset[FilesetName]:
         return frozenset() if self.fileset is None else frozenset({self.fileset})
 

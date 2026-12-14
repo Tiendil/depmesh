@@ -51,6 +51,9 @@ class ExactPathSelection(Selection):
     def comparison_key(self) -> StructuralSelectorKey:
         return self._structural_key(self.path)
 
+    def is_fixed_operand(self) -> bool:
+        return True
+
     def physical_selectors(self, location: SelectionLocation) -> Iterator[PhysicalSelectorOccurrence]:
         yield PhysicalSelectorOccurrence(
             key=PhysicalSelectorKey(f"path:{self.path}"),

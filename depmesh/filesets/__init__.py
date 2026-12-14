@@ -24,7 +24,12 @@ from depmesh.filesets.selections import (
     UnionSelection,
 )
 from depmesh.filesets.selections.inputs import SelectionInput
-from depmesh.filesets.validation import validate_catalog, validate_physical_selectors, validate_rule_selection
+from depmesh.filesets.validation import (
+    validate_catalog,
+    validate_fixed_groups,
+    validate_physical_selectors,
+    validate_rule_selection,
+)
 
 __all__ = [
     "Bindings",
@@ -54,6 +59,7 @@ __all__ = [
     "resolve_fileset_properties",
     "resolve_member_properties",
     "validate_catalog",
+    "validate_fixed_groups",
     "validate_physical_selectors",
     "validate_rule_selection",
 ]

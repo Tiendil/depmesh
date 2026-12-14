@@ -16,6 +16,7 @@ from depmesh.filesets.entities import (
     PropertyName,
     SelectionLocation,
     SelectorStep,
+    fileset_owner,
 )
 from depmesh.filesets.tests.make import make_bindings
 
@@ -59,10 +60,13 @@ class TestDuplicatePhysicalSelector:
         selector = SelectorStep("exact path", path)
         first = PhysicalSelectorOccurrence(
             key=key,
-            location=SelectionLocation(FilesetName("readme"), (selector,)),
+            location=SelectionLocation(fileset_owner(FilesetName("readme"))).add(selector),
         )
-        nested_location = SelectionLocation(
-            FilesetName("docs"), (OperandStep("union", 1), OperandStep("difference", 0), selector)
+        nested_location = (
+            SelectionLocation(fileset_owner(FilesetName("docs")))
+            .add(OperandStep("union", 1))
+            .add(OperandStep("difference", 0))
+            .add(selector)
         )
         second = PhysicalSelectorOccurrence(key=key, location=nested_location)
 
@@ -72,6 +76,20 @@ class TestDuplicatePhysicalSelector:
             "fileset `readme` > exact path `@/README.md`",
             "fileset `docs` > union[1] > difference[0] > exact path `@/README.md`",
         )
+
+
+class TestRepeatedFixedGroup:
+    def test_format_message__identifies_locations_and_explains_reuse(self) -> None:
+        locations = ("fileset `docs`", "rule 1 (`links`) > source > difference[0]")
+        error = errors.RepeatedFixedGroup(locations=locations)
+
+        assert error.cli_exit_code == ExitCode.configuration_error
+        assert error.code == "repeated_fixed_group"
+        message = error.format_message()
+        assert error.formatted_locations in message
+        assert all(location in error.formatted_locations for location in locations)
+        assert "one named fileset" in message
+        assert "scoped property selectors" in message
 
 
 class TestDuplicatePropertyCopy:

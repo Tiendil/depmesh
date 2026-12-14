@@ -22,8 +22,10 @@ from depmesh.filesets.entities import (
     PropertyValue,
     ResolvedProperties,
     SelectionLocation,
+    SelectionOwner,
     SelectorStep,
     VariableConstraint,
+    fileset_owner,
 )
 
 
@@ -52,26 +54,36 @@ class TestSelectorStep:
         assert SelectorStep("glob", "@/src/*.py").format_diagnostic() == "glob `@/src/*.py`"
 
 
+class TestFilesetOwner:
+    def test_preserves_fileset_name(self) -> None:
+        assert fileset_owner(FilesetName("spec.Readme")) == "fileset `spec.Readme`"
+
+
 class TestSelectionLocation:
     def test_add__returns_extended_copy(self) -> None:
-        fileset = FilesetName("source")
+        owner = fileset_owner(FilesetName("source"))
         parent_step = OperandStep("union", 0)
         child_step = SelectorStep("exact path", "@/a.py")
-        location = SelectionLocation(fileset, (parent_step,))
+        location = SelectionLocation(owner, (parent_step,))
 
         extended = location.add(child_step)
 
-        assert location == SelectionLocation(fileset, (parent_step,))
-        assert extended == SelectionLocation(fileset, (parent_step, child_step))
+        assert location == SelectionLocation(owner, (parent_step,))
+        assert extended == SelectionLocation(owner, (parent_step, child_step))
 
     def test_format_diagnostic__fileset_only(self) -> None:
-        location = SelectionLocation(FilesetName("source"))
+        location = SelectionLocation(fileset_owner(FilesetName("source")))
 
         assert location.format_diagnostic() == "fileset `source`"
 
+    def test_format_diagnostic__preserves_external_label_with_nested_operand(self) -> None:
+        location = SelectionLocation(SelectionOwner("external > target")).add(OperandStep("difference", 1))
+
+        assert location.format_diagnostic() == "external > target > difference[1]"
+
     def test_format_diagnostic__renders_steps_in_order(self) -> None:
         location = SelectionLocation(
-            FilesetName("docs"),
+            fileset_owner(FilesetName("docs")),
             (OperandStep("union", 1), SelectorStep("glob", "@/src/*.py")),
         )
 

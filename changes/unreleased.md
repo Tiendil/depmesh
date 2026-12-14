@@ -5,6 +5,7 @@
 - Write configured glob patterns relative to the project root, with an optional `@/` prefix.
 - When several filesets use the same exact path or glob matcher, declare the selector in one fileset and reference that fileset from the others. Expose capture-derived values as properties for consumers that need to bind them with scoped selectors.
 - Remove duplicate operands from each union.
+- Define each repeated fixed group in one named fileset and reference it from other filesets and rule endpoints. If a consumer needs captures, expose them as properties and bind them with a scoped property selector.
 - Use one property name per binding and reference form for direct copies. When every binding source is a scoped selector of the same resolved property name, use that name on the copy.
 - Replace `deps` with `dependencies` and `rels` with `relations` in Depmesh invocations.
 
@@ -13,6 +14,7 @@
 - Update `llm-tool-cli` to 0.3.8.
 - Reject duplicate exact paths and equivalent glob matchers across filesets when loading configuration.
 - Reject duplicate normalized operands within a union when loading configuration.
+- Reject repeated fixed groups at any nesting level in fileset definitions and rule endpoints when loading configuration.
 - Validate property names for direct binding copies when loading configuration.
 - Query both directions from the same fileset rules. Queries accept missing paths as inputs. An exact selection can return a missing file when the path satisfies the full selection expression.
 - List fileset definitions with `depmesh filesets list` and inspect artifact memberships and resolved properties with `depmesh filesets inspect`.

@@ -76,20 +76,25 @@ class SelectorStep(NamedTuple):
         return f"{self.label} `{self.text}`"
 
 
+SelectionOwner = NewType("SelectionOwner", str)
 type SelectionStep = OperandStep | SelectorStep
 
 
-class SelectionLocation(NamedTuple):
-    """A fileset and the steps from its root selection."""
+def fileset_owner(name: FilesetName) -> SelectionOwner:
+    return SelectionOwner(f"fileset `{name}`")
 
-    fileset: FilesetName
+
+class SelectionLocation(NamedTuple):
+    """A diagnostic label for the selection owner and the steps from its root selection."""
+
+    owner: SelectionOwner
     steps: tuple[SelectionStep, ...] = ()
 
     def add(self, step: SelectionStep) -> SelectionLocation:
-        return SelectionLocation(self.fileset, (*self.steps, step))
+        return SelectionLocation(self.owner, (*self.steps, step))
 
     def format_diagnostic(self) -> str:
-        parts = [f"fileset `{self.fileset}`"]
+        parts: list[str] = [self.owner]
         parts.extend(step.format_diagnostic() for step in self.steps)
         return " > ".join(parts)
 
@@ -102,6 +107,13 @@ class PhysicalSelectorOccurrence(NamedTuple):
     """A physical selector's comparison key and completed location."""
 
     key: PhysicalSelectorKey
+    location: SelectionLocation
+
+
+class FixedGroupOccurrence(NamedTuple):
+    """A fixed group's structural key and location in the selection."""
+
+    key: StructuralSelectorKey
     location: SelectionLocation
 
 

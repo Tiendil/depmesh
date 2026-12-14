@@ -399,6 +399,10 @@ class TestPropertySelection:
 
         assert list(selection.binding_sources()) == [(BindingName("M"), None)]
 
+    @pytest.mark.parametrize("fileset", ["source", None])
+    def test_is_fixed_operand__excludes_even_literal_constraints(self, fileset: str | None) -> None:
+        assert not select(fileset, kind=literal("code")).is_fixed_operand()
+
     def test_comparison_key__ignores_constraint_order(self) -> None:
         first = select("source", kind=literal("code", MISSING), module=literal("library"))
         second = select("source", module=literal("library"), kind=literal(MISSING, "code"))

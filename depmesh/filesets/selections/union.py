@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import pydantic
 from llm_tool_cli.core.errors import error_scope
@@ -13,18 +12,18 @@ from depmesh.filesets.entities import (
     BindingAvailability,
     BindingGuarantee,
     BindingName,
-    PhysicalSelectorOccurrence,
-    SelectionLocation,
     StructuralSelectorKey,
 )
-from depmesh.filesets.selections.base import Selection
+from depmesh.filesets.selections.base import SetOperation
 
 if TYPE_CHECKING:
     from depmesh.filesets.discovery import FilesetDiscovery
     from depmesh.filesets.selections import SelectionExpression
 
 
-class UnionSelection(Selection):
+class UnionSelection(SetOperation):
+    operand_field: ClassVar[str] = "union"
+
     alternatives: tuple[SelectionExpression, ...]
 
     @pydantic.model_validator(mode="after")
@@ -74,6 +73,3 @@ class UnionSelection(Selection):
 
     def comparison_key(self) -> StructuralSelectorKey:
         return self._structural_key(*sorted(alternative.comparison_key() for alternative in self.alternatives))
-
-    def physical_selectors(self, location: SelectionLocation) -> Iterator[PhysicalSelectorOccurrence]:
-        return self._physical_selectors_in_children(location, "union")

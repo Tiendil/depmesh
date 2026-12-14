@@ -6,10 +6,12 @@ from depmesh.filesets import errors
 from depmesh.filesets.entities import (
     BindingName,
     FilesetName,
+    FixedGroupOccurrence,
     OperandStep,
     PropertyName,
     SelectionLocation,
     SelectorStep,
+    fileset_owner,
 )
 from depmesh.filesets.selections import SelectionExpression
 from depmesh.filesets.selections.base import Selection
@@ -51,6 +53,11 @@ class TestSelection:
     def test_children__leaf_selections_have_no_children(self, selection: SelectionExpression) -> None:
         assert selection.children() == ()
 
+    def test_fixed_groups__leaf_supplies_no_groups(self) -> None:
+        location = SelectionLocation(fileset_owner(FilesetName("docs")))
+
+        assert list(reference("source").fixed_groups(location)) == []
+
     @pytest.mark.parametrize("selection", [exact("@/a.py"), reference("source"), union()])
     def test_binding_sources__empty_child_list_has_no_sources(self, selection: SelectionExpression) -> None:
         assert list(selection.binding_sources()) == []
@@ -72,21 +79,9 @@ class TestSelection:
 
     @pytest.mark.parametrize("selection", [reference("source"), select("source", kind=literal("code"))])
     def test_physical_selectors__references_supply_no_occurrences(self, selection: SelectionExpression) -> None:
-        location = SelectionLocation(FilesetName("source"))
+        location = SelectionLocation(fileset_owner(FilesetName("source")))
 
         assert list(selection.physical_selectors(location)) == []
-
-    def test__physical_selectors_in_children__preserves_declared_operand_positions(self) -> None:
-        fileset = FilesetName("source")
-        parent_step = OperandStep("intersection", 0)
-        location = SelectionLocation(fileset, (parent_step,))
-        selection = union(reference("source"), exact("@/a.py"))
-
-        (occurrence,) = selection._physical_selectors_in_children(location, field="members")
-
-        assert occurrence.location == SelectionLocation(
-            fileset, (parent_step, OperandStep("members", 1), SelectorStep("exact path", "@/a.py"))
-        )
 
     @pytest.mark.parametrize("selection", [exact("@/a.py"), glob("@/*.py"), union()])
     def test_referenced_filesets__no_references(self, selection: SelectionExpression) -> None:
@@ -149,3 +144,74 @@ class TestSelection:
         assert selection.validate_in_context(context).unwrap_err() == [
             errors.UnknownFileset(fileset=FilesetName("nested_missing")),
         ]
+
+
+class TestSetOperation:
+    def test_is_fixed_operand__empty_union(self) -> None:
+        assert union().is_fixed_operand()
+
+    def test_is_fixed_operand__all_descendants_are_fixed(self) -> None:
+        selection = difference(union(reference("docs"), exact("@/guide.md")), glob("@/drafts/*.md"))
+
+        assert selection.is_fixed_operand()
+
+    def test_is_fixed_operand__nested_property_in_exclusion(self) -> None:
+        exclusion = union(reference("drafts"), select("all", kind=literal("private")))
+
+        assert not difference(reference("docs"), exclusion).is_fixed_operand()
+
+    def test_fixed_groups__visits_children_in_declaration_order_before_parent(self) -> None:
+        location = SelectionLocation(fileset_owner(FilesetName("docs")))
+        first = union(reference("z"))
+        second = union(reference("a"))
+        selection = intersection(first, second)
+
+        assert list(selection.fixed_groups(location)) == [
+            FixedGroupOccurrence(first.comparison_key(), location.add(OperandStep("intersection", 0))),
+            FixedGroupOccurrence(second.comparison_key(), location.add(OperandStep("intersection", 1))),
+            FixedGroupOccurrence(selection.comparison_key(), location),
+        ]
+
+    def test_fixed_groups__empty_union_contributes_only_to_enclosing_group(self) -> None:
+        location = SelectionLocation(fileset_owner(FilesetName("docs")))
+        selection = difference(reference("all"), union())
+
+        assert list(selection.fixed_groups(location)) == [FixedGroupOccurrence(selection.comparison_key(), location)]
+
+    def test_fixed_groups__visits_sibling_after_property_and_omits_ancestors(self) -> None:
+        location = SelectionLocation(fileset_owner(FilesetName("docs")))
+        group = intersection(reference("guides"), reference("drafts"))
+        exclusion = union(select("all", kind=literal("private")), group)
+        selection = difference(reference("all"), exclusion)
+
+        assert list(selection.fixed_groups(location)) == [
+            FixedGroupOccurrence(
+                group.comparison_key(),
+                location.add(OperandStep("difference", 1)).add(OperandStep("union", 1)),
+            )
+        ]
+
+    def test_located_children__preserves_declared_order_and_parent_location(self) -> None:
+        location = SelectionLocation(fileset_owner(FilesetName("source")), (OperandStep("difference", 0),))
+        first = reference("z")
+        second = reference("a")
+
+        assert list(union(first, second).located_children(location)) == [
+            (first, location.add(OperandStep("union", 0))),
+            (second, location.add(OperandStep("union", 1))),
+        ]
+
+    def test_located_children__empty_union(self) -> None:
+        assert list(union().located_children(SelectionLocation(fileset_owner(FilesetName("empty"))))) == []
+
+    def test_physical_selectors__preserves_declared_operand_positions(self) -> None:
+        owner = fileset_owner(FilesetName("source"))
+        parent_step = OperandStep("intersection", 0)
+        location = SelectionLocation(owner, (parent_step,))
+        selection = union(reference("source"), exact("@/a.py"))
+
+        (occurrence,) = selection.physical_selectors(location)
+
+        assert occurrence.location == SelectionLocation(
+            owner, (parent_step, OperandStep("union", 1), SelectorStep("exact path", "@/a.py"))
+        )

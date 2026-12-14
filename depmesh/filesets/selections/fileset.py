@@ -40,6 +40,9 @@ class FilesetSelection(Selection):
     def comparison_key(self) -> StructuralSelectorKey:
         return self._structural_key(self.fileset)
 
+    def is_fixed_operand(self) -> bool:
+        return True
+
     def referenced_filesets(self) -> frozenset[FilesetName]:
         return frozenset({self.fileset})
 

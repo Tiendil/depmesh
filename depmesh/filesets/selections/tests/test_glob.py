@@ -17,6 +17,7 @@ from depmesh.filesets.entities import (
     PhysicalSelectorOccurrence,
     SelectionLocation,
     SelectorStep,
+    fileset_owner,
 )
 from depmesh.filesets.selections import GlobSelection
 from depmesh.filesets.tests.make import (
@@ -116,6 +117,10 @@ class TestGlobSelection:
     def test_binding_sources__uncaptured_glob_has_no_sources(self) -> None:
         assert list(glob("@/src/*.py").binding_sources()) == []
 
+    @pytest.mark.parametrize("pattern", ["@/src/*.py", "@/src/{*module}.py"])
+    def test_is_fixed_operand__independent_of_captures(self, pattern: str) -> None:
+        assert glob(pattern).is_fixed_operand()
+
     @pytest.mark.parametrize(
         ("first", "second"),
         [
@@ -130,13 +135,13 @@ class TestGlobSelection:
     def test_physical_selectors__locates_normalized_glob_and_uses_capture_free_key(self) -> None:
         selection = glob("src/./kind:{*module}.py")
         matcher = ProjectGlobPattern.parse("@/src/kind:*.py").unwrap().matcher()
-        location = SelectionLocation(FilesetName("source"))
+        location = SelectionLocation(fileset_owner(FilesetName("source")))
 
         (occurrence,) = selection.physical_selectors(location)
 
         assert occurrence == PhysicalSelectorOccurrence(
             key=PhysicalSelectorKey(f"glob:{matcher.flags}:{matcher.pattern}"),
-            location=SelectionLocation(location.fileset, (SelectorStep("glob", "@/src/kind:{*module}.py"),)),
+            location=SelectionLocation(location.owner, (SelectorStep("glob", "@/src/kind:{*module}.py"),)),
         )
 
     def test_validate_in_context__allows_glob_in_fileset(self) -> None:

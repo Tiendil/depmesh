@@ -7,6 +7,7 @@ from depmesh.filesets import (
     SelectionExpression,
     errors,
     validate_catalog,
+    validate_fixed_groups,
     validate_physical_selectors,
     validate_rule_selection,
 )
@@ -15,6 +16,9 @@ from depmesh.filesets.entities import (
     BindingName,
     FilesetName,
     PropertyName,
+    SelectionLocation,
+    SelectionOwner,
+    fileset_owner,
 )
 from depmesh.filesets.tests.make import (
     ambiguous_selection,
@@ -313,6 +317,94 @@ class TestValidatePhysicalSelectors:
         )
 
         assert validate_physical_selectors(catalog).is_ok()
+
+
+class TestValidateFixedGroups:
+    def test_empty_configuration_is_valid(self) -> None:
+        assert validate_fixed_groups(()).is_ok()
+
+    def test_collects_all_occurrences_of_a_reordered_group(self) -> None:
+        docs = reference("docs")
+        guides = reference("guides")
+        roots: list[tuple[SelectionExpression, SelectionLocation]] = [
+            (union(docs, guides), SelectionLocation(fileset_owner(FilesetName("search")))),
+            (
+                difference(union(guides, docs), reference("drafts")),
+                SelectionLocation(fileset_owner(FilesetName("published"))),
+            ),
+            (union(docs, guides), SelectionLocation(SelectionOwner("external > target"))),
+        ]
+
+        assert validate_fixed_groups(roots).unwrap_err() == [
+            errors.RepeatedFixedGroup(
+                locations=("fileset `search`", "fileset `published` > difference[0]", "external > target")
+            )
+        ]
+
+    def test_checks_fixed_children_after_a_property_selector(self) -> None:
+        group = difference(reference("docs"), reference("drafts"))
+        selection = intersection(select("docs", kind=literal("guide")), union(reference("other"), group))
+
+        (failure,) = validate_fixed_groups(
+            [
+                (group, SelectionLocation(fileset_owner(FilesetName("published")))),
+                (selection, SelectionLocation(fileset_owner(FilesetName("guides")))),
+            ]
+        ).unwrap_err()
+
+        assert isinstance(failure, errors.RepeatedFixedGroup)
+        assert failure.locations == ("fileset `published`", "fileset `guides` > intersection[1] > union[1]")
+
+    def test_reports_repeated_parent_and_child_in_one_fileset(self) -> None:
+        first = difference(intersection(exact("@/src/a.py"), glob("src/./{*module}.py")), union())
+        second = difference(intersection(glob("@/src/{*module}.py"), exact("@/src/a.py")), union())
+        selection = intersection(first, second)
+
+        location = SelectionLocation(fileset_owner(FilesetName("code")))
+        failures = validate_fixed_groups([(selection, location)]).unwrap_err()
+
+        assert len(failures) == 2
+        assert {failure.locations for failure in failures if isinstance(failure, errors.RepeatedFixedGroup)} == {
+            ("fileset `code` > intersection[0]", "fileset `code` > intersection[1]"),
+            ("fileset `code` > intersection[0] > difference[0]", "fileset `code` > intersection[1] > difference[0]"),
+        }
+
+    @pytest.mark.parametrize("group", [union(reference("a")), intersection(reference("a")), union(union())])
+    def test_checks_single_operand_groups_across_external_owners(self, group: SelectionExpression) -> None:
+        roots = [
+            (group, SelectionLocation(SelectionOwner("first"))),
+            (group, SelectionLocation(SelectionOwner("second"))),
+        ]
+
+        assert validate_fixed_groups(roots).is_err(errors.RepeatedFixedGroup)
+
+    @pytest.mark.parametrize(
+        "selector",
+        [select("docs", kind=literal("guide")), select(None, module=variable("M"))],
+        ids=["scoped_literal", "catalog_variable"],
+    )
+    def test_property_selector_excludes_all_enclosing_groups(self, selector: SelectionExpression) -> None:
+        group = difference(intersection(reference("docs"), selector), reference("drafts"))
+        roots = [(group, SelectionLocation(SelectionOwner(label))) for label in ("first", "second")]
+
+        assert validate_fixed_groups(roots).is_ok()
+
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            (union(), union()),
+            (union(reference("a"), reference("b")), union(reference("a"), reference("b"), reference("c"))),
+            (union(reference("a"), reference("b")), union(reference("a"), union(reference("b")))),
+            (difference(reference("a"), reference("b")), difference(reference("b"), reference("a"))),
+            (intersection(reference("a")), intersection(reference("a"), reference("a"))),
+            (union(glob("@/{*a}.py")), union(glob("@/{*b}.py"))),
+        ],
+        ids=["empty_unions", "subset", "nesting", "reversed_difference", "multiplicity", "capture_names"],
+    )
+    def test_allows_distinct_or_empty_groups(self, first: SelectionExpression, second: SelectionExpression) -> None:
+        selection = intersection(first, second)
+
+        assert validate_fixed_groups([(selection, SelectionLocation(fileset_owner(FilesetName("docs"))))]).is_ok()
 
 
 class TestValidateRuleSelection:

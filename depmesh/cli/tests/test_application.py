@@ -1193,6 +1193,43 @@ output = { type = "files", pattern = "@/tests/test_{module}.py" }
 
 
 class TestRelations:
+    def test_rejects_repeated_fixed_group_across_fileset_and_rule_endpoints(self, tmp_path: Path) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text(
+            """version = 2
+[[relations]]
+id = "links"
+reverse_id = "linked_by"
+
+[filesets]
+docs = { glob = "@/docs/*.md" }
+guides = { glob = "@/guides/*.md" }
+drafts = { glob = "@/drafts/*.md" }
+search = { union = ["docs", "guides"] }
+
+[[rules]]
+relation = "links"
+source = { difference = [{ union = ["guides", "docs"] }, "drafts"] }
+target = { union = ["docs", "guides"] }
+""",
+            encoding="utf-8",
+        )
+
+        result = CliRunner().invoke(app, ["--config", str(config_path), "-p", "automation", "relations"])
+
+        assert result.exit_code == 2
+        assert not result.stderr
+        (record,) = cell_payloads(json_lines(result.stdout))
+        assert record["type"] == "error"
+        assert record["code"] == "config_validation_failed"
+        assert record["path"] == str(config_path)
+        reason = record["reason"]
+        assert isinstance(reason, str)
+        assert "repeated fixed group" in reason
+        assert "fileset `search`" in reason
+        assert "rule 1 (`links`) > source > difference[0]" in reason
+        assert "rule 1 (`links`) > target" in reason
+
     def test_rejects_equal_normalized_union_operands(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(

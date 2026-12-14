@@ -4,6 +4,7 @@ import pydantic
 import pytest
 from llm_tool_cli.paths import ProjectPathId
 
+from depmesh.domain.entities import RelationId
 from depmesh.filesets import ExactPathSelection, PropertySelection
 from depmesh.filesets.entities import (
     MISSING,
@@ -13,9 +14,24 @@ from depmesh.filesets.entities import (
     PropertyConstraint,
     PropertyName,
     PropertyValue,
+    SelectionLocation,
     VariableConstraint,
+    fileset_owner,
 )
 from depmesh.workspace import Config
+from depmesh.workspace.entities import RuleEndpoint, rule_endpoint_owner
+
+
+class TestRuleEndpointOwner:
+    @pytest.mark.parametrize(
+        ("side", "expected"),
+        [
+            (RuleEndpoint.source, "rule 2 (`tested_by`) > source"),
+            (RuleEndpoint.target, "rule 2 (`tested_by`) > target"),
+        ],
+    )
+    def test_labels_rule_number_relation_and_side(self, side: RuleEndpoint, expected: str) -> None:
+        assert rule_endpoint_owner(2, RelationId("tested_by"), side) == expected
 
 
 class TestConfig:
@@ -155,3 +171,27 @@ class TestConfig:
     def test_model_validate__rejects_unknown_top_level_fields(self) -> None:
         with pytest.raises(pydantic.ValidationError):
             Config.model_validate({"version": 2, "unknown": True})
+
+    def test__selection_roots__locates_definitions_and_both_endpoints_in_declaration_order(self) -> None:
+        config = Config.model_validate(
+            {
+                "version": 2,
+                "relations": [{"id": "links", "reverse_id": "linked_by"}],
+                "filesets": {"z": "@/z", "a": "@/a", "both": {"union": ["z", "a"]}},
+                "rules": [
+                    {"relation": "links", "source": "both", "target": "a"},
+                    {"relation": "links", "source": "z", "target": "both"},
+                ],
+            }
+        )
+
+        relation = RelationId("links")
+        assert list(config._selection_roots()) == [
+            (config.filesets[FilesetName("z")].selection, SelectionLocation(fileset_owner(FilesetName("z")))),
+            (config.filesets[FilesetName("a")].selection, SelectionLocation(fileset_owner(FilesetName("a")))),
+            (config.filesets[FilesetName("both")].selection, SelectionLocation(fileset_owner(FilesetName("both")))),
+            (config.rules[0].source, SelectionLocation(rule_endpoint_owner(1, relation, RuleEndpoint.source))),
+            (config.rules[0].target, SelectionLocation(rule_endpoint_owner(1, relation, RuleEndpoint.target))),
+            (config.rules[1].source, SelectionLocation(rule_endpoint_owner(2, relation, RuleEndpoint.source))),
+            (config.rules[1].target, SelectionLocation(rule_endpoint_owner(2, relation, RuleEndpoint.target))),
+        ]

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import pydantic
 from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
@@ -12,18 +11,18 @@ from depmesh.filesets.entities import (
     BindingAvailability,
     BindingGuarantee,
     BindingName,
-    PhysicalSelectorOccurrence,
-    SelectionLocation,
     StructuralSelectorKey,
 )
-from depmesh.filesets.selections.base import Selection
+from depmesh.filesets.selections.base import SetOperation
 
 if TYPE_CHECKING:
     from depmesh.filesets.discovery import FilesetDiscovery
     from depmesh.filesets.selections import SelectionExpression
 
 
-class IntersectionSelection(Selection):
+class IntersectionSelection(SetOperation):
+    operand_field: ClassVar[str] = "intersection"
+
     operands: tuple[SelectionExpression, ...] = pydantic.Field(min_length=1)
 
     @unwrap_to_error
@@ -75,6 +74,3 @@ class IntersectionSelection(Selection):
 
     def comparison_key(self) -> StructuralSelectorKey:
         return self._structural_key(*sorted(operand.comparison_key() for operand in self.operands))
-
-    def physical_selectors(self, location: SelectionLocation) -> Iterator[PhysicalSelectorOccurrence]:
-        return self._physical_selectors_in_children(location, "intersection")

@@ -17,6 +17,7 @@ from depmesh.filesets.entities import (
     OperandStep,
     SelectionLocation,
     SelectorStep,
+    fileset_owner,
 )
 from depmesh.filesets.selections import SelectionExpression, UnionSelection
 from depmesh.filesets.tests.make import (
@@ -229,15 +230,15 @@ class TestUnionSelection:
     def test_physical_selectors__locates_alternatives(self) -> None:
         selection = union(exact("@/a.py"), glob("@/src/*.py"))
         fileset = FilesetName("source")
-        location = SelectionLocation(fileset)
+        location = SelectionLocation(fileset_owner(fileset))
 
         assert [occurrence.location for occurrence in selection.physical_selectors(location)] == [
-            SelectionLocation(fileset, (OperandStep("union", 0), SelectorStep("exact path", "@/a.py"))),
-            SelectionLocation(fileset, (OperandStep("union", 1), SelectorStep("glob", "@/src/*.py"))),
+            SelectionLocation(location.owner, (OperandStep("union", 0), SelectorStep("exact path", "@/a.py"))),
+            SelectionLocation(location.owner, (OperandStep("union", 1), SelectorStep("glob", "@/src/*.py"))),
         ]
 
     def test_physical_selectors__empty_union(self) -> None:
-        location = SelectionLocation(FilesetName("source"))
+        location = SelectionLocation(fileset_owner(FilesetName("source")))
 
         assert list(union().physical_selectors(location)) == []
 

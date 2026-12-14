@@ -15,6 +15,7 @@ from depmesh.filesets.entities import (
     PhysicalSelectorOccurrence,
     SelectionLocation,
     SelectorStep,
+    fileset_owner,
 )
 from depmesh.filesets.errors import InvalidSelection
 from depmesh.filesets.selections import ExactPathSelection
@@ -66,6 +67,9 @@ class TestExactPathSelection:
     def test_binding_availability__no_bindings(self) -> None:
         assert exact("@/README.md").binding_availability() == {}
 
+    def test_is_fixed_operand__exact_path(self) -> None:
+        assert exact("@/README.md").is_fixed_operand()
+
     def test_comparison_key__uses_file_identity(self) -> None:
         key = exact("@/a.py").comparison_key()
 
@@ -74,13 +78,13 @@ class TestExactPathSelection:
 
     def test_physical_selectors__locates_the_exact_path(self) -> None:
         path = ProjectPathId("@/name*.py")
-        location = SelectionLocation(FilesetName("source"))
+        location = SelectionLocation(fileset_owner(FilesetName("source")))
 
         (occurrence,) = exact(path).physical_selectors(location)
 
         assert occurrence == PhysicalSelectorOccurrence(
             key=PhysicalSelectorKey(f"path:{path}"),
-            location=SelectionLocation(location.fileset, (SelectorStep("exact path", path),)),
+            location=SelectionLocation(location.owner, (SelectorStep("exact path", path),)),
         )
 
     def test_validate_in_context__allows_exact_path_in_fileset(self) -> None:
