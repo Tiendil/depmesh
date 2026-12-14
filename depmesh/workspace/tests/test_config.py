@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from llm_tool_cli.config import load_config
 
+from depmesh.discovery.entities import Rule, RuleExpressionText
 from depmesh.discovery.query import query_fileset_dependencies
 from depmesh.domain.entities import (
     ArtifactId,
@@ -16,6 +17,7 @@ from depmesh.domain.entities import (
     RelationId,
 )
 from depmesh.filesets import FilesetDiscovery
+from depmesh.filesets.tests.make import reference
 from depmesh.workspace import Config, construct_workspace, workspace
 
 
@@ -28,7 +30,6 @@ class TestConstructWorkspace:
         compiled_workspace = construct_workspace(config)
 
         assert not compiled_workspace.relations
-        assert not compiled_workspace.rules
         assert not compiled_workspace.catalog.definitions
 
     @pytest.mark.usefixtures("project_settings")
@@ -46,11 +47,16 @@ class TestConstructWorkspace:
         config_path.write_text(
             """version = 2
 
-[[relations]]
-id = "governed_by"
-reverse_id = "governs"
-description = "Specifications for the artifact."
-reverse_description = "Artifacts governed by the specification."
+[relations.governs]
+reverse_id = "governed_by"
+description = "Artifacts governed by the specification."
+reverse_description = "Specifications for the artifact."
+rules = [
+    '''
+      selected_specs & specs[module=$M?]
+      => module_sources[module=$M]
+    ''',
+]
 
 [filesets]
 "spec.core" = '"@/specs//core.md "'
@@ -68,13 +74,6 @@ properties = { module = "{module}" }
 [filesets.specs]
 files = '"@/specs/{*module}.md "'
 properties = { module = "{module}", ref = "@/specs/{module}.md ", state = "  ", mark = '$draft ' }
-
-[[rules]]
-relation = "governed_by"
-expression = '''
-  module_sources[module=$M]
-  => selected_specs & specs[module=$M?]
-'''
 """,
             encoding="utf-8",
         )
@@ -89,7 +88,6 @@ expression = '''
             result = query_fileset_dependencies(
                 FilesetDiscovery(),
                 compiled_workspace.relations,
-                compiled_workspace.rules,
                 ArtifactId(query),
             ).unwrap()
 
@@ -101,11 +99,10 @@ expression = '''
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 2
-[[relations]]
-id = "governed_by"
-reverse_id = "governs"
-description = "Specifications for the artifact."
-reverse_description = "Artifacts governed by the specification."
+[relations.governs]
+reverse_id = "governed_by"
+description = "Artifacts governed by the specification."
+reverse_description = "Specifications for the artifact."
 """,
             encoding="utf-8",
         )
@@ -136,8 +133,30 @@ class TestBaseConfigFixture:
         text = read_base_config_fixture()
 
         assert text.startswith("version = 2\n")
-        assert 'id = "governed_by"' in text
-        assert 'reverse_id = "governs"' in text
+        assert "[relations.governs]" in text
+        assert 'reverse_id = "governed_by"' in text
+
+    def test_uncommented_examples_compile(self, tmp_path: Path) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        lines = read_base_config_fixture().splitlines()
+        config_path.write_text("\n".join(line.removeprefix("# ") for line in lines), encoding="utf-8")
+
+        compiled_workspace = construct_workspace(load_config(config_path, Config).unwrap())
+
+        (relation,) = compiled_workspace.relations
+        assert relation.id == "governs"
+        assert relation.rules == (
+            Rule(
+                expression=RuleExpressionText("readme_spec => readme"),
+                source=reference("readme_spec"),
+                target=reference("readme"),
+            ),
+            Rule(
+                expression=RuleExpressionText("python_spec => python_files"),
+                source=reference("python_spec"),
+                target=reference("python_files"),
+            ),
+        )
 
     def test_valid_config(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
@@ -146,6 +165,15 @@ class TestBaseConfigFixture:
         config = load_config(config_path, Config).unwrap()
         compiled_workspace = construct_workspace(config)
 
-        assert tuple(compiled_workspace.directions_by_id) == ("governed_by", "governs")
-        assert compiled_workspace.rules == ()
+        assert compiled_workspace.directions_by_id == {
+            "governs": RelationDirection(
+                id=RelationId("governs"), description=RelationDescription("Artifacts governed by the specification.")
+            ),
+            "governed_by": RelationDirection(
+                id=RelationId("governed_by"),
+                description=RelationDescription("Specifications that apply to the artifact."),
+            ),
+        }
+        (relation,) = compiled_workspace.relations
+        assert relation.rules == ()
         assert compiled_workspace.catalog.definitions == {}

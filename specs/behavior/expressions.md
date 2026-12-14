@@ -71,12 +71,12 @@ documentation = '''
 
 ## Rule expressions
 
-The expression in a [rule](./config.md#rules) MUST be a single TOML string containing two selection expressions separated by exactly one top-level `=>`.
+Each entry in a relation's [rules array](./config.md#rules) MUST be a single TOML string containing two selection expressions separated by exactly one top-level `=>`.
 The left selection is the source and the right selection is the target.
 Each selection MUST independently follow the syntax and restrictions for rule endpoints.
 Whitespace around `=>` is optional and MAY include newlines.
 An arrow inside a quoted name or literal is part of that value.
-In `expression = 'docs[label="a => b"] => guides'`, only the second arrow separates the selections.
+In `rules = ['docs[label="a => b"] => guides']`, only the second arrow separates the selections.
 
 ## Fileset references
 

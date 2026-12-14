@@ -8,18 +8,16 @@ from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import PathInput, ProjectPathId, normalize_path
 
 from depmesh.discovery import errors
-from depmesh.discovery.entities import QueryResult, Rule
+from depmesh.discovery.entities import QueryResult, Relation
 from depmesh.discovery.rules import evaluate_rule
-from depmesh.domain.entities import ArtifactId, Dependency, Relation, RelationDirection, RelationId
+from depmesh.domain.entities import ArtifactId, Dependency, RelationDirection, RelationId
 from depmesh.filesets import FilesetDiscovery, file_state
 
 
-# Keep relation selection and mixed-path normalization inputs explicit.
 @unwrap_to_error
-def query_fileset_dependencies(  # noqa: CFQ002
+def query_fileset_dependencies(
     discovery: FilesetDiscovery,
     relations: tuple[Relation, ...],
-    rules: tuple[Rule, ...],
     artifact: ArtifactId,
     *,
     relation_ids: set[RelationId] | None = None,
@@ -36,18 +34,19 @@ def query_fileset_dependencies(  # noqa: CFQ002
         return Err([errors.UnknownRelationFilter(relation=min(unknown_ids))])
 
     identity = normalize_path(str(artifact), project_config.get().project_dir, cwd=cwd).unwrap()
-    relations_by_canonical_id = {relation.id: relation for relation in relations}
     relation_ids_by_file: dict[ProjectPathId, set[RelationId]] = {}
 
-    for index, rule in enumerate(rules, start=1):
-        relation = relations_by_canonical_id[rule.relation]
-        with error_scope(f"rule {index} (`{rule.relation}`)", environment=True):
-            for relation_id, reverse in ((relation.id, False), (relation.reverse_id, True)):
-                if relation_id not in selected_ids:
-                    continue
-                filenames = evaluate_rule(discovery, rule, identity, reverse=reverse).unwrap()
-                for filename in filenames:
-                    relation_ids_by_file.setdefault(filename, set()).add(relation_id)
+    for relation in relations:
+        directions = ((relation.id, False), (relation.reverse_id, True))
+        selected = [(name, reverse) for name, reverse in directions if name in selected_ids]
+        if not selected:
+            continue
+        for rule in relation.rules:
+            with error_scope(rule.diagnostic_label(relation.id), environment=True):
+                for relation_id, reverse in selected:
+                    filenames = evaluate_rule(discovery, rule, identity, reverse=reverse).unwrap()
+                    for filename in filenames:
+                        relation_ids_by_file.setdefault(filename, set()).add(relation_id)
 
     dependencies: list[Dependency] = []
     for filename, matched_relation_ids in sorted(relation_ids_by_file.items()):

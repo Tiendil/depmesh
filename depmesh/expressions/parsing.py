@@ -241,12 +241,13 @@ def parse_rule_expression(text: str) -> tuple[SelectionExpression, SelectionExpr
             parser.fail("unexpected second '=>'")
         parser.expect_end()
     except ValueError as error:
-        raise ValueError(f"{endpoint} {error}") from error
+        raise ValueError(f"rule `{text}` > {endpoint} {error}") from error
     return source, target
 
 
 type _ExpressionText = Annotated[str, pydantic.StringConstraints(strict=True, strip_whitespace=False)]
 type SelectionInput = Annotated[SelectionExpression, pydantic.ValidateAs(_ExpressionText, parse_selection)]
 type RuleExpressionInput = Annotated[
-    tuple[SelectionExpression, SelectionExpression], pydantic.ValidateAs(_ExpressionText, parse_rule_expression)
+    tuple[str, SelectionExpression, SelectionExpression],
+    pydantic.ValidateAs(_ExpressionText, lambda text: (text, *parse_rule_expression(text))),
 ]

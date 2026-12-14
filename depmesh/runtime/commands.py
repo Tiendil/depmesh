@@ -37,11 +37,7 @@ def dependencies(
 
     for artifact in input_artifacts:
         result = query_fileset_dependencies(
-            discovery,
-            compiled_workspace.relations,
-            compiled_workspace.rules,
-            artifact,
-            relation_ids=relation_ids,
+            discovery, compiled_workspace.relations, artifact, relation_ids=relation_ids
         ).unwrap()
         dependencies.update(result.dependencies)
 

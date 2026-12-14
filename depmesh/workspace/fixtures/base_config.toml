@@ -1,25 +1,18 @@
 version = 2
 
-[[relations]]
-id = "governed_by"
-reverse_id = "governs"
-description = "Specifications that apply to the artifact."
-reverse_description = "Artifacts governed by the specification."
-
-# Uncomment and adjust the filesets and rules you want to use.
-#
+## Uncomment and adjust the filesets and rules you want to use.
 # [filesets]
 # readme = "@/README.md"
 # readme_spec = "@/specs/documentation/readme.md"
 # python_files = "@/**/*.py"
 # python_spec = "@/specs/python.md"
-#
-# A specification governs the project README.
-# [[rules]]
-# relation = "governed_by"
-# expression = "readme => readme_spec"
-#
-# A Python specification governs every .py file.
-# [[rules]]
-# relation = "governed_by"
-# expression = "python_files => python_spec"
+
+[relations.governs]
+reverse_id = "governed_by"
+description = "Artifacts governed by the specification."
+reverse_description = "Specifications that apply to the artifact."
+
+# rules = [
+#   "readme_spec => readme",
+#   "python_spec => python_files",
+# ]

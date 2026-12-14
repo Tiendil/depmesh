@@ -26,33 +26,39 @@ The starter contains this declaration.
 ```toml
 version = 2
 
-[[relations]]
-id = "governed_by"
-reverse_id = "governs"
-description = "Specifications that apply to the artifact."
-reverse_description = "Artifacts governed by the specification."
+[relations.governs]
+reverse_id = "governed_by"
+description = "Artifacts governed by the specification."
+reverse_description = "Specifications that apply to the artifact."
 ```
 
 ## Fill The Configuration
 
 1. Inspect the project's layout and identify the files that play a role in the relationships you want to query. Common examples are source files, tests, and specifications.
 2. Name those groups as filesets. Use a named singleton for a specific document and a glob for files that follow a shared layout. Use fileset names that describe what members represent.
-3. Give each relation a canonical and reverse ID. Describe the files each direction returns. Use `artifact` for a generic input. If you call the results artifacts, name the input's role, as in “Artifacts governed by the specification.”
-4. Add a `[[rules]]` table with the canonical ID in `relation` and the two selections in `expression = "source => target"`. The reverse ID queries the same rule from the target.
+3. Use each relation's canonical ID as its table key, as in `[relations.governs]`. Set `reverse_id` and describe the files each direction returns. Use `artifact` for a generic input. If you call the results artifacts, name the input's role, as in “Artifacts governed by the specification.”
+4. Put the relation's rules in its `rules` array. Write each rule as a single string, `"source => target"`. The reverse ID queries the same rule from the target.
 5. Add properties and shared variables where many file pairs follow the same convention. Ask a developer to approve new property names or changes to their meaning.
 
 ### Connect Implementation To A Specification
 
-For a project with an application spec, use one scope for the implementation files it governs and name the spec separately. Adapt these paths before adding the example to the starter. If you already have a `[filesets]` table, add the entries to that table.
+For a project with an application spec, use one scope for the implementation files it governs and name the spec separately. The following example shows the starter with a rule enabled. Adapt the paths and edit the existing relation table in place.
 
 ```toml
+version = 2
+
 [filesets]
 application = "@/src/app/**/*.py"
 application_spec = "@/specs/behavior/app.md"
 
-[[rules]]
-relation = "governed_by"
-expression = "application => application_spec"
+[relations.governs]
+reverse_id = "governed_by"
+description = "Artifacts governed by the specification."
+reverse_description = "Specifications that apply to the artifact."
+
+rules = [
+  "application_spec => application",
+]
 ```
 
 Use narrow fileset scopes when different specifications govern different parts of the implementation.
@@ -62,12 +68,6 @@ Use narrow fileset scopes when different specifications govern different parts o
 When modules and tests have matching names, bind a shared property value to connect each pair.
 
 ```toml
-[[relations]]
-id = "tested_by"
-reverse_id = "tests"
-description = "Tests that verify the artifact."
-reverse_description = "Artifacts verified by the test."
-
 [filesets.modules]
 files = "@/src/{*module}.py"
 properties = { module = "{module}" }
@@ -76,9 +76,14 @@ properties = { module = "{module}" }
 files = "@/tests/test_{*module}.py"
 properties = { module = "{module}" }
 
-[[rules]]
-relation = "tested_by"
-expression = "modules[module=$M] => module_tests[module=$M]"
+[relations.tested_by]
+reverse_id = "tests"
+description = "Tests that verify the artifact."
+reverse_description = "Artifacts verified by the test."
+
+rules = [
+  "modules[module=$M] => module_tests[module=$M]",
+]
 ```
 
 For `@/src/app.py`, the source binds `M` to `app`, which also matches `@/tests/test_app.py`. The `tests` direction looks up the module from the test with the same binding.
@@ -89,8 +94,8 @@ List the IDs and descriptions, then query representative paths in each direction
 
 ```bash
 depmesh -p llm relations
-depmesh -p llm dependencies --relation governed_by @/src/app/main.py
 depmesh -p llm dependencies --relation governs @/specs/behavior/app.md
+depmesh -p llm dependencies --relation governed_by @/src/app/main.py
 ```
 
 If a result includes unrelated files, narrow the filesets or add a shared property constraint to the rule. For empty results, check the relation ID, fileset membership, and whether the expected files exist. If the rule uses variables, check that both endpoints bind the same values.

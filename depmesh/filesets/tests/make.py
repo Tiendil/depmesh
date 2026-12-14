@@ -105,7 +105,7 @@ def make_files(root: Path, *filenames: str) -> None:
 
 
 def workspace_scope(catalog: FilesetCatalog | None = None) -> AbstractContextManager[None]:
-    compiled_workspace = Workspace(catalog=FilesetCatalog() if catalog is None else catalog, relations=(), rules=())
+    compiled_workspace = Workspace(catalog=FilesetCatalog() if catalog is None else catalog, relations=())
     return workspace.scope(compiled_workspace)
 
 

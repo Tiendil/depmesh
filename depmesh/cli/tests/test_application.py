@@ -55,11 +55,11 @@ def write_project(tmp_path: Path) -> None:
     touch(tmp_path / "tests/test_b.py")
     (tmp_path / "depmesh.toml").write_text(
         """version = 2
-[[relations]]
-id = "tests"
+[relations.tests]
 reverse_id = "tested_by"
 description = "Tests related to the input artifacts."
 reverse_description = "Artifacts tested by the input artifacts."
+rules = ["sources[module=$M] => tests[module=$M]"]
 
 [filesets.sources]
 files = "@/src/{*module}.py"
@@ -68,10 +68,6 @@ properties = { module = "{module}" }
 [filesets.tests]
 files = "@/tests/test_{*module}.py"
 properties = { module = "{module}" }
-
-[[rules]]
-relation = "tests"
-expression = "sources[module=$M] => tests[module=$M]"
 """,
         encoding="utf-8",
     )
@@ -474,9 +470,13 @@ class TestDependencies:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 2
-[[relations]]
-id = "tests"
+[relations.tests]
 reverse_id = "tested_by"
+rules = [
+    "valid => first",
+    '''  sources[package=$P]
+    => sources[package=$P]  ''',
+]
 
 [filesets]
 valid = "@/a.py"
@@ -485,14 +485,6 @@ first = "@/first.py"
 [filesets.sources]
 files = "@/src/{**package}/{*module}.py"
 properties = { package = "{package}" }
-
-[[rules]]
-relation = "tests"
-expression = "valid => first"
-
-[[rules]]
-relation = "tests"
-expression = "sources[package=$P] => sources[package=$P]"
 """,
             encoding="utf-8",
         )
@@ -510,7 +502,7 @@ expression = "sources[package=$P] => sources[package=$P]"
         assert record["template"] == "{package}"
         content = record["content"]
         assert isinstance(content, str)
-        assert "rule 2 (`tests`)" in content
+        assert "rule `  sources[package=$P]\n    => sources[package=$P]  ` (`tests`)" in content
         assert "file `@/src/api.py`" in content
 
     @pytest.mark.parametrize("spelling", ["identifier", "absolute", "relative"])
@@ -535,17 +527,13 @@ expression = "sources[package=$P] => sources[package=$P]"
     def test_fileset_discovery_uses_shared_enumeration(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         (tmp_path / "depmesh.toml").write_text(
             """version = 2
-[[relations]]
-id = "files"
+[relations.files]
 reverse_id = "projects"
+rules = ["input => python"]
 
 [filesets]
 input = "@/input"
 python = "@/**/*.py*"
-
-[[rules]]
-relation = "files"
-expression = "input => python"
 """,
             encoding="utf-8",
         )
@@ -613,17 +601,13 @@ expression = "input => python"
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 2
-[[relations]]
-id = "tested_by"
+[relations.tested_by]
 reverse_id = "tests"
+rules = ["prospective => targets"]
 
 [filesets]
 prospective = "@/prospective.py"
 targets = '@/present.py | @/missing.py | @/directory.py | glob("@/glob_only.py")'
-
-[[rules]]
-relation = "tested_by"
-expression = "prospective => targets"
 """,
             encoding="utf-8",
         )
@@ -683,17 +667,13 @@ expression = "prospective => targets"
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 2
-[[relations]]
-id = "tests"
+[relations.tests]
 reverse_id = "tested_by"
+rules = ["source => target"]
 
 [filesets]
 source = 'glob("~/src/*.py")'
 target = 'glob("~/tests/*.py")'
-
-[[rules]]
-relation = "tests"
-expression = "source => target"
 """,
             encoding="utf-8",
         )
@@ -1033,7 +1013,7 @@ expression = "source => target"
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
         previous = construct_workspace(
-            Config.model_validate({"version": 2, "relations": [{"id": "missing", "reverse_id": "missing_reverse"}]})
+            Config.model_validate({"version": 2, "relations": {"missing": {"reverse_id": "missing_reverse"}}})
         )
 
         with workspace.scope(previous):
@@ -1107,25 +1087,24 @@ expression = "source => target"
             ("version = 2.0\n", "version must be an integer"),
             ('version = 2\n[filesets]\na = "source | )"\n', "line 1, column 10"),
             (
-                'version = 2\n[[relations]]\nid = "tested_by"\nreverse_id = "tests"\n'
-                '[filesets]\na = "@/src/a.py"\n[[rules]]\nrelation = "tested_by "\nexpression = "a => a"\n',
-                ".relation\n  String should match pattern",
+                'version = 2\n[relations."tested_by "]\nreverse_id = "tests"\n',
+                "String should match pattern",
             ),
             (
-                'version = 2\n[[relations]]\nid = "tests"\nreverse_id = "tested_by"\n'
-                '[filesets]\na = "@/a.py"\n[[rules]]\nrelation = "tests"\nexpression = "a => a | )"\n',
-                "rules.0.expression",
+                'version = 2\n[relations.tests]\nreverse_id = "tested_by"\nrules = ["a => a | )"]\n'
+                '[filesets]\na = "@/a.py"\n',
+                "relations.tests.rules\n  Value error, rule `a => a | )` > target selection at line 1, column 10",
             ),
             (
-                'version = 2\n[[relations]]\nid = "tests"\nreverse_id = "tested_by"\n'
-                '[[relations]]\nid = "tests"\nreverse_id = "targets"\n',
+                'version = 2\n[relations.tested_by]\nreverse_id = "tests"\n'
+                '[relations.tests]\nreverse_id = "targets"\n',
                 "relation `tests` > duplicate relation id `tests`",
             ),
             (
-                'version = 2\n[[relations]]\nid = "tests"\nreverse_id = "tested_by"\n'
-                '[filesets]\na = "@/a.py"\n[[rules]]\nrelation = "tests"\n'
-                'expression = "a => a | @/b.py"\n',
-                "rule 1 (`tests`) > target > rule selection > physical selections are not allowed in rules",
+                'version = 2\n[relations.tests]\nreverse_id = "tested_by"\nrules = ["a => a | @/b.py"]\n'
+                '[filesets]\na = "@/a.py"\n',
+                "rule `a => a | @/b.py` (`tests`) > target > rule selection > "
+                "physical selections are not allowed in rules",
             ),
         ],
     )
@@ -1197,19 +1176,19 @@ class TestRelations:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 2
-[[relations]]
-id = "links"
+[relations.references]
+reverse_id = "referenced_by"
+rules = ["docs => drafts"]
+
+[relations.links]
 reverse_id = "linked_by"
+rules = ["(guides | docs) - drafts => docs | guides"]
 
 [filesets]
 docs = "@/docs/*.md"
 guides = "@/guides/*.md"
 drafts = "@/drafts/*.md"
 search = "docs | guides"
-
-[[rules]]
-relation = "links"
-expression = "(guides | docs) - drafts => docs | guides"
 """,
             encoding="utf-8",
         )
@@ -1226,8 +1205,9 @@ expression = "(guides | docs) - drafts => docs | guides"
         assert isinstance(reason, str)
         assert "repeated fixed group" in reason
         assert "fileset `search`" in reason
-        assert "rule 1 (`links`) > source > difference[0]" in reason
-        assert "rule 1 (`links`) > target" in reason
+        label = "rule `(guides | docs) - drafts => docs | guides` (`links`)"
+        assert f"{label} > source > difference[0]" in reason
+        assert f"{label} > target" in reason
 
     def test_rejects_equal_normalized_union_operands(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
@@ -1287,9 +1267,8 @@ properties = { module_name = "{M}" }
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 2
-[[relations]]
-id = "governed_by"
-reverse_id = "governs"
+[relations.governs]
+reverse_id = "governed_by"
 
 [filesets]
 readme = "@/README.md"
@@ -1316,7 +1295,7 @@ docs = "@/guide.md | @/./README.md"
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol: str
     ) -> None:
         (tmp_path / "depmesh.toml").write_text(
-            'version = 2\n[[relations]]\nid = "imports"\nreverse_id = "imported_by"\n',
+            'version = 2\n[relations.imports]\nreverse_id = "imported_by"\n',
             encoding="utf-8",
         )
         monkeypatch.chdir(tmp_path)
@@ -1346,7 +1325,7 @@ docs = "@/guide.md | @/./README.md"
         cwd = nested_root / "deeper"
         cwd.mkdir(parents=True)
         (nested_root / "depmesh.toml").write_text(
-            'version = 2\n[[relations]]\nid = "nearest"\nreverse_id = "rev_nearest"\n',
+            'version = 2\n[relations.nearest]\nreverse_id = "rev_nearest"\n',
             encoding="utf-8",
         )
         monkeypatch.chdir(cwd)
@@ -1363,7 +1342,7 @@ docs = "@/guide.md | @/./README.md"
         home_dir = tmp_path / "home"
         home_dir.mkdir()
         (home_dir / "depmesh.toml").write_text(
-            'version = 2\n[[relations]]\nid = "selected"\nreverse_id = "selects"\n',
+            'version = 2\n[relations.selected]\nreverse_id = "selects"\n',
             encoding="utf-8",
         )
         (tmp_path / "depmesh.toml").write_text("version = 1\n", encoding="utf-8")
@@ -1455,7 +1434,7 @@ docs = "@/guide.md | @/./README.md"
     def test_automation_output_preserves_descriptions(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
-            'version = 2\n[[relations]]\nid = "tests"\nreverse_id = "tested_by"\n'
+            'version = 2\n[relations.tests]\nreverse_id = "tested_by"\n'
             'description = "  Tests related to the input artifacts.  "\nreverse_description = "  "\n',
             encoding="utf-8",
         )
@@ -1909,8 +1888,8 @@ class TestInit:
         assert "Configuration created.\n" in result.output
         config = config_path.read_text(encoding="utf-8")
         assert config.startswith("version = 2\n")
-        assert 'id = "governed_by"' in config
-        assert 'reverse_id = "governs"' in config
+        assert "[relations.governs]" in config
+        assert 'reverse_id = "governed_by"' in config
 
     def test_uses_global_config_path(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.chdir(tmp_path)

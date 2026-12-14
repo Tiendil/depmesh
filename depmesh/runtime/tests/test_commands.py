@@ -27,15 +27,18 @@ from depmesh.workspace import Config, construct_workspace, workspace
 def project(tmp_path: Path) -> PathInput:
     (tmp_path / "depmesh.toml").write_text(
         """version = 2
-[[relations]]
-id = "tests"
+[relations.tests]
 reverse_id = "tested_by"
 description = "Related tests."
 reverse_description = "Tested modules."
+rules = [
+    "code[module=$M] => named_tests[module=$M]",
+    "code => shared_test",
+]
 
-[[relations]]
-id = "docs"
+[relations.docs]
 reverse_id = "docs_for"
+rules = ["code => readme"]
 
 [filesets]
 readme = "@/README.md"
@@ -48,18 +51,6 @@ properties = { module = "{module}" }
 [filesets.named_tests]
 files = "@/tests/{*module}.py"
 properties = { module = "{module}" }
-
-[[rules]]
-relation = "tests"
-expression = "code[module=$M] => named_tests[module=$M]"
-
-[[rules]]
-relation = "tests"
-expression = "code => shared_test"
-
-[[rules]]
-relation = "docs"
-expression = "code => readme"
 """,
         encoding="utf-8",
     )

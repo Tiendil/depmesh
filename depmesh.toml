@@ -1,17 +1,5 @@
 version = 2
 
-[[relations]]
-id = "governed_by"
-reverse_id = "governs"
-description = "Specifications that apply to the artifact."
-reverse_description = "Artifacts governed by the specification."
-
-[[relations]]
-id = "tested_by"
-reverse_id = "tests"
-description = "Tests that verify the artifact."
-reverse_description = "Artifacts verified by the test."
-
 [filesets]
 application_python = "@/depmesh/**/*.py"
 application_tests = "@/depmesh/**/tests/**/*.py | @/depmesh/**/conftest.py"
@@ -110,81 +98,42 @@ application_specs = '''
 files = "@/depmesh/{**package_path}/tests/test_{*module}.py"
 properties = { named_for = "@/depmesh/{package_path?}/{module}.py" }
 
-[[rules]]
-relation = "tested_by"
-expression = "production_python[identity=$P] => sibling_tests[named_for=$P]"
+[relations.tested_by]
+reverse_id = "tests"
+description = "Tests that verify the artifact."
+reverse_description = "Artifacts verified by the test."
 
-# Requirements for specifications.
-[[rules]]
-relation = "governed_by"
-expression = "specifications => meta_specs"
+rules = [
+  "production_python[identity=$P] => sibling_tests[named_for=$P]",
+]
 
-[[rules]]
-relation = "governed_by"
-expression = "software_specs => spec.programming.content"
+[relations.governs]
+reverse_id = "governed_by"
+description = "Artifacts governed by the specification."
+reverse_description = "Specifications that apply to the artifact."
 
-[[rules]]
-relation = "governed_by"
-expression = "architecture_specs => spec.programming.modules_roles"
+rules = [
+  # Requirements for specifications.
+  "meta_specs => specifications",
+  "spec.programming.content => software_specs",
+  "spec.programming.modules_roles => architecture_specs",
+  "spec.programming.errors => python_error_strategies | spec.architecture.errors",
+  "python_error_strategies => spec.architecture.errors",
 
-[[rules]]
-relation = "governed_by"
-expression = "python_error_strategies | spec.architecture.errors => spec.programming.errors"
+  # Shared code, language, and testing conventions.
+  "spec.programming.code => programming_code_scope",
+  "shared_python_specs => project_python | spec.architecture.modules_roles",
+  "spec.programming.dto => spec.architecture.modules_roles | spec.python.dto_foundation",
+  "spec.programming.tests => programming_test_scope",
+  "spec.python.tests => spec.python.pytest",
 
-[[rules]]
-relation = "governed_by"
-expression = "spec.architecture.errors => python_error_strategies"
-
-# Shared code, language, and testing conventions.
-[[rules]]
-relation = "governed_by"
-expression = "programming_code_scope => spec.programming.code"
-
-[[rules]]
-relation = "governed_by"
-expression = "project_python | spec.architecture.modules_roles => shared_python_specs"
-
-[[rules]]
-relation = "governed_by"
-expression = "spec.architecture.modules_roles | spec.python.dto_foundation => spec.programming.dto"
-
-[[rules]]
-relation = "governed_by"
-expression = "programming_test_scope => spec.programming.tests"
-
-[[rules]]
-relation = "governed_by"
-expression = "spec.python.pytest => spec.python.tests"
-
-# Project architecture, behavior, and documentation.
-[[rules]]
-relation = "governed_by"
-expression = "application_python => application_specs"
-
-[[rules]]
-relation = "governed_by"
-expression = "cli_artifacts => spec.behavior.cli"
-
-[[rules]]
-relation = "governed_by"
-expression = "skill_fixtures => spec.behavior.skill_fixtures"
-
-[[rules]]
-relation = "governed_by"
-expression = "configuration_scope => spec.behavior.config"
-
-[[rules]]
-relation = "governed_by"
-expression = "expression_scope => spec.behavior.expressions"
-
-[[rules]]
-relation = "governed_by"
-expression = "module_layout_metadata => spec.architecture.modules_roles"
-
-[[rules]]
-relation = "governed_by"
-expression = "readme => spec.documentation.readme"
-
-[[rules]]
-relation = "governed_by"
-expression = "changelog => spec.documentation.changelog"
+  # Project architecture, behavior, and documentation.
+  "application_specs => application_python",
+  "spec.behavior.cli => cli_artifacts",
+  "spec.behavior.skill_fixtures => skill_fixtures",
+  "spec.behavior.config => configuration_scope",
+  "spec.behavior.expressions => expression_scope",
+  "spec.architecture.modules_roles => module_layout_metadata",
+  "spec.documentation.readme => readme",
+  "spec.documentation.changelog => changelog",
+]

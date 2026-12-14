@@ -264,7 +264,7 @@ Failed validation MUST leave the file and report the shared diagnostics without 
 The generated TOML MUST contain the following.
 
 - The required integer version `2`.
-- A single relation declaration with canonical ID `governed_by` and reverse ID `governs`.
+- A single relation declaration with canonical ID `governs` and reverse ID `governed_by`.
 - Commented fileset and rule examples.
 
 Success MUST emit the shared creation acknowledgement with the created configuration path to stdout under the selected protocol.

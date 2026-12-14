@@ -1,7 +1,7 @@
 
 ### Migration
 
-- Convert `depmesh.toml` to version 2. Define exact paths and glob patterns in named filesets. Declare both direction IDs together. In each `[[rules]]` table, put the canonical ID in `relation` and both selections in `expression`, for example `expression = "python_files => python_spec"`. See `depmesh skill configuration` for examples.
+- Convert `depmesh.toml` to version 2. Define exact paths and glob patterns in named filesets. Declare each relation in a table named by its canonical ID. The starter uses `[relations.governs]` with `reverse_id = "governed_by"`. Write rules from specification to artifact, for example `rules = ["python_spec => python_files"]`. See `depmesh skill configuration` for examples.
 - Write configured glob patterns relative to the project root, with an optional `@/` prefix.
 - When several filesets use the same exact path or glob matcher, declare the selector in one fileset and reference that fileset from the others. Expose capture-derived values as properties for consumers that need to bind them with scoped selectors.
 - Remove duplicate operands from each union.
@@ -16,6 +16,7 @@
 - Reject duplicate normalized operands within a union when loading configuration.
 - Reject repeated fixed groups at any nesting level in fileset definitions and rule endpoints when loading configuration.
 - Validate property names for direct binding copies when loading configuration.
+- Identify rules in diagnostics by their full expression and canonical relation ID.
 - Query both directions from the same fileset rules. Queries accept missing paths as inputs. An exact selection can return a missing file when the path satisfies the full selection expression.
 - List fileset definitions with `depmesh filesets list` and inspect artifact memberships and resolved properties with `depmesh filesets inspect`.
 - Generate a version 2 starter configuration with `depmesh init`.

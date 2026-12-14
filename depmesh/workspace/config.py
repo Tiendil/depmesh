@@ -9,8 +9,4 @@ workspace = ContextValue[Workspace]("workspace")
 
 
 def construct_workspace(config: Config) -> Workspace:
-    return Workspace(
-        catalog=FilesetCatalog(definitions=config.filesets),
-        relations=config.relations,
-        rules=config.rules,
-    )
+    return Workspace(catalog=FilesetCatalog(definitions=config.filesets), relations=config.declared_relations)

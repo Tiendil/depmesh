@@ -6,7 +6,7 @@ import pytest
 from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 
-from depmesh.discovery import errors, validate_relation_rules
+from depmesh.discovery import errors, validate_relations
 from depmesh.discovery.rules import evaluate_rule, validate_rule
 from depmesh.discovery.tests.make import make_relation, make_rule
 from depmesh.domain.entities import RelationId
@@ -115,20 +115,20 @@ class TestValidateRule:
         ]
 
 
-class TestValidateRelationRules:
+class TestValidateRelations:
     def test_accepts_empty_declarations(self) -> None:
-        assert validate_relation_rules(make_valid_catalog(), (), ()).unwrap() is None
+        assert validate_relations(make_valid_catalog(), ()).unwrap() is None
 
     def test_accepts_declared_relation_without_rules(self) -> None:
-        assert validate_relation_rules(make_valid_catalog(), (make_relation(),), ()).unwrap() is None
+        assert validate_relations(make_valid_catalog(), (make_relation(),)).unwrap() is None
 
-    def test_accepts_multiple_rules_referencing_one_canonical_relation(self, binding_catalog: FilesetCatalog) -> None:
+    def test_accepts_multiple_rules_in_one_relation(self, binding_catalog: FilesetCatalog) -> None:
         rules = (
             make_rule(reference("source"), reference("target")),
             make_rule(select("source", module=variable("M")), select("target", topic=variable("M"))),
         )
 
-        assert validate_relation_rules(binding_catalog, (make_relation(),), rules).unwrap() is None
+        assert validate_relations(binding_catalog, (make_relation(rules=rules),)).unwrap() is None
 
     @pytest.mark.parametrize(
         ("canonical", "reverse", "duplicate"),
@@ -142,57 +142,48 @@ class TestValidateRelationRules:
     def test_rejects_duplicate_direction_ids(self, canonical: str, reverse: str, duplicate: str) -> None:
         relations = (make_relation(), make_relation(canonical, reverse))
 
-        assert validate_relation_rules(make_valid_catalog(), relations, ()).unwrap_err() == [
+        assert validate_relations(make_valid_catalog(), relations).unwrap_err() == [
             errors.DuplicateRelationId(scope=(f"relation `{canonical}`",), relation=RelationId(duplicate)),
         ]
 
     def test_reports_first_duplicate_id_before_invalid_rules(self, binding_catalog: FilesetCatalog) -> None:
-        relations = (make_relation(), make_relation("tests", "tested_by"))
-        rules = (make_rule(reference("source"), reference("target"), "absent"),)
+        invalid = make_rule(reference("absent"), reference("target"), expression="absent => target")
+        relations = (make_relation(rules=(invalid,)), make_relation("tests", "tested_by"))
 
-        assert validate_relation_rules(binding_catalog, relations, rules).unwrap_err() == [
+        assert validate_relations(binding_catalog, relations).unwrap_err() == [
             errors.DuplicateRelationId(scope=("relation `tests`",), relation=RelationId("tests")),
         ]
 
-    @pytest.mark.parametrize("relation_id", ["absent", "tests"])
-    def test_requires_declared_canonical_id(self, binding_catalog: FilesetCatalog, relation_id: str) -> None:
-        rule = make_rule(reference("source"), reference("target"), relation_id)
-
-        (failure,) = validate_relation_rules(binding_catalog, (make_relation(),), (rule,)).unwrap_err()
-
-        assert isinstance(failure, errors.UnknownRuleRelation)
-        assert failure.relation == relation_id
-        assert failure.scope == (f"rule 1 (`{relation_id}`)",)
-
-    def test_reports_unknown_relation_before_invalid_endpoint(self, binding_catalog: FilesetCatalog) -> None:
-        rules = (make_rule(reference("absent_source"), reference("target"), "absent"),)
-
-        assert validate_relation_rules(binding_catalog, (make_relation(),), rules).unwrap_err() == [
-            errors.UnknownRuleRelation(scope=("rule 1 (`absent`)",), relation=RelationId("absent")),
-        ]
-
     def test_reports_first_invalid_rule_in_declaration_order(self, binding_catalog: FilesetCatalog) -> None:
-        rules = (
-            make_rule(reference("absent_source"), reference("target")),
-            make_rule(reference("source"), reference("target"), "absent"),
+        first = make_rule(reference("z"), reference("target"), expression="z => target")
+        second = make_rule(reference("a"), reference("target"), expression="a => target")
+        relations = (
+            make_relation(rules=(first, second)),
+            make_relation("links", "linked_by", rules=(second,)),
         )
 
-        assert validate_relation_rules(binding_catalog, (make_relation(),), rules).unwrap_err() == [
+        assert validate_relations(binding_catalog, relations).unwrap_err() == [
             fileset_errors.UnknownFileset(
-                scope=("rule 1 (`tested_by`)", "source", "rule selection"),
-                fileset=FilesetName("absent_source"),
+                scope=("rule `z => target` (`tested_by`)", "source", "rule selection"),
+                fileset=FilesetName("z"),
             ),
         ]
 
     def test_reports_affected_rule_for_binding_mismatch(self, binding_catalog: FilesetCatalog) -> None:
-        rules = (
-            make_rule(reference("source"), reference("target")),
-            make_rule(select("source", module=variable("M")), reference("target")),
+        valid = make_rule(reference("source"), reference("target"))
+        invalid = make_rule(
+            select("source", module=variable("M")), reference("target"), expression="source[module=$M] => target"
+        )
+        relations = (
+            make_relation("links", "linked_by", rules=(valid,)),
+            make_relation(rules=(valid, invalid)),
         )
 
-        assert validate_relation_rules(binding_catalog, (make_relation(),), rules).unwrap_err() == [
+        assert validate_relations(binding_catalog, relations).unwrap_err() == [
             errors.RuleBindingsMismatch(
-                scope=("rule 2 (`tested_by`)",), source_only=(BindingName("M"),), target_only=()
+                scope=("rule `source[module=$M] => target` (`tested_by`)",),
+                source_only=(BindingName("M"),),
+                target_only=(),
             ),
         ]
 

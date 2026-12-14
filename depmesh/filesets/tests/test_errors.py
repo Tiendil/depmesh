@@ -80,7 +80,7 @@ class TestDuplicatePhysicalSelector:
 
 class TestRepeatedFixedGroup:
     def test_format_message__identifies_locations_and_explains_reuse(self) -> None:
-        locations = ("fileset `docs`", "rule 1 (`links`) > source > difference[0]")
+        locations = ("fileset `docs`", "rule `(a | b) - c => d` (`links`) > source > difference[0]")
         error = errors.RepeatedFixedGroup(locations=locations)
 
         assert error.cli_exit_code == ExitCode.configuration_error

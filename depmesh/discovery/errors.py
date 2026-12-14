@@ -27,14 +27,6 @@ class DuplicateRelationId(EnvironmentError):
     relation: RelationId
 
 
-class UnknownRuleRelation(EnvironmentError):
-    cli_exit_code: ClassVar[ExitCode] = ExitCode.configuration_error
-    code: str = "unknown_rule_relation"
-    message: str = "rule references undeclared canonical relation `{error.relation}`"
-    ways_to_fix: list[str] = ["Use the canonical id of a declared relation, not its reverse id."]
-    relation: RelationId
-
-
 class RuleBindingsMismatch(EnvironmentError):
     cli_exit_code: ClassVar[ExitCode] = ExitCode.configuration_error
     code: str = "rule_bindings_mismatch"

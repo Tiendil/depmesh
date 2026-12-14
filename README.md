@@ -59,8 +59,8 @@ For example, a project can define relations such as:
 
 - `tested_by` — tests that verify an artifact.
 - `tests` — artifacts verified by a test.
-- `governed_by` — specifications that apply to an artifact.
 - `governs` — artifacts governed by a specification.
+- `governed_by` — specifications that apply to an artifact.
 
 ## Features
 
@@ -188,22 +188,15 @@ Use a global `--config PATH` to select a file explicitly:
 depmesh --config /path/to/project/depmesh.toml relations
 ```
 
-The configuration has three parts.
+The configuration has two main tables.
 
-- Relations give each direction a query ID and an optional description.
-- Named filesets select project files and can define properties of their members.
-- Rules connect files through named filesets and property selectors. The arrow in `source => target` points in the direction of the relation's canonical ID.
+- `filesets` names groups of project files and can define properties of their members.
+- `relations` defines relations and the rules that connect files. The arrow in `source => target` points in the direction named by the table key.
 
-This example relates the README to its specification and every `.py` file to `@/specs/python.md`. The `@/**/*.py` glob matches files in the project root and its subdirectories.
+In this example, the README specification governs the README, and `@/specs/python.md` governs every `.py` file. The `@/**/*.py` glob matches files in the project root and its subdirectories.
 
 ```toml
 version = 2
-
-[[relations]]
-id = "governed_by"
-reverse_id = "governs"
-description = "Specifications that apply to the artifact."
-reverse_description = "Artifacts governed by the specification."
 
 [filesets]
 readme = "@/README.md"
@@ -211,20 +204,22 @@ readme_spec = "@/specs/documentation/readme.md"
 python_files = "@/**/*.py"
 python_spec = "@/specs/python.md"
 
-[[rules]]
-relation = "governed_by"
-expression = "readme => readme_spec"
+[relations.governs]
+reverse_id = "governed_by"
+description = "Artifacts governed by the specification."
+reverse_description = "Specifications that apply to the artifact."
 
-[[rules]]
-relation = "governed_by"
-expression = "python_files => python_spec"
+rules = [
+  "readme_spec => readme",
+  "python_spec => python_files",
+]
 ```
 
-Use an existing Python file and specification to see results in both directions. Adjust `python_spec` and the command paths for your project. Query `governed_by` from a file to find its specification and `governs` from the specification to list the files it governs.
+Use an existing Python file and specification to see results in both directions. Adjust `python_spec` and the command paths for your project. Query `governs` from the specification to list the files it governs and `governed_by` from a file to find its specification.
 
 ```bash
-depmesh dependencies -r governed_by @/src/app.py
 depmesh dependencies -r governs @/specs/python.md
+depmesh dependencies -r governed_by @/src/app.py
 ```
 
 Relative configuration patterns use the configuration directory as their base. Relative CLI artifact paths use the invocation's current working directory. Use paths such as `@/src/app.py` to refer to the same file from any directory within the project.

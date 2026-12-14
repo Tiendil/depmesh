@@ -25,21 +25,6 @@ class RelationDirection(BaseEntity):
     description: RelationDescription | None = None
 
 
-class Relation(BaseEntity):
-    """One relation with independently named canonical and reverse directions."""
-
-    id: RelationId
-    reverse_id: RelationId
-    description: RelationDescription | None = None
-    reverse_description: RelationDescription | None = None
-
-    @pydantic.model_validator(mode="after")
-    def validate_distinct_ids(self) -> Relation:
-        if self.id == self.reverse_id:
-            raise ValueError("canonical and reverse relation ids must differ")
-        return self
-
-
 class FileState(StrEnum):
     present = "present"
     missing = "missing"

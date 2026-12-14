@@ -87,10 +87,11 @@ Tests that verify the artifact.
 
 ### Reverse Lookups
 
-A relation's canonical and reverse IDs query the same rule from opposite endpoints. For example, query `governed_by` from an implementation file to find its specification, and `governs` from the specification to find the governed files.
+A relation's canonical and reverse IDs query the same rule from opposite endpoints. In the starter configuration, `governs` is the canonical ID. Query it from a specification to find the governed files. Use the reverse ID `governed_by` from an implementation file to find its specification.
 
 ```bash
 depmesh -p llm dependencies --relation governs @/specs/behavior/app.md
+depmesh -p llm dependencies --relation governed_by @/src/app.py
 ```
 
 ### Multiple Inputs

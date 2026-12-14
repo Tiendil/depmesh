@@ -21,36 +21,34 @@ Configuration failures MUST preserve the diagnostic information specified by the
 The configuration MUST accept these top-level fields.
 
 - `version` — the required integer `2`, validated under the Version contract in `specs/behavior/config.md` in `llm-tool-cli`.
-- `relations` — an array of relation declarations, defaulting to an empty array.
 - `filesets` — a table of named fileset definitions, defaulting to an empty table.
-- `rules` — an array of relation rules, defaulting to an empty array.
+- `relations` — a table of relation declarations keyed by canonical ID, defaulting to an empty table.
 
 Validation MUST reject unknown schema fields.
 
-This configuration relates every `.py` file under the configuration root to `@/specs/python.md`.
+In this configuration, `@/specs/python.md` governs every `.py` file under the configuration root.
 
 ```toml
 version = 2
-
-[[relations]]
-id = "governed_by"
-reverse_id = "governs"
-description = "Specifications that apply to the artifact."
-reverse_description = "Artifacts governed by the specification."
 
 [filesets]
 python_files = "@/**/*.py"
 python_spec = "@/specs/python.md"
 
-[[rules]]
-relation = "governed_by"
-expression = "python_files => python_spec"
+[relations.governs]
+reverse_id = "governed_by"
+description = "Artifacts governed by the specification."
+reverse_description = "Specifications that apply to the artifact."
+rules = [
+  "python_spec => python_files",
+]
 ```
 
 ## Relations
 
-Each relation MUST be declared once.
-The declaration MUST include a canonical `id` and a `reverse_id`.
+Each relation MUST be declared once in the `relations` table.
+The key is the canonical ID, as in `[relations.governs]`.
+The declaration MUST include a `reverse_id`.
 Both IDs MUST contain one or more lowercase ASCII letters, ASCII digits, or underscores.
 Canonical and reverse IDs MUST be distinct across all declarations, including within a single declaration.
 
@@ -116,10 +114,12 @@ All other nonempty values MUST retain their surrounding whitespace.
 
 ## Rules
 
-Each `[[rules]]` table MUST have exactly two fields.
-
-- `relation` — the canonical ID of a declared relation.
-- `expression` — a [rule expression](./expressions.md#rule-expressions).
+Each relation MAY declare a `rules` array of [rule expressions](./expressions.md#rule-expressions).
+Omitting `rules` is equivalent to declaring an empty array.
+Each rule belongs to its enclosing relation.
+Rule order follows relation declaration order and then array order within each relation.
+Diagnostics MUST identify a rule by its relation's canonical ID and the full expression as decoded from TOML.
+Diagnostics MUST omit rule numbers and rule array indices.
 
 A query using the canonical ID uses the queried artifact as the source.
 A query using the reverse ID uses the queried artifact as the target.
@@ -145,10 +145,6 @@ Use a test's `named_for` property to store that path and match it to the module'
 ```toml
 version = 2
 
-[[relations]]
-id = "tested_by"
-reverse_id = "tests"
-
 [filesets]
 python_files = "@/src/**/*.py"
 test_files = "@/src/**/tests/**/*.py"
@@ -158,9 +154,11 @@ production = "python_files - test_files"
 files = "@/src/{**package}/tests/test_{*module}.py"
 properties = { named_for = "@/src/{package?}/{module}.py" }
 
-[[rules]]
-relation = "tested_by"
-expression = "production[identity=$P] => named_tests[named_for=$P]"
+[relations.tested_by]
+reverse_id = "tests"
+rules = [
+  "production[identity=$P] => named_tests[named_for=$P]",
+]
 ```
 
 For `@/src/tests/test_app.py`, the recursive capture supplies an empty string.
@@ -212,7 +210,7 @@ Configuration loading MUST enforce the declaration constraints in the following 
 - [Filesets](#filesets), including declared names and acyclic references.
 - [Selection and rule expressions](./expressions.md), including context restrictions and binding availability.
 - [Property definitions and values](#property-definitions-and-values), including template references to available bindings.
-- [Rules](#rules), including relation IDs and binding guarantees for both endpoints.
+- [Rules](#rules), including binding guarantees for both endpoints.
 
 ### Duplicate physical selectors
 

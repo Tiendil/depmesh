@@ -7,49 +7,45 @@
 ```toml
 version = 2
 
-[[relations]]
-id = "governed_by"
-reverse_id = "governs"
-description = "Specifications that apply to the artifact."
-reverse_description = "Artifacts governed by the specification."
-
 [filesets]
 readme = "@/README.md"
 "spec.documentation.readme" = "@/specs/documentation/readme.md"
 python_files = "@/**/*.py"
 python_spec = "@/specs/python.md"
 
-[[rules]]
-relation = "governed_by"
-expression = "readme => spec.documentation.readme"
+[relations.governs]
+reverse_id = "governed_by"
+description = "Artifacts governed by the specification."
+reverse_description = "Specifications that apply to the artifact."
 
-[[rules]]
-relation = "governed_by"
-expression = "python_files => python_spec"
+rules = [
+  "spec.documentation.readme => readme",
+  "python_spec => python_files",
+]
 ```
 
-The required `version` field must be the integer `2`. The top-level `relations` and `rules` arrays and the `filesets` table may be omitted and default to empty. Unknown fields fail validation.
+The required `version` field must be the integer `2`. The top-level `filesets` and `relations` tables default to empty. Unknown fields fail validation.
 
 The directory containing the active configuration is the project root. Use `@/` to anchor paths and glob patterns at that root. Use `/` as the separator. Relative patterns in `glob()` use the project root, and relative CLI arguments use the invocation directory. Dependency output uses normalized root-anchored paths.
 
-The Python rule covers `.py` files in the project root and its subdirectories. Query a Python file to find its specification, or query the specification to list the Python files it governs.
+The Python rule covers `.py` files in the project root and its subdirectories. Query the specification to list the Python files it governs, or query a Python file to find its specification.
 
 ```bash
-depmesh -p llm dependencies --relation governed_by @/src/app.py
 depmesh -p llm dependencies --relation governs @/specs/python.md
+depmesh -p llm dependencies --relation governed_by @/src/app.py
 ```
 
 ## Relations And Rules
 
-Each relation declares a canonical `id` and a `reverse_id`. Both IDs must be unique within the configuration, including across directions. They use one or more lowercase ASCII letters, digits, or underscores. Use the canonical `id` in the rule's `relation` field and the `reverse_id` to query the relationship from its target. The optional `description` and `reverse_description` are nonempty strings that describe the files each direction returns.
+Declare one table per relation. In `[relations.governs]`, the table key `governs` is the canonical ID. Set `reverse_id = "governed_by"` to query the same rules from the target. Both IDs must be unique across all directions and use one or more lowercase ASCII letters, digits, or underscores. The optional `description` and `reverse_description` are nonempty strings that describe the files each direction returns.
 
-Each `[[rules]]` table has two fields, `relation` and `expression`. Write `expression = "source => target"` with one selection on each side of the arrow. Spaces around `=>` are optional. An arrow inside a quoted name or literal is part of that value.
+Put the relation's rules in its `rules` array. The array defaults to empty. Each entry is one string of the form `"source => target"` with one selection on each side. Spaces around `=>` are optional. An arrow inside a quoted name or literal is part of that value.
 
 A rule with no variables relates every selected source file to every selected target file. All applicable rules contribute, with duplicate results merged within each relation.
 
 ## Selection Expressions
 
-Fileset definitions and rule endpoints use the same expression language. The examples below show TOML quotes around one selection. In a rule, quote the entire expression. Single quotes let you use double quotes inside it, as in `expression = 'backend_modules[module="library"] => python_spec'`.
+Fileset definitions and rule endpoints use the same expression language. The examples below show TOML quotes around one selection. In a rule, quote the entire expression. Single quotes let you use double quotes inside it, as in `rules = ['python_spec => backend_modules[module="library"]']`.
 
 | Expression | Example | Where to use it |
 |---|---|---|
@@ -171,34 +167,29 @@ A glob supplies every declared capture and a property selector supplies each of 
 
 ### Shared Rule Variables
 
-Each rule endpoint must independently guarantee every variable used in the rule. Equal bindings connect the files in either direction, even when the property names supplying them differ. For example, these endpoints use the module properties from the filesets above.
+Each rule endpoint must independently guarantee every variable used in the rule. Equal bindings connect the files in either direction, even when the property names supplying them differ.
 
-```toml
-[[rules]]
-relation = "governed_by"
-expression = "backend_modules[module=$M] => module_specs[module=$M]"
-```
+To match specifications to their modules, add `"module_specs[module=$M] => backend_modules[module=$M]"` to the `rules` array in `[relations.governs]` from the opening example.
 
-Both `@/src/library/operations.py` and `@/specs/modules/library.md` bind `M` to `library`. Query `governed_by` from the source file to find the module specification or `governs` from the specification to find the module's source files.
+Both `@/specs/modules/library.md` and `@/src/library/operations.py` bind `M` to `library`. Query `governs` from the specification to find the module's files or `governed_by` from a module file to find its specification.
 
 ### Matching by File Reference
 
 Bind a path-valued property and the referenced file's `identity` to the same variable. In this example, the test's filename and package path determine its `named_for` property. The rule matches that path to a member of the `production_code` fileset defined above.
 
 ```toml
-[[relations]]
-id = "tested_by"
-reverse_id = "tests"
-description = "Tests that verify the artifact."
-reverse_description = "Artifacts verified by the test."
-
 [filesets.named_tests]
 files = "@/src/{**package}/tests/test_{*module}.py"
 properties = { named_for = "@/src/{package?}/{module}.py" }
 
-[[rules]]
-relation = "tested_by"
-expression = "production_code[identity=$P] => named_tests[named_for=$P]"
+[relations.tested_by]
+reverse_id = "tests"
+description = "Tests that verify the artifact."
+reverse_description = "Artifacts verified by the test."
+
+rules = [
+  "production_code[identity=$P] => named_tests[named_for=$P]",
+]
 ```
 
 For `@/src/tests/test_app.py`, the `package` capture is empty. `{package?}` inserts that empty string and path normalization collapses the extra slash, so `named_for` resolves to `@/src/app.py`. For `@/src/library/tests/test_operations.py`, it resolves to `@/src/library/operations.py`.
@@ -215,5 +206,3 @@ depmesh -p llm dependencies -r tests @/src/tests/test_app.py
 Use meaningful fileset names and rules that express the intended project relationships. Add properties when matching by a shared value helps express a repeated relationship. Ask a developer to approve new property names or changes to their meaning.
 
 After editing the configuration, run `depmesh -p llm relations` to check the IDs and descriptions. Check representative files in both directions as shown in the opening example.
-
-The commands validate the selected configuration before performing their work. If a query reports ambiguous bindings, check the overlapping selections for the path in the diagnostic. For empty results, check the relation ID, the endpoint selections, shared bindings, and whether the expected files exist.

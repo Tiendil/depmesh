@@ -5,8 +5,8 @@ from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.discovery import errors
-from depmesh.discovery.entities import Rule
-from depmesh.domain.entities import Relation, RelationId
+from depmesh.discovery.entities import Relation, Rule
+from depmesh.domain.entities import RelationId
 from depmesh.filesets import (
     FilesetCatalog,
     FilesetDiscovery,
@@ -38,11 +38,7 @@ def validate_rule(catalog: FilesetCatalog, rule: Rule) -> Result[None]:
 
 
 @unwrap_to_error
-def validate_relation_rules(
-    catalog: FilesetCatalog,
-    relations: tuple[Relation, ...],
-    rules: tuple[Rule, ...],
-) -> Result[None]:
+def validate_relations(catalog: FilesetCatalog, relations: tuple[Relation, ...]) -> Result[None]:
     """Validate direction IDs, then rules in declaration order against a validated catalog."""
     seen_ids: set[RelationId] = set()
     for relation in relations:
@@ -52,12 +48,10 @@ def validate_relation_rules(
                     return Err([errors.DuplicateRelationId(relation=relation_id)])
                 seen_ids.add(relation_id)
 
-    canonical_ids = {relation.id for relation in relations}
-    for index, rule in enumerate(rules, start=1):
-        with error_scope(f"rule {index} (`{rule.relation}`)", environment=True):
-            if rule.relation not in canonical_ids:
-                return Err([errors.UnknownRuleRelation(relation=rule.relation)])
-            validate_rule(catalog, rule).unwrap()
+    for relation in relations:
+        for rule in relation.rules:
+            with error_scope(rule.diagnostic_label(relation.id), environment=True):
+                validate_rule(catalog, rule).unwrap()
 
     return Ok(None)
 

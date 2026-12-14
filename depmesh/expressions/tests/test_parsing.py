@@ -18,8 +18,10 @@ class TestSelectionInput:
 
 
 class TestRuleExpressionInput:
-    def test_validate_python__parses_source_and_target(self) -> None:
-        assert pydantic.TypeAdapter(RuleExpressionInput).validate_python("docs => guides") == (
+    def test_validate_python__preserves_expression_with_source_and_target(self) -> None:
+        text = '  "docs"\n    =>    guides  '
+        assert pydantic.TypeAdapter(RuleExpressionInput).validate_python(text) == (
+            text,
             make.reference("docs"),
             make.reference("guides"),
         )
@@ -54,8 +56,7 @@ class TestRuleExpressionInput:
             pydantic.TypeAdapter(RuleExpressionInput).validate_python(text)
 
         (error,) = caught.value.errors()
-        assert endpoint in error["msg"]
-        assert location in error["msg"]
+        assert f"rule `{text}` > {endpoint} selection at {location}" in error["msg"]
 
 
 class TestParseSelection:
@@ -251,7 +252,7 @@ class TestParseRuleExpression:
         with pytest.raises(ValueError) as caught:
             parse_rule_expression(text)
 
-        assert "=>" in str(caught.value)
+        assert "=>" in str(caught.value).removeprefix(f"rule `{text}` > ")
         assert f"line 1, column {column}:" in str(caught.value)
 
     @pytest.mark.parametrize(
@@ -272,8 +273,7 @@ class TestParseRuleExpression:
         with pytest.raises(ValueError) as caught:
             parse_rule_expression(text)
 
-        assert endpoint in str(caught.value)
-        assert location in str(caught.value)
+        assert f"rule `{text}` > {endpoint} selection at {location}" in str(caught.value)
 
 
 class TestParser:
