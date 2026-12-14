@@ -126,7 +126,8 @@ A bare reference supplies no bindings to the enclosing expression and exports no
 ### Paths and globs
 
 Exact paths MUST follow the Identifiers, Normalization, and Filesystem containment contracts in `specs/behavior/paths.md` in `llm-tool-cli`.
-Globs MUST follow that specification's Glob patterns contract.
+Configured globs MUST follow the project glob contract under Glob patterns in that specification.
+Depmesh MUST normalize and validate configured globs during configuration loading.
 Configured paths and patterns use the configuration root as their base.
 Configuration and output MUST use `/` as the separator and `@/` to identify a project-root-anchored path.
 A string selection beginning with `@/` is the literal identity of a file.
@@ -209,7 +210,7 @@ Depmesh MUST establish binding guarantees from the expression structure independ
 | Expression | Guaranteed bindings |
 |---|---|
 | Exact path or bare fileset reference | None |
-| Glob | Every declared capture |
+| Glob | Every capture in the normalized pattern |
 | Property selector | Every required or optional variable in its constraints |
 | Union | Names guaranteed by every operand, with none for an empty union |
 | Intersection | Names guaranteed by any operand |

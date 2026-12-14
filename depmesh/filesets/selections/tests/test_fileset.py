@@ -44,8 +44,10 @@ class TestFilesetSelection:
                 make_selection_partition("@/src/api.py", "@/src/other/api.py"),
             )
 
-    def test_discover_matches__propagates_referenced_discovery_error(self) -> None:
-        with workspace_scope(make_valid_catalog(source=define(glob("@/../*.py")))):
+    def test_discover_matches__propagates_referenced_discovery_error(self, tmp_path: Path) -> None:
+        (tmp_path / "linked").symlink_to(tmp_path)
+
+        with workspace_scope(make_valid_catalog(source=define(glob("@/linked/*.py")))):
             discovery = FilesetDiscovery()
             assert reference("source").discover_matches(discovery, frozenset()).is_err(InvalidProjectPath)
 

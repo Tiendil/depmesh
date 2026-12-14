@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import AbstractContextManager
 from pathlib import Path
 
-from llm_tool_cli.paths import FileGlobPattern, ProjectPathId
+from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets import (
     Bindings,
@@ -44,7 +44,7 @@ def exact(path: str) -> ExactPathSelection:
 
 
 def glob(pattern: str) -> GlobSelection:
-    return GlobSelection(pattern=FileGlobPattern(pattern))
+    return GlobSelection(pattern=pattern)
 
 
 def reference(name: str) -> FilesetSelection:

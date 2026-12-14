@@ -288,10 +288,11 @@ class TestQueryFilesetDependencies:
 
     def test_does_not_evaluate_unselected_relation_rules(self, tmp_path: Path) -> None:
         make_files(tmp_path, "source.py", "target.py")
+        (tmp_path / "linked").symlink_to(tmp_path)
         catalog = make_valid_catalog(
             source=define(exact("@/source.py")),
             target=define(exact("@/target.py")),
-            invalid=define(glob("@/../*.py")),
+            invalid=define(glob("@/linked/*.py")),
         )
         relations = make_relation_pair(), make_relation_pair("governed_by", "governs")
         rules = (

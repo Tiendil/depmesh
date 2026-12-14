@@ -20,6 +20,7 @@ from depmesh.filesets.tests.make import (
     difference,
     exact,
     glob,
+    literal,
     make_bindings,
     make_files,
     make_selection_partition,
@@ -76,8 +77,9 @@ class TestUnionSelection:
 
     def test_discover_matches__later_alternative_error_precedes_agreement(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/library/storage/operations.py")
+        (tmp_path / "linked").symlink_to(tmp_path)
         discovery = FilesetDiscovery()
-        selection = union(*ambiguous_selection().alternatives, glob("@/../*.py"))
+        selection = union(*ambiguous_selection().alternatives, glob("@/linked/*.py"))
 
         assert selection.discover_matches(discovery, frozenset({BindingName("module")})).is_err(InvalidProjectPath)
 
@@ -143,9 +145,11 @@ class TestUnionSelection:
 
     def test_match__later_evaluation_error_precedes_agreement(self) -> None:
         path = ProjectPathId("@/src/library/storage/operations.py")
-        selection = union(*ambiguous_selection().alternatives, glob("@/../*.py"))
+        catalog = make_valid_catalog(source=define(exact(path), target="@/../outside.py"))
+        selection = union(*ambiguous_selection().alternatives, select("source", target=literal("ignored")))
 
-        assert selection.match(path, frozenset({BindingName("module")})).is_err(InvalidProjectPath)
+        with workspace_scope(catalog):
+            assert selection.match(path, frozenset({BindingName("module")})).is_err(InvalidProjectPath)
 
     @pytest.mark.parametrize(
         ("selection", "expected"),

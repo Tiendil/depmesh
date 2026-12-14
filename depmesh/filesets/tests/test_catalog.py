@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pydantic
 import pytest
-from llm_tool_cli.paths import FileGlobPattern, ProjectPathId
+from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets import (
     Bindings,
@@ -14,7 +14,6 @@ from depmesh.filesets import (
     FilesetDefinition,
     FilesetDiscovery,
     FilesetSelection,
-    GlobSelection,
     IntersectionSelection,
     PropertySelection,
     PropertyTemplate,
@@ -42,7 +41,7 @@ from depmesh.filesets.tests.make import (
 class TestFilesetDefinition:
     def test_relevant_binding_names__collects_unique_required_and_optional_references(self) -> None:
         definition = FilesetDefinition(
-            selection=GlobSelection(pattern=FileGlobPattern("@/{*A}/{*B}/{*unused}.py")),
+            selection=glob("@/{*A}/{*B}/{*unused}.py"),
             properties={
                 PropertyName("first"): PropertyTemplate("{A}{B?}{A?}"),
                 PropertyName("second"): PropertyTemplate("{B}"),
@@ -53,11 +52,10 @@ class TestFilesetDefinition:
         assert definition.relevant_binding_names() == frozenset({BindingName("A"), BindingName("B")})
 
     def test_relevant_binding_names__no_referenced_names(self) -> None:
-        definition = FilesetDefinition(selection=GlobSelection(pattern=FileGlobPattern("@/{*unused}.py")))
+        definition = FilesetDefinition(selection=glob("@/{*unused}.py"))
 
         assert definition.relevant_binding_names() == frozenset()
 
-    @pytest.mark.usefixtures("project_settings")
     @pytest.mark.parametrize(
         ("properties", "expected"),
         [({"package": "{package}"}, make_bindings(package="")), ({}, Bindings())],
@@ -118,7 +116,7 @@ class TestFilesetDefinition:
                         ),
                     )
                 ),
-                exclude=GlobSelection(pattern=FileGlobPattern("@/src/tests/**/*.py")),
+                exclude=glob("@/src/tests/**/*.py"),
             ),
             properties={PropertyName("module"): PropertyTemplate("  {M?}  ")},
         )

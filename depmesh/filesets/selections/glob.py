@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Annotated
 import pydantic
 from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
-from llm_tool_cli.paths import FileGlobPattern, ProjectPathId, enumerate_files, glob_capture_names, match_glob
+from llm_tool_cli.paths import ProjectGlobPattern, ProjectPathId, enumerate_files
 
 from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
@@ -17,15 +17,15 @@ if TYPE_CHECKING:
 
 
 class GlobSelection(Selection):
-    pattern: Annotated[FileGlobPattern, pydantic.StringConstraints(strict=True, min_length=1)]
+    pattern: Annotated[str, pydantic.StringConstraints(strict=True, min_length=1)]
 
     @pydantic.field_validator("pattern")
     @classmethod
-    def validate_pattern(cls, value: FileGlobPattern) -> FileGlobPattern:
-        names = glob_capture_names(value)
-        if names.is_err():
-            raise ValueError("; ".join(error.format_message() for error in names.unwrap_err()))
-        return value
+    def validate_pattern(cls, value: str) -> str:
+        pattern = ProjectGlobPattern.parse(value)
+        if pattern.is_err():
+            raise ValueError(pattern.unwrap_err()[0].format_message())
+        return pattern.unwrap().text
 
     @unwrap_to_error
     def discover_matches(
@@ -34,13 +34,14 @@ class GlobSelection(Selection):
         filenames = enumerate_files(project_config.get().project_dir, self.pattern).unwrap()
         if not filenames:
             return Ok(SelectionMatches())
-        if not relevant.intersection(self.binding_availability()):
+        pattern = ProjectGlobPattern.parse(self.pattern).unwrap()
+        if not relevant.intersection(pattern.capture_names):
             partition = SelectionPartition(bindings=Bindings(), files=FileStates(present_filenames=filenames))
             return Ok(SelectionMatches(partitions=(partition,)))
 
         partitions: list[SelectionPartition] = []
         for identity in sorted(filenames):
-            bindings = self.match(identity, relevant).unwrap()
+            bindings = self._match_pattern(pattern, identity, relevant)
             if bindings is not None:
                 partitions.append(
                     SelectionPartition(bindings=bindings, files=FileStates(present_filenames=(identity,)))
@@ -53,14 +54,24 @@ class GlobSelection(Selection):
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
-        captures = match_glob(identity, self.pattern, project_config.get().project_dir).unwrap()
+        pattern = ProjectGlobPattern.parse(self.pattern).unwrap()
+        return Ok(self._match_pattern(pattern, identity, relevant))
+
+    @staticmethod
+    def _match_pattern(
+        pattern: ProjectGlobPattern,
+        identity: ProjectPathId,
+        relevant: frozenset[BindingName],
+    ) -> Bindings | None:
+        captures = pattern.match(identity)
         if captures is None:
-            return Ok(None)
+            return None
         bindings = Bindings({BindingName(name): BindingText(value) for name, value in captures.items()})
-        return Ok(bindings.project(relevant))
+        return bindings.project(relevant)
 
     def binding_availability(self) -> BindingAvailability:
-        return {BindingName(name): BindingGuarantee.guaranteed for name in glob_capture_names(self.pattern).unwrap()}
+        pattern = ProjectGlobPattern.parse(self.pattern).unwrap()
+        return {BindingName(name): BindingGuarantee.guaranteed for name in pattern.capture_names}
 
     def _validate_self(self, context: SelectionValidationContext) -> Result[None]:
         if context.in_fileset:

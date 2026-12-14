@@ -75,8 +75,10 @@ class TestFilesetDiscovery:
             )
             assert match_fileset(fileset, ProjectPathId("@/src/core/api.py")).unwrap() == make_bindings(package="core")
 
-    def test_discover_fileset_matches__propagates_discovery_error(self) -> None:
-        with workspace_scope(make_valid_catalog(subject=define(glob("@/../*.py")))):
+    def test_discover_fileset_matches__propagates_discovery_error(self, tmp_path: Path) -> None:
+        (tmp_path / "linked").symlink_to(tmp_path)
+
+        with workspace_scope(make_valid_catalog(subject=define(glob("@/linked/*.py")))):
             discovery = FilesetDiscovery()
             assert discovery.discover_fileset_matches(FilesetName("subject")).is_err(InvalidProjectPath)
 
@@ -214,8 +216,9 @@ class TestDiscoverFileset:
                     errors.UnknownFileset(scope=("fileset query",), fileset=FilesetName("absent"))
                 ]
 
-    def test_propagates_selection_discovery_error(self) -> None:
-        catalog = make_valid_catalog(subject=define(glob("@/../*.py")))
+    def test_propagates_selection_discovery_error(self, tmp_path: Path) -> None:
+        (tmp_path / "linked").symlink_to(tmp_path)
+        catalog = make_valid_catalog(subject=define(glob("@/linked/*.py")))
 
         with workspace_scope(catalog):
             assert discover_fileset(FilesetDiscovery(), FilesetName("subject")).is_err(InvalidProjectPath)
@@ -332,10 +335,11 @@ class TestDiscoverSelection:
         self, tmp_path: Path, mocker: MockerFixture
     ) -> None:
         make_files(tmp_path, "selected/a.py", "unrelated/b.py")
+        (tmp_path / "linked").symlink_to(tmp_path)
         catalog = make_valid_catalog(
             source=define(glob("@/selected/*.py")),
             unused=define(glob("@/unrelated/**/*.py")),
-            invalid=define(glob("@/../*.py")),
+            invalid=define(glob("@/linked/*.py")),
         )
         original_iterdir = Path.iterdir
 
@@ -397,7 +401,8 @@ class TestDiscoverSelection:
     ) -> None:
         if first_exists:
             make_files(tmp_path, "a.py")
-        catalog = make_valid_catalog(first=define(exact("@/a.py")), invalid=define(glob("@/../*.py")))
+        (tmp_path / "linked").symlink_to(tmp_path)
+        catalog = make_valid_catalog(first=define(exact("@/a.py")), invalid=define(glob("@/linked/*.py")))
 
         assert discover_matches(catalog, selection).is_err(InvalidProjectPath)
 

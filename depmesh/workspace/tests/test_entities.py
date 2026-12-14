@@ -41,6 +41,7 @@ class TestConfig:
             {"a": "b", "b": "a"},
             {"a": "@/../outside"},
             {"a": {"glob": "@/src/{*bad-name}.py"}},
+            {"a": {"glob": "@/../*.py"}},
             {"a": {"intersection": []}},
             {"a": {"difference": ["@/a.md"]}},
             {"a": ["@/a.md"]},

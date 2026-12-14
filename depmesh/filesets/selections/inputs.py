@@ -7,7 +7,7 @@ from typing import Annotated
 
 import pydantic
 from llm_tool_cli.core.entities import BaseEntity
-from llm_tool_cli.paths import FileGlobPattern, ProjectPathId, normalize_project_path_id
+from llm_tool_cli.paths import ProjectPathId, normalize_project_path_id
 
 from depmesh.filesets.entities import (
     MISSING,
@@ -68,7 +68,7 @@ type _PropertyConstraintInput = (
 
 
 class _GlobInput(BaseEntity):
-    glob: Annotated[FileGlobPattern, pydantic.StringConstraints(strict=True)]
+    glob: Annotated[str, pydantic.StringConstraints(strict=True)]
 
 
 class _PropertyInput(BaseEntity):

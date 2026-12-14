@@ -190,11 +190,6 @@ class TestIsFilesetMember:
 
         assert member(catalog, "@/src/library/storage/operations.py").is_err(errors.AmbiguousSelection)
 
-    def test_invalid_glob_path_is_not_an_ordinary_nonmatch(self) -> None:
-        catalog = make_valid_catalog(subject=define(glob("@/../*.py")))
-
-        assert member(catalog, "@/a.py").is_err(InvalidProjectPath)
-
 
 class TestResolveMemberProperties:
     @pytest.mark.parametrize(

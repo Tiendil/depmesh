@@ -300,8 +300,9 @@ class TestEvaluateRule:
         assert failure.scope == ("source", "rule selection", "union")
         assert {failure.first[BindingName("M")], failure.second[BindingName("M")]} == {"library", "storage"}
 
-    def test_nonmatching_input_does_not_enumerate_opposite_endpoint(self) -> None:
-        catalog = make_valid_catalog(source=define(exact("@/a.py")), target=define(glob("@/../*.py")))
+    def test_nonmatching_input_does_not_enumerate_opposite_endpoint(self, tmp_path: Path) -> None:
+        (tmp_path / "linked").symlink_to(tmp_path)
+        catalog = make_valid_catalog(source=define(exact("@/a.py")), target=define(glob("@/linked/*.py")))
         rule = make_rule(reference("source"), reference("target"))
         validate_rule(catalog, rule).unwrap()
 

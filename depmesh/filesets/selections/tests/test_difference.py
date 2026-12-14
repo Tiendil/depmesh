@@ -12,15 +12,20 @@ from depmesh.filesets.entities import BindingGuarantee, BindingName
 from depmesh.filesets.selections import DifferenceSelection, SelectionExpression
 from depmesh.filesets.tests.make import (
     ambiguous_selection,
+    define,
     difference,
     exact,
     glob,
+    literal,
     make_bindings,
     make_files,
     make_selection_partition,
     make_selection_validation_context,
+    make_valid_catalog,
     reference,
+    select,
     union,
+    workspace_scope,
 )
 
 
@@ -64,11 +69,14 @@ class TestDifferenceSelection:
             difference(union(), glob("@/*.py")).discover_matches(discovery, frozenset()).unwrap() == SelectionMatches()
         )
 
-    def test_discover_matches__propagates_inclusion_error(self) -> None:
+    def test_discover_matches__propagates_inclusion_error(self, tmp_path: Path) -> None:
+        (tmp_path / "linked").symlink_to(tmp_path)
         discovery = FilesetDiscovery()
 
         assert (
-            difference(glob("@/../*.py"), union()).discover_matches(discovery, frozenset()).is_err(InvalidProjectPath)
+            difference(glob("@/linked/*.py"), union())
+            .discover_matches(discovery, frozenset())
+            .is_err(InvalidProjectPath)
         )
 
     @pytest.mark.parametrize("include", [union(), exact("@/a.py")])
@@ -76,10 +84,13 @@ class TestDifferenceSelection:
         self, tmp_path: Path, include: SelectionExpression
     ) -> None:
         make_files(tmp_path, "a.py")
+        (tmp_path / "linked").symlink_to(tmp_path)
         discovery = FilesetDiscovery()
 
         assert (
-            difference(include, glob("@/../*.py")).discover_matches(discovery, frozenset()).is_err(InvalidProjectPath)
+            difference(include, glob("@/linked/*.py"))
+            .discover_matches(discovery, frozenset())
+            .is_err(InvalidProjectPath)
         )
 
     @pytest.mark.parametrize("ambiguous_inclusion", [False, True])
@@ -137,9 +148,11 @@ class TestDifferenceSelection:
 
     def test_match__exclusion_error_is_not_hidden_by_nonmatching_inclusion(self) -> None:
         path = ProjectPathId("@/a.py")
-        selection = difference(exact("@/b.py"), glob("@/../*.py"))
+        catalog = make_valid_catalog(source=define(exact(path), target="@/../outside.py"))
+        selection = difference(exact("@/b.py"), select("source", target=literal("ignored")))
 
-        assert selection.match(path, frozenset()).is_err(InvalidProjectPath)
+        with workspace_scope(catalog):
+            assert selection.match(path, frozenset()).is_err(InvalidProjectPath)
 
     def test_binding_availability__only_inclusion_supplies_bindings(self) -> None:
         selection = difference(glob("@/{*A}.py"), glob("@/{*B}.py"))

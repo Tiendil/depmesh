@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pydantic
 import pytest
-from llm_tool_cli.paths import ProjectPathId
+from llm_tool_cli.paths import ProjectGlobPattern, ProjectPathId
 from llm_tool_cli.paths.errors import FilesUnreadable, InvalidProjectPath
 from pytest_mock import MockerFixture
 
@@ -31,7 +31,7 @@ class TestGlobSelection:
         (tmp_path / "src/link.py").symlink_to(tmp_path / "src/root.py")
         (tmp_path / "src/linked").symlink_to(tmp_path / "other")
         discovery = FilesetDiscovery()
-        match_spy = mocker.spy(GlobSelection, "match")
+        match_spy = mocker.spy(ProjectGlobPattern, "match")
 
         assert glob(pattern).discover_matches(discovery, frozenset({BindingName("unused")})).unwrap().partitions == (
             make_selection_partition("@/src/root.py", "@/src/.hidden/file.py", "@/src/.dot.py"),
@@ -87,11 +87,6 @@ class TestGlobSelection:
 
         assert result.unwrap() == expected
 
-    def test_match__propagates_invalid_glob_path(self) -> None:
-        path = ProjectPathId("@/a.py")
-
-        assert glob("@/../*.py").match(path, frozenset()).is_err(InvalidProjectPath)
-
     def test_binding_availability__captures_are_guaranteed(self) -> None:
         selection = glob("@/src/{**package}/{*module}.py")
 
@@ -99,6 +94,11 @@ class TestGlobSelection:
             BindingName("package"): BindingGuarantee.guaranteed,
             BindingName("module"): BindingGuarantee.guaranteed,
         }
+
+    def test_binding_availability__omits_captures_removed_by_normalization(self) -> None:
+        selection = glob("src/{*removed}/../{*module}.py")
+
+        assert selection.binding_availability() == {BindingName("module"): BindingGuarantee.guaranteed}
 
     def test_validate_in_context__allows_glob_in_fileset(self) -> None:
         context = make_selection_validation_context(in_fileset=True)
@@ -112,12 +112,17 @@ class TestGlobSelection:
             errors.InvalidSelection(reason="physical selections are not allowed in rules")
         ]
 
-    def test_model_validate__preserves_literal_text_in_capture_glob(self) -> None:
-        pattern = "@/src dir/{**package}/test_{*module}.py"
+    def test_model_validate__normalizes_glob_and_preserves_literal_text(self) -> None:
+        pattern = "src dir/./{**package}/test_{*module}.py "
 
-        assert GlobSelection.model_validate({"pattern": pattern}).pattern == pattern
+        selection = GlobSelection.model_validate({"pattern": pattern})
 
-    @pytest.mark.parametrize("pattern", ["", "@/src/{*name", "@/src/{*1name}.py", "@/src/{*name}/{**name}.py"])
+        assert selection.pattern == "@/src dir/{**package}/test_{*module}.py "
+
+    @pytest.mark.parametrize(
+        "pattern",
+        ["", "@/src/{*name", "@/src/{*1name}.py", "@/src/{*name}/{**name}.py", "@/../*.py", "/src/*.py"],
+    )
     def test_model_validate__invalid_glob(self, pattern: str) -> None:
         with pytest.raises(pydantic.ValidationError):
             GlobSelection.model_validate({"pattern": pattern})

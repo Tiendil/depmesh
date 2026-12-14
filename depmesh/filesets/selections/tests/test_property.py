@@ -87,7 +87,8 @@ class TestPropertySelection:
 
     def test_discover_matches__does_not_enumerate_unselected_fileset(self, tmp_path: Path) -> None:
         make_files(tmp_path, "a.py")
-        catalog = make_valid_catalog(source=define(exact("@/a.py"), module="code"), bad=define(glob("@/../*.py")))
+        (tmp_path / "linked").symlink_to(tmp_path)
+        catalog = make_valid_catalog(source=define(exact("@/a.py"), module="code"), bad=define(glob("@/linked/*.py")))
         scoped = select("source", module=literal("code"))
         whole_catalog = select(None, module=literal("code"))
 

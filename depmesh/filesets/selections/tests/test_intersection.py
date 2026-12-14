@@ -21,6 +21,7 @@ from depmesh.filesets.tests.make import (
     exact,
     glob,
     intersection,
+    literal,
     make_bindings,
     make_files,
     make_selection_partition,
@@ -89,11 +90,12 @@ class TestIntersectionSelection:
             == SelectionMatches()
         )
 
-    def test_discover_matches__propagates_first_operand_error(self) -> None:
+    def test_discover_matches__propagates_first_operand_error(self, tmp_path: Path) -> None:
+        (tmp_path / "linked").symlink_to(tmp_path)
         discovery = FilesetDiscovery()
 
         assert (
-            intersection(glob("@/../*.py"), union())
+            intersection(glob("@/linked/*.py"), union())
             .discover_matches(discovery, frozenset())
             .is_err(InvalidProjectPath)
         )
@@ -103,10 +105,13 @@ class TestIntersectionSelection:
         self, tmp_path: Path, first: SelectionExpression
     ) -> None:
         make_files(tmp_path, "a.py")
+        (tmp_path / "linked").symlink_to(tmp_path)
         discovery = FilesetDiscovery()
 
         assert (
-            intersection(first, glob("@/../*.py")).discover_matches(discovery, frozenset()).is_err(InvalidProjectPath)
+            intersection(first, glob("@/linked/*.py"))
+            .discover_matches(discovery, frozenset())
+            .is_err(InvalidProjectPath)
         )
 
     def test_discover_matches__shared_bindings_make_nested_union_ambiguity_relevant(self, tmp_path: Path) -> None:
@@ -216,9 +221,11 @@ class TestIntersectionSelection:
         self, operands: tuple[SelectionExpression, ...]
     ) -> None:
         path = ProjectPathId("@/src/a/b.py")
-        selection = intersection(*operands, glob("@/../*.py"))
+        catalog = make_valid_catalog(source=define(exact(path), target="@/../outside.py"))
+        selection = intersection(*operands, select("source", target=literal("ignored")))
 
-        assert selection.match(path, frozenset()).is_err(InvalidProjectPath)
+        with workspace_scope(catalog):
+            assert selection.match(path, frozenset()).is_err(InvalidProjectPath)
 
     @pytest.mark.parametrize(
         ("selection", "expected"),

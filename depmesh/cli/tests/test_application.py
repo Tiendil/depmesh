@@ -684,7 +684,7 @@ target = "targets"
             }
         ]
 
-    def test_home_relative_fileset_glob(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_rejects_home_relative_fileset_globs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 2
@@ -710,17 +710,16 @@ target = "target"
             app, ["--config", str(config_path), "-p", "automation", "dependencies", "@/src/a.py"]
         )
 
-        assert result.exit_code == 0
+        assert result.exit_code == 2
         assert not result.stderr
-        assert cell_payloads(json_lines(result.stdout)) == [
-            {
-                "type": "dependency",
-                "relation": "tests",
-                "dependency": "@/tests/test_a.py",
-                "state": "present",
-                "content": None,
-            }
-        ]
+        (record,) = cell_payloads(json_lines(result.stdout))
+        assert record["type"] == "error"
+        assert record["code"] == "config_validation_failed"
+        assert record["path"] == str(config_path)
+        reason = record["reason"]
+        assert isinstance(reason, str)
+        assert InvalidProjectPath(path="~/src/*.py").format_message() in reason
+        assert InvalidProjectPath(path="~/tests/*.py").format_message() in reason
 
     def test_home_expansion_failure_uses_shared_diagnostic(self, tmp_path: Path, mocker: MockerFixture) -> None:
         write_project(tmp_path)
