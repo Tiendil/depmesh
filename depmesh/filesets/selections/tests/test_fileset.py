@@ -89,6 +89,12 @@ class TestFilesetSelection:
     def test_binding_availability__no_bindings(self) -> None:
         assert reference("readme").binding_availability() == {}
 
+    def test_comparison_key__uses_literal_fileset_name(self) -> None:
+        key = reference("source").comparison_key()
+
+        assert reference("source").comparison_key() == key
+        assert reference("alias").comparison_key() != key
+
     def test_referenced_filesets__returns_name_without_context_validation(self) -> None:
         assert reference("unknown").referenced_filesets() == frozenset({FilesetName("unknown")})
 

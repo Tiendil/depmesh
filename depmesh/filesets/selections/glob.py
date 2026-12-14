@@ -21,6 +21,7 @@ from depmesh.filesets.entities import (
     PhysicalSelectorOccurrence,
     SelectionLocation,
     SelectorStep,
+    StructuralSelectorKey,
 )
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 
@@ -87,6 +88,10 @@ class GlobSelection(Selection):
 
     def binding_sources(self) -> Iterator[BindingSource]:
         return ((name, None) for name in self.binding_availability())
+
+    def comparison_key(self) -> StructuralSelectorKey:
+        matcher = ProjectGlobPattern.parse(self.pattern).unwrap().matcher()
+        return self._structural_key(str(matcher.flags), matcher.pattern)
 
     def physical_selectors(self, location: SelectionLocation) -> Iterator[PhysicalSelectorOccurrence]:
         matcher = ProjectGlobPattern.parse(self.pattern).unwrap().matcher(include_captures=False)

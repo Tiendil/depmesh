@@ -17,6 +17,7 @@ from depmesh.filesets.entities import (
     PhysicalSelectorOccurrence,
     SelectionLocation,
     SelectorStep,
+    StructuralSelectorKey,
 )
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 
@@ -46,6 +47,9 @@ class ExactPathSelection(Selection):
 
     def binding_availability(self) -> BindingAvailability:
         return {}
+
+    def comparison_key(self) -> StructuralSelectorKey:
+        return self._structural_key(self.path)
 
     def physical_selectors(self, location: SelectionLocation) -> Iterator[PhysicalSelectorOccurrence]:
         yield PhysicalSelectorOccurrence(

@@ -7,7 +7,7 @@ from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches
-from depmesh.filesets.entities import BindingAvailability, BindingName, FilesetName
+from depmesh.filesets.entities import BindingAvailability, BindingName, FilesetName, StructuralSelectorKey
 from depmesh.filesets.matching import match_fileset
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 
@@ -36,6 +36,9 @@ class FilesetSelection(Selection):
 
     def binding_availability(self) -> BindingAvailability:
         return {}
+
+    def comparison_key(self) -> StructuralSelectorKey:
+        return self._structural_key(self.fileset)
 
     def referenced_filesets(self) -> frozenset[FilesetName]:
         return frozenset({self.fileset})

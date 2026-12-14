@@ -98,6 +98,7 @@ References MUST name declared filesets and MUST form an acyclic graph.
 ## Selection expressions
 
 Fileset definitions and rule endpoints MUST use the expression forms below.
+Depmesh MUST compare selections in their normalized forms.
 For a given path, a successful match MUST produce one unambiguous binding assignment.
 
 | Expression | Example | Where allowed |
@@ -115,6 +116,7 @@ The allowed forms and context restrictions MUST apply at every nesting level.
 A set operation in a fileset definition MAY combine exact paths, globs, bare fileset references, and scoped property selectors.
 A set operation MUST use its named form.
 A union MAY have no operands, in which case it selects no paths.
+A union MUST have distinct immediate operands.
 An intersection MUST have at least one operand.
 A difference MUST have two operands, in inclusion and exclusion order.
 
@@ -376,45 +378,34 @@ The recursive wildcard in the second pattern can cross directory boundaries.
 **Counterexample:** Declaring `{ glob = "@/src/{**package}/{*module}.py" }` in one fileset and `{ glob = "@/src/**/*.py" }` in another fails configuration loading.
 Both patterns have the same canonical matcher.
 
-### Repeated selection expressions
+### Repeated fixed groups
 
-Depmesh MUST compare explicitly written set operations with at least one operand in fileset definitions and in both rule endpoints.
-The check MUST consider operations at every nesting level and compare occurrences across those locations.
-The comparison MUST use the operation and its operands recursively, preserving explicit nesting.
-Operands MUST compare by their selection form and normalized values, including referenced fileset names, property constraints, and binding declarations.
-A bare reference contributes its fileset name.
-The referenced selection is checked at its declaration.
-For glob operands, the comparison MUST include capture names and their wildcard positions in addition to the canonical path matcher.
-Union and intersection operands MUST compare without regard to order.
-Difference operands MUST compare in inclusion and exclusion order.
-A flat union contributes a single group containing all of its operands.
-A nested operation contributes its own group.
+A fixed group is a set operation with at least one operand whose leaf selections are bare fileset references, exact paths, or globs.
+An empty union MAY appear within a fixed group.
+Depmesh MUST check complete fixed groups at every nesting level in fileset definitions and both rule endpoints.
+If the same fixed group is used in multiple places, one named fileset MUST define the whole group and the other occurrences MUST reference that fileset.
+Consumers that need capture-derived values MUST bind them through scoped property selectors of the shared fileset.
+Repeated declarations MUST fail configuration loading.
+The diagnostic MUST identify an occurrence by its fileset or rule endpoint and its location within the selection.
 
-Depmesh MUST report repeated groups as configuration errors.
-The error MUST identify each occurrence by its fileset or rule endpoint and its location within the selection.
-For this check, a group supplies only membership when all of its leaves are exact paths, globs without captures, bare fileset references, or scoped property selectors with only literal constraints.
-When the repeated group supplies only membership and is the complete selection of an existing named fileset, the author MUST use one existing named definition for the group and reference it at the other occurrences.
-The error MUST name an eligible fileset when this reuse is required.
-Each consuming fileset may declare its own property definitions.
+The following configuration violates this rule.
+`published_documents` repeats the entire union from `search_documents` inside a difference, with its operands in a different order.
 
-**Example:** Given declared filesets `application_code`, `utility_code`, and `review_scope`, define `project_code = { union = ["application_code", "utility_code"] }`.
-A rule can use `source = { intersection = ["project_code", "review_scope"] }` to reuse the named group.
-Another rule can use `source = { union = ["application_code", "utility_code", "review_scope"] }`, which declares a single three-operand group.
+```toml
+version = 2
 
-**Counterexample:** With the same `project_code` definition, `source = { intersection = [{ union = ["utility_code", "application_code"] }, "review_scope"] }` fails configuration loading.
-The nested union repeats the named group's selection with its operands reversed.
-
-**Example:** Suppose the disjoint filesets `ingestion_modules` and `export_modules` and the fileset `module_specs` each declare `module`.
-Use the union of `{ fileset = "ingestion_modules", properties = { module = "$M" } }` and `{ fileset = "export_modules", properties = { module = "$M" } }` as the `files` expression of `module_sources`.
-Its property map `properties = { module = "{M}" }` exposes the value that each operand guarantees.
-A rule can reuse the group with `source = { fileset = "module_sources", properties = { module = "$M" } }` and match the corresponding specification with `target = { fileset = "module_specs", properties = { module = "$M" } }`.
-
-**Counterexample:** Copying the `module_sources` union into the rule's `source` repeats the group and fails configuration loading.
-The scoped selector in the example preserves the binding needed by the rule.
-
-Resolving a repeated group that uses a catalog-wide selector can require expressing the selection through named scopes.
-A new fileset adds a property context to the catalog.
-An empty property map can supply `MISSING` to an optional catalog-wide variable and conflict with a value from an existing fileset.
+[filesets]
+docs = { glob = "@/docs/**/*.md" }
+examples = { glob = "@/examples/**/*.md" }
+guides = { glob = "@/guides/**/*.md" }
+readme = "@/README.md"
+drafts = { glob = "@/**/drafts/**/*.md" }
+search_documents = { union = ["docs", "examples", "guides", "readme"] }
+published_documents = { difference = [
+  { union = ["examples", "docs", "guides", "readme"] },
+  "drafts",
+] }
+```
 
 ### Property naming
 

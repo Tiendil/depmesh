@@ -19,6 +19,7 @@ from depmesh.filesets.entities import (
     PhysicalSelectorOccurrence,
     PropertyName,
     SelectionLocation,
+    StructuralSelectorKey,
 )
 
 if TYPE_CHECKING:
@@ -102,6 +103,19 @@ class Selection(BaseEntity, ABC):
     def children(self) -> tuple[Selection, ...]:
         """Return immediate child selections."""
         return ()
+
+    @abstractmethod
+    def comparison_key(self) -> StructuralSelectorKey:
+        """Return the normalized structural key of this selection."""
+        ...
+
+    def _structural_key(self, *parts: str) -> StructuralSelectorKey:
+        return StructuralSelectorKey(self._encode_key_parts(type(self).__name__, *parts))
+
+    @staticmethod
+    def _encode_key_parts(*parts: str) -> str:
+        """Frame each component by its length so any string can be a key part."""
+        return "".join(f"{len(part)}:{part}" for part in parts)
 
     def physical_selectors(self, location: SelectionLocation) -> Iterator[PhysicalSelectorOccurrence]:
         """Yield physical selectors written in this selection at the given location."""

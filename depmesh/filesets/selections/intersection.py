@@ -14,6 +14,7 @@ from depmesh.filesets.entities import (
     BindingName,
     PhysicalSelectorOccurrence,
     SelectionLocation,
+    StructuralSelectorKey,
 )
 from depmesh.filesets.selections.base import Selection
 
@@ -71,6 +72,9 @@ class IntersectionSelection(Selection):
 
     def children(self) -> tuple[SelectionExpression, ...]:
         return self.operands
+
+    def comparison_key(self) -> StructuralSelectorKey:
+        return self._structural_key(*sorted(operand.comparison_key() for operand in self.operands))
 
     def physical_selectors(self, location: SelectionLocation) -> Iterator[PhysicalSelectorOccurrence]:
         return self._physical_selectors_in_children(location, "intersection")

@@ -301,7 +301,7 @@ class TestValidatePhysicalSelectors:
     def test_allows_repeated_selectors_within_one_fileset(self) -> None:
         path = exact("@/a.py")
         pattern = glob("@/src/*.py")
-        catalog = make_catalog(subject=define(union(path, pattern, path, pattern)))
+        catalog = make_catalog(subject=define(intersection(path, pattern, path, pattern)))
 
         assert validate_physical_selectors(catalog).is_ok()
 

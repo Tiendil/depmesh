@@ -62,7 +62,7 @@ Fileset definitions and rule endpoints use the same expression language. A prope
 | Intersection | `{ intersection = ["backend_code", "tests"] }` | Fileset definitions and rules |
 | Difference | `{ difference = ["backend_code", "tests"] }` | Fileset definitions and rules |
 
-Set operations accept nested expressions. An empty union selects nothing. An intersection requires at least one operand. A difference takes exactly two operands in inclusion, exclusion order.
+Set operations accept nested expressions. An empty union selects nothing. A union must have distinct operands after normalization. An intersection requires at least one operand. A difference takes exactly two operands in inclusion, exclusion order.
 
 ```toml
 [filesets]

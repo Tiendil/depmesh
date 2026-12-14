@@ -1193,6 +1193,30 @@ output = { type = "files", pattern = "@/tests/test_{module}.py" }
 
 
 class TestRelations:
+    def test_rejects_equal_normalized_union_operands(self, tmp_path: Path) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text(
+            """version = 2
+
+[filesets]
+docs = { union = ["@/docs/./index.md", "@/guide.md", "@/docs/index.md"] }
+""",
+            encoding="utf-8",
+        )
+
+        result = CliRunner().invoke(app, ["--config", str(config_path), "-p", "automation", "relations"])
+
+        assert result.exit_code == 2
+        assert not result.stderr
+        (record,) = cell_payloads(json_lines(result.stdout))
+        assert record["type"] == "error"
+        assert record["code"] == "config_validation_failed"
+        assert record["path"] == str(config_path)
+        reason = record["reason"]
+        assert isinstance(reason, str)
+        assert "filesets.docs" in reason
+        assert "duplicate union operands at union[0] and union[2]" in reason
+
     def test_rejects_renamed_property_copy_in_unused_fileset(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(

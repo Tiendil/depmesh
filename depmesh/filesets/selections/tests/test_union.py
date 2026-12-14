@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pydantic
 import pytest
 from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
@@ -24,6 +25,7 @@ from depmesh.filesets.tests.make import (
     difference,
     exact,
     glob,
+    intersection,
     literal,
     make_bindings,
     make_files,
@@ -40,6 +42,41 @@ from depmesh.filesets.tests.make import (
 
 @pytest.mark.usefixtures("project_settings")
 class TestUnionSelection:
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            (reference("source"), reference("source")),
+            (glob("src/./{*module}.py"), glob("@/src/{*module}.py")),
+            (
+                intersection(reference("source"), reference("tests")),
+                intersection(reference("tests"), reference("source")),
+            ),
+            (union(), union()),
+        ],
+        ids=["reference", "normalized_glob", "reordered_group", "empty_groups"],
+    )
+    def test_validate_distinct_operands__rejects_equal_immediate_operands(
+        self, first: SelectionExpression, second: SelectionExpression
+    ) -> None:
+        with pytest.raises(pydantic.ValidationError, match=r"duplicate union operands at union\[0\] and union\[2\]"):
+            union(first, exact("@/other.py"), second)
+
+    @pytest.mark.parametrize(
+        "alternatives",
+        [
+            (exact("@/src/a.py"), glob("@/src/a.py")),
+            (
+                union(reference("source"), reference("tests")),
+                union(reference("source"), union(reference("tests"))),
+            ),
+        ],
+        ids=["selection_forms", "explicit_nesting"],
+    )
+    def test_validate_distinct_operands__accepts_distinct_expressions(
+        self, alternatives: tuple[SelectionExpression, ...]
+    ) -> None:
+        assert union(*alternatives).alternatives == alternatives
+
     def test_discover_matches__combines_nested_matches_without_duplicates(self, tmp_path: Path) -> None:
         make_files(tmp_path, "a.py", "b.py", "other.txt")
         discovery = FilesetDiscovery()
@@ -182,6 +219,12 @@ class TestUnionSelection:
     @pytest.mark.parametrize("alternatives", [(), (exact("@/a.py"), reference("source"))])
     def test_children__returns_alternatives_in_order(self, alternatives: tuple[SelectionExpression, ...]) -> None:
         assert union(*alternatives).children() == alternatives
+
+    def test_comparison_key__ignores_operand_order(self) -> None:
+        source = reference("source")
+        tests = reference("tests")
+
+        assert union(source, tests).comparison_key() == union(tests, source).comparison_key()
 
     def test_physical_selectors__locates_alternatives(self) -> None:
         selection = union(exact("@/a.py"), glob("@/src/*.py"))

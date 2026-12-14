@@ -265,6 +265,17 @@ class TestIntersectionSelection:
 
         assert intersection(*operands).children() == operands
 
+    def test_comparison_key__ignores_operand_order(self) -> None:
+        source = reference("source")
+        tests = reference("tests")
+
+        assert intersection(source, tests).comparison_key() == intersection(tests, source).comparison_key()
+
+    def test_comparison_key__preserves_operand_counts(self) -> None:
+        source = reference("source")
+
+        assert intersection(source).comparison_key() != intersection(source, source).comparison_key()
+
     def test_physical_selectors__locates_operands(self) -> None:
         selection = intersection(glob("@/src/*.py"), exact("@/src/a.py"))
         fileset = FilesetName("source")

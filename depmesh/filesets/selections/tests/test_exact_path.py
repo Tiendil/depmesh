@@ -66,6 +66,12 @@ class TestExactPathSelection:
     def test_binding_availability__no_bindings(self) -> None:
         assert exact("@/README.md").binding_availability() == {}
 
+    def test_comparison_key__uses_file_identity(self) -> None:
+        key = exact("@/a.py").comparison_key()
+
+        assert exact("@/a.py").comparison_key() == key
+        assert exact("@/b.py").comparison_key() != key
+
     def test_physical_selectors__locates_the_exact_path(self) -> None:
         path = ProjectPathId("@/name*.py")
         location = SelectionLocation(FilesetName("source"))

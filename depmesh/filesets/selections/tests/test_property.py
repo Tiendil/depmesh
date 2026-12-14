@@ -399,6 +399,36 @@ class TestPropertySelection:
 
         assert list(selection.binding_sources()) == [(BindingName("M"), None)]
 
+    def test_comparison_key__ignores_constraint_order(self) -> None:
+        first = select("source", kind=literal("code", MISSING), module=literal("library"))
+        second = select("source", module=literal("library"), kind=literal(MISSING, "code"))
+
+        assert first.comparison_key() == second.comparison_key()
+
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            (literal("left:middle", "right"), literal("left", "middle:right")),
+            (literal(MISSING, "code"), literal("MISSING", "code")),
+            (literal(MISSING, "code"), literal("code")),
+        ],
+        ids=["separator_in_literal", "missing_and_literal_text", "missing_choice"],
+    )
+    def test_comparison_key__distinguishes_literal_choices(
+        self, first: LiteralConstraint, second: LiteralConstraint
+    ) -> None:
+        assert select("source", kind=first).comparison_key() != select("source", kind=second).comparison_key()
+
+    @pytest.mark.parametrize(
+        "other",
+        [select(None, module=variable("M")), select("source", module=variable("M", optional=True))],
+        ids=["scope", "binding_form"],
+    )
+    def test_comparison_key__retains_scope_and_bindings(self, other: PropertySelection) -> None:
+        selector = select("source", module=variable("M"))
+
+        assert selector.comparison_key() != other.comparison_key()
+
     @pytest.mark.parametrize(
         ("fileset", "expected"), [(None, frozenset()), ("unknown", frozenset({FilesetName("unknown")}))]
     )

@@ -15,6 +15,7 @@ from depmesh.filesets.entities import (
     BindingSource,
     PhysicalSelectorOccurrence,
     SelectionLocation,
+    StructuralSelectorKey,
 )
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 
@@ -60,6 +61,9 @@ class DifferenceSelection(Selection):
 
     def children(self) -> tuple[SelectionExpression, ...]:
         return self.include, self.exclude
+
+    def comparison_key(self) -> StructuralSelectorKey:
+        return self._structural_key(self.include.comparison_key(), self.exclude.comparison_key())
 
     def physical_selectors(self, location: SelectionLocation) -> Iterator[PhysicalSelectorOccurrence]:
         return self._physical_selectors_in_children(location, "difference")

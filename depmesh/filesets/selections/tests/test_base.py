@@ -12,6 +12,7 @@ from depmesh.filesets.entities import (
     SelectorStep,
 )
 from depmesh.filesets.selections import SelectionExpression
+from depmesh.filesets.selections.base import Selection
 from depmesh.filesets.tests.make import (
     difference,
     exact,
@@ -27,6 +28,22 @@ from depmesh.filesets.tests.make import (
 
 
 class TestSelection:
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [(("name:2", "value"), ("name", "2:value")), ((), ("",))],
+        ids=["separator_in_part", "empty_part"],
+    )
+    def test__encode_key_parts__distinguishes_part_boundaries(
+        self, first: tuple[str, ...], second: tuple[str, ...]
+    ) -> None:
+        assert Selection._encode_key_parts(*first) != Selection._encode_key_parts(*second)
+
+    def test__structural_key__includes_selection_form(self) -> None:
+        path = exact("@/source")
+        fileset = reference("source")
+
+        assert path._structural_key("source") != fileset._structural_key("source")
+
     @pytest.mark.parametrize(
         "selection",
         [exact("@/a.py"), glob("@/*.py"), reference("source"), select("source", kind=literal("code"))],

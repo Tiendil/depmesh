@@ -28,6 +28,7 @@ from depmesh.filesets.entities import (
     PropertyName,
     PropertyValue,
     ResolvedProperties,
+    StructuralSelectorKey,
     VariableConstraint,
 )
 from depmesh.filesets.matching import resolve_member_properties
@@ -138,6 +139,19 @@ class PropertySelection(Selection):
             if isinstance(constraint, VariableConstraint):
                 source_property = name if self.fileset is not None and name != IDENTITY_SELECTOR else None
                 yield constraint.name, source_property
+
+    def comparison_key(self) -> StructuralSelectorKey:
+        constraints: list[str] = []
+        for property_name, constraint in sorted(self.properties.items()):
+            match constraint:
+                case LiteralConstraint(values=values):
+                    literals = sorted(value if isinstance(value, str) else "" for value in values)
+                    constraints.append(self._encode_key_parts(property_name, "literal", *literals))
+                case VariableConstraint(name=name, optional=optional):
+                    constraints.append(self._encode_key_parts(property_name, "variable", name, str(optional)))
+                case _:
+                    assert_never(constraint)
+        return self._structural_key(self.fileset or "", *constraints)
 
     def referenced_filesets(self) -> frozenset[FilesetName]:
         return frozenset() if self.fileset is None else frozenset({self.fileset})

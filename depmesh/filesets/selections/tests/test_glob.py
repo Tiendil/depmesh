@@ -116,6 +116,17 @@ class TestGlobSelection:
     def test_binding_sources__uncaptured_glob_has_no_sources(self) -> None:
         assert list(glob("@/src/*.py").binding_sources()) == []
 
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            ("@/src/{*part}*.py", "@/src/*{*part}.py"),
+            ("@/src/{*one}.py", "@/src/{*two}.py"),
+        ],
+        ids=["capture_positions", "capture_names"],
+    )
+    def test_comparison_key__retains_capture_declarations(self, first: str, second: str) -> None:
+        assert glob(first).comparison_key() != glob(second).comparison_key()
+
     def test_physical_selectors__locates_normalized_glob_and_uses_capture_free_key(self) -> None:
         selection = glob("src/./kind:{*module}.py")
         matcher = ProjectGlobPattern.parse("@/src/kind:*.py").unwrap().matcher()

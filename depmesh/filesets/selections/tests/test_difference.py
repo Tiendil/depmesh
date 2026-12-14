@@ -182,6 +182,12 @@ class TestDifferenceSelection:
 
         assert difference(include, exclude).children() == (include, exclude)
 
+    def test_comparison_key__preserves_inclusion_and_exclusion_order(self) -> None:
+        source = reference("source")
+        tests = reference("tests")
+
+        assert difference(source, tests).comparison_key() != difference(tests, source).comparison_key()
+
     def test_physical_selectors__locates_inclusion_and_exclusion(self) -> None:
         selection = difference(glob("@/src/*.py"), exact("@/src/a.py"))
         fileset = FilesetName("source")

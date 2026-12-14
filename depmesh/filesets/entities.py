@@ -95,6 +95,7 @@ class SelectionLocation(NamedTuple):
 
 
 PhysicalSelectorKey = NewType("PhysicalSelectorKey", str)
+StructuralSelectorKey = NewType("StructuralSelectorKey", str)
 
 
 class PhysicalSelectorOccurrence(NamedTuple):
