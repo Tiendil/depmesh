@@ -6,7 +6,7 @@ This document describes Depmesh configuration and the rules that establish relat
 
 ## Scope
 
-This specification applies to the configuration file and the observable semantics of filesystem-backed dependency discovery.
+This specification applies to the configuration file, its validation, and the observable semantics of filesystem-backed dependency discovery.
 
 ## Dictionary
 
@@ -112,6 +112,7 @@ For a given path, a successful match MUST produce one unambiguous binding assign
 | Difference | `{ difference = ["backend_python", "backend_tests"] }` | Fileset definitions and rule endpoints |
 
 The allowed forms and context restrictions MUST apply at every nesting level.
+A set operation in a fileset definition MAY combine exact paths, globs, bare fileset references, and scoped property selectors.
 A set operation MUST use its named form.
 A union MAY have no operands, in which case it selects no paths.
 An intersection MUST have at least one operand.
@@ -220,6 +221,7 @@ Names used only in an exclusion operand are unavailable to the enclosing express
 ## Property definitions and values
 
 Each fileset MUST have one property definition map.
+A property name describes what its value means for a member of that fileset.
 Names in the map MUST contain one or more lowercase ASCII letters, ASCII digits, or underscores.
 The map MUST reject the reserved name `identity`.
 
@@ -258,6 +260,8 @@ Variable names are shared across the endpoints, even when they bind different pr
 Each endpoint MUST independently guarantee every name used by the rule.
 An optional selector variable guarantees a binding even when the value is `MISSING`.
 
+**Example:** A rule can bind the same variable to a file's `identity` at one endpoint and a test's `named_for` value at the other.
+
 A rule MUST connect two identities exactly when they match their endpoints and their assignments for all rule variables are equal.
 When a rule has no variables, endpoint membership is sufficient.
 Depmesh MUST establish the unambiguous match at each endpoint independently of the other endpoint's bindings.
@@ -268,7 +272,6 @@ Repeated discoveries of the same pair under the same relation MUST contribute on
 
 When a package puts its tests in a `tests` subdirectory, the test path can identify the module it verifies.
 Use a test's `named_for` property to store that path and match it to the module's `identity`.
-Depmesh's own configuration uses this pattern. [Project configuration](../../depmesh.toml)
 
 ```toml
 version = 2
@@ -327,10 +330,109 @@ Discovery MUST operate without requiring a separate indexing or refresh command 
 
 ## Validation and errors
 
-Configuration validation MUST enforce the schema and the constraints on declarations, references, expressions, and binding availability.
-It MUST allow unused filesets and selections with no current matches.
-Validation MAY defer ambiguities that depend on a particular path until matching that path.
+Depmesh MUST perform all declaration checks when loading a configuration.
+A violation MUST fail configuration loading with a configuration error.
+Declaration checks MUST be independent of current fileset membership.
+Depmesh MUST accept unused filesets and selections with no current matches when they pass all declaration checks.
 
+### Schema, declarations, and bindings
+
+Configuration loading MUST enforce the declaration constraints in the following contracts.
+
+- [TOML structure](#toml-structure), including the schema version and supported fields.
+- [Relations](#relations), including distinct IDs in both directions.
+- [Filesets](#filesets), including declared names and acyclic references.
+- [Selection expressions](#selection-expressions), including context restrictions and binding availability.
+- [Property definitions and values](#property-definitions-and-values), including template references to available bindings.
+- [Rules](#rules), including relation IDs and binding guarantees for both endpoints.
+
+### Duplicate physical selectors
+
+This check MUST compare exact-path and glob selectors declared in different filesets, including selectors nested within set operations.
+It MUST compare exact paths by their normalized identities and compare globs by their canonical path matchers.
+Exact paths and globs are distinct selector forms because they have different discovery behavior for missing files.
+
+To compare globs, Depmesh MUST use the normalized matcher structure under the contract referenced in [Paths and globs](#paths-and-globs).
+Captured and uncaptured forms of the same wildcard MUST contribute the same matching operation to this comparison, regardless of capture names.
+The comparison MUST preserve wildcard boundaries, character classes, and recursive wildcard behavior.
+
+The check MUST report an error when different filesets declare the same normalized exact path as a selector.
+It MUST also report an error when different filesets declare globs with the same canonical matcher, including captured and uncaptured forms.
+The error MUST name the fileset and locate the selector for each occurrence.
+Each error requires one named fileset to define the shared selector, with references at the other occurrences involved in the error.
+A bare reference to that fileset supplies membership.
+When a consumer needs capture-derived values, use properties of the shared fileset and bind those properties through a scoped selector.
+
+**Example:** With `readme = "@/README.md"` and a declared `guides` fileset, `documentation = { union = ["readme", "guides"] }` includes the README through the shared declaration.
+
+**Counterexample:** With the same `readme` and `guides` filesets, `documentation = { union = ["@/./README.md", "guides"] }` fails configuration loading.
+The nested exact selector normalizes to the identity declared by `readme`.
+
+**Example:** Separate filesets can declare `{ glob = "@/src/{*left}{*right}.py" }` and `{ glob = "@/src/**.py" }`.
+The first pattern has two wildcards that each stay within a path segment.
+The recursive wildcard in the second pattern can cross directory boundaries.
+
+**Counterexample:** Declaring `{ glob = "@/src/{**package}/{*module}.py" }` in one fileset and `{ glob = "@/src/**/*.py" }` in another fails configuration loading.
+Both patterns have the same canonical matcher.
+
+### Repeated selection expressions
+
+Depmesh MUST compare explicitly written set operations with at least one operand in fileset definitions and in both rule endpoints.
+The check MUST consider operations at every nesting level and compare occurrences across those locations.
+The comparison MUST use the operation and its operands recursively, preserving explicit nesting.
+Operands MUST compare by their selection form and normalized values, including referenced fileset names, property constraints, and binding declarations.
+A bare reference contributes its fileset name.
+The referenced selection is checked at its declaration.
+For glob operands, the comparison MUST include capture names and their wildcard positions in addition to the canonical path matcher.
+Union and intersection operands MUST compare without regard to order.
+Difference operands MUST compare in inclusion and exclusion order.
+A flat union contributes a single group containing all of its operands.
+A nested operation contributes its own group.
+
+Depmesh MUST report repeated groups as configuration errors.
+The error MUST identify each occurrence by its fileset or rule endpoint and its location within the selection.
+For this check, a group supplies only membership when all of its leaves are exact paths, globs without captures, bare fileset references, or scoped property selectors with only literal constraints.
+When the repeated group supplies only membership and is the complete selection of an existing named fileset, the author MUST use one existing named definition for the group and reference it at the other occurrences.
+The error MUST name an eligible fileset when this reuse is required.
+Each consuming fileset may declare its own property definitions.
+
+**Example:** Given declared filesets `application_code`, `utility_code`, and `review_scope`, define `project_code = { union = ["application_code", "utility_code"] }`.
+A rule can use `source = { intersection = ["project_code", "review_scope"] }` to reuse the named group.
+Another rule can use `source = { union = ["application_code", "utility_code", "review_scope"] }`, which declares a single three-operand group.
+
+**Counterexample:** With the same `project_code` definition, `source = { intersection = [{ union = ["utility_code", "application_code"] }, "review_scope"] }` fails configuration loading.
+The nested union repeats the named group's selection with its operands reversed.
+
+**Example:** Suppose the disjoint filesets `ingestion_modules` and `export_modules` and the fileset `module_specs` each declare `module`.
+Use the union of `{ fileset = "ingestion_modules", properties = { module = "$M" } }` and `{ fileset = "export_modules", properties = { module = "$M" } }` as the `files` expression of `module_sources`.
+Its property map `properties = { module = "{M}" }` exposes the value that each operand guarantees.
+A rule can reuse the group with `source = { fileset = "module_sources", properties = { module = "$M" } }` and match the corresponding specification with `target = { fileset = "module_specs", properties = { module = "$M" } }`.
+
+**Counterexample:** Copying the `module_sources` union into the rule's `source` repeats the group and fails configuration loading.
+The scoped selector in the example preserves the binding needed by the rule.
+
+Resolving a repeated group that uses a catalog-wide selector can require expressing the selection through named scopes.
+A new fileset adds a property context to the catalog.
+An empty property map can supply `MISSING` to an optional catalog-wide variable and conflict with a value from an existing fileset.
+
+### Property naming
+
+A template directly copies a binding when its complete text consists of a single required or optional binding reference.
+If all sources of a copied binding are scoped selectors of the same resolved property name, the property that declares the copied value MUST use that name.
+Within one fileset, a direct copy of a binding in a given required or optional form MUST be declared under at most one property name.
+A property naming error MUST identify the fileset and the affected properties by name.
+
+**Example:** A fileset using `files = { fileset = "module_sources", properties = { module = "$M" } }` can declare `properties = { module = "{M}" }` to copy the value under the source property name.
+The same property map can include `module_label = "Module {M}"` because that template derives a new string.
+
+**Counterexample:** With the same scoped selector, `properties = { module_name = "{M}" }` fails configuration loading because the template copies `module` under a different name.
+
+**Counterexample:** With `files = { glob = "@/modules/{*name}.md" }`, `properties = { module = "{name}", module_name = "{name}" }` fails configuration loading.
+Both property names directly copy the same capture.
+
+### Errors during matching and discovery
+
+Depmesh MAY detect an ambiguity that depends on a particular path when it matches that path.
 An ambiguous match or conflicting property assignment MUST be a configuration error when encountered.
 The diagnostic MUST identify the file, the affected fileset or rule expression, and the conflicting bindings or property assignments.
 Template evaluation errors and invalid paths MUST follow the applicable configuration or environment error contracts.
@@ -347,6 +449,9 @@ A rule MAY rely on its filesets' names and declared properties so that projects 
 
 Use property selectors to pull in a specific binding when composing filesets.
 Scope selectors to a named fileset when different memberships give a property different meanings.
+When a local capture serves only to supply one property by direct copy, authors SHOULD use the property name for the capture to make the mapping clear.
+A template that derives a value may name the capture for its role in the path.
+For example, `module = "app.{command}"` uses a command name to derive a module.
 Agents MUST obtain human developer approval before introducing a new property name or changing the meaning of an existing one.
 
 ## Compatibility rules
