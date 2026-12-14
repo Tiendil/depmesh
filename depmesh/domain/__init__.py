@@ -4,8 +4,8 @@ from depmesh.domain.entities import (
     FileState,
     Relation,
     RelationDescription,
+    RelationDirection,
     RelationId,
-    RelationPair,
 )
 
 __all__ = [
@@ -14,6 +14,6 @@ __all__ = [
     "FileState",
     "Relation",
     "RelationDescription",
+    "RelationDirection",
     "RelationId",
-    "RelationPair",
 ]

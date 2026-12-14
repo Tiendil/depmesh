@@ -11,7 +11,7 @@ from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutput
 from llm_tool_cli.protocol.output_cells.base import OutputCell
 
 from depmesh.discovery.entities import QueryResult
-from depmesh.domain.entities import FileState, Relation
+from depmesh.domain.entities import FileState, RelationDirection
 from depmesh.filesets import PropertyDefinitions
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
 
@@ -19,7 +19,7 @@ from depmesh.filesets.entities import FilesetName, ResolvedProperties
 class DependenciesCell(LogicCell):
     is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
     result: QueryResult
-    relations: tuple[Relation, ...]
+    directions: tuple[RelationDirection, ...]
 
     def render_human(self) -> list[OutputCell]:
         return self._render_text(HumanOutputCell)
@@ -29,12 +29,12 @@ class DependenciesCell(LogicCell):
 
     def _render_text(self, cell_type: type[OutputCell]) -> list[OutputCell]:
         cells: list[OutputCell] = []
-        descriptions = {relation.id: relation.description for relation in self.relations}
+        descriptions = {direction.id: direction.description for direction in self.directions}
 
-        for relation_id, dependencies in self.result.grouped().items():
+        for relation_id, dependencies in self.result.grouped_by_relation_id().items():
             description = descriptions.get(relation_id)
             lines = [description, ""] if description is not None else []
-            lines.extend(f"- {_display_file(dependency.dependency, dependency.state)}" for dependency in dependencies)
+            lines.extend(f"- {_display_file(dependency.artifact, dependency.state)}" for dependency in dependencies)
             cells.append(
                 cell_type.build_markdown(
                     kind="dependencies", content="\n".join(lines), type="dependencies", relation=relation_id
@@ -49,24 +49,24 @@ class DependenciesCell(LogicCell):
                 kind="dependency",
                 type="dependency",
                 relation=dependency.relation,
-                dependency=dependency.dependency,
+                dependency=dependency.artifact,
                 state=dependency.state.value,
             )
-            for dependencies in self.result.grouped().values()
+            for dependencies in self.result.grouped_by_relation_id().values()
             for dependency in dependencies
         ]
         return cells
 
 
-def relation_cells(relations: tuple[Relation, ...]) -> list[ContentCell]:
+def relation_cells(directions: tuple[RelationDirection, ...]) -> list[ContentCell]:
     cells: list[ContentCell] = []
-    for relation in sorted(relations, key=lambda item: item.id):
+    for direction in sorted(directions, key=lambda item: item.id):
         cells.append(
             ContentCell(
                 kind="relation",
-                media_type="text/markdown" if relation.description is not None else None,
-                content=relation.description,
-                meta={"type": "relation", "relation": relation.id},
+                media_type="text/markdown" if direction.description is not None else None,
+                content=direction.description,
+                meta={"type": "relation", "relation": direction.id},
             )
         )
     return cells

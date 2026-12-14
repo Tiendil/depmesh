@@ -11,7 +11,7 @@ from llm_tool_cli.core.entities import BaseEntity
 
 from depmesh.discovery import validate_relation_rules
 from depmesh.discovery.entities import Rule
-from depmesh.domain.entities import Relation, RelationId, RelationPair
+from depmesh.domain.entities import Relation, RelationDirection, RelationId
 from depmesh.filesets import (
     FilesetCatalog,
     SelectionExpression,
@@ -33,7 +33,7 @@ def rule_endpoint_owner(index: int, relation: RelationId, side: RuleEndpoint) ->
 
 
 class Config(BaseConfig[Literal[2]]):
-    relations: tuple[RelationPair, ...] = ()
+    relations: tuple[Relation, ...] = ()
     filesets: Mapping[FilesetName, FilesetInput] = pydantic.Field(default_factory=dict)
     rules: tuple[RuleInput, ...] = ()
 
@@ -63,13 +63,16 @@ class Config(BaseConfig[Literal[2]]):
 
 class Workspace(BaseEntity):
     catalog: FilesetCatalog
-    relations: tuple[RelationPair, ...]
+    relations: tuple[Relation, ...]
     rules: tuple[Rule, ...]
 
     @cached_property
-    def relations_by_id(self) -> dict[RelationId, Relation]:
+    def directions_by_id(self) -> dict[RelationId, RelationDirection]:
         return {
-            relation_id: Relation(id=relation_id, description=description)
-            for pair in self.relations
-            for relation_id, description in ((pair.id, pair.description), (pair.reverse_id, pair.reverse_description))
+            relation_id: RelationDirection(id=relation_id, description=description)
+            for relation in self.relations
+            for relation_id, description in (
+                (relation.id, relation.description),
+                (relation.reverse_id, relation.reverse_description),
+            )
         }

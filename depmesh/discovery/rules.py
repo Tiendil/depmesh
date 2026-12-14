@@ -6,7 +6,7 @@ from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.discovery import errors
 from depmesh.discovery.entities import Rule
-from depmesh.domain.entities import RelationId, RelationPair
+from depmesh.domain.entities import Relation, RelationId
 from depmesh.filesets import (
     FilesetCatalog,
     FilesetDiscovery,
@@ -40,7 +40,7 @@ def validate_rule(catalog: FilesetCatalog, rule: Rule) -> Result[None]:
 @unwrap_to_error
 def validate_relation_rules(
     catalog: FilesetCatalog,
-    relations: tuple[RelationPair, ...],
+    relations: tuple[Relation, ...],
     rules: tuple[Rule, ...],
 ) -> Result[None]:
     """Validate direction IDs, then rules in declaration order against a validated catalog."""

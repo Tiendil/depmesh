@@ -100,14 +100,14 @@ class TestDependencies:
         assert isinstance(cell, DependenciesCell)
 
         assert cell.result.dependencies == (
-            Dependency(relation=RelationId("docs"), dependency=ArtifactId("@/README.md"), state=FileState.present),
-            Dependency(relation=RelationId("tests"), dependency=ArtifactId("@/tests/a.py"), state=FileState.present),
-            Dependency(relation=RelationId("tests"), dependency=ArtifactId("@/tests/b.py"), state=FileState.present),
+            Dependency(relation=RelationId("docs"), artifact=ArtifactId("@/README.md"), state=FileState.present),
+            Dependency(relation=RelationId("tests"), artifact=ArtifactId("@/tests/a.py"), state=FileState.present),
+            Dependency(relation=RelationId("tests"), artifact=ArtifactId("@/tests/b.py"), state=FileState.present),
             Dependency(
-                relation=RelationId("tests"), dependency=ArtifactId("@/tests/shared.py"), state=FileState.missing
+                relation=RelationId("tests"), artifact=ArtifactId("@/tests/shared.py"), state=FileState.missing
             ),
         )
-        assert {relation.id: relation.description for relation in cell.relations} == {
+        assert {direction.id: direction.description for direction in cell.directions} == {
             "tests": "Related tests.",
             "tested_by": "Tested modules.",
             "docs": None,
@@ -132,7 +132,7 @@ class TestDependencies:
         assert isinstance(initial, DependenciesCell)
         assert isinstance(updated, DependenciesCell)
         new_test = Dependency(
-            relation=RelationId("tests"), dependency=ArtifactId("@/tests/new.py"), state=FileState.present
+            relation=RelationId("tests"), artifact=ArtifactId("@/tests/new.py"), state=FileState.present
         )
         assert new_test not in initial.result.dependencies
         assert new_test in updated.result.dependencies
@@ -145,7 +145,7 @@ class TestDependencies:
         assert isinstance(cell, DependenciesCell)
 
         assert cell.result.dependencies == (
-            Dependency(relation=RelationId("docs"), dependency=ArtifactId("@/README.md"), state=FileState.present),
+            Dependency(relation=RelationId("docs"), artifact=ArtifactId("@/README.md"), state=FileState.present),
         )
 
     @pytest.mark.parametrize("artifacts", [[], [ArtifactId("@/unmatched")]])

@@ -20,12 +20,12 @@ RelationDescription = Annotated[
 ]
 
 
-class Relation(BaseEntity):
+class RelationDirection(BaseEntity):
     id: RelationId
     description: RelationDescription | None = None
 
 
-class RelationPair(BaseEntity):
+class Relation(BaseEntity):
     """One relation with independently named canonical and reverse directions."""
 
     id: RelationId
@@ -34,7 +34,7 @@ class RelationPair(BaseEntity):
     reverse_description: RelationDescription | None = None
 
     @pydantic.model_validator(mode="after")
-    def validate_distinct_ids(self) -> RelationPair:
+    def validate_distinct_ids(self) -> Relation:
         if self.id == self.reverse_id:
             raise ValueError("canonical and reverse relation ids must differ")
         return self
@@ -47,5 +47,5 @@ class FileState(StrEnum):
 
 class Dependency(BaseEntity):
     relation: RelationId
-    dependency: ArtifactId
+    artifact: ArtifactId
     state: FileState

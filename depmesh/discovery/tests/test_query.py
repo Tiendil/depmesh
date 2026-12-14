@@ -9,8 +9,8 @@ from llm_tool_cli.paths.errors import InvalidProjectPath
 from depmesh.discovery import errors, query_fileset_dependencies, validate_relation_rules
 from depmesh.discovery.entities import QueryResult
 from depmesh.discovery.query import normalize_input_artifacts, selected_relation_ids
-from depmesh.discovery.tests.make import make_relation_pair, make_rule
-from depmesh.domain.entities import ArtifactId, Dependency, FileState, Relation, RelationId
+from depmesh.discovery.tests.make import make_relation, make_rule
+from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationDirection, RelationId
 from depmesh.filesets import FilesetDiscovery, SelectionExpression
 from depmesh.filesets import errors as fileset_errors
 from depmesh.filesets.entities import BindingName
@@ -32,8 +32,8 @@ from depmesh.filesets.tests.make import (
 
 def grouped_paths(result: QueryResult) -> dict[RelationId, list[ArtifactId]]:
     return {
-        relation: [dependency.dependency for dependency in dependencies]
-        for relation, dependencies in result.grouped().items()
+        relation_id: [dependency.artifact for dependency in dependencies]
+        for relation_id, dependencies in result.grouped_by_relation_id().items()
     }
 
 
@@ -55,9 +55,9 @@ class TestNormalizeInputArtifacts:
 
 class TestSelectedRelationIds:
     def test_unknown_relation_filter(self) -> None:
-        relation = Relation(id=RelationId("tests"))
+        direction = RelationDirection(id=RelationId("tests"))
 
-        failures = selected_relation_ids({relation.id: relation}, [RelationId("missing")]).unwrap_err()
+        failures = selected_relation_ids({direction.id: direction}, [RelationId("missing")]).unwrap_err()
 
         assert failures == [errors.UnknownRelationFilter(relation=RelationId("missing"))]
 
@@ -78,7 +78,7 @@ class TestQueryFilesetDependencies:
                 named_for="@/src/{package?}/{module}.py",
             ),
         )
-        relations = (make_relation_pair(),)
+        relations = (make_relation(),)
         rules = (make_rule(select("code", identity=variable("P")), select(None, named_for=variable("P"))),)
         validate_relation_rules(catalog, relations, rules).unwrap()
 
@@ -111,7 +111,7 @@ class TestQueryFilesetDependencies:
             source=define(union(exact("@/shared.py"), exact("@/source.py"))),
             target=define(union(exact("@/shared.py"), exact("@/target.py"))),
         )
-        relations = make_relation_pair(), make_relation_pair("owns", "owned_by")
+        relations = make_relation(), make_relation("owns", "owned_by")
         rules = (make_rule(reference("source"), reference("target")),)
         validate_relation_rules(catalog, relations, rules).unwrap()
 
@@ -133,7 +133,7 @@ class TestQueryFilesetDependencies:
             all_deps=define(glob("@/deps/*.py")),
             first=define(exact("@/deps/a.py")),
         )
-        relations = make_relation_pair(), make_relation_pair("governed_by", "governs")
+        relations = make_relation(), make_relation("governed_by", "governs")
         rules = (
             make_rule(reference("source"), reference("all_deps")),
             make_rule(reference("source"), reference("first")),
@@ -148,19 +148,15 @@ class TestQueryFilesetDependencies:
 
         assert result.dependencies == (
             Dependency(
-                relation=RelationId("governed_by"), dependency=ArtifactId("@/deps/a.py"), state=FileState.present
+                relation=RelationId("governed_by"), artifact=ArtifactId("@/deps/a.py"), state=FileState.present
             ),
-            Dependency(
-                relation=RelationId("tested_by"), dependency=ArtifactId("@/deps/a.py"), state=FileState.present
-            ),
-            Dependency(
-                relation=RelationId("tested_by"), dependency=ArtifactId("@/deps/z.py"), state=FileState.present
-            ),
+            Dependency(relation=RelationId("tested_by"), artifact=ArtifactId("@/deps/a.py"), state=FileState.present),
+            Dependency(relation=RelationId("tested_by"), artifact=ArtifactId("@/deps/z.py"), state=FileState.present),
         )
 
     def test_explicit_dependency_keeps_its_identity_when_file_state_changes(self, tmp_path: Path) -> None:
         catalog = make_valid_catalog(source=define(exact("@/source.py")), target=define(exact("@/dependency.py")))
-        relations = (make_relation_pair(),)
+        relations = (make_relation(),)
         rules = (make_rule(reference("source"), reference("target")),)
         validate_relation_rules(catalog, relations, rules).unwrap()
 
@@ -174,7 +170,7 @@ class TestQueryFilesetDependencies:
             return match
 
         missing = Dependency(
-            relation=RelationId("tested_by"), dependency=ArtifactId("@/dependency.py"), state=FileState.missing
+            relation=RelationId("tested_by"), artifact=ArtifactId("@/dependency.py"), state=FileState.missing
         )
         assert dependency() == missing
 
@@ -202,7 +198,7 @@ class TestQueryFilesetDependencies:
             python_files=define(glob("@/deps/*.py")),
             target=define(selection),
         )
-        relations = (make_relation_pair(),)
+        relations = (make_relation(),)
         rules = (make_rule(reference("source"), reference("target")),)
         validate_relation_rules(catalog, relations, rules).unwrap()
 
@@ -215,11 +211,9 @@ class TestQueryFilesetDependencies:
             ).unwrap()
 
         missing = Dependency(
-            relation=RelationId("tested_by"), dependency=ArtifactId("@/deps/future.py"), state=FileState.missing
+            relation=RelationId("tested_by"), artifact=ArtifactId("@/deps/future.py"), state=FileState.missing
         )
-        present = Dependency(
-            relation=RelationId("tests"), dependency=ArtifactId("@/source.py"), state=FileState.present
-        )
+        present = Dependency(relation=RelationId("tests"), artifact=ArtifactId("@/source.py"), state=FileState.present)
         assert forward.dependencies == ((missing,) if includes_missing else ())
         assert reverse.dependencies == ((present,) if includes_missing else ())
 
@@ -230,7 +224,7 @@ class TestQueryFilesetDependencies:
             source=define(exact("@/source.py")),
             target=define(union(exact("@/deps/future.py"), glob("@/deps/{*module}.py")), module="{module?}"),
         )
-        relations = (make_relation_pair(),)
+        relations = (make_relation(),)
         rules = (make_rule(reference("source"), reference("target")),)
         validate_relation_rules(catalog, relations, rules).unwrap()
 
@@ -247,7 +241,7 @@ class TestQueryFilesetDependencies:
     def test_normalizes_input_paths_before_matching(self, tmp_path: Path, form: str) -> None:
         make_files(tmp_path, "src/a.py", "target.md")
         catalog = make_valid_catalog(source=define(exact("@/src/a.py")), target=define(exact("@/target.md")))
-        relations = (make_relation_pair(),)
+        relations = (make_relation(),)
         rules = (make_rule(reference("source"), reference("target")),)
         validate_relation_rules(catalog, relations, rules).unwrap()
         artifact = {"absolute": str(tmp_path / "src/a.py"), "relative": "./a.py", "root_anchored": "@/src/./a.py"}[
@@ -278,7 +272,7 @@ class TestQueryFilesetDependencies:
     def test_reports_first_unknown_filter_before_path_normalization(self) -> None:
         result = query_fileset_dependencies(
             FilesetDiscovery(),
-            (make_relation_pair(),),
+            (make_relation(),),
             (),
             ArtifactId("@/../outside.py"),
             relation_ids={RelationId("tests"), RelationId("zeta"), RelationId("absent")},
@@ -294,7 +288,7 @@ class TestQueryFilesetDependencies:
             target=define(exact("@/target.py")),
             invalid=define(glob("@/linked/*.py")),
         )
-        relations = make_relation_pair(), make_relation_pair("governed_by", "governs")
+        relations = make_relation(), make_relation("governed_by", "governs")
         rules = (
             make_rule(reference("source"), reference("invalid"), "governed_by"),
             make_rule(reference("source"), reference("target")),
@@ -320,7 +314,7 @@ class TestQueryFilesetDependencies:
             first=define(exact("@/ambiguous.md"), topic="library"),
             second=define(exact("@/ambiguous.md"), topic="storage"),
         )
-        relations = (make_relation_pair(),)
+        relations = (make_relation(),)
         rules = (
             make_rule(reference("source"), reference("valid")),
             make_rule(
@@ -341,7 +335,7 @@ class TestQueryFilesetDependencies:
 
     def test_subsequent_queries_reflect_filesystem_mutations(self, tmp_path: Path) -> None:
         catalog = make_valid_catalog(source=define(exact("@/source.py")), target=define(glob("@/docs/*.md")))
-        relations = (make_relation_pair(),)
+        relations = (make_relation(),)
         rules = (make_rule(reference("source"), reference("target")),)
         validate_relation_rules(catalog, relations, rules).unwrap()
 

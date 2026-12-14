@@ -10,7 +10,7 @@ from llm_tool_cli.paths import PathInput, ProjectPathId, normalize_path
 from depmesh.discovery import errors
 from depmesh.discovery.entities import QueryResult, Rule
 from depmesh.discovery.rules import evaluate_rule
-from depmesh.domain.entities import ArtifactId, Dependency, Relation, RelationId, RelationPair
+from depmesh.domain.entities import ArtifactId, Dependency, Relation, RelationDirection, RelationId
 from depmesh.filesets import FilesetDiscovery, file_state
 
 
@@ -18,7 +18,7 @@ from depmesh.filesets import FilesetDiscovery, file_state
 @unwrap_to_error
 def query_fileset_dependencies(  # noqa: CFQ002
     discovery: FilesetDiscovery,
-    relations: tuple[RelationPair, ...],
+    relations: tuple[Relation, ...],
     rules: tuple[Rule, ...],
     artifact: ArtifactId,
     *,
@@ -36,29 +36,29 @@ def query_fileset_dependencies(  # noqa: CFQ002
         return Err([errors.UnknownRelationFilter(relation=min(unknown_ids))])
 
     identity = normalize_path(str(artifact), project_config.get().project_dir, cwd=cwd).unwrap()
-    relations_by_id = {relation.id: relation for relation in relations}
-    relations_by_file: dict[ProjectPathId, set[RelationId]] = {}
+    relations_by_canonical_id = {relation.id: relation for relation in relations}
+    relation_ids_by_file: dict[ProjectPathId, set[RelationId]] = {}
 
     for index, rule in enumerate(rules, start=1):
-        relation = relations_by_id[rule.relation]
+        relation = relations_by_canonical_id[rule.relation]
         with error_scope(f"rule {index} (`{rule.relation}`)", environment=True):
             for relation_id, reverse in ((relation.id, False), (relation.reverse_id, True)):
                 if relation_id not in selected_ids:
                     continue
                 filenames = evaluate_rule(discovery, rule, identity, reverse=reverse).unwrap()
                 for filename in filenames:
-                    relations_by_file.setdefault(filename, set()).add(relation_id)
+                    relation_ids_by_file.setdefault(filename, set()).add(relation_id)
 
     dependencies: list[Dependency] = []
-    for filename, matched_relations in sorted(relations_by_file.items()):
+    for filename, matched_relation_ids in sorted(relation_ids_by_file.items()):
         state = file_state(filename).unwrap()
         if state is not None:
             dependencies.extend(
-                Dependency(relation=relation_id, dependency=ArtifactId(filename), state=state)
-                for relation_id in matched_relations
+                Dependency(relation=relation_id, artifact=ArtifactId(filename), state=state)
+                for relation_id in matched_relation_ids
             )
 
-    return Ok(QueryResult(dependencies=tuple(sorted(dependencies, key=lambda item: (item.relation, item.dependency)))))
+    return Ok(QueryResult(dependencies=tuple(sorted(dependencies, key=lambda item: (item.relation, item.artifact)))))
 
 
 @unwrap_to_error
@@ -86,17 +86,17 @@ def normalize_input_artifacts(
 
 
 def selected_relation_ids(
-    relations_by_id: Mapping[RelationId, Relation],
+    directions_by_id: Mapping[RelationId, RelationDirection],
     relation_filters: Sequence[str] | None,
 ) -> Result[set[RelationId]]:
     if not relation_filters:
-        return Ok(set(relations_by_id))
+        return Ok(set(directions_by_id))
 
     selected: set[RelationId] = set()
 
     for relation_filter in relation_filters:
-        if relation_filter in relations_by_id:
-            selected.add(relations_by_id[RelationId(relation_filter)].id)
+        if relation_filter in directions_by_id:
+            selected.add(directions_by_id[RelationId(relation_filter)].id)
             continue
 
         return Err([errors.UnknownRelationFilter(relation=relation_filter)])

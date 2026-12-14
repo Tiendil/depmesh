@@ -4,7 +4,7 @@ import pydantic
 import pytest
 from llm_tool_cli.core.entities import BaseEntity
 
-from depmesh.domain.entities import Dependency, Relation, RelationDescription, RelationId, RelationPair
+from depmesh.domain.entities import Dependency, Relation, RelationDescription, RelationDirection, RelationId
 
 
 class TestRelationId:
@@ -38,22 +38,22 @@ class TestRelationDescription:
             self.Model.model_validate({"value": value})
 
 
-class TestRelation:
+class TestRelationDirection:
     def test_model_validate__rejects_empty_description(self) -> None:
         with pytest.raises(pydantic.ValidationError):
-            Relation.model_validate({"id": "tested_by", "description": ""})
+            RelationDirection.model_validate({"id": "tested_by", "description": ""})
 
 
-class TestRelationPair:
+class TestRelation:
     def test_validate_distinct_ids__accepts_lowercase_ascii_ids(self) -> None:
-        relation = RelationPair(id=RelationId("tested_by_2"), reverse_id=RelationId("2_tests"))
+        relation = Relation(id=RelationId("tested_by_2"), reverse_id=RelationId("2_tests"))
 
         assert relation.id == "tested_by_2"
         assert relation.reverse_id == "2_tests"
 
     def test_validate_distinct_ids__rejects_identical_ids(self) -> None:
         with pytest.raises(pydantic.ValidationError, match="canonical and reverse relation ids must differ"):
-            RelationPair(id=RelationId("same"), reverse_id=RelationId("same"))
+            Relation(id=RelationId("same"), reverse_id=RelationId("same"))
 
     @pytest.mark.parametrize("field", ["id", "reverse_id"])
     def test_model_validate__rejects_padded_direction_id(self, field: str) -> None:
@@ -61,20 +61,20 @@ class TestRelationPair:
         data[field] = f" {data[field]} "
 
         with pytest.raises(pydantic.ValidationError):
-            RelationPair.model_validate(data)
+            Relation.model_validate(data)
 
     def test_requires_both_direction_ids(self) -> None:
         with pytest.raises(pydantic.ValidationError):
-            RelationPair.model_validate({"id": "tested_by"})
+            Relation.model_validate({"id": "tested_by"})
 
     def test_descriptions_are_optional(self) -> None:
-        relation = RelationPair(id=RelationId("tested_by"), reverse_id=RelationId("tests"))
+        relation = Relation(id=RelationId("tested_by"), reverse_id=RelationId("tests"))
 
         assert relation.description is None
         assert relation.reverse_description is None
 
     def test_accepts_independent_nonempty_descriptions(self) -> None:
-        relation = RelationPair.model_validate(
+        relation = Relation.model_validate(
             {
                 "id": "tested_by",
                 "reverse_id": "tests",
@@ -92,10 +92,10 @@ class TestRelationPair:
         data[field] = ""
 
         with pytest.raises(pydantic.ValidationError):
-            RelationPair.model_validate(data)
+            Relation.model_validate(data)
 
 
 class TestDependency:
     def test_model_validate__requires_state(self) -> None:
         with pytest.raises(pydantic.ValidationError, match="state"):
-            Dependency.model_validate({"relation": "tested_by", "dependency": "@/tests/test_api.py"})
+            Dependency.model_validate({"relation": "tested_by", "artifact": "@/tests/test_api.py"})

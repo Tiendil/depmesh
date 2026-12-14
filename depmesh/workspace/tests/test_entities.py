@@ -89,7 +89,7 @@ class TestConfig:
             [{"id": "test_for", "reverse_id": "tests", "description": ""}],
         ],
     )
-    def test_model_validate__rejects_invalid_relation_pairs(self, relations: object) -> None:
+    def test_model_validate__rejects_invalid_relations(self, relations: object) -> None:
         with pytest.raises(pydantic.ValidationError):
             Config.model_validate({"version": 2, "relations": relations})
 

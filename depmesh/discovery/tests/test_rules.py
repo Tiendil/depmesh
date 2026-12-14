@@ -8,7 +8,7 @@ from llm_tool_cli.paths.errors import InvalidProjectPath
 
 from depmesh.discovery import errors, validate_relation_rules
 from depmesh.discovery.rules import evaluate_rule, validate_rule
-from depmesh.discovery.tests.make import make_relation_pair, make_rule
+from depmesh.discovery.tests.make import make_relation, make_rule
 from depmesh.domain.entities import RelationId
 from depmesh.filesets import FilesetCatalog, FilesetDiscovery
 from depmesh.filesets import errors as fileset_errors
@@ -120,7 +120,7 @@ class TestValidateRelationRules:
         assert validate_relation_rules(make_valid_catalog(), (), ()).unwrap() is None
 
     def test_accepts_declared_relation_without_rules(self) -> None:
-        assert validate_relation_rules(make_valid_catalog(), (make_relation_pair(),), ()).unwrap() is None
+        assert validate_relation_rules(make_valid_catalog(), (make_relation(),), ()).unwrap() is None
 
     def test_accepts_multiple_rules_referencing_one_canonical_relation(self, binding_catalog: FilesetCatalog) -> None:
         rules = (
@@ -128,7 +128,7 @@ class TestValidateRelationRules:
             make_rule(select("source", module=variable("M")), select("target", topic=variable("M"))),
         )
 
-        assert validate_relation_rules(binding_catalog, (make_relation_pair(),), rules).unwrap() is None
+        assert validate_relation_rules(binding_catalog, (make_relation(),), rules).unwrap() is None
 
     @pytest.mark.parametrize(
         ("canonical", "reverse", "duplicate"),
@@ -140,14 +140,14 @@ class TestValidateRelationRules:
         ],
     )
     def test_rejects_duplicate_direction_ids(self, canonical: str, reverse: str, duplicate: str) -> None:
-        relations = (make_relation_pair(), make_relation_pair(canonical, reverse))
+        relations = (make_relation(), make_relation(canonical, reverse))
 
         assert validate_relation_rules(make_valid_catalog(), relations, ()).unwrap_err() == [
             errors.DuplicateRelationId(scope=(f"relation `{canonical}`",), relation=RelationId(duplicate)),
         ]
 
     def test_reports_first_duplicate_id_before_invalid_rules(self, binding_catalog: FilesetCatalog) -> None:
-        relations = (make_relation_pair(), make_relation_pair("tests", "tested_by"))
+        relations = (make_relation(), make_relation("tests", "tested_by"))
         rules = (make_rule(reference("source"), reference("target"), "absent"),)
 
         assert validate_relation_rules(binding_catalog, relations, rules).unwrap_err() == [
@@ -158,7 +158,7 @@ class TestValidateRelationRules:
     def test_requires_declared_canonical_id(self, binding_catalog: FilesetCatalog, relation_id: str) -> None:
         rule = make_rule(reference("source"), reference("target"), relation_id)
 
-        (failure,) = validate_relation_rules(binding_catalog, (make_relation_pair(),), (rule,)).unwrap_err()
+        (failure,) = validate_relation_rules(binding_catalog, (make_relation(),), (rule,)).unwrap_err()
 
         assert isinstance(failure, errors.UnknownRuleRelation)
         assert failure.relation == relation_id
@@ -167,7 +167,7 @@ class TestValidateRelationRules:
     def test_reports_unknown_relation_before_invalid_endpoint(self, binding_catalog: FilesetCatalog) -> None:
         rules = (make_rule(reference("absent_source"), reference("target"), "absent"),)
 
-        assert validate_relation_rules(binding_catalog, (make_relation_pair(),), rules).unwrap_err() == [
+        assert validate_relation_rules(binding_catalog, (make_relation(),), rules).unwrap_err() == [
             errors.UnknownRuleRelation(scope=("rule 1 (`absent`)",), relation=RelationId("absent")),
         ]
 
@@ -177,7 +177,7 @@ class TestValidateRelationRules:
             make_rule(reference("source"), reference("target"), "absent"),
         )
 
-        assert validate_relation_rules(binding_catalog, (make_relation_pair(),), rules).unwrap_err() == [
+        assert validate_relation_rules(binding_catalog, (make_relation(),), rules).unwrap_err() == [
             fileset_errors.UnknownFileset(
                 scope=("rule 1 (`tested_by`)", "source", "rule selection"),
                 fileset=FilesetName("absent_source"),
@@ -190,7 +190,7 @@ class TestValidateRelationRules:
             make_rule(select("source", module=variable("M")), reference("target")),
         )
 
-        assert validate_relation_rules(binding_catalog, (make_relation_pair(),), rules).unwrap_err() == [
+        assert validate_relation_rules(binding_catalog, (make_relation(),), rules).unwrap_err() == [
             errors.RuleBindingsMismatch(
                 scope=("rule 2 (`tested_by`)",), source_only=(BindingName("M"),), target_only=()
             ),

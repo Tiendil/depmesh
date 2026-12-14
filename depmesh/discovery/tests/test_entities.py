@@ -16,10 +16,10 @@ class TestRule:
 
 
 class TestQueryResult:
-    def test_grouped__deduplicates_and_orders_dependencies(self) -> None:
-        relation = RelationId("tests")
-        first = Dependency(relation=relation, dependency=ArtifactId("@/tests/test_a.py"), state=FileState.missing)
-        second = Dependency(relation=relation, dependency=ArtifactId("@/tests/test_b.py"), state=FileState.present)
+    def test_grouped_by_relation_id__deduplicates_and_orders_dependencies(self) -> None:
+        relation_id = RelationId("tests")
+        first = Dependency(relation=relation_id, artifact=ArtifactId("@/tests/test_a.py"), state=FileState.missing)
+        second = Dependency(relation=relation_id, artifact=ArtifactId("@/tests/test_b.py"), state=FileState.present)
         result = QueryResult(dependencies=(second, first, first))
 
-        assert result.grouped() == {relation: [first, second]}
+        assert result.grouped_by_relation_id() == {relation_id: [first, second]}

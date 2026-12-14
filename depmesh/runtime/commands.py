@@ -29,7 +29,7 @@ def dependencies(
 ) -> Result[None]:
     compiled_workspace = workspace.get()
     resolve_project_root(project_config.get().project_dir).unwrap()
-    relation_ids = selected_relation_ids(compiled_workspace.relations_by_id, relation_filters).unwrap()
+    relation_ids = selected_relation_ids(compiled_workspace.directions_by_id, relation_filters).unwrap()
     dependencies: set[Dependency] = set()
 
     input_artifacts = _normalize_artifacts(artifacts, cwd=cwd).unwrap()
@@ -45,14 +45,14 @@ def dependencies(
         ).unwrap()
         dependencies.update(result.dependencies)
 
-    result = QueryResult(dependencies=tuple(sorted(dependencies, key=lambda item: (item.relation, item.dependency))))
+    result = QueryResult(dependencies=tuple(sorted(dependencies, key=lambda item: (item.relation, item.artifact))))
     return output.get().emit(
-        [DependenciesCell(result=result, relations=tuple(compiled_workspace.relations_by_id.values()))]
+        [DependenciesCell(result=result, directions=tuple(compiled_workspace.directions_by_id.values()))]
     )
 
 
 def relations() -> Result[None]:
-    directions = tuple(workspace.get().relations_by_id.values())
+    directions = tuple(workspace.get().directions_by_id.values())
     return output.get().emit(list(relation_cells(directions)))
 
 

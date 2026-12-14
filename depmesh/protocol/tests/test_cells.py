@@ -10,18 +10,25 @@ from llm_tool_cli.protocol.output_cells.base import OutputCell, RenderContext
 from llm_tool_cli.protocol.tests.helpers import cell_payloads
 
 from depmesh.discovery.entities import QueryResult
-from depmesh.domain.entities import ArtifactId, Dependency, FileState, Relation, RelationDescription, RelationId
+from depmesh.domain.entities import (
+    ArtifactId,
+    Dependency,
+    FileState,
+    RelationDescription,
+    RelationDirection,
+    RelationId,
+)
 from depmesh.filesets import PropertyTemplate
 from depmesh.filesets.entities import DeclaredPropertyName, FilesetName, PropertyValue
 from depmesh.protocol.cells import DependenciesCell, fileset_cell, fileset_memberships_cell, relation_cells
 
 
 def dependency(relation: str, artifact: str, state: FileState = FileState.present) -> Dependency:
-    return Dependency(relation=RelationId(relation), dependency=ArtifactId(artifact), state=state)
+    return Dependency(relation=RelationId(relation), artifact=ArtifactId(artifact), state=state)
 
 
-def relation(id_: str, description: str | None = None) -> Relation:
-    return Relation(
+def direction(id_: str, description: str | None = None) -> RelationDirection:
+    return RelationDirection(
         id=RelationId(id_),
         description=RelationDescription(description) if description is not None else None,
     )
@@ -35,14 +42,14 @@ class TestDependenciesCell:
     def test_model_validate__rejects_journal_delivery(self) -> None:
         with pytest.raises(pydantic.ValidationError, match="is_journal"):
             DependenciesCell.model_validate(
-                {"result": QueryResult(dependencies=()), "relations": (), "is_journal": True}
+                {"result": QueryResult(dependencies=()), "directions": (), "is_journal": True}
             )
 
     @pytest.mark.parametrize("protocol", list(Protocol))
     def test_render__repeated_calls_preserve_payloads_and_input(self, protocol: Protocol) -> None:
         cell = DependenciesCell(
             result=QueryResult(dependencies=(dependency("tests", "@/a.py"),)),
-            relations=(relation("tests", "Tests for café."),),
+            directions=(direction("tests", "Tests for café."),),
         )
         original = cell.model_dump()
 
@@ -65,7 +72,7 @@ class TestDependenciesCell:
             )
         )
 
-        cells = DependenciesCell(result=result, relations=(relation("tests", "Tests for café."),)).render(protocol)
+        cells = DependenciesCell(result=result, directions=(direction("tests", "Tests for café."),)).render(protocol)
 
         assert payloads(cells) == [
             {
@@ -92,7 +99,7 @@ class TestDependenciesCell:
             )
         )
 
-        cells = DependenciesCell(result=result, relations=()).render(Protocol.automation)
+        cells = DependenciesCell(result=result, directions=()).render(Protocol.automation)
 
         assert payloads(cells) == [
             {
@@ -117,13 +124,13 @@ class TestDependenciesCell:
 
     @pytest.mark.parametrize("protocol", list(Protocol))
     def test_render__empty_result(self, protocol: Protocol) -> None:
-        assert DependenciesCell(result=QueryResult(dependencies=()), relations=()).render(protocol) == []
+        assert DependenciesCell(result=QueryResult(dependencies=()), directions=()).render(protocol) == []
 
     @pytest.mark.parametrize("description", [None, "Artifacts tested by this artifact."])
     def test_render__optional_description(self, description: str | None) -> None:
         cells = DependenciesCell(
             result=QueryResult(dependencies=(dependency("tested_by", "@/a.py"),)),
-            relations=(relation("tested_by", description),),
+            directions=(direction("tested_by", description),),
         ).render(Protocol.llm)
 
         prefix = f"{description}\n\n" if description else ""
@@ -140,7 +147,7 @@ class TestDependenciesCell:
     def test_render__results_use_selected_output_type(self, protocol: Protocol, cell_type: type[OutputCell]) -> None:
         cell = DependenciesCell(
             result=QueryResult(dependencies=(dependency("tests", "@/a.py"),)),
-            relations=(),
+            directions=(),
         )
 
         outputs = cell.render(protocol)
@@ -150,8 +157,8 @@ class TestDependenciesCell:
 
 
 class TestRelationCells:
-    def test_sorted_cells_use_description_as_content_and_preserve_relation_identity(self) -> None:
-        cells = relation_cells((relation("tests", "Tests for café."), relation("imports")))
+    def test_sorted_cells_use_description_as_content_and_preserve_direction_ids(self) -> None:
+        cells = relation_cells((direction("tests", "Tests for café."), direction("imports")))
 
         assert [cell.model_dump() for cell in cells] == [
             {

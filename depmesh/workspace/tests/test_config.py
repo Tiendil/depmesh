@@ -7,7 +7,14 @@ import pytest
 from llm_tool_cli.config import load_config
 
 from depmesh.discovery.query import query_fileset_dependencies
-from depmesh.domain.entities import ArtifactId, Dependency, FileState, Relation, RelationDescription, RelationId
+from depmesh.domain.entities import (
+    ArtifactId,
+    Dependency,
+    FileState,
+    RelationDescription,
+    RelationDirection,
+    RelationId,
+)
 from depmesh.filesets import FilesetDiscovery
 from depmesh.workspace import Config, construct_workspace, workspace
 
@@ -85,7 +92,7 @@ target = { intersection = ["selected_specs", { fileset = "specs", properties = {
             ).unwrap()
 
         assert result.dependencies == (
-            Dependency(relation=RelationId(relation), dependency=ArtifactId(expected), state=FileState.present),
+            Dependency(relation=RelationId(relation), artifact=ArtifactId(expected), state=FileState.present),
         )
 
     def test_includes_direction_descriptions(self, tmp_path: Path) -> None:
@@ -104,11 +111,11 @@ reverse_description = "Artifacts governed by the specification."
         config = load_config(config_path, Config).unwrap()
         compiled_workspace = construct_workspace(config)
 
-        assert compiled_workspace.relations_by_id == {
-            "governed_by": Relation(
+        assert compiled_workspace.directions_by_id == {
+            "governed_by": RelationDirection(
                 id=RelationId("governed_by"), description=RelationDescription("Specifications for the artifact.")
             ),
-            "governs": Relation(
+            "governs": RelationDirection(
                 id=RelationId("governs"), description=RelationDescription("Artifacts governed by the specification.")
             ),
         }
@@ -137,6 +144,6 @@ class TestBaseConfigFixture:
         config = load_config(config_path, Config).unwrap()
         compiled_workspace = construct_workspace(config)
 
-        assert tuple(compiled_workspace.relations_by_id) == ("governed_by", "governs")
+        assert tuple(compiled_workspace.directions_by_id) == ("governed_by", "governs")
         assert compiled_workspace.rules == ()
         assert compiled_workspace.catalog.definitions == {}
