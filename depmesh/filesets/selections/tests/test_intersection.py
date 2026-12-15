@@ -51,13 +51,16 @@ class TestIntersectionSelection:
             make_selection_partition("@/src/b.py"),
         )
 
-    def test_discover_matches__matches_missing_path_through_property_selectors(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_discover_matches__matches_missing_path_from_either_operand(self, tmp_path: Path, reverse: bool) -> None:
         make_files(tmp_path, "existing.py")
         catalog = make_valid_catalog(
             explicit=define(exact("@/future.py"), module="future"),
             python=define(glob("@/{*module}.py"), module="{module}"),
         )
-        selection = intersection(select("explicit", module=variable("M")), select("python", module=variable("M")))
+        explicit = select("explicit", module=variable("M"))
+        python = select("python", module=variable("M"))
+        selection = intersection(python, explicit) if reverse else intersection(explicit, python)
 
         with workspace_scope(catalog):
             discovery = FilesetDiscovery()

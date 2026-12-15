@@ -1,14 +1,61 @@
 from __future__ import annotations
 
+from collections import Counter
+
 import pytest
 from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.paths import ProjectPathId
+from pytest_mock import MockerFixture
 
 from depmesh.domain.entities import FileState
 from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition, agree_matches
 from depmesh.filesets.entities import MISSING, BindingName, BindingText, FileStates, MissingValue
 from depmesh.filesets.tests.make import make_bindings, make_selection_partition
+
+
+@pytest.fixture
+def comparison_counts(mocker: MockerFixture) -> Counter[str]:
+    # Count without keeping a mock call record for every pair of partitions.
+    counts: Counter[str] = Counter()
+    merge = Bindings.merge
+    is_compatible = Bindings.is_compatible
+
+    def count_merge(left: Bindings, *others: Bindings) -> Bindings | None:
+        counts["merge"] += 1
+        return merge(left, *others)
+
+    def count_compatible(left: Bindings, right: Bindings) -> bool:
+        counts["is_compatible"] += 1
+        return is_compatible(left, right)
+
+    mocker.patch.object(Bindings, "merge", count_merge)
+    mocker.patch.object(Bindings, "is_compatible", count_compatible)
+    return counts
+
+
+def separate_partitions(side: str) -> tuple[SelectionPartition, ...]:
+    return tuple(make_selection_partition(f"@/{side}/{i:03}.py", N=str(i)) for i in range(300))
+
+
+@pytest.fixture
+def sparse_matches() -> tuple[SelectionMatches, SelectionMatches]:
+    left = SelectionMatches(
+        partitions=(
+            make_selection_partition("@/a.py", "@/conflict.py", missing_filenames=("@/b.py",), M=MISSING),
+            make_selection_partition("@/c.py", missing_filenames=("@/keep.py",), E=""),
+            *separate_partitions("left"),
+        )
+    )
+    right = SelectionMatches(
+        partitions=(
+            make_selection_partition("@/a.py", "@/b.py", E=""),
+            make_selection_partition(missing_filenames=("@/c.py",), M=MISSING),
+            make_selection_partition("@/conflict.py", M=""),
+            *separate_partitions("right"),
+        )
+    )
+    return left, right
 
 
 class TestBindings:
@@ -328,6 +375,32 @@ class TestSelectionMatches:
     def test_project__empty_matches(self) -> None:
         assert SelectionMatches().project(frozenset({BindingName("M")})) == SelectionMatches()
 
+    def test__overlaps__yields_each_pair_once_and_keeps_unmatched_left_partitions(self) -> None:
+        shared = make_selection_partition("@/a.py", "@/b.py", M="shared")
+        separate = make_selection_partition("@/c.py", M="separate")
+        hit = make_selection_partition("@/a.py", missing_filenames=("@/b.py",), M="different")
+        left = SelectionMatches((shared, separate))
+        right = SelectionMatches((hit, make_selection_partition("@/d.py")))
+
+        assert [(part, tuple(hits)) for part, hits in left._overlaps(right)] == [(shared, (hit,)), (separate, ())]
+
+    def test_intersect__skips_disjoint_partitions(self, comparison_counts: Counter[str]) -> None:
+        left = SelectionMatches(separate_partitions("left"))
+        right = SelectionMatches(separate_partitions("right"))
+
+        assert left.intersect(right) == SelectionMatches()
+        assert not comparison_counts
+
+    def test_intersect__compares_only_sparse_overlaps_and_regroups_assignments(
+        self, sparse_matches: tuple[SelectionMatches, SelectionMatches], comparison_counts: Counter[str]
+    ) -> None:
+        left, right = sparse_matches
+
+        assert left.intersect(right).partitions == (
+            make_selection_partition("@/a.py", missing_filenames=("@/b.py", "@/c.py"), M=MISSING, E=""),
+        )
+        assert comparison_counts.total() <= 4
+
     def test_intersect__joins_compatible_overlaps_without_merging_conflicting_values(self) -> None:
         left = SelectionMatches(
             partitions=(
@@ -378,6 +451,25 @@ class TestSelectionMatches:
         self, left: tuple[SelectionPartition, ...], right: tuple[SelectionPartition, ...]
     ) -> None:
         assert SelectionMatches(partitions=left).intersect(SelectionMatches(partitions=right)) == SelectionMatches()
+
+    def test_subtract__skips_disjoint_partitions(self, comparison_counts: Counter[str]) -> None:
+        left = SelectionMatches(separate_partitions("left"))
+        right = SelectionMatches(separate_partitions("right"))
+
+        assert left.subtract(right) == left
+        assert not comparison_counts
+
+    def test_subtract__compares_only_sparse_overlaps_and_preserves_inclusion_states(
+        self, sparse_matches: tuple[SelectionMatches, SelectionMatches], comparison_counts: Counter[str]
+    ) -> None:
+        left, right = sparse_matches
+
+        assert left.subtract(right).partitions == (
+            make_selection_partition("@/conflict.py", M=MISSING),
+            make_selection_partition(missing_filenames=("@/keep.py",), E=""),
+            *separate_partitions("left"),
+        )
+        assert comparison_counts.total() <= 4
 
     def test_subtract__removes_only_compatible_overlaps_and_keeps_inclusion_bindings(self) -> None:
         inclusion = SelectionMatches(

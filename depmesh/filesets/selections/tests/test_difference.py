@@ -79,6 +79,17 @@ class TestDifferenceSelection:
             difference(union(), glob("@/*.py")).discover_matches(discovery, frozenset()).unwrap() == SelectionMatches()
         )
 
+    def test_discover_matches__does_not_take_missing_candidates_from_exclusion(self) -> None:
+        catalog = make_valid_catalog(excluded=define(exact("@/future.py"), module="other"))
+        selection = difference(glob("@/{*M}.py"), select("excluded", module=variable("M")))
+        relevant = frozenset({BindingName("M")})
+
+        with workspace_scope(catalog):
+            discovery = FilesetDiscovery()
+            path = ProjectPathId("@/future.py")
+            assert selection.match(discovery.matcher, path, relevant).unwrap() == make_bindings(M="future")
+            assert selection.discover_matches(discovery, relevant).unwrap() == SelectionMatches()
+
     def test_discover_matches__propagates_inclusion_error(self, tmp_path: Path) -> None:
         (tmp_path / "linked").symlink_to(tmp_path)
         discovery = FilesetDiscovery()

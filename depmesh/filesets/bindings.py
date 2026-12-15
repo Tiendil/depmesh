@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 
 from llm_tool_cli.core.result import Err, Ok, Result
 from llm_tool_cli.paths import ProjectPathId
@@ -79,6 +79,9 @@ class SelectionPartition:
         return f"SelectionPartition(bindings={self.bindings!r}, files={self.files!r})"
 
 
+type _PartitionOverlaps = tuple[SelectionPartition, list[SelectionPartition]]
+
+
 class SelectionMatches:
     """A selection's unambiguous matches, partitioned by binding assignment."""
 
@@ -153,19 +156,28 @@ class SelectionMatches:
             for partition in self.partitions
         )
 
+    def _overlaps(self, other: SelectionMatches) -> Iterator[_PartitionOverlaps]:
+        """Pair each partition with the partitions sharing at least one filename."""
+        # Each filename belongs to one partition, even when it is missing.
+        by_filename = {
+            filename: index for index, partition in enumerate(other.partitions) for filename in partition.files
+        }
+        for partition in self.partitions:
+            indices = {by_filename[filename] for filename in partition.files if filename in by_filename}
+            yield partition, [other.partitions[index] for index in indices]
+
     def intersect(self, other: SelectionMatches) -> SelectionMatches:
         """Keep overlapping filenames whose binding assignments are compatible."""
         if not self.partitions or not other.partitions:
             return SelectionMatches()
         partitions: list[SelectionPartition] = []
-        for left in self.partitions:
-            for right in other.partitions:
+        for left, overlaps in self._overlaps(other):
+            for right in overlaps:
                 bindings = left.bindings.merge(right.bindings)
                 if bindings is None:
                     continue
                 files = left.files.intersect(right.files)
-                if files:
-                    partitions.append(SelectionPartition(bindings=bindings, files=files))
+                partitions.append(SelectionPartition(bindings=bindings, files=files))
         return self.from_partitions(partitions)
 
     def subtract(self, other: SelectionMatches) -> SelectionMatches:
@@ -173,10 +185,10 @@ class SelectionMatches:
         if not self.partitions or not other.partitions:
             return self
         partitions: list[SelectionPartition] = []
-        for partition in self.partitions:
+        for partition, overlaps in self._overlaps(other):
             exclusions = (
                 exclusion.files.filenames
-                for exclusion in other.partitions
+                for exclusion in overlaps
                 if partition.bindings.is_compatible(exclusion.bindings)
             )
             files = partition.files.without(exclusions)
