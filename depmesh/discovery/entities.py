@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+from itertools import groupby
 from typing import Annotated, NewType
 
 import pydantic
 from llm_tool_cli.core.entities import BaseEntity
+from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.domain.entities import ArtifactId, Dependency, RelationDescription, RelationId
+from depmesh.domain.entities import Dependency, RelationDescription, RelationId
 from depmesh.filesets import SelectionExpression
 
 RuleExpressionText = NewType("RuleExpressionText", str)
+type DependencyMatches = dict[ProjectPathId, set[RelationId]]
 
 
 class Rule(BaseEntity):
@@ -37,13 +40,13 @@ class Relation(BaseEntity):
 class QueryResult(BaseEntity):
     dependencies: tuple[Dependency, ...]
 
+    @pydantic.field_validator("dependencies")
+    @classmethod
+    def canonical_dependencies(cls, dependencies: tuple[Dependency, ...]) -> tuple[Dependency, ...]:
+        """Order by relation and artifact, keeping the last occurrence of each pair."""
+        by_key = {(dependency.relation, dependency.artifact): dependency for dependency in dependencies}
+        return tuple(by_key[key] for key in sorted(by_key))
+
     def grouped_by_relation_id(self) -> dict[RelationId, list[Dependency]]:
-        grouped: dict[RelationId, dict[ArtifactId, Dependency]] = {}
-
-        for dependency in self.dependencies:
-            grouped.setdefault(dependency.relation, {})[dependency.artifact] = dependency
-
-        return {
-            relation_id: [dependencies[artifact] for artifact in sorted(dependencies)]
-            for relation_id, dependencies in sorted(grouped.items())
-        }
+        groups = groupby(self.dependencies, key=lambda dependency: dependency.relation)
+        return {relation_id: list(group) for relation_id, group in groups}

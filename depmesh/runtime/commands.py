@@ -11,10 +11,10 @@ from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, normal
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
 
-from depmesh.discovery.entities import QueryResult
+from depmesh.discovery.entities import DependencyMatches
 from depmesh.discovery.errors import UnknownRelationFilter
-from depmesh.discovery.query import query_identity_dependencies
-from depmesh.domain.entities import ArtifactId, Dependency, RelationDirection, RelationId
+from depmesh.discovery.query import collect_dependency_matches, resolve_dependency_matches
+from depmesh.domain.entities import ArtifactId, RelationDirection, RelationId
 from depmesh.filesets import FilesetDiscovery, FilesetMatcher, file_state
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
 from depmesh.protocol.cells import DependenciesCell, fileset_cell, fileset_memberships_cell, relation_cells
@@ -33,14 +33,13 @@ def dependencies(
     identities = normalize_input_artifacts(artifacts, root, cwd=cwd).unwrap()
 
     discovery = FilesetDiscovery()
-    dependencies: set[Dependency] = set()
+    matches: DependencyMatches = {}
     for identity in identities:
-        result = query_identity_dependencies(
-            discovery, compiled_workspace.relations, identity, relation_ids=relation_ids
+        collect_dependency_matches(
+            discovery, compiled_workspace.relations, identity, relation_ids=relation_ids, matches=matches
         ).unwrap()
-        dependencies.update(result.dependencies)
 
-    result = QueryResult(dependencies=tuple(sorted(dependencies, key=lambda item: (item.relation, item.artifact))))
+    result = resolve_dependency_matches(matches).unwrap()
     return output.get().emit(
         [DependenciesCell(result=result, directions=tuple(compiled_workspace.directions_by_id.values()))]
     )

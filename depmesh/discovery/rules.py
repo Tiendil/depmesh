@@ -62,24 +62,19 @@ def evaluate_rule(
     identity: ProjectPathId,
     *,
     reverse: bool = False,
-) -> Result[tuple[ProjectPathId, ...]]:
+) -> Result[frozenset[ProjectPathId]]:
     """Discover related files using a validated rule in either direction."""
     queried, opposite = (rule.target, rule.source) if reverse else (rule.source, rule.target)
     with error_scope("target" if reverse else "source", environment=True):
         bindings = discovery.matcher.match_selection(queried, identity).unwrap()
     if bindings is None:
-        return Ok(())
+        return Ok(frozenset())
 
     # Match the opposite endpoint independently, so the queried endpoint's bindings cannot hide ambiguities.
     with error_scope("source" if reverse else "target", environment=True):
         matches = discover_selection(discovery, opposite).unwrap()
-    return Ok(
-        tuple(
-            sorted(
-                filename
-                for partition in matches.partitions
-                if partition.bindings == bindings
-                for filename in partition.files
-            )
-        )
-    )
+    # Each binding assignment identifies at most one partition.
+    for partition in matches.partitions:
+        if partition.bindings == bindings:
+            return Ok(partition.files.filenames)
+    return Ok(frozenset())

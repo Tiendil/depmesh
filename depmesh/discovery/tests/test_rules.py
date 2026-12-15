@@ -211,12 +211,12 @@ class TestEvaluateRule:
     @pytest.mark.parametrize(
         ("identity", "reverse", "expected"),
         [
-            ("@/src/a.py", False, ("@/specs/a.md", "@/specs/z.md")),
-            ("@/specs/z.md", True, ("@/src/a.py", "@/src/b.py")),
+            ("@/src/a.py", False, {"@/specs/a.md", "@/specs/z.md"}),
+            ("@/specs/z.md", True, {"@/src/a.py", "@/src/b.py"}),
         ],
     )
     def test_discovers_cartesian_product_without_bindings(
-        self, tmp_path: Path, identity: str, reverse: bool, expected: tuple[str, ...]
+        self, tmp_path: Path, identity: str, reverse: bool, expected: set[str]
     ) -> None:
         make_files(tmp_path, "src/b.py", "src/a.py", "specs/z.md", "specs/a.md", "unrelated.py")
         catalog = make_valid_catalog(source=define(glob("@/src/*.py")), target=define(glob("@/specs/*.md")))
@@ -244,19 +244,19 @@ class TestEvaluateRule:
         validate_rule(binding_catalog, rule).unwrap()
 
         with workspace_scope(binding_catalog):
-            assert evaluate_rule(FilesetDiscovery(), rule, ProjectPathId("@/src/library/code.py")).unwrap() == (
+            assert evaluate_rule(FilesetDiscovery(), rule, ProjectPathId("@/src/library/code.py")).unwrap() == {
                 "@/specs/library/code.md",
                 "@/specs/library/nested/code.md",
-            )
+            }
 
     @pytest.mark.parametrize(
         ("optional_endpoints", "identity", "reverse", "expected"),
         [
-            ((True, True), "@/src/root.py", False, ("@/specs/root.md",)),
-            ((True, True), "@/specs/root.md", True, ("@/src/root.py",)),
-            ((True, True), "@/src/library/file.py", False, ("@/specs/library/doc.md",)),
-            ((True, False), "@/src/root.py", False, ()),
-            ((False, True), "@/src/root.py", False, ()),
+            ((True, True), "@/src/root.py", False, {"@/specs/root.md"}),
+            ((True, True), "@/specs/root.md", True, {"@/src/root.py"}),
+            ((True, True), "@/src/library/file.py", False, {"@/specs/library/doc.md"}),
+            ((True, False), "@/src/root.py", False, set()),
+            ((False, True), "@/src/root.py", False, set()),
         ],
     )
     def test_optional_bindings_match_missing_only_to_missing(
@@ -265,7 +265,7 @@ class TestEvaluateRule:
         optional_endpoints: tuple[bool, bool],
         identity: str,
         reverse: bool,
-        expected: tuple[str, ...],
+        expected: set[str],
     ) -> None:
         source_optional, target_optional = optional_endpoints
         make_files(tmp_path, "src/root.py", "src/library/file.py", "specs/root.md", "specs/library/doc.md")
@@ -316,7 +316,7 @@ class TestEvaluateRule:
         validate_rule(catalog, rule).unwrap()
 
         with workspace_scope(catalog):
-            assert evaluate_rule(FilesetDiscovery(), rule, ProjectPathId("@/other.py")).unwrap() == ()
+            assert evaluate_rule(FilesetDiscovery(), rule, ProjectPathId("@/other.py")).unwrap() == set()
 
     def test_prospective_input_returns_present_and_explicit_missing_paths(self, tmp_path: Path) -> None:
         make_files(tmp_path, "existing.md")
@@ -328,10 +328,10 @@ class TestEvaluateRule:
         validate_rule(catalog, rule).unwrap()
 
         with workspace_scope(catalog):
-            assert evaluate_rule(FilesetDiscovery(), rule, ProjectPathId("@/future.py")).unwrap() == (
+            assert evaluate_rule(FilesetDiscovery(), rule, ProjectPathId("@/future.py")).unwrap() == {
                 "@/existing.md",
                 "@/future.md",
-            )
+            }
 
     def test_existing_directory_is_ineligible_as_input(self, tmp_path: Path) -> None:
         make_files(tmp_path, "doc.md")
@@ -341,7 +341,7 @@ class TestEvaluateRule:
         validate_rule(catalog, rule).unwrap()
 
         with workspace_scope(catalog):
-            assert evaluate_rule(FilesetDiscovery(), rule, ProjectPathId("@/directory.py")).unwrap() == ()
+            assert evaluate_rule(FilesetDiscovery(), rule, ProjectPathId("@/directory.py")).unwrap() == set()
 
     def test_existing_directory_is_ineligible_as_dependency(self, tmp_path: Path) -> None:
         make_files(tmp_path, "source.py", "regular.md")
@@ -354,7 +354,7 @@ class TestEvaluateRule:
         validate_rule(catalog, rule).unwrap()
 
         with workspace_scope(catalog):
-            assert evaluate_rule(FilesetDiscovery(), rule, ProjectPathId("@/source.py")).unwrap() == ("@/regular.md",)
+            assert evaluate_rule(FilesetDiscovery(), rule, ProjectPathId("@/source.py")).unwrap() == {"@/regular.md"}
 
     @pytest.mark.parametrize("endpoint", ["source", "target"])
     def test_path_failures_are_not_missing_files(self, tmp_path: Path, endpoint: str) -> None:

@@ -9,7 +9,12 @@ from pytest_mock import MockerFixture
 
 from depmesh.discovery import errors, validate_relations
 from depmesh.discovery.entities import QueryResult
-from depmesh.discovery.query import query_fileset_dependencies, query_identity_dependencies
+from depmesh.discovery.query import (
+    collect_dependency_matches,
+    query_fileset_dependencies,
+    query_identity_dependencies,
+    resolve_dependency_matches,
+)
 from depmesh.discovery.tests.make import make_relation, make_rule
 from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
 from depmesh.filesets import FilesetDefinition, FilesetDiscovery, SelectionExpression
@@ -36,6 +41,49 @@ def grouped_paths(result: QueryResult) -> dict[RelationId, list[ArtifactId]]:
         relation_id: [dependency.artifact for dependency in dependencies]
         for relation_id, dependencies in result.grouped_by_relation_id().items()
     }
+
+
+@pytest.mark.usefixtures("project_settings")
+class TestCollectDependencyMatches:
+    def test_accumulates_repeated_rules_without_replacing_prior_matches(self) -> None:
+        catalog = make_valid_catalog(source=define(exact("@/source")), target=define(exact("@/target")))
+        rule = make_rule(reference("source"), reference("target"))
+        relations = (make_relation(rules=(rule, rule)),)
+        validate_relations(catalog, relations).unwrap()
+        target = ProjectPathId("@/target")
+        matches = {target: {RelationId("tests")}}
+
+        with workspace_scope(catalog):
+            collect_dependency_matches(
+                FilesetDiscovery(),
+                relations,
+                ProjectPathId("@/source"),
+                relation_ids={RelationId("tested_by"), RelationId("tests")},
+                matches=matches,
+            ).unwrap()
+
+        assert matches == {target: {RelationId("tested_by"), RelationId("tests")}}
+
+
+@pytest.mark.usefixtures("project_settings")
+class TestResolveDependencyMatches:
+    def test_omits_ineligible_paths_and_retains_missing_files(self, tmp_path: Path) -> None:
+        (tmp_path / "folder").mkdir()
+        relation = RelationId("tests")
+        matches = {ProjectPathId("@/folder"): {relation}, ProjectPathId("@/future"): {relation}}
+
+        result = resolve_dependency_matches(matches).unwrap()
+
+        assert result.dependencies == (
+            Dependency(relation=relation, artifact=ArtifactId("@/future"), state=FileState.missing),
+        )
+
+    def test_propagates_file_state_failure(self, tmp_path: Path) -> None:
+        (tmp_path / "linked").symlink_to(tmp_path)
+
+        result = resolve_dependency_matches({ProjectPathId("@/linked"): {RelationId("tests")}})
+
+        assert result.is_err(InvalidProjectPath)
 
 
 @pytest.mark.usefixtures("project_settings")

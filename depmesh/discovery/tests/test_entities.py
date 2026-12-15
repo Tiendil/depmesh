@@ -82,10 +82,28 @@ class TestRelation:
 
 
 class TestQueryResult:
-    def test_grouped_by_relation_id__deduplicates_and_orders_dependencies(self) -> None:
-        relation_id = RelationId("tests")
-        first = Dependency(relation=relation_id, artifact=ArtifactId("@/tests/test_a.py"), state=FileState.missing)
-        second = Dependency(relation=relation_id, artifact=ArtifactId("@/tests/test_b.py"), state=FileState.present)
-        result = QueryResult(dependencies=(second, first, first))
+    @pytest.fixture
+    def ordered(self) -> tuple[Dependency, ...]:
+        first = Dependency(relation=RelationId("tested_by"), artifact=ArtifactId("@/a.py"), state=FileState.missing)
+        second = first.replace(artifact=ArtifactId("@/b.py"), state=FileState.present)
+        reverse = first.replace(relation=RelationId("tests"))
+        return first, second, reverse
 
-        assert result.grouped_by_relation_id() == {relation_id: [first, second]}
+    def test_model_validate__orders_pairs_and_keeps_the_last_state_for_each_pair(
+        self, ordered: tuple[Dependency, ...]
+    ) -> None:
+        first, second, reverse = ordered
+        result = QueryResult(dependencies=(reverse, second, first.replace(state=FileState.present), second, first))
+
+        assert result.dependencies == ordered
+
+    def test_grouped_by_relation_id__preserves_relation_and_artifact_order(
+        self, ordered: tuple[Dependency, ...]
+    ) -> None:
+        first, second, reverse = ordered
+        result = QueryResult(dependencies=ordered)
+
+        assert list(result.grouped_by_relation_id().items()) == [
+            (first.relation, [first, second]),
+            (reverse.relation, [reverse]),
+        ]

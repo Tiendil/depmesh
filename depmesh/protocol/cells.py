@@ -44,7 +44,7 @@ class DependenciesCell(LogicCell):
         return cells
 
     def render_automation(self) -> list[OutputCell]:
-        cells: list[OutputCell] = [
+        return [
             AutomationOutputCell.build_meta(
                 kind="dependency",
                 type="dependency",
@@ -52,10 +52,8 @@ class DependenciesCell(LogicCell):
                 dependency=dependency.artifact,
                 state=dependency.state.value,
             )
-            for dependencies in self.result.grouped_by_relation_id().values()
-            for dependency in dependencies
+            for dependency in self.result.dependencies
         ]
-        return cells
 
 
 def relation_cells(directions: tuple[RelationDirection, ...]) -> list[ContentCell]:

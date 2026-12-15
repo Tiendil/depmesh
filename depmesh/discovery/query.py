@@ -6,7 +6,7 @@ from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import PathInput, ProjectPathId, normalize_path
 
 from depmesh.discovery import errors
-from depmesh.discovery.entities import QueryResult, Relation
+from depmesh.discovery.entities import DependencyMatches, QueryResult, Relation
 from depmesh.discovery.rules import evaluate_rule
 from depmesh.domain.entities import ArtifactId, Dependency, RelationId
 from depmesh.filesets import FilesetDiscovery, file_state
@@ -44,8 +44,21 @@ def query_identity_dependencies(
     relation_ids: set[RelationId],
 ) -> Result[QueryResult]:
     """Evaluate a normalized project identity for the selected, validated relation directions."""
-    relation_ids_by_file: dict[ProjectPathId, set[RelationId]] = {}
+    matches: DependencyMatches = {}
+    collect_dependency_matches(discovery, relations, identity, relation_ids=relation_ids, matches=matches).unwrap()
+    return resolve_dependency_matches(matches)
 
+
+@unwrap_to_error
+def collect_dependency_matches(
+    discovery: FilesetDiscovery,
+    relations: tuple[Relation, ...],
+    identity: ProjectPathId,
+    *,
+    relation_ids: set[RelationId],
+    matches: DependencyMatches,
+) -> Result[None]:
+    """Add the selected directions that reach each output path from this input."""
     for relation in relations:
         directions = ((relation.id, False), (relation.reverse_id, True))
         selected = [(name, reverse) for name, reverse in directions if name in relation_ids]
@@ -56,10 +69,15 @@ def query_identity_dependencies(
                 for relation_id, reverse in selected:
                     filenames = evaluate_rule(discovery, rule, identity, reverse=reverse).unwrap()
                     for filename in filenames:
-                        relation_ids_by_file.setdefault(filename, set()).add(relation_id)
+                        matches.setdefault(filename, set()).add(relation_id)
+    return Ok(None)
 
+
+@unwrap_to_error
+def resolve_dependency_matches(matches: DependencyMatches) -> Result[QueryResult]:
+    """Check each output path once, in path order for deterministic failures."""
     dependencies: list[Dependency] = []
-    for filename, matched_relation_ids in sorted(relation_ids_by_file.items()):
+    for filename, matched_relation_ids in sorted(matches.items()):
         state = file_state(filename).unwrap()
         if state is not None:
             dependencies.extend(
@@ -67,4 +85,4 @@ def query_identity_dependencies(
                 for relation_id in matched_relation_ids
             )
 
-    return Ok(QueryResult(dependencies=tuple(sorted(dependencies, key=lambda item: (item.relation, item.artifact)))))
+    return Ok(QueryResult(dependencies=tuple(dependencies)))

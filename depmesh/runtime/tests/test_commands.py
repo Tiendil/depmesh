@@ -15,6 +15,7 @@ from llm_tool_cli.protocol import Protocol
 from llm_tool_cli.protocol.output_cells.base import RenderContext
 from pytest_mock import MockerFixture
 
+from depmesh.discovery import query
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
 from depmesh.filesets import FilesetDefinition, GlobSelection
@@ -194,6 +195,32 @@ class TestDependencies:
         assert new_test not in initial.result.dependencies
         assert new_test in updated.result.dependencies
 
+    def test_checks_each_output_state_once_across_inputs_rules_and_directions(
+        self, collected_output: CollectingEmitter, project: PathInput, mocker: MockerFixture
+    ) -> None:
+        config = Config.model_validate(
+            {
+                "version": 2,
+                "filesets": {"docs": "@/future.md | @/README.md"},
+                "relations": {"links": {"reverse_id": "linked_by", "rules": ["docs => docs", "docs => docs"]}},
+            }
+        )
+        validate_declarations(config).unwrap()
+        artifacts = [ArtifactId("@/future.md"), ArtifactId("README.md"), ArtifactId("future.md")]
+        state = mocker.spy(query, "file_state")
+
+        with workspace.scope(construct_workspace(config)):
+            commands.dependencies(artifacts, [], cwd=project).unwrap()
+
+        assert sorted(call.args[0] for call in state.call_args_list) == ["@/README.md", "@/future.md"]
+        (cell,) = collected_output.cells
+        assert isinstance(cell, DependenciesCell)
+        assert cell.result.dependencies == tuple(
+            Dependency(relation=RelationId(relation), artifact=ArtifactId(artifact), state=file_state)
+            for relation in ("linked_by", "links")
+            for artifact, file_state in (("@/README.md", FileState.present), ("@/future.md", FileState.missing))
+        )
+
     def test_evaluates_distinct_paths_in_order_with_both_selected_directions(
         self, collected_output: CollectingEmitter, project: PathInput, mocker: MockerFixture
     ) -> None:
@@ -201,11 +228,11 @@ class TestDependencies:
         cwd.mkdir()
         (cwd / "a.py").touch()
         artifacts = [ArtifactId("a.py"), ArtifactId("@/README.md"), ArtifactId("@/src/./a.py")]
-        query = mocker.spy(commands, "query_identity_dependencies")
+        collect = mocker.spy(commands, "collect_dependency_matches")
 
         commands.dependencies(artifacts, ["docs", "docs_for", "docs"], cwd=cwd).unwrap()
 
-        assert [call.args[2] for call in query.call_args_list] == ["@/README.md", "@/src/a.py"]
+        assert [call.args[2] for call in collect.call_args_list] == ["@/README.md", "@/src/a.py"]
         cell = collected_output.cells[-1]
         assert isinstance(cell, DependenciesCell)
         assert cell.result.dependencies == (

@@ -61,35 +61,8 @@ class TestDependenciesCell:
         assert {output.id for output in first}.isdisjoint(output.id for output in second)
         assert cell.model_dump() == original
 
-    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
-    def test_render__grouped_markdown_is_sorted_and_deduplicated(self, protocol: Protocol) -> None:
-        result = QueryResult(
-            dependencies=(
-                dependency("tests", "@/tests/b.py"),
-                dependency("specs", "@/specs/a.md"),
-                dependency("tests", "@/tests/a.py", FileState.missing),
-                dependency("tests", "@/tests/a.py", FileState.missing),
-            )
-        )
-
-        cells = DependenciesCell(result=result, directions=(direction("tests", "Tests for café."),)).render(protocol)
-
-        assert payloads(cells) == [
-            {
-                "kind": "dependencies",
-                "media_type": "text/markdown",
-                "content": "- @/specs/a.md",
-                "meta": {"type": "dependencies", "relation": "specs"},
-            },
-            {
-                "kind": "dependencies",
-                "media_type": "text/markdown",
-                "content": "Tests for café.\n\n- @/tests/a.py (missing)\n- @/tests/b.py",
-                "meta": {"type": "dependencies", "relation": "tests"},
-            },
-        ]
-
-    def test_render__automation_keeps_individual_structured_dependencies(self) -> None:
+    @pytest.fixture
+    def dependencies_cell(self) -> DependenciesCell:
         result = QueryResult(
             dependencies=(
                 dependency("tests", "@/b.py", FileState.missing),
@@ -98,10 +71,31 @@ class TestDependenciesCell:
                 dependency("tests", "@/a.py"),
             )
         )
+        return DependenciesCell(result=result, directions=(direction("tests", "Tests for café."),))
 
-        cells = DependenciesCell(result=result, directions=()).render(Protocol.automation)
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__grouped_markdown_is_sorted_and_deduplicated(
+        self, protocol: Protocol, dependencies_cell: DependenciesCell
+    ) -> None:
+        assert payloads(dependencies_cell.render(protocol)) == [
+            {
+                "kind": "dependencies",
+                "media_type": "text/markdown",
+                "content": "- @/a.py",
+                "meta": {"type": "dependencies", "relation": "imports"},
+            },
+            {
+                "kind": "dependencies",
+                "media_type": "text/markdown",
+                "content": "Tests for café.\n\n- @/a.py\n- @/b.py (missing)",
+                "meta": {"type": "dependencies", "relation": "tests"},
+            },
+        ]
 
-        assert payloads(cells) == [
+    def test_render__automation_keeps_individual_structured_dependencies(
+        self, dependencies_cell: DependenciesCell
+    ) -> None:
+        assert payloads(dependencies_cell.render(Protocol.automation)) == [
             {
                 "kind": "dependency",
                 "media_type": None,
