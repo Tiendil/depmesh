@@ -29,6 +29,20 @@ from depmesh.filesets.tests.make import (
 )
 
 
+class TestSelectionValidationContext:
+    def test_validate_physical_selection__allows_fileset_definition(self) -> None:
+        context = make_selection_validation_context(in_fileset=True)
+
+        assert context.validate_physical_selection().unwrap() is None
+
+    def test_validate_physical_selection__rejects_rule_endpoint(self) -> None:
+        context = make_selection_validation_context(in_fileset=False)
+
+        assert context.validate_physical_selection().unwrap_err() == [
+            errors.InvalidSelection(reason="physical selections are not allowed in rules")
+        ]
+
+
 class TestSelection:
     @pytest.mark.parametrize(
         ("first", "second"),

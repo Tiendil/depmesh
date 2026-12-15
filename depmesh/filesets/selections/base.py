@@ -5,9 +5,10 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
 from llm_tool_cli.core.entities import BaseEntity
-from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
+from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
 
+from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
 from depmesh.filesets.entities import (
     BindingAvailability,
@@ -33,6 +34,12 @@ class SelectionValidationContext(NamedTuple):
     fileset_names: frozenset[FilesetName]
     property_names: frozenset[PropertyName]
     in_fileset: bool
+
+    def validate_physical_selection(self) -> Result[None]:
+        """Allow exact paths and globs only in fileset definitions."""
+        if self.in_fileset:
+            return Ok(None)
+        return Err([errors.InvalidSelection(reason="physical selections are not allowed in rules")])
 
 
 class Selection(BaseEntity, ABC):

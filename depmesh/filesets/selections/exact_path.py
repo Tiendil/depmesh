@@ -3,10 +3,9 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
-from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
+from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
 from depmesh.filesets.context import file_state
 from depmesh.filesets.entities import (
@@ -61,6 +60,4 @@ class ExactPathSelection(Selection):
         )
 
     def _validate_self(self, context: SelectionValidationContext) -> Result[None]:
-        if context.in_fileset:
-            return Ok(None)
-        return Err([errors.InvalidSelection(reason="physical selections are not allowed in rules")])
+        return context.validate_physical_selection()

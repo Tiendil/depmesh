@@ -10,7 +10,7 @@ from depmesh.discovery import errors, validate_relations
 from depmesh.discovery.rules import evaluate_rule, validate_rule
 from depmesh.discovery.tests.make import make_relation, make_rule
 from depmesh.domain.entities import RelationId
-from depmesh.filesets import FilesetCatalog, FilesetDiscovery
+from depmesh.filesets import FilesetCatalog, FilesetDiscovery, SelectionExpression
 from depmesh.filesets import errors as fileset_errors
 from depmesh.filesets.entities import BindingName, FilesetName, PropertyName
 from depmesh.filesets.tests.make import (
@@ -77,10 +77,21 @@ class TestValidateRule:
         ]
 
     @pytest.mark.parametrize("endpoint", ["source", "target"])
-    def test_rejects_globs_in_either_endpoint(self, binding_catalog: FilesetCatalog, endpoint: str) -> None:
-        invalid_selection = glob("@/*.py")
-        source = union(reference("source"), invalid_selection) if endpoint == "source" else reference("source")
-        target = union(reference("target"), invalid_selection) if endpoint == "target" else reference("target")
+    @pytest.mark.parametrize(
+        "selection",
+        [
+            exact("@/a.py"),
+            glob("@/*.py"),
+            union(reference("source"), exact("@/a.py")),
+            union(reference("source"), glob("@/*.py")),
+        ],
+        ids=["exact", "glob", "nested_exact", "nested_glob"],
+    )
+    def test_rejects_physical_selections_in_either_endpoint(
+        self, binding_catalog: FilesetCatalog, endpoint: str, selection: SelectionExpression
+    ) -> None:
+        source = selection if endpoint == "source" else reference("source")
+        target = selection if endpoint == "target" else reference("target")
 
         (failure,) = validate_rule(binding_catalog, make_rule(source, target)).unwrap_err()
 
