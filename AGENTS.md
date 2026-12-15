@@ -342,7 +342,7 @@ Both lists include tasks defined in this repository and its vendored files.
 - `mise run harness:initialize` — Initialize harness
 - `mise run harness:load` — Update shared harness
 - `mise run harness:lock:record` — Record applied harness source hashes
-- `mise run harness:specs:return` — Copy imported specifications and workflow fragments back to the shared catalog
+- `mise run harness:return` — Copy project edits back to the shared catalog for all configured files or a requested subset
 
 ### `donna`
 
