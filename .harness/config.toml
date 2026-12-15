@@ -34,7 +34,7 @@ fragments = [
 
 [repository]
 url = "git@github.com:Tiendil/harness.git"
-ref = "main"
+ref = "feature/return-depmesh-changes"
 
 [codex]
 enabled_mcp_servers = []
