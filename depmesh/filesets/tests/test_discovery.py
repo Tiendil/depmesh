@@ -402,9 +402,14 @@ class TestDiscoverSelection:
         if first_exists:
             make_files(tmp_path, "a.py")
         (tmp_path / "linked").symlink_to(tmp_path)
-        catalog = make_valid_catalog(first=define(exact("@/a.py")), invalid=define(glob("@/linked/*.py")))
+        catalog = make_valid_catalog(first=define(glob("@/a.py")), invalid=define(glob("@/linked/*.py")))
 
-        assert discover_matches(catalog, selection).is_err(InvalidProjectPath)
+        expected = (make_selection_partition("@/a.py"),) if first_exists else ()
+        assert discover_matches(catalog, reference("first")).unwrap().partitions == expected
+
+        (failure,) = discover_matches(catalog, selection).unwrap_err()
+        assert isinstance(failure, InvalidProjectPath)
+        assert "fileset `invalid`" in failure.scope
 
     def test_subsequent_queries_observe_filesystem_changes(self, tmp_path: Path) -> None:
         catalog = make_valid_catalog(source=define(glob("@/src/*.py")))
