@@ -118,6 +118,28 @@ fragments = [
   ".harness/agents.md.d/cli_tools/taskwarrior.md",
 ]
 
+[workers]
+root = ".harness/workers"
+shared = [
+  "roles/default.md",
+  "roles/primary.md",
+  "roles/qa_automation.md",
+  "roles/research_analysis.md",
+  "roles/research_document_extractor.md",
+  "roles/reviewer_business.md",
+  "roles/reviewer_technical.md",
+  "roles/reviewer_user_experience.md",
+  "behaviors/communication.md",
+  "behaviors/complex_research.md",
+  "behaviors/complex_research_prohibited.md",
+  "behaviors/consent.md",
+  "behaviors/final_review.md",
+  "behaviors/final_review_prohibited.md",
+  "behaviors/write_ownership.md",
+  "behaviors/writing_tests.md",
+  "behaviors/writing_tests_prohibited.md",
+]
+
 # Codex worker roles. Import paths and inline file references are relative to the repository root.
 # An entry can override whole preset fields. File references in a preset are relative to its directory.
 # Generate .codex/agents/ with mise run harness:generate.
