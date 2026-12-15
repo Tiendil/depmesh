@@ -313,15 +313,23 @@ reverse_id = "linked_by"
         ],
     )
     def test_malformed_unwrap_payload_is_not_rendered_as_expected(
-        self, mocker: MockerFixture, protocol: str, payload: object
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, protocol: str, payload: object
     ) -> None:
+        config_path = tmp_path / "project" / "depmesh.toml"
+        config_path.parent.mkdir()
+        config_path.write_text("version = 2\n", encoding="utf-8")
+        cwd = tmp_path / "outside"
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+
         failure = UnwrapError(error=[])
         failure.details["error"] = payload
-        mocker.patch.object(commands, "relations", side_effect=failure)
+        relations = mocker.patch.object(commands, "relations", side_effect=failure)
 
-        result = CliRunner().invoke(app, ["--protocol", protocol, "relations"])
+        result = CliRunner().invoke(app, ["--config", str(config_path), "--protocol", protocol, "relations"])
 
-        assert result.exception == failure
+        relations.assert_called_once_with()
+        assert result.exception is failure
         assert result.exit_code != 0
         assert not result.stdout
         assert not result.stderr
