@@ -7,7 +7,7 @@ from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets.bindings import Bindings
-from depmesh.filesets.context import file_state, validate_known_fileset
+from depmesh.filesets.context import file_state
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
 from depmesh.filesets.properties import resolve_property_map
 
@@ -35,22 +35,6 @@ def resolve_member_properties(fileset: FilesetName, identity: ProjectPathId) -> 
             return Ok(None)
         with error_scope(f"file `{identity}`", environment=True):
             return resolve_property_map(definition.properties, bindings)
-
-
-@error_scope("fileset query", environment=True)
-@unwrap_to_error
-def resolve_fileset_properties(
-    fileset: FilesetName,
-    identity: ProjectPathId,
-) -> Result[ResolvedProperties | None]:
-    """Resolve a member's properties in the active project.
-
-    Return None for paths outside the fileset.
-    """
-    validate_known_fileset(fileset).unwrap()
-    if file_state(identity).unwrap() is None:
-        return Ok(None)
-    return resolve_member_properties(fileset, identity)
 
 
 @error_scope("rule selection", environment=True)

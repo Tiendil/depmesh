@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from importlib import metadata, resources
@@ -1746,6 +1747,26 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
         assert result.stdout == ""
         assert result.stderr == ""
 
+    @pytest.mark.parametrize("kind", ["directory", "fifo"])
+    def test_inspection_omits_ineligible_paths_matching_a_fileset(self, tmp_path: Path, kind: str) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text('version = 2\n[filesets]\nentries = "@/entry"\n', encoding="utf-8")
+        entry = tmp_path / "entry"
+        if kind == "directory":
+            entry.mkdir()
+        elif hasattr(os, "mkfifo"):
+            os.mkfifo(entry)
+        else:
+            pytest.skip("FIFO creation is unavailable.")
+
+        result = CliRunner().invoke(
+            app, ["--config", str(config_path), "-p", "automation", "filesets", "inspect", "@/entry"]
+        )
+
+        assert result.exit_code == 0
+        assert not result.stdout
+        assert not result.stderr
+
     @pytest.mark.parametrize("arguments", [["list"], ["inspect", "@/../outside"]])
     def test_validates_selected_config_first(self, tmp_path: Path, arguments: list[str]) -> None:
         config_path = tmp_path / "depmesh.toml"
@@ -1786,8 +1807,7 @@ properties = { package = "{package}" }
         assert record["template"] == "{package}"
         content = record["content"]
         assert isinstance(content, str)
-        assert "fileset `packages`" in content
-        assert "file `@/src/api.py`" in content
+        assert "Scope: fileset query > fileset `packages` > file `@/src/api.py` > property `package`" in content
 
 
 class TestSkill:

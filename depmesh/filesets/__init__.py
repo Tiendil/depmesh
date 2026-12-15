@@ -4,7 +4,7 @@ from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionParti
 from depmesh.filesets.catalog import FilesetCatalog, FilesetDefinition
 from depmesh.filesets.context import file_state
 from depmesh.filesets.discovery import FilesetDiscovery, discover_fileset, discover_selection
-from depmesh.filesets.matching import match_selection, resolve_fileset_properties, resolve_member_properties
+from depmesh.filesets.matching import match_selection, resolve_member_properties
 from depmesh.filesets.properties import PropertyDefinitions, PropertyTemplate
 from depmesh.filesets.selections import (
     DifferenceSelection,
@@ -48,7 +48,6 @@ __all__ = [
     "discover_selection",
     "file_state",
     "match_selection",
-    "resolve_fileset_properties",
     "resolve_member_properties",
     "validate_catalog",
     "validate_fixed_groups",

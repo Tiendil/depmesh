@@ -14,7 +14,6 @@ from depmesh.filesets import (
     SelectionExpression,
     errors,
     match_selection,
-    resolve_fileset_properties,
     validate_rule_selection,
 )
 from depmesh.filesets.context import validate_known_fileset
@@ -43,11 +42,6 @@ from depmesh.filesets.tests.make import (
 )
 
 pytestmark = pytest.mark.usefixtures("project_settings")
-
-
-def resolve(catalog: FilesetCatalog, path: str, fileset: str = "subject") -> Result[ResolvedProperties | None]:
-    with workspace_scope(catalog):
-        return resolve_fileset_properties(FilesetName(fileset), ProjectPathId(path))
 
 
 def match(catalog: FilesetCatalog, selection: SelectionExpression, path: str) -> Result[Bindings | None]:
@@ -118,36 +112,22 @@ class TestResolveMemberProperties:
         with workspace_scope(catalog):
             assert resolve_member_properties(FilesetName("subject"), path).unwrap() == expected
 
-    def test_propagates_render_error(self) -> None:
-        catalog = make_valid_catalog(subject=define(glob("@/src/{**package}/{*module}.py"), package="{package}"))
-        path = ProjectPathId("@/src/api.py")
-
-        with workspace_scope(catalog):
-            result = resolve_member_properties(FilesetName("subject"), path)
-
-        assert result.is_err(errors.RequiredPropertyBinding)
-
     def test_propagates_matching_error(self) -> None:
         catalog = make_valid_catalog(subject=define(ambiguous_selection(), module="{module}"))
         path = ProjectPathId("@/src/library/storage/operations.py")
 
         with workspace_scope(catalog):
-            assert resolve_member_properties(FilesetName("subject"), path).is_err(errors.AmbiguousSelection)
+            (failure,) = resolve_member_properties(FilesetName("subject"), path).unwrap_err()
 
+        assert isinstance(failure, errors.AmbiguousSelection)
+        assert failure.scope == ("fileset `subject`", "union")
 
-class TestResolveFilesetProperties:
     def test_member_with_no_properties_returns_empty_map(self) -> None:
         catalog = make_valid_catalog(subject=define(exact("@/README.md")))
 
-        assert resolve(catalog, "@/README.md").unwrap() == {}
-
-    def test_nonmember_returns_none(self) -> None:
-        catalog = make_valid_catalog(subject=define(exact("@/README.md"), kind="documentation"))
-
-        assert resolve(catalog, "@/other.md").unwrap() is None
-
-    def test_unknown_fileset_fails(self) -> None:
-        assert resolve(make_valid_catalog(), "@/a.py").is_err(errors.UnknownFileset)
+        with workspace_scope(catalog):
+            properties = resolve_member_properties(FilesetName("subject"), ProjectPathId("@/README.md")).unwrap()
+        assert properties == {}
 
     @pytest.mark.parametrize(
         ("path", "subject"),
@@ -164,7 +144,9 @@ class TestResolveFilesetProperties:
             )
         )
 
-        assert resolve(catalog, path).unwrap() == {"named_for": subject}
+        with workspace_scope(catalog):
+            properties = resolve_member_properties(FilesetName("subject"), ProjectPathId(path)).unwrap()
+        assert properties == {"named_for": subject}
 
     def test_empty_capture_is_substituted_and_empty_rendered_values_omitted(self) -> None:
         catalog = make_valid_catalog(
@@ -178,7 +160,9 @@ class TestResolveFilesetProperties:
             )
         )
 
-        assert resolve(catalog, "@/src/api.py").unwrap() == {
+        with workspace_scope(catalog):
+            properties = resolve_member_properties(FilesetName("subject"), ProjectPathId("@/src/api.py")).unwrap()
+        assert properties == {
             "module": "api",
             "text": "beforeafter",
             "whitespace": "  literal  ",
@@ -196,7 +180,9 @@ class TestResolveFilesetProperties:
             )
         )
 
-        assert resolve(catalog, path).unwrap() == expected
+        with workspace_scope(catalog):
+            properties = resolve_member_properties(FilesetName("subject"), ProjectPathId(path)).unwrap()
+        assert properties == expected
 
     def test_optional_template_omits_property_for_missing_binding(self) -> None:
         catalog = make_valid_catalog(
@@ -204,16 +190,21 @@ class TestResolveFilesetProperties:
             subject=define(select("base", module=variable("M", optional=True)), module="ffun.{M?}"),
         )
 
-        assert resolve(catalog, "@/a.py").unwrap() == {}
+        with workspace_scope(catalog):
+            properties = resolve_member_properties(FilesetName("subject"), ProjectPathId("@/a.py")).unwrap()
+        assert properties == {}
 
     def test_required_template_fails_on_empty_capture(self) -> None:
         catalog = make_valid_catalog(
             subject=define(glob("@/src/{**package}/{*module}.py"), package="{package}"),
         )
 
-        assert resolve(catalog, "@/src/api.py").unwrap_err() == [
+        with workspace_scope(catalog):
+            result = resolve_member_properties(FilesetName("subject"), ProjectPathId("@/src/api.py"))
+
+        assert result.unwrap_err() == [
             errors.RequiredPropertyBinding(
-                scope=("fileset query", "fileset `subject`", "file `@/src/api.py`", "property `package`"),
+                scope=("fileset `subject`", "file `@/src/api.py`", "property `package`"),
                 binding=BindingName("package"),
                 template="{package}",
             )
@@ -225,7 +216,9 @@ class TestResolveFilesetProperties:
             subject=define(select("source", module=variable("M", optional=True)), module="{M}"),
         )
 
-        assert resolve(catalog, "@/a.py").is_err(errors.RequiredPropertyBinding)
+        with workspace_scope(catalog):
+            result = resolve_member_properties(FilesetName("subject"), ProjectPathId("@/a.py"))
+        assert result.is_err(errors.RequiredPropertyBinding)
 
     def test_required_reference_failure_is_not_hidden_by_earlier_optional_omission(self) -> None:
         catalog = make_valid_catalog(
@@ -239,23 +232,32 @@ class TestResolveFilesetProperties:
             ),
         )
 
-        assert resolve(catalog, "@/src/api.py").is_err(errors.RequiredPropertyBinding)
+        with workspace_scope(catalog):
+            result = resolve_member_properties(FilesetName("subject"), ProjectPathId("@/src/api.py"))
+        assert result.is_err(errors.RequiredPropertyBinding)
 
     def test_substituted_capture_text_is_not_interpreted_again(self) -> None:
         catalog = make_valid_catalog(subject=define(glob("@/src/{*module}.py"), module="before{module}after"))
+        path = ProjectPathId("@/src/{other?}$M[*].py")
 
-        assert resolve(catalog, "@/src/{other?}$M[*].py").unwrap() == {"module": "before{other?}$M[*]after"}
+        with workspace_scope(catalog):
+            properties = resolve_member_properties(FilesetName("subject"), path).unwrap()
+        assert properties == {"module": "before{other?}$M[*]after"}
 
     def test_invalid_rendered_path_is_an_error(self) -> None:
         catalog = make_valid_catalog(subject=define(exact("@/a.py"), path="@/../outside.py"))
 
-        assert resolve(catalog, "@/a.py").is_err(InvalidProjectPath)
+        with workspace_scope(catalog):
+            result = resolve_member_properties(FilesetName("subject"), ProjectPathId("@/a.py"))
+        assert result.is_err(InvalidProjectPath)
 
     def test_rendered_path_pointing_through_symlink_is_rejected(self, tmp_path: Path) -> None:
         (tmp_path / "link.py").symlink_to(tmp_path / "target.py")
         catalog = make_valid_catalog(subject=define(exact("@/a.py"), path="@/link.py"))
 
-        assert resolve(catalog, "@/a.py").is_err(InvalidProjectPath)
+        with workspace_scope(catalog):
+            result = resolve_member_properties(FilesetName("subject"), ProjectPathId("@/a.py"))
+        assert result.is_err(InvalidProjectPath)
 
     def test_bare_reference_does_not_render_or_inherit_referenced_properties(self) -> None:
         catalog = make_valid_catalog(
@@ -263,7 +265,9 @@ class TestResolveFilesetProperties:
             subject=define(reference("source"), kind="alias"),
         )
 
-        assert resolve(catalog, "@/src/api.py").unwrap() == {"kind": "alias"}
+        with workspace_scope(catalog):
+            properties = resolve_member_properties(FilesetName("subject"), ProjectPathId("@/src/api.py")).unwrap()
+        assert properties == {"kind": "alias"}
 
     @pytest.mark.parametrize(
         ("path", "expected"),
@@ -279,13 +283,9 @@ class TestResolveFilesetProperties:
             )
         )
 
-        assert resolve(catalog, path).unwrap() == expected
-
-    def test_existing_directory_has_no_resolved_property_map(self, tmp_path: Path) -> None:
-        (tmp_path / "a.py").mkdir()
-        catalog = make_valid_catalog(subject=define(exact("@/a.py"), module="a"))
-
-        assert resolve(catalog, "@/a.py").unwrap() is None
+        with workspace_scope(catalog):
+            properties = resolve_member_properties(FilesetName("subject"), ProjectPathId(path)).unwrap()
+        assert properties == expected
 
     def test_fileset_selector_can_match_canonical_literal_path_property(self) -> None:
         catalog = make_valid_catalog(
@@ -293,7 +293,9 @@ class TestResolveFilesetProperties:
             subject=define(select("source", target=literal("@/src/api.py")), kind="selected"),
         )
 
-        assert resolve(catalog, "@/src/api.py").unwrap() == {"kind": "selected"}
+        with workspace_scope(catalog):
+            properties = resolve_member_properties(FilesetName("subject"), ProjectPathId("@/src/api.py")).unwrap()
+        assert properties == {"kind": "selected"}
 
 
 class TestMatchSelection:
