@@ -50,15 +50,20 @@ class TestPropertySelection:
         ("selection", "expected"),
         [
             (select("plain", module=variable("M")), ("plain",)),
-            (select(None, kind=literal("code"), module=variable("M")), ("both",)),
-            (select(None, kind=literal("code", MISSING), module=variable("M")), ("module", "both")),
+            (select("both", kind=literal("code")), ("both",)),
+            (select(None, module=variable("M")), ("module", "both", "empty")),
+            (select(None, kind=literal("code"), module=variable("M")), ()),
+            (select(None, kind=literal("test"), module=literal("api")), ("both",)),
+            (select(None, kind=literal("test"), module=literal("other")), ()),
+            (select(None, kind=literal("code", "test"), module=variable("M")), ("both",)),
+            (select(None, kind=literal("code", MISSING), module=variable("M")), ("module", "empty")),
             (
                 select(None, kind=literal(MISSING), module=variable("M", optional=True), identity=variable("P")),
-                ("plain", "module", "kind", "both"),
+                ("plain", "module", "empty"),
             ),
         ],
     )
-    def test__candidate_filesets__filters_only_by_required_property_names_in_catalog_scope(
+    def test__candidate_filesets__filters_catalog_by_required_properties_and_constant_values(
         self, selection: PropertySelection, expected: tuple[str, ...]
     ) -> None:
         catalog = make_valid_catalog(
@@ -66,6 +71,7 @@ class TestPropertySelection:
             module=define(exact("@/module.py"), module="api"),
             kind=define(exact("@/kind.py"), kind="code"),
             both=define(exact("@/both.py"), module="api", kind="test"),
+            empty=define(exact("@/empty.py"), module="", kind=""),
         )
 
         with workspace_scope(catalog):
@@ -119,14 +125,16 @@ class TestPropertySelection:
         )
         scoped = select("source", module=literal("code"))
         required_kind = select(None, kind=literal("source"))
-        whole_catalog = select(None, module=literal("code"))
+        required_module = select(None, module=literal("code"))
+        includes_bad = select(None, module=literal("code", "other"))
 
         with workspace_scope(catalog):
             discovery = FilesetDiscovery()
             expected = (make_selection_partition("@/a.py"),)
             assert scoped.discover_matches(discovery, frozenset()).unwrap().partitions == expected
             assert required_kind.discover_matches(discovery, frozenset()).unwrap().partitions == expected
-            assert whole_catalog.discover_matches(discovery, frozenset()).is_err(InvalidProjectPath)
+            assert required_module.discover_matches(discovery, frozenset()).unwrap().partitions == expected
+            assert includes_bad.discover_matches(discovery, frozenset()).is_err(InvalidProjectPath)
 
     def test_discover_matches__evaluates_constraints_once_per_complete_property_partition(
         self, tmp_path: Path, mocker: MockerFixture
@@ -333,17 +341,23 @@ class TestPropertySelection:
         with workspace_scope(catalog):
             assert selection.match(path, frozenset({BindingName("M")})).unwrap() == expected
 
-    def test_match__skips_filesets_without_the_required_property_before_rendering(self) -> None:
+    @pytest.mark.parametrize(
+        "selection",
+        [
+            select(None, target=variable("P")),
+            select(None, kind=literal("code"), target=variable("P", optional=True)),
+        ],
+    )
+    def test_match__skips_impossible_filesets_before_rendering(self, selection: PropertySelection) -> None:
         catalog = make_valid_catalog(
-            unrelated=define(glob("@/src/{**package}/api.py"), package="{package}"),
-            source=define(exact("@/src/api.py"), module="api"),
+            unrelated=define(glob("@/src/{**package}/api.py"), package="{package}", kind="test"),
+            source=define(exact("@/src/api.py"), target="@/tests/./api.py", kind="code"),
         )
-        selection = select(None, module=variable("M"))
 
         with workspace_scope(catalog):
-            result = selection.match(ProjectPathId("@/src/api.py"), frozenset({BindingName("M")}))
+            result = selection.match(ProjectPathId("@/src/api.py"), frozenset({BindingName("P")}))
 
-        assert result.unwrap() == make_bindings(M="api")
+        assert result.unwrap() == make_bindings(P="@/tests/api.py")
 
     def test_match__catalog_wide_missing_selector_accepts_undeclared_property_in_member(self) -> None:
         catalog = make_valid_catalog(source=define(exact("@/a.py")), other=define(exact("@/b.py"), module="other"))
@@ -386,7 +400,13 @@ class TestPropertySelection:
             assert selection.match(path, frozenset()).unwrap() is None
 
     @pytest.mark.parametrize(
-        "selection", [select("source", module=literal("library")), select("source", kind=literal("code"))]
+        "selection",
+        [
+            select("source", module=literal("library")),
+            select("source", kind=literal("code")),
+            select(None, module=literal("library")),
+            select(None, kind=literal("code")),
+        ],
     )
     def test_match__constraints_cannot_choose_or_hide_ambiguous_referenced_assignment(
         self, selection: PropertySelection

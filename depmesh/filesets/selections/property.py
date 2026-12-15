@@ -56,19 +56,29 @@ class PropertySelection(Selection):
             return
 
         required: set[PropertyName] = set()
+        literals: list[tuple[PropertyName, LiteralConstraint]] = []
         for name, constraint in self.properties.items():
             match constraint:
                 case VariableConstraint(optional=optional):
                     requires_declaration = not optional and name != IDENTITY_SELECTOR
                 case LiteralConstraint(values=choices):
                     requires_declaration = MISSING not in choices
+                    literals.append((name, constraint))
                 case _:
                     assert_never(constraint)
             if requires_declaration:
                 required.add(name)
 
         for fileset, definition in workspace.get().catalog.definitions.items():
-            if required <= definition.properties.keys():
+            if not required <= definition.properties.keys():
+                continue
+            for name, literal in literals:
+                template = definition.properties.get(name)
+                if template is None or template.references():
+                    continue
+                if (template.root or MISSING) not in literal.values:
+                    break
+            else:
                 yield fileset
 
     @unwrap_to_error
