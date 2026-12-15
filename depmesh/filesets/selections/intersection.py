@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, ClassVar
 
 import pydantic
-from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets.bindings import Bindings, SelectionMatches
@@ -13,7 +12,7 @@ from depmesh.filesets.entities import (
     BindingName,
     StructuralSelectorKey,
 )
-from depmesh.filesets.selections.base import SetOperation
+from depmesh.filesets.selections.base import Evaluation, SetOperation
 
 if TYPE_CHECKING:
     from depmesh.filesets.discovery import FilesetDiscovery
@@ -26,32 +25,34 @@ class IntersectionSelection(SetOperation):
 
     operands: tuple[SelectionExpression, ...] = pydantic.Field(min_length=1)
 
-    @unwrap_to_error
-    def discover_matches(
+    def discovery_steps(
         self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]
-    ) -> Result[SelectionMatches]:
+    ) -> Evaluation[SelectionMatches]:
         operand_names = relevant | self.shared_binding_names()
-        matches = [operand.discover_matches(discovery, operand_names).unwrap() for operand in self.operands]
+        matches = []
+        for operand in self.operands:
+            matches.append((yield from operand.discovery_steps(discovery, operand_names)))
         combined = matches[0]
         for other in matches[1:]:
             combined = combined.intersect(other)
         missing_filenames = frozenset(filename for match in matches for filename in match.missing_filenames)
-        return self._match_missing(discovery.matcher, relevant, combined.project(relevant), missing_filenames)
+        return self._match_missing(discovery.matcher, relevant, combined.project(relevant), missing_filenames).unwrap()
 
-    @unwrap_to_error
-    def match(
+    def match_steps(
         self,
         matcher: FilesetMatcher,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
-    ) -> Result[Bindings | None]:
+    ) -> Evaluation[Bindings | None]:
         operand_names = relevant | self.shared_binding_names()
-        matches = [operand.match(matcher, identity, operand_names).unwrap() for operand in self.operands]
+        matches = []
+        for operand in self.operands:
+            matches.append((yield from operand.match_steps(matcher, identity, operand_names)))
         successful = [bindings for bindings in matches if bindings is not None]
         if len(successful) != len(matches):
-            return Ok(None)
+            return None
         merged = Bindings().merge(*successful)
-        return Ok(None if merged is None else merged.project(relevant))
+        return None if merged is None else merged.project(relevant)
 
     def shared_binding_names(self) -> frozenset[BindingName]:
         """Return binding names that can be supplied by more than one operand."""

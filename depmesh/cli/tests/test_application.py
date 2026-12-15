@@ -74,6 +74,28 @@ properties = { module = "{module}" }
     )
 
 
+@pytest.fixture(params=["bare", "scoped"])
+def deep_reference_config(tmp_path: Path, request: pytest.FixtureRequest) -> Path:
+    touch(tmp_path / "source.py")
+    constraint = "[identity=$P]" if request.param == "scoped" else ""
+    links = "\n".join(f'f{i} = "f{i + 1}{constraint}"' for i in range(250))
+    path = tmp_path / "depmesh.toml"
+    path.write_text(
+        f"""version = 2
+[relations.links]
+reverse_id = "linked_by"
+rules = ["source => f0"]
+
+[filesets]
+source = "@/source.py"
+{links}
+f250 = "@/future.py & @/f*.py"
+""",
+        encoding="utf-8",
+    )
+    return path
+
+
 class SharedFailure(shared_errors.EnvironmentError):
     code: str = "shared_failure"
     context: str
@@ -523,6 +545,29 @@ class TestApp:
 
 
 class TestDependencies:
+    @pytest.mark.parametrize(
+        ("relation", "artifact", "dependency", "state"),
+        [
+            ("links", "@/source.py", "@/future.py", "missing"),
+            ("linked_by", "@/future.py", "@/source.py", "present"),
+        ],
+    )
+    def test_follows_deep_references_without_evaluating_unrelated_filesets(
+        self, deep_reference_config: Path, relation: str, artifact: str, dependency: str, state: str
+    ) -> None:
+        # Both paths have conflicting module bindings in this unrelated fileset.
+        with deep_reference_config.open("a", encoding="utf-8") as config:
+            config.write('unused = { files = "@/{*module} | @/{*module}.py", properties = { module = "{module}" } }\n')
+
+        result = CliRunner().invoke(
+            app, ["--config", str(deep_reference_config), "-p", "automation", "dependencies", "-r", relation, artifact]
+        )
+
+        assert result.exit_code == 0, result.exception
+        assert cell_payloads(json_lines(result.stdout)) == [
+            {"type": "dependency", "relation": relation, "dependency": dependency, "state": state, "content": None}
+        ]
+
     def test_automation_reverse_filter_limits_results(self, tmp_path: Path) -> None:
         write_project(tmp_path)
         config_path = tmp_path / "depmesh.toml"
@@ -1597,6 +1642,22 @@ docs = "@/guide.md | @/./README.md"
 
 
 class TestFilesets:
+    def test_inspects_a_missing_member_through_deep_references(self, deep_reference_config: Path) -> None:
+        result = CliRunner().invoke(
+            app, ["--config", str(deep_reference_config), "-p", "automation", "filesets", "inspect", "@/future.py"]
+        )
+
+        assert result.exit_code == 0, result.exception
+        assert cell_payloads(json_lines(result.stdout)) == [
+            {
+                "type": "fileset_memberships",
+                "artifact": "@/future.py",
+                "state": "missing",
+                "memberships": {f"f{i}": {} for i in range(251)},
+                "content": None,
+            }
+        ]
+
     def test_group_help_lists_subcommands(self, tmp_path: Path) -> None:
         result = CliRunner().invoke(app, ["--config", str(tmp_path / "missing.toml"), "filesets", "--help"])
 

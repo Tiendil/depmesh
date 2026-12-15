@@ -231,7 +231,7 @@ class TestInspectFilesetMemberships:
     def test_shares_matches_only_within_one_inspection(
         self, collected_output: CollectingEmitter, project: PathInput, mocker: MockerFixture
     ) -> None:
-        evaluate = mocker.spy(FilesetDefinition, "match")
+        evaluate = mocker.spy(FilesetDefinition, "match_steps")
         for path in ("@/a.py", "@/b.py"):
             config = Config.model_validate({"version": 2, "filesets": {"base": path, "alias": "base"}})
             validate_declarations(config).unwrap()

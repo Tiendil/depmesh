@@ -9,6 +9,7 @@ from depmesh.filesets.bindings import SelectionMatches
 from depmesh.filesets.entities import DeclaredPropertyName, FilesetName, FilesetPartition, FileStates, PropertyValue
 from depmesh.filesets.matching import FilesetMatcher
 from depmesh.filesets.properties import resolve_property_map
+from depmesh.filesets.selections.base import Evaluation, evaluate
 
 if TYPE_CHECKING:
     from depmesh.filesets.selections import SelectionExpression
@@ -26,16 +27,21 @@ class FilesetDiscovery:
         self._fileset_matches: dict[FilesetName, SelectionMatches] = {}
         self._fileset_partitions: dict[FilesetName, tuple[FilesetPartition, ...]] = {}
 
-    @unwrap_to_error
     def discover_fileset_matches(self, fileset: FilesetName) -> Result[SelectionMatches]:
         """Discover a declared fileset's matches without rendering its own properties."""
+        if fileset in self._fileset_matches:
+            return Ok(self._fileset_matches[fileset])
+        return evaluate(self.resolve(fileset), self.resolve)
+
+    def resolve(self, fileset: FilesetName) -> Evaluation[SelectionMatches]:
+        """Cache the matches once every requested reference has been resolved."""
         if fileset not in self._fileset_matches:
             from depmesh.workspace import workspace
 
             with error_scope(f"fileset `{fileset}`", environment=True):
-                matches = workspace.get().catalog.definitions[fileset].discover_matches(self).unwrap()
-                self._fileset_matches[fileset] = matches
-        return Ok(self._fileset_matches[fileset])
+                definition = workspace.get().catalog.definitions[fileset]
+                self._fileset_matches[fileset] = yield from definition.discovery_steps(self)
+        return self._fileset_matches[fileset]
 
     @unwrap_to_error
     def discover_fileset(self, fileset: FilesetName) -> Result[tuple[FilesetPartition, ...]]:

@@ -32,6 +32,7 @@ from depmesh.filesets.tests.make import (
     intersection,
     literal,
     make_bindings,
+    make_catalog_with_competing_failures,
     make_files,
     make_selection_partition,
     make_valid_catalog,
@@ -98,6 +99,21 @@ class TestFilesetDiscovery:
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.scope == ("rule selection", "fileset `subject`", "fileset `source`", "union")
         assert following.scope == ("rule selection",)
+
+    def test_discover_fileset_matches__reports_property_failure_before_later_ambiguity(self, tmp_path: Path) -> None:
+        make_files(tmp_path, "src/api.py")
+        with workspace_scope(make_catalog_with_competing_failures()):
+            (failure,) = FilesetDiscovery().discover_fileset_matches(FilesetName("subject")).unwrap_err()
+
+        assert isinstance(failure, errors.RequiredPropertyBinding)
+        assert failure.scope == (
+            "fileset `subject`",
+            "union",
+            "property selection",
+            "fileset `source`",
+            "file `@/src/api.py`",
+            "property `package`",
+        )
 
     def test_discover_fileset__renders_once_per_binding_group_then_regroups_complete_properties(
         self, tmp_path: Path, mocker: MockerFixture

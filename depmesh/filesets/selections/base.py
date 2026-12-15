@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Callable, Generator, Iterator
 from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
 from llm_tool_cli.core.entities import BaseEntity
@@ -27,6 +27,33 @@ from depmesh.filesets.entities import (
 if TYPE_CHECKING:
     from depmesh.filesets.discovery import FilesetDiscovery
     from depmesh.filesets.matching import FilesetMatcher
+
+
+type Evaluation[T] = Generator[FilesetName, None, T]
+
+
+@unwrap_to_error
+def evaluate[T](steps: Evaluation[T], resolve: Callable[[FilesetName], Evaluation[T]]) -> Result[T]:
+    """Run a selection, suspending it until each requested fileset has been cached.
+
+    Only operands within one expression delegate with yield from. Each fileset
+    has its own generator so reference depth does not consume the Python stack.
+    """
+    stack = [steps]
+    try:
+        while True:
+            try:
+                fileset = next(stack[-1])
+            except StopIteration as finished:
+                stack.pop()
+                if not stack:
+                    return Ok(finished.value)
+            else:
+                stack.append(resolve(fileset))
+    finally:
+        # A failed child leaves its parents suspended inside their error scopes.
+        for pending in reversed(stack):
+            pending.close()
 
 
 class SelectionValidationContext(NamedTuple):
@@ -57,6 +84,13 @@ class Selection(BaseEntity, ABC):
         Every discovered filename belongs to exactly one returned partition.
         """
         ...
+
+    def discovery_steps(
+        self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]
+    ) -> Evaluation[SelectionMatches]:
+        """Resolve a leaf's reference before discovering its members."""
+        yield from self._references()
+        return self.discover_matches(discovery, relevant).unwrap()
 
     @unwrap_to_error
     def _match_missing(
@@ -97,6 +131,17 @@ class Selection(BaseEntity, ABC):
         Return relevant bindings on success, or None for no match.
         """
         ...
+
+    def match_steps(
+        self, matcher: FilesetMatcher, identity: ProjectPathId, relevant: frozenset[BindingName]
+    ) -> Evaluation[Bindings | None]:
+        """Resolve a leaf's reference before matching one path."""
+        yield from self._references()
+        return self.match(matcher, identity, relevant).unwrap()
+
+    def _references(self) -> Iterator[FilesetName]:
+        """A leaf in a fileset definition references at most one named fileset."""
+        return iter(self.referenced_filesets())
 
     @abstractmethod
     def binding_availability(self) -> BindingAvailability:
@@ -162,6 +207,16 @@ class SetOperation(Selection):
     """A selection with operands addressed by field name and position."""
 
     operand_field: ClassVar[str]
+
+    def discover_matches(
+        self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]
+    ) -> Result[SelectionMatches]:
+        return evaluate(self.discovery_steps(discovery, relevant), discovery.resolve)
+
+    def match(
+        self, matcher: FilesetMatcher, identity: ProjectPathId, relevant: frozenset[BindingName]
+    ) -> Result[Bindings | None]:
+        return evaluate(self.match_steps(matcher, identity, relevant), lambda name: matcher.resolve(name, identity))
 
     def located_children(self, location: SelectionLocation) -> Iterator[tuple[Selection, SelectionLocation]]:
         """Visit operands in declaration order, even when comparison ignores order."""

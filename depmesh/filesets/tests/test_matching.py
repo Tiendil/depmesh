@@ -32,6 +32,7 @@ from depmesh.filesets.tests.make import (
     intersection,
     literal,
     make_bindings,
+    make_catalog_with_competing_failures,
     make_files,
     make_valid_catalog,
     reference,
@@ -56,7 +57,7 @@ class TestFilesetMatcher:
         for index in range(2, 19):
             definitions[f"f{index}"] = define(union(reference(f"f{index - 2}"), reference(f"f{index - 1}")))
         catalog = make_valid_catalog(**definitions)
-        evaluate = mocker.spy(FilesetDefinition, "match")
+        evaluate = mocker.spy(FilesetDefinition, "match_steps")
         subject = FilesetName("f18")
 
         with workspace_scope(catalog):
@@ -104,13 +105,8 @@ class TestFilesetMatcher:
                 assert failure.scope == (parent, "fileset `subject`", "fileset `source`", "union")
                 assert following.scope == (parent,)
 
-    def test_match_fileset__resolves_required_properties_of_referenced_selector(self) -> None:
-        catalog = make_valid_catalog(
-            source=define(glob("@/src/{**package}/{*module}.py"), package="{package}"),
-            subject=define(select("source", package=literal("core"))),
-        )
-
-        with workspace_scope(catalog):
+    def test_match_fileset__reports_property_failure_before_later_ambiguity(self) -> None:
+        with workspace_scope(make_catalog_with_competing_failures()):
             (failure,) = (
                 FilesetMatcher().match_fileset(FilesetName("subject"), ProjectPathId("@/src/api.py")).unwrap_err()
             )
@@ -118,6 +114,7 @@ class TestFilesetMatcher:
         assert isinstance(failure, errors.RequiredPropertyBinding)
         assert failure.scope == (
             "fileset `subject`",
+            "union",
             "property selection",
             "fileset `source`",
             "file `@/src/api.py`",
@@ -356,7 +353,7 @@ class TestFilesetMatcher:
         path = ProjectPathId("@/src/api.py")
         scoped = select("source", module=variable("M"))
         catalog_wide = select(None, module=variable("N"))
-        evaluate = mocker.spy(FilesetDefinition, "match")
+        evaluate = mocker.spy(FilesetDefinition, "match_steps")
 
         with workspace_scope(catalog):
             matcher = FilesetMatcher()

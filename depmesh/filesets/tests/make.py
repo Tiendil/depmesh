@@ -122,6 +122,15 @@ def ambiguous_selection() -> UnionSelection:
     return union(glob("@/src/{*module}/**/*.py"), glob("@/src/*/{*module}/*.py"))
 
 
+def make_catalog_with_competing_failures() -> FilesetCatalog:
+    """For @/src/api.py the required package capture is empty and the later reference binds two module names."""
+    return make_valid_catalog(
+        ambiguous=define(union(glob("@/src/{*module}"), glob("@/src/{*module}.py")), module="{module}"),
+        source=define(glob("@/src/{**package}/api.py"), package="{package}"),
+        subject=define(union(select("source", package=literal("core")), reference("ambiguous"))),
+    )
+
+
 def make_bindings(**values: str | MissingValue) -> Bindings:
     return Bindings(
         {BindingName(name): BindingText(value) if isinstance(value, str) else value for name, value in values.items()}

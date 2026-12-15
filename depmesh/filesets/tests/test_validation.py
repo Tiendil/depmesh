@@ -36,7 +36,7 @@ from depmesh.filesets.tests.make import (
     union,
     variable,
 )
-from depmesh.filesets.validation import _property_naming_errors
+from depmesh.filesets.validation import _cycle_errors, _property_naming_errors
 
 
 class TestMakeValidCatalog:
@@ -76,6 +76,19 @@ class TestMakeValidCatalog:
 class TestValidateCatalog:
     def test_empty_catalog_is_valid(self) -> None:
         assert validate_catalog(make_catalog()).is_ok()
+
+    def test_accepts_deep_forward_references(self) -> None:
+        chain = {f"f{i}": define(reference(f"f{i + 1}")) for i in range(1100)}
+        chain["f1100"] = define(exact("@/future.py"))
+
+        assert validate_catalog(make_catalog(**chain)).is_ok()
+
+    def test_reports_deep_cycle_without_the_leading_reference(self) -> None:
+        chain = {f"f{i}": define(reference(f"f{i + 1}")) for i in range(1100)}
+        chain["f1100"] = define(reference("f1"))
+        cycle = tuple(FilesetName(f"f{i}") for i in range(1, 1101)) + (FilesetName("f1"),)
+
+        assert validate_catalog(make_catalog(**chain)).unwrap_err() == [errors.CircularFilesetReference(cycle=cycle)]
 
     def test_forward_references_include_scoped_property_selections(self) -> None:
         catalog = make_catalog(
@@ -212,6 +225,23 @@ class TestValidateCatalog:
         catalog = make_catalog(subject=define(ambiguous_selection(), module="{module}"))
 
         assert validate_catalog(catalog).is_ok()
+
+
+class TestCycleErrors:
+    def test_visits_roots_in_declaration_order_and_references_in_name_order(self) -> None:
+        root, left, right, other = map(FilesetName, ("root", "left", "right", "other"))
+        graph = {
+            root: frozenset({right, left}),
+            right: frozenset({root}),
+            left: frozenset({root}),
+            other: frozenset({other}),
+        }
+
+        assert _cycle_errors(graph) == [
+            errors.CircularFilesetReference(cycle=(root, left, root)),
+            errors.CircularFilesetReference(cycle=(root, right, root)),
+            errors.CircularFilesetReference(cycle=(other, other)),
+        ]
 
 
 class TestPropertyNamingErrors:

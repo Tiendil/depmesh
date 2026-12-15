@@ -4,7 +4,6 @@ from typing import TYPE_CHECKING, ClassVar
 
 import pydantic
 from llm_tool_cli.core.errors import error_scope
-from llm_tool_cli.core.result import Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets.bindings import Bindings, SelectionMatches, agree_matches
@@ -14,7 +13,7 @@ from depmesh.filesets.entities import (
     BindingName,
     StructuralSelectorKey,
 )
-from depmesh.filesets.selections.base import SetOperation
+from depmesh.filesets.selections.base import Evaluation, SetOperation
 
 if TYPE_CHECKING:
     from depmesh.filesets.discovery import FilesetDiscovery
@@ -38,25 +37,27 @@ class UnionSelection(SetOperation):
             positions[key] = index
         return self
 
-    @unwrap_to_error
-    def discover_matches(
+    def discovery_steps(
         self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]
-    ) -> Result[SelectionMatches]:
+    ) -> Evaluation[SelectionMatches]:
         with error_scope("union", environment=True):
-            matches = [alternative.discover_matches(discovery, relevant).unwrap() for alternative in self.alternatives]
+            matches = []
+            for alternative in self.alternatives:
+                matches.append((yield from alternative.discovery_steps(discovery, relevant)))
             combined = SelectionMatches.union(matches).unwrap()
-        return self._match_missing(discovery.matcher, relevant, combined, combined.missing_filenames)
+        return self._match_missing(discovery.matcher, relevant, combined, combined.missing_filenames).unwrap()
 
-    @error_scope("union", environment=True)
-    @unwrap_to_error
-    def match(
+    def match_steps(
         self,
         matcher: FilesetMatcher,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
-    ) -> Result[Bindings | None]:
-        matches = [alternative.match(matcher, identity, relevant).unwrap() for alternative in self.alternatives]
-        return agree_matches(identity, matches)
+    ) -> Evaluation[Bindings | None]:
+        with error_scope("union", environment=True):
+            matches = []
+            for alternative in self.alternatives:
+                matches.append((yield from alternative.match_steps(matcher, identity, relevant)))
+            return agree_matches(identity, matches).unwrap()
 
     def binding_availability(self) -> BindingAvailability:
         availabilities = tuple(alternative.binding_availability() for alternative in self.alternatives)

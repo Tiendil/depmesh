@@ -10,6 +10,7 @@ from depmesh.filesets.bindings import Bindings
 from depmesh.filesets.context import file_state
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
 from depmesh.filesets.properties import resolve_property_map
+from depmesh.filesets.selections.base import Evaluation, evaluate
 
 if TYPE_CHECKING:
     from depmesh.filesets.selections import SelectionExpression
@@ -28,14 +29,18 @@ class FilesetMatcher:
         key = (fileset, identity)
         if key in self._matches:
             return Ok(self._matches[key])
+        return evaluate(self.resolve(fileset, identity), lambda name: self.resolve(name, identity))
 
-        from depmesh.workspace import workspace
+    def resolve(self, fileset: FilesetName, identity: ProjectPathId) -> Evaluation[Bindings | None]:
+        """Cache a completed match or nonmatch for this identity."""
+        key = (fileset, identity)
+        if key not in self._matches:
+            from depmesh.workspace import workspace
 
-        with error_scope(f"fileset `{fileset}`", environment=True):
-            result = workspace.get().catalog.definitions[fileset].match(self, identity)
-        if result.is_ok():
-            self._matches[key] = result.unwrap()
-        return result
+            with error_scope(f"fileset `{fileset}`", environment=True):
+                definition = workspace.get().catalog.definitions[fileset]
+                self._matches[key] = yield from definition.match_steps(self, identity)
+        return self._matches[key]
 
     @unwrap_to_error
     def resolve_member_properties(

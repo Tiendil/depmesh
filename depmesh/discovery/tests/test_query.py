@@ -71,7 +71,7 @@ class TestQueryFilesetDependencies:
         rule = make_rule(python_files, intersection(reference("explicit"), python_files))
         relations = (make_relation(rules=(rule,)),)
         validate_relations(catalog, relations).unwrap()
-        evaluate = mocker.spy(FilesetDefinition, "match")
+        evaluate = mocker.spy(FilesetDefinition, "match_steps")
 
         with workspace_scope(catalog):
             result = query_fileset_dependencies(FilesetDiscovery(), relations, ArtifactId("@/future.py")).unwrap()

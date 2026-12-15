@@ -159,21 +159,22 @@ def _property_naming_errors(definition: FilesetDefinition) -> EnvironmentErrors:
 def _cycle_errors(graph: Mapping[FilesetName, frozenset[FilesetName]]) -> EnvironmentErrors:
     problems: EnvironmentErrors = []
     completed: set[FilesetName] = set()
-    chain: list[FilesetName] = []
-
-    def visit(name: FilesetName) -> None:
-        if name in chain:
-            problems.append(errors.CircularFilesetReference(cycle=tuple(chain[chain.index(name) :] + [name])))
-            return
-        if name in completed:
-            return
-        chain.append(name)
-        for reference in sorted(graph[name]):
-            if reference in graph:
-                visit(reference)
-        chain.pop()
-        completed.add(name)
-
-    for fileset in graph:
-        visit(fileset)
+    for root in graph:
+        if root in completed:
+            continue
+        positions = {root: 0}
+        stack = [(root, iter(sorted(graph[root])))]
+        while stack:
+            name, references = stack[-1]
+            reference = next(references, None)
+            if reference is None:
+                stack.pop()
+                del positions[name]
+                completed.add(name)
+            elif reference in positions:
+                cycle = tuple(fileset for fileset, _ in stack[positions[reference] :]) + (reference,)
+                problems.append(errors.CircularFilesetReference(cycle=cycle))
+            elif reference in graph and reference not in completed:
+                positions[reference] = len(stack)
+                stack.append((reference, iter(sorted(graph[reference]))))
     return problems

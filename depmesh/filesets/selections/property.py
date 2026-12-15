@@ -61,6 +61,11 @@ class PropertySelection(Selection):
             ):
                 yield fileset
 
+    def _references(self) -> Iterator[FilesetName]:
+        if self.fileset is not None:
+            with error_scope("property selection", environment=True):
+                yield self.fileset
+
     @unwrap_to_error
     def discover_matches(
         self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]

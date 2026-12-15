@@ -14,7 +14,7 @@ from depmesh.filesets.entities import (
     fileset_owner,
 )
 from depmesh.filesets.selections import SelectionExpression
-from depmesh.filesets.selections.base import Selection
+from depmesh.filesets.selections.base import Evaluation, Selection, evaluate
 from depmesh.filesets.tests.make import (
     difference,
     exact,
@@ -27,6 +27,41 @@ from depmesh.filesets.tests.make import (
     union,
     variable,
 )
+
+
+class TestEvaluate:
+    def test_finishes_nested_requests_in_order_and_returns_the_root_result(self) -> None:
+        completed: list[FilesetName] = []
+
+        def resolve(name: FilesetName) -> Evaluation[FilesetName]:
+            if name == "root":
+                yield FilesetName("first")
+                yield FilesetName("second")
+            elif name == "first":
+                yield FilesetName("leaf")
+            completed.append(name)
+            return name
+
+        assert evaluate(resolve(FilesetName("root")), resolve).unwrap() == "root"
+        assert completed == ["leaf", "first", "second", "root"]
+
+    def test_closes_suspended_parents_in_reverse_order_and_propagates_unexpected_failure(self) -> None:
+        closed: list[FilesetName] = []
+        failure = RuntimeError("unexpected failure")
+
+        def resolve(name: FilesetName) -> Evaluation[None]:
+            if name == "leaf":
+                raise failure
+            try:
+                yield FilesetName("child" if name == "root" else "leaf")
+            finally:
+                closed.append(name)
+
+        with pytest.raises(RuntimeError) as caught:
+            evaluate(resolve(FilesetName("root")), resolve)
+
+        assert caught.value is failure
+        assert closed == ["child", "root"]
 
 
 class TestSelectionValidationContext:
