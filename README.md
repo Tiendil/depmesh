@@ -265,5 +265,4 @@ mise run harness:generate
 The checkout lives in `.vendor/shared-harness` and uses the repository and reference configured in [`.harness/config.toml`](./.harness/config.toml).
 For an approved update, run `mise run harness:load`, then refresh affected selected specifications and workflow fragments with `mise run harness:specs:install` and `mise run harness:workflows:install`.
 Run `mise run harness:generate` to regenerate agent instructions and Codex configuration and roles.
-Its final lock check fails if harness sources differ from the recorded lock.
 Review the installed copies and generated outputs before recording the approved source lock with `mise run harness:lock:record`, then verify it with `mise run harness:lock:check`.
