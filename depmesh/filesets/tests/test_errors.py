@@ -53,6 +53,16 @@ class TestOverlappingSelectionPartitions:
         assert "'@/src/a.py' belongs to multiple partitions" in str(error)
 
 
+class TestGlobEnumerationMismatch:
+    def test_str__identifies_file_and_glob(self) -> None:
+        error = errors.GlobEnumerationMismatch(
+            details={"pattern": "@/src/{*module}.py", "identity": ProjectPathId("@/src/api.md")}
+        )
+
+        assert "Enumerated file '@/src/api.md'" in str(error)
+        assert "does not match glob '@/src/{*module}.py'" in str(error)
+
+
 class TestDuplicatePhysicalSelector:
     def test_from_occurrences__renders_fileset_and_nested_operand_locations(self) -> None:
         path = ProjectPathId("@/README.md")

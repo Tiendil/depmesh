@@ -33,6 +33,10 @@ class OverlappingSelectionPartitions(InternalError):
     )
 
 
+class GlobEnumerationMismatch(InternalError):
+    message_template = "Enumerated file {identity!r} does not match glob {pattern!r}."
+
+
 class EnvironmentError(core_errors.EnvironmentError):
     cli_exit_code: ClassVar[ExitCode] = ExitCode.configuration_error
     code: str = "fileset_error"

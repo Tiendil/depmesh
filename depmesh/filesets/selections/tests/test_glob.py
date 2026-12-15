@@ -78,6 +78,16 @@ class TestGlobSelection:
 
         assert glob("@/*.py").discover_matches(discovery, frozenset()).is_err(FilesUnreadable)
 
+    def test_discover_matches__raises_for_enumerated_file_outside_pattern(self, mocker: MockerFixture) -> None:
+        selection = glob("src/./{*module}.py")
+        identity = ProjectPathId("@/src/api.md")
+        mocker.patch("depmesh.filesets.selections.glob.enumerate_files", return_value=Ok([identity]))
+
+        with pytest.raises(errors.GlobEnumerationMismatch) as failure:
+            selection.discover_matches(FilesetDiscovery(), frozenset({BindingName("module")}))
+
+        assert failure.value.details == {"pattern": "@/src/{*module}.py", "identity": identity}
+
     @pytest.mark.parametrize(
         ("identity", "relevant", "expected"),
         [

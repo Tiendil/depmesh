@@ -8,6 +8,7 @@ from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectGlobPattern, ProjectPathId, enumerate_files
 
+from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
 from depmesh.filesets.entities import (
     BindingAvailability,
@@ -67,10 +68,9 @@ class GlobSelection(Selection):
         partitions: list[SelectionPartition] = []
         for identity in sorted(filenames):
             bindings = self._match_pattern(identity, relevant)
-            if bindings is not None:
-                partitions.append(
-                    SelectionPartition(bindings=bindings, files=FileStates(present_filenames=(identity,)))
-                )
+            if bindings is None:
+                raise errors.GlobEnumerationMismatch(details={"pattern": self.pattern, "identity": identity})
+            partitions.append(SelectionPartition(bindings=bindings, files=FileStates(present_filenames=(identity,))))
         return Ok(SelectionMatches.from_partitions(partitions))
 
     def match(
