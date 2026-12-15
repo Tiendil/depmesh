@@ -1,4 +1,6 @@
-skills = ["session"]
+[skills]
+root = ".agents/skills"
+shared = ["session"]
 
 [specifications]
 root = "specs"
