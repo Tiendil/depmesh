@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
-from typing import TYPE_CHECKING, Annotated
+from collections.abc import Iterator, Mapping
+from typing import TYPE_CHECKING, Annotated, Self
 
 import pydantic
 from llm_tool_cli.config.project import project_config
@@ -30,14 +30,28 @@ if TYPE_CHECKING:
 
 class GlobSelection(Selection):
     pattern: Annotated[str, pydantic.StringConstraints(strict=True, min_length=1)]
+    _parsed_pattern: ProjectGlobPattern = pydantic.PrivateAttr()
 
-    @pydantic.field_validator("pattern")
-    @classmethod
-    def validate_pattern(cls, value: str) -> str:
-        pattern = ProjectGlobPattern.parse(value)
+    def model_post_init(self, context: object) -> None:
+        pattern = ProjectGlobPattern.parse(self.pattern)
         if pattern.is_err():
-            raise ValueError(pattern.unwrap_err()[0].format_message())
-        return pattern.unwrap().text
+            error = ValueError(pattern.unwrap_err()[0].format_message())
+            raise pydantic.ValidationError.from_exception_data(
+                type(self).__name__,
+                [{"type": "value_error", "loc": ("pattern",), "input": self.pattern, "ctx": {"error": error}}],
+            )
+        self._parsed_pattern = pattern.unwrap()
+        object.__setattr__(self, "pattern", self._parsed_pattern.text)
+
+    def __deepcopy__(self, memo: dict[int, object] | None = None) -> Self:
+        # Both values are immutable, and ProjectGlobPattern cannot be deep-copied.
+        return self.__copy__()
+
+    def model_copy(self, *, update: Mapping[str, object] | None = None, deep: bool = False) -> Self:
+        # Pydantic's copy updates skip initialization and would keep the previous matcher.
+        if update and "pattern" in update:
+            return self.model_validate(update)
+        return super().model_copy(update=update, deep=deep)
 
     @unwrap_to_error
     def discover_matches(
@@ -46,57 +60,52 @@ class GlobSelection(Selection):
         filenames = enumerate_files(project_config.get().project_dir, self.pattern).unwrap()
         if not filenames:
             return Ok(SelectionMatches())
-        pattern = ProjectGlobPattern.parse(self.pattern).unwrap()
-        if not relevant.intersection(pattern.capture_names):
+        if not relevant.intersection(self._parsed_pattern.capture_names):
             partition = SelectionPartition(bindings=Bindings(), files=FileStates(present_filenames=filenames))
             return Ok(SelectionMatches(partitions=(partition,)))
 
         partitions: list[SelectionPartition] = []
         for identity in sorted(filenames):
-            bindings = self._match_pattern(pattern, identity, relevant)
+            bindings = self._match_pattern(identity, relevant)
             if bindings is not None:
                 partitions.append(
                     SelectionPartition(bindings=bindings, files=FileStates(present_filenames=(identity,)))
                 )
         return Ok(SelectionMatches.from_partitions(partitions))
 
-    @unwrap_to_error
     def match(
         self,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
-        pattern = ProjectGlobPattern.parse(self.pattern).unwrap()
-        return Ok(self._match_pattern(pattern, identity, relevant))
+        return Ok(self._match_pattern(identity, relevant))
 
-    @staticmethod
     def _match_pattern(
-        pattern: ProjectGlobPattern,
+        self,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Bindings | None:
-        captures = pattern.match(identity)
+        captures = self._parsed_pattern.match(identity)
         if captures is None:
             return None
         bindings = Bindings({BindingName(name): BindingText(value) for name, value in captures.items()})
         return bindings.project(relevant)
 
     def binding_availability(self) -> BindingAvailability:
-        pattern = ProjectGlobPattern.parse(self.pattern).unwrap()
-        return {BindingName(name): BindingGuarantee.guaranteed for name in pattern.capture_names}
+        return {BindingName(name): BindingGuarantee.guaranteed for name in self._parsed_pattern.capture_names}
 
     def binding_sources(self) -> Iterator[BindingSource]:
         return ((name, None) for name in self.binding_availability())
 
     def comparison_key(self) -> StructuralSelectorKey:
-        matcher = ProjectGlobPattern.parse(self.pattern).unwrap().matcher()
+        matcher = self._parsed_pattern.matcher()
         return self._structural_key(str(matcher.flags), matcher.pattern)
 
     def is_fixed_operand(self) -> bool:
         return True
 
     def physical_selectors(self, location: SelectionLocation) -> Iterator[PhysicalSelectorOccurrence]:
-        matcher = ProjectGlobPattern.parse(self.pattern).unwrap().matcher(include_captures=False)
+        matcher = self._parsed_pattern.matcher(include_captures=False)
         yield PhysicalSelectorOccurrence(
             key=PhysicalSelectorKey(f"glob:{matcher.flags}:{matcher.pattern}"),
             location=location.add(SelectorStep(label="glob", text=self.pattern)),

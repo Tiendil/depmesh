@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pydantic
 import pytest
+from llm_tool_cli.core.result import Ok
 from llm_tool_cli.paths import ProjectGlobPattern, ProjectPathId
 from llm_tool_cli.paths.errors import FilesUnreadable, InvalidProjectPath
 from pytest_mock import MockerFixture
@@ -162,11 +163,58 @@ class TestGlobSelection:
         selection = GlobSelection.model_validate({"pattern": pattern})
 
         assert selection.pattern == "@/src dir/{**package}/test_{*module}.py "
+        assert selection.model_dump(mode="json") == {"pattern": selection.pattern}
+
+    def test_model_copy__deep_copy_preserves_captures(self) -> None:
+        selection = glob("@/src/{*module}.py")
+        relevant = frozenset({BindingName("module")})
+
+        copied = selection.model_copy(deep=True)
+
+        assert copied.match(ProjectPathId("@/src/api.py"), relevant).unwrap() == make_bindings(module="api")
+
+    def test_replace__uses_new_pattern_without_changing_original(self) -> None:
+        selection = glob("@/src/{*module}.py")
+        relevant = frozenset({BindingName("module")})
+
+        changed = selection.replace(pattern="@/tests/test_{*module}.py")
+
+        assert changed.match(ProjectPathId("@/tests/test_api.py"), relevant).unwrap() == make_bindings(module="api")
+        assert selection.match(ProjectPathId("@/src/api.py"), relevant).unwrap() == make_bindings(module="api")
+
+    def test_model_validate__reuses_parsed_pattern_across_operations(
+        self, tmp_path: Path, mocker: MockerFixture
+    ) -> None:
+        identity = ProjectPathId("@/src/api.py")
+        module = BindingName("module")
+        relevant = frozenset({module})
+        location = SelectionLocation(fileset_owner(FilesetName("source")))
+        # Exclude parsing done by shared file enumeration.
+        enumeration = mocker.patch("depmesh.filesets.selections.glob.enumerate_files", return_value=Ok([identity]))
+        selection = glob("src/./{*module}.py")
+        parse_spy = mocker.spy(ProjectGlobPattern, "parse")
+
+        for _ in range(2):
+            assert selection.match(identity, relevant).unwrap() == make_bindings(module="api")
+            assert selection.binding_availability() == {module: BindingGuarantee.guaranteed}
+            assert list(selection.binding_sources()) == [(module, None)]
+            selection.comparison_key()
+            list(selection.physical_selectors(location))
+            assert selection.discover_matches(FilesetDiscovery(), relevant).unwrap().partitions == (
+                make_selection_partition(identity, module="api"),
+            )
+
+        assert enumeration.call_args_list == [mocker.call(tmp_path, "@/src/{*module}.py")] * 2
+        parse_spy.assert_not_called()
 
     @pytest.mark.parametrize(
         "pattern",
         ["", "@/src/{*name", "@/src/{*1name}.py", "@/src/{*name}/{**name}.py", "@/../*.py", "/src/*.py"],
     )
     def test_model_validate__invalid_glob(self, pattern: str) -> None:
-        with pytest.raises(pydantic.ValidationError):
+        with pytest.raises(pydantic.ValidationError) as caught:
             GlobSelection.model_validate({"pattern": pattern})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("pattern",)
+        assert error["input"] == pattern
