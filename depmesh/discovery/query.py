@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-
 from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
@@ -10,7 +8,7 @@ from llm_tool_cli.paths import PathInput, ProjectPathId, normalize_path
 from depmesh.discovery import errors
 from depmesh.discovery.entities import QueryResult, Relation
 from depmesh.discovery.rules import evaluate_rule
-from depmesh.domain.entities import ArtifactId, Dependency, RelationDirection, RelationId
+from depmesh.domain.entities import ArtifactId, Dependency, RelationId
 from depmesh.filesets import FilesetDiscovery, file_state
 
 
@@ -23,9 +21,9 @@ def query_fileset_dependencies(
     relation_ids: set[RelationId] | None = None,
     cwd: PathInput | None = None,
 ) -> Result[QueryResult]:
-    """Query a validated catalog and relation rules, returning dependencies with their file states.
+    """Query a single artifact supplied as an identifier or filesystem path.
 
-    None selects every declared direction; an explicit set selects exactly those ids.
+    None selects every declared direction. An explicit set selects exactly those IDs.
     """
     known_ids = {relation_id for relation in relations for relation_id in (relation.id, relation.reverse_id)}
     selected_ids = known_ids if relation_ids is None else relation_ids
@@ -33,12 +31,24 @@ def query_fileset_dependencies(
     if unknown_ids:
         return Err([errors.UnknownRelationFilter(relation=min(unknown_ids))])
 
-    identity = normalize_path(str(artifact), project_config.get().project_dir, cwd=cwd).unwrap()
+    identity = normalize_path(artifact, project_config.get().project_dir, cwd=cwd).unwrap()
+    return query_identity_dependencies(discovery, relations, identity, relation_ids=selected_ids)
+
+
+@unwrap_to_error
+def query_identity_dependencies(
+    discovery: FilesetDiscovery,
+    relations: tuple[Relation, ...],
+    identity: ProjectPathId,
+    *,
+    relation_ids: set[RelationId],
+) -> Result[QueryResult]:
+    """Evaluate a normalized project identity for the selected, validated relation directions."""
     relation_ids_by_file: dict[ProjectPathId, set[RelationId]] = {}
 
     for relation in relations:
         directions = ((relation.id, False), (relation.reverse_id, True))
-        selected = [(name, reverse) for name, reverse in directions if name in selected_ids]
+        selected = [(name, reverse) for name, reverse in directions if name in relation_ids]
         if not selected:
             continue
         for rule in relation.rules:
@@ -58,46 +68,3 @@ def query_fileset_dependencies(
             )
 
     return Ok(QueryResult(dependencies=tuple(sorted(dependencies, key=lambda item: (item.relation, item.artifact)))))
-
-
-@unwrap_to_error
-def normalize_input_artifacts(
-    artifacts: list[ArtifactId],
-    *,
-    cwd: PathInput | None = None,
-) -> Result[list[ArtifactId]]:
-    """Normalize artifact arguments against the active project and invocation directory."""
-    root = project_config.get().project_dir
-    return Ok(
-        sorted(
-            {
-                ArtifactId(
-                    normalize_path(
-                        str(artifact),
-                        root,
-                        cwd=cwd,
-                    ).unwrap()
-                )
-                for artifact in artifacts
-            }
-        )
-    )
-
-
-def selected_relation_ids(
-    directions_by_id: Mapping[RelationId, RelationDirection],
-    relation_filters: Sequence[str] | None,
-) -> Result[set[RelationId]]:
-    if not relation_filters:
-        return Ok(set(directions_by_id))
-
-    selected: set[RelationId] = set()
-
-    for relation_filter in relation_filters:
-        if relation_filter in directions_by_id:
-            selected.add(directions_by_id[RelationId(relation_filter)].id)
-            continue
-
-        return Err([errors.UnknownRelationFilter(relation=relation_filter)])
-
-    return Ok(selected)

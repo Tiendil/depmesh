@@ -3,15 +3,15 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from llm_tool_cli.paths import PathInput
+from llm_tool_cli.paths import PathInput, ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from pytest_mock import MockerFixture
 
-from depmesh.discovery import errors, query_fileset_dependencies, validate_relations
+from depmesh.discovery import errors, validate_relations
 from depmesh.discovery.entities import QueryResult
-from depmesh.discovery.query import normalize_input_artifacts, selected_relation_ids
+from depmesh.discovery.query import query_fileset_dependencies, query_identity_dependencies
 from depmesh.discovery.tests.make import make_relation, make_rule
-from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationDirection, RelationId
+from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
 from depmesh.filesets import FilesetDefinition, FilesetDiscovery, SelectionExpression
 from depmesh.filesets import errors as fileset_errors
 from depmesh.filesets.entities import BindingName
@@ -39,28 +39,38 @@ def grouped_paths(result: QueryResult) -> dict[RelationId, list[ArtifactId]]:
 
 
 @pytest.mark.usefixtures("project_settings")
-class TestNormalizeInputArtifacts:
-    @pytest.mark.parametrize("base", [None, "nested"])
-    def test_rejects_empty_path_with_shared_diagnostic(self, tmp_path: Path, base: str | None) -> None:
-        cwd = None if base is None else PathInput(tmp_path / base)
+class TestQueryIdentityDependencies:
+    @pytest.mark.parametrize(
+        ("relation_ids", "expected"),
+        [({RelationId("tested_by")}, {"tested_by": ["@/target.py"]}), (set(), {})],
+    )
+    def test_does_not_evaluate_unselected_relation_rules(
+        self, tmp_path: Path, relation_ids: set[RelationId], expected: dict[str, list[str]]
+    ) -> None:
+        make_files(tmp_path, "source.py", "target.py")
+        (tmp_path / "linked").symlink_to(tmp_path)
+        catalog = make_valid_catalog(
+            source=define(exact("@/source.py")),
+            target=define(exact("@/target.py")),
+            invalid=define(glob("@/linked/*.py")),
+        )
+        invalid = make_rule(reference("invalid"), reference("source"))
+        valid = make_rule(reference("source"), reference("target"))
+        relations = (
+            make_relation("governs", "governed_by", rules=(invalid,)),
+            make_relation(rules=(valid,)),
+        )
+        validate_relations(catalog, relations).unwrap()
 
-        result = normalize_input_artifacts([ArtifactId("")], cwd=cwd)
+        with workspace_scope(catalog):
+            result = query_identity_dependencies(
+                FilesetDiscovery(),
+                relations,
+                ProjectPathId("@/source.py"),
+                relation_ids=relation_ids,
+            ).unwrap()
 
-        assert result.unwrap_err() == [InvalidProjectPath(path="")]
-
-    def test_dot_identifies_explicit_non_root_base(self, tmp_path: Path) -> None:
-        result = normalize_input_artifacts([ArtifactId(".")], cwd=PathInput(tmp_path / "nested"))
-
-        assert result.unwrap() == [ArtifactId("@/nested")]
-
-
-class TestSelectedRelationIds:
-    def test_unknown_relation_filter(self) -> None:
-        direction = RelationDirection(id=RelationId("tests"))
-
-        failures = selected_relation_ids({direction.id: direction}, [RelationId("missing")]).unwrap_err()
-
-        assert failures == [errors.UnknownRelationFilter(relation=RelationId("missing"))]
+        assert grouped_paths(result) == expected
 
 
 @pytest.mark.usefixtures("project_settings")
@@ -284,32 +294,6 @@ class TestQueryFilesetDependencies:
         )
 
         assert result.unwrap_err() == [errors.UnknownRelationFilter(relation="absent")]
-
-    def test_does_not_evaluate_unselected_relation_rules(self, tmp_path: Path) -> None:
-        make_files(tmp_path, "source.py", "target.py")
-        (tmp_path / "linked").symlink_to(tmp_path)
-        catalog = make_valid_catalog(
-            source=define(exact("@/source.py")),
-            target=define(exact("@/target.py")),
-            invalid=define(glob("@/linked/*.py")),
-        )
-        invalid = make_rule(reference("invalid"), reference("source"))
-        valid = make_rule(reference("source"), reference("target"))
-        relations = (
-            make_relation("governs", "governed_by", rules=(invalid,)),
-            make_relation(rules=(valid,)),
-        )
-        validate_relations(catalog, relations).unwrap()
-
-        with workspace_scope(catalog):
-            result = query_fileset_dependencies(
-                FilesetDiscovery(),
-                relations,
-                ArtifactId("@/source.py"),
-                relation_ids={RelationId("tested_by")},
-            ).unwrap()
-
-        assert grouped_paths(result) == {"tested_by": ["@/target.py"]}
 
     @pytest.mark.parametrize(("artifact", "direction"), [("@/source.py", "tested_by"), ("@/ambiguous.md", "tests")])
     def test_reports_failed_rule_under_its_canonical_relation_in_both_directions(

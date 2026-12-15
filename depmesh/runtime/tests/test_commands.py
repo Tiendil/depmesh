@@ -9,7 +9,7 @@ from llm_tool_cli.config.project import ProjectConfig, project_config
 from llm_tool_cli.core.entities import ToolName
 from llm_tool_cli.core.result import Err
 from llm_tool_cli.output.tests.helpers import CollectingEmitter
-from llm_tool_cli.paths import PathInput, ProjectConfigPath
+from llm_tool_cli.paths import PathInput, ProjectConfigPath, ProjectPathId, ProjectRootPath
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
 from llm_tool_cli.protocol.output_cells.base import RenderContext
@@ -70,6 +70,74 @@ def workspace_scope(project: PathInput) -> Iterator[None]:
 
 
 @pytest.mark.usefixtures("workspace_scope")
+class TestArtifactQueryContext:
+    def test_returns_active_workspace_and_resolved_project_root(self, project: PathInput) -> None:
+        assert commands._artifact_query_context().unwrap() == (workspace.get(), ProjectRootPath(project.resolve()))
+
+    def test_propagates_root_resolution_failure(self, project: PathInput, mocker: MockerFixture) -> None:
+        error = PathResolutionFailed(path=str(project), reason="denied")
+        mocker.patch.object(commands, "resolve_project_root", return_value=Err([error]))
+
+        assert commands._artifact_query_context().unwrap_err() == [error]
+
+
+class TestNormalizeInputArtifacts:
+    @pytest.fixture
+    def root(self, tmp_path: Path) -> ProjectRootPath:
+        return ProjectRootPath(tmp_path.resolve())
+
+    def test_sorts_and_deduplicates_mixed_paths(self, root: ProjectRootPath) -> None:
+        cwd = PathInput(root / "src")
+        artifacts = [
+            ArtifactId("b.py"),
+            ArtifactId("@/src/./a.py"),
+            ArtifactId("./a.py"),
+            ArtifactId(str(cwd / "b.py")),
+            ArtifactId("b.py"),
+        ]
+
+        assert commands.normalize_input_artifacts(artifacts, root, cwd=cwd).unwrap() == [
+            ProjectPathId("@/src/a.py"),
+            ProjectPathId("@/src/b.py"),
+        ]
+
+    @pytest.mark.parametrize("base", [None, "nested"])
+    def test_rejects_empty_path_with_shared_diagnostic(self, root: ProjectRootPath, base: str | None) -> None:
+        cwd = None if base is None else PathInput(root / base)
+
+        result = commands.normalize_input_artifacts([ArtifactId("")], root, cwd=cwd)
+
+        assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path="").format_message())]
+
+    def test_dot_identifies_explicit_non_root_base(self, root: ProjectRootPath) -> None:
+        result = commands.normalize_input_artifacts([ArtifactId(".")], root, cwd=PathInput(root / "nested"))
+
+        assert result.unwrap() == [ProjectPathId("@/nested")]
+
+    def test_empty_input(self, root: ProjectRootPath) -> None:
+        assert commands.normalize_input_artifacts([], root).unwrap() == []
+
+
+@pytest.mark.usefixtures("workspace_scope")
+class TestSelectedRelationIds:
+    @pytest.mark.parametrize("filters", [None, []])
+    def test_omitted_filters_select_all_directions(self, filters: list[str] | None) -> None:
+        result = commands.selected_relation_ids(workspace.get().directions_by_id, filters)
+
+        assert result.unwrap() == {"docs", "docs_for", "tests", "tested_by"}
+
+    def test_repeated_filters_select_each_direction_once(self) -> None:
+        result = commands.selected_relation_ids(workspace.get().directions_by_id, ["docs_for", "docs", "docs_for"])
+
+        assert result.unwrap() == {"docs", "docs_for"}
+
+    def test_reports_first_unknown_filter_in_argument_order(self) -> None:
+        result = commands.selected_relation_ids(workspace.get().directions_by_id, ["tests", "zeta", "absent"])
+
+        assert result.unwrap_err() == [UnknownRelationFilter(relation="zeta")]
+
+
+@pytest.mark.usefixtures("workspace_scope")
 class TestDependencies:
     def test_merges_inputs_into_complete_cell_without_cli(
         self,
@@ -126,15 +194,23 @@ class TestDependencies:
         assert new_test not in initial.result.dependencies
         assert new_test in updated.result.dependencies
 
-    def test_filters_relations(self, collected_output: CollectingEmitter, project: PathInput) -> None:
-        commands.dependencies(
-            [ArtifactId("@/src/a.py")], [RelationId("docs"), RelationId("docs")], cwd=project
-        ).unwrap()
+    def test_evaluates_distinct_paths_in_order_with_both_selected_directions(
+        self, collected_output: CollectingEmitter, project: PathInput, mocker: MockerFixture
+    ) -> None:
+        cwd = PathInput(project / "src")
+        cwd.mkdir()
+        (cwd / "a.py").touch()
+        artifacts = [ArtifactId("a.py"), ArtifactId("@/README.md"), ArtifactId("@/src/./a.py")]
+        query = mocker.spy(commands, "query_identity_dependencies")
+
+        commands.dependencies(artifacts, ["docs", "docs_for", "docs"], cwd=cwd).unwrap()
+
+        assert [call.args[2] for call in query.call_args_list] == ["@/README.md", "@/src/a.py"]
         cell = collected_output.cells[-1]
         assert isinstance(cell, DependenciesCell)
-
         assert cell.result.dependencies == (
             Dependency(relation=RelationId("docs"), artifact=ArtifactId("@/README.md"), state=FileState.present),
+            Dependency(relation=RelationId("docs_for"), artifact=ArtifactId("@/src/a.py"), state=FileState.present),
         )
 
     @pytest.mark.parametrize("artifacts", [[], [ArtifactId("@/unmatched")]])
@@ -158,29 +234,34 @@ class TestDependencies:
 
         assert failures == [UnknownRelationFilter(relation=RelationId("unknown"))]
 
-    def test_invalid_input_becomes_argument_error(self, project: PathInput) -> None:
-        failures = commands.dependencies([ArtifactId("@/../outside")], [], cwd=project).unwrap_err()
+    def test_invalid_input_becomes_argument_error_with_original_spelling(self, project: PathInput) -> None:
+        artifact = ArtifactId("@/src//./../../outside")
+        failures = commands.dependencies([artifact], [], cwd=project).unwrap_err()
 
-        assert len(failures) == 1
-        assert isinstance(failures[0], InvalidArguments)
+        assert failures == [InvalidArguments(reason=InvalidProjectPath(path=artifact).format_message())]
 
-    def test_resolution_failure_is_preserved(self, project: PathInput, mocker: MockerFixture) -> None:
+    def test_root_failure_precedes_unknown_filter_and_invalid_path(
+        self, project: PathInput, mocker: MockerFixture
+    ) -> None:
         error = PathResolutionFailed(path=str(project), reason="denied")
         mocker.patch.object(commands, "resolve_project_root", return_value=Err([error]))
 
-        assert commands.dependencies([ArtifactId("@/a")], [], cwd=project).unwrap_err() == [error]
+        assert commands.dependencies([ArtifactId("@/../outside")], ["unknown"], cwd=project).unwrap_err() == [error]
 
     def test_input_resolution_failure_is_preserved(self, project: PathInput, mocker: MockerFixture) -> None:
         error = PathResolutionFailed(path="~/a.py", reason="home unavailable")
-        mocker.patch.object(commands, "normalize_input_artifacts", return_value=Err([error]))
+        mocker.patch.object(commands, "normalize_path", return_value=Err([error]))
 
         assert commands.dependencies([ArtifactId("~/a.py")], [], cwd=project).unwrap_err() == [error]
 
-    def test_query_failure_is_not_an_argument_error(self, project: PathInput, mocker: MockerFixture) -> None:
-        error = InvalidProjectPath(path="@/../dependency")
-        mocker.patch.object(commands, "query_fileset_dependencies", return_value=Err([error]))
+    def test_query_failure_is_not_an_argument_error(self, project: PathInput) -> None:
+        linked = project / "tests/shared.py"
+        linked.symlink_to(project / "tests/a.py")
 
-        assert commands.dependencies([ArtifactId("@/src/a.py")], [], cwd=project).unwrap_err() == [error]
+        (error,) = commands.dependencies([ArtifactId("@/src/a.py")], [], cwd=project).unwrap_err()
+
+        assert isinstance(error, InvalidProjectPath)
+        assert error.path == str(linked)
 
 
 class TestRelations:
@@ -248,6 +329,7 @@ class TestInspectFilesetMemberships:
         artifacts = [
             ArtifactId("@/tests/shared.py"),
             ArtifactId("src/b.py"),
+            ArtifactId("@/src/./b.py"),
             ArtifactId(str(project / "src/b.py")),
             ArtifactId("@/src/a.py"),
             ArtifactId("@/unmatched.txt"),
