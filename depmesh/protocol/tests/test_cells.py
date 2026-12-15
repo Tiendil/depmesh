@@ -20,7 +20,7 @@ from depmesh.domain.entities import (
 )
 from depmesh.filesets import PropertyTemplate
 from depmesh.filesets.entities import DeclaredPropertyName, FilesetName, PropertyValue
-from depmesh.protocol.cells import DependenciesCell, fileset_cell, fileset_memberships_cell, relation_cells
+from depmesh.protocol.cells import DependenciesCell, FilesetMembershipsCell, fileset_cell, relation_cells
 
 
 def dependency(relation: str, artifact: str, state: FileState = FileState.present) -> Dependency:
@@ -200,59 +200,65 @@ class TestFilesetCell:
 
 
 class TestFilesetMembershipsCell:
-    def test_render__automation_preserves_nested_memberships(self) -> None:
-        cell = fileset_memberships_cell(
-            ProjectPathId("@/src/api.py"),
-            FileState.missing,
-            {
+    @pytest.fixture
+    def cell(self) -> FilesetMembershipsCell:
+        return FilesetMembershipsCell(
+            artifact=ProjectPathId("@/src/api.py"),
+            state=FileState.missing,
+            memberships={
                 FilesetName("modules"): {
                     DeclaredPropertyName("module"): PropertyValue("api"),
-                    DeclaredPropertyName("kind"): PropertyValue("detail = value"),
+                    DeclaredPropertyName("kind"): PropertyValue(" detail = value "),
                 },
                 FilesetName("application"): {},
             },
         )
-        context = RenderContext(index=0, total=1, tool_name=ToolName("depmesh"))
 
+    def test_model_validate__rejects_journal_delivery(self, cell: FilesetMembershipsCell) -> None:
         assert not cell.is_journal
-        outputs = cell.render(Protocol.automation)
-        assert [output.kind for output in outputs] == ["fileset_memberships"]
-        assert cell_payloads([json.loads(output.render(context)) for output in outputs]) == [
+        with pytest.raises(pydantic.ValidationError, match="is_journal"):
+            FilesetMembershipsCell.model_validate({**cell.model_dump(), "is_journal": True})
+
+    def test_render__projects_the_same_memberships_without_a_workspace(self, cell: FilesetMembershipsCell) -> None:
+        original = cell.model_dump()
+        (human,) = cell.render(Protocol.human)
+        (llm,) = cell.render(Protocol.llm)
+        (automation,) = cell.render(Protocol.automation)
+
+        assert isinstance(human, HumanOutputCell)
+        assert isinstance(llm, LLMOutputCell)
+        assert isinstance(automation, AutomationOutputCell)
+        metadata = {"type": "fileset_memberships", "artifact": "@/src/api.py", "state": "missing"}
+        assert (
+            payloads([human])
+            == payloads([llm])
+            == [
+                {
+                    "kind": "fileset_memberships",
+                    "media_type": "text/markdown",
+                    "content": "- application []\n- modules ['kind= detail = value ', 'module=api']",
+                    "meta": metadata,
+                }
+            ]
+        )
+        context = RenderContext(index=0, total=1, tool_name=ToolName("depmesh"))
+        assert automation.kind == "fileset_memberships"
+        assert cell_payloads([json.loads(automation.render(context))]) == [
             {
-                "type": "fileset_memberships",
-                "artifact": "@/src/api.py",
-                "state": "missing",
+                **metadata,
                 "memberships": {
                     "application": {},
-                    "modules": {"kind": "detail = value", "module": "api"},
+                    "modules": {"kind": " detail = value ", "module": "api"},
                 },
                 "content": None,
             }
         ]
+        assert cell.model_dump() == original
 
-    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
-    def test_render__text_sorts_memberships_and_reports_state(self, protocol: Protocol) -> None:
-        cell = fileset_memberships_cell(
-            ProjectPathId("@/src/api.py"),
-            FileState.missing,
-            {
-                FilesetName("modules"): {
-                    DeclaredPropertyName("module"): PropertyValue("api"),
-                    DeclaredPropertyName("kind"): PropertyValue(" detail=value "),
-                },
-                FilesetName("application"): {},
-            },
-        )
+    @pytest.mark.parametrize("protocol", list(Protocol))
+    def test_render__repeated_calls_generate_fresh_ids(self, cell: FilesetMembershipsCell, protocol: Protocol) -> None:
+        (first,) = cell.render(protocol)
+        (second,) = cell.render(protocol)
 
-        assert payloads(cell.render(protocol)) == [
-            {
-                "kind": "fileset_memberships",
-                "media_type": "text/markdown",
-                "content": "- application []\n- modules ['kind= detail=value ', 'module=api']",
-                "meta": {
-                    "type": "fileset_memberships",
-                    "artifact": "@/src/api.py",
-                    "state": "missing",
-                },
-            }
-        ]
+        assert first.id != second.id
+        assert payloads([first]) == payloads([second])

@@ -17,7 +17,7 @@ from depmesh.discovery.query import collect_dependency_matches, resolve_dependen
 from depmesh.domain.entities import ArtifactId, RelationDirection, RelationId
 from depmesh.filesets import FilesetDiscovery, FilesetMatcher, file_state
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
-from depmesh.protocol.cells import DependenciesCell, fileset_cell, fileset_memberships_cell, relation_cells
+from depmesh.protocol.cells import DependenciesCell, FilesetMembershipsCell, fileset_cell, relation_cells
 from depmesh.workspace import Workspace, workspace
 
 
@@ -67,14 +67,14 @@ def inspect_fileset_memberships(artifacts: list[ArtifactId], *, cwd: PathInput) 
         if state is None:
             continue
 
-        filesets: dict[FilesetName, ResolvedProperties] = {}
+        memberships: dict[FilesetName, ResolvedProperties] = {}
         with error_scope("fileset query", environment=True):
             for name in fileset_names:
                 properties = matcher.resolve_member_properties(name, identity).unwrap()
                 if properties is not None:
-                    filesets[name] = properties
-        if filesets:
-            cells.append(fileset_memberships_cell(identity, state, filesets))
+                    memberships[name] = properties
+        if memberships:
+            cells.append(FilesetMembershipsCell(artifact=identity, state=state, memberships=memberships))
 
     return output.get().emit(cells)
 

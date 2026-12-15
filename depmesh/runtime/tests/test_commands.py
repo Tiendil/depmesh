@@ -1,4 +1,3 @@
-import json
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -6,20 +5,18 @@ import pytest
 from llm_tool_cli.cli.errors import InvalidArguments
 from llm_tool_cli.config import load_config
 from llm_tool_cli.config.project import ProjectConfig, project_config
-from llm_tool_cli.core.entities import ToolName
 from llm_tool_cli.core.result import Err
 from llm_tool_cli.output.tests.helpers import CollectingEmitter
 from llm_tool_cli.paths import PathInput, ProjectConfigPath, ProjectPathId, ProjectRootPath
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
-from llm_tool_cli.protocol.output_cells.base import RenderContext
 from pytest_mock import MockerFixture
 
 from depmesh.discovery import query
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
 from depmesh.filesets import FilesetDefinition, GlobSelection
-from depmesh.protocol.cells import DependenciesCell
+from depmesh.protocol.cells import DependenciesCell, FilesetMembershipsCell
 from depmesh.runtime import commands
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
@@ -366,16 +363,14 @@ class TestInspectFilesetMemberships:
 
         commands.inspect_fileset_memberships(artifacts, cwd=project).unwrap()
 
-        context = RenderContext(index=0, total=1, tool_name=ToolName("depmesh"))
-        records = [
-            json.loads(item.render(context))
-            for cell in collected_output.cells
-            for item in cell.render(Protocol.automation)
-        ]
-        assert [(record["artifact"], record["state"], record["memberships"]) for record in records] == [
-            ("@/src/a.py", "missing", {"code": {"module": "a"}}),
-            ("@/src/b.py", "present", {"code": {"module": "b"}}),
-            ("@/tests/shared.py", "missing", {"named_tests": {"module": "shared"}, "shared_test": {}}),
+        results = []
+        for cell in collected_output.cells:
+            assert isinstance(cell, FilesetMembershipsCell)
+            results.append((cell.artifact, cell.state, cell.memberships))
+        assert results == [
+            ("@/src/a.py", FileState.missing, {"code": {"module": "a"}}),
+            ("@/src/b.py", FileState.present, {"code": {"module": "b"}}),
+            ("@/tests/shared.py", FileState.missing, {"named_tests": {"module": "shared"}, "shared_test": {}}),
         ]
 
     def test_directory_has_no_memberships(self, collected_output: CollectingEmitter, project: PathInput) -> None:

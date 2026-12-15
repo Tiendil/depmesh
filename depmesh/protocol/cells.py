@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Literal
+from typing import ClassVar, Literal
 
 import pydantic
 from llm_tool_cli.paths import ProjectPathId
@@ -78,46 +78,38 @@ def fileset_cell(fileset: FilesetName, properties: PropertyDefinitions) -> Conte
 
 
 class FilesetMembershipsCell(LogicCell):
+    _kind: ClassVar[str] = "fileset_memberships"
+
     is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
-    text_cell: ContentCell
-    automation_record: dict[str, pydantic.JsonValue]
+    artifact: ProjectPathId
+    state: FileState
+    memberships: Mapping[FilesetName, ResolvedProperties]
 
     def render_human(self) -> list[OutputCell]:
-        return self.text_cell.render_human()
+        return self._render_text(HumanOutputCell)
 
     def render_llm(self) -> list[OutputCell]:
-        return self.text_cell.render_llm()
+        return self._render_text(LLMOutputCell)
+
+    def _render_text(self, cell_type: type[OutputCell]) -> list[OutputCell]:
+        content = "\n".join(
+            f"- {name} {_property_metadata(properties)}" for name, properties in sorted(self.memberships.items())
+        )
+        return [
+            cell_type.build_markdown(
+                kind=self._kind, content=content, type=self._kind, artifact=self.artifact, state=self.state.value
+            )
+        ]
 
     def render_automation(self) -> list[OutputCell]:
         return [
             AutomationOutputCell(
-                kind=self.text_cell.kind,
+                kind=self._kind,
                 media_type=None,
                 content=None,
-                record=self.automation_record,
+                record={"type": self._kind, **self.model_dump(mode="json")},
             )
         ]
-
-
-def fileset_memberships_cell(
-    artifact: ProjectPathId, state: FileState, filesets: Mapping[FilesetName, ResolvedProperties]
-) -> FilesetMembershipsCell:
-    kind = "fileset_memberships"
-    metadata = {"type": kind, "artifact": artifact, "state": state.value}
-    entries = sorted(filesets.items())
-    content = "\n".join(f"- {name} {_property_metadata(properties)}" for name, properties in entries)
-    text_cell = ContentCell(kind=kind, meta={**metadata}, media_type="text/markdown", content=content)
-
-    return FilesetMembershipsCell(
-        text_cell=text_cell,
-        automation_record={
-            **metadata,
-            "memberships": {
-                name: {property_name: value for property_name, value in properties.items()}
-                for name, properties in entries
-            },
-        },
-    )
 
 
 def _display_file(artifact: str, state: FileState) -> str:
