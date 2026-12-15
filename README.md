@@ -255,14 +255,21 @@ mise run depmesh:cli -- relations
 The [shared harness](https://github.com/Tiendil/harness) provides reusable agent instructions, specifications, skills, and Polish workflow fragments.
 Ordinary development tasks do not require its checkout.
 
-Prepare the shared checkout and regenerate project artifacts from the repository root:
+From the repository root, prepare the shared checkout, install the configured files, regenerate project artifacts and check the source lock.
 
 ```bash
 mise bootstrap repos apply
+mise run harness:install
 mise run harness:generate
+mise run harness:lock:check
 ```
 
 The checkout lives in `.vendor/shared-harness` and uses the repository and reference configured in [`.harness/config.toml`](./.harness/config.toml).
-For an approved update, run `mise run harness:load`, then refresh affected selected specifications and workflow fragments with `mise run harness:specs:install` and `mise run harness:workflows:install`.
-Run `mise run harness:generate` to regenerate agent instructions and Codex configuration and roles.
-Review the installed copies and generated outputs before recording the approved source lock with `mise run harness:lock:record`, then verify it with `mise run harness:lock:check`.
+For an approved update, run `mise run harness:load`, then `mise run harness:install` to refresh all configured files.
+To refresh a subset, pass paths relative to `catalog/`.
+For example, `mise run harness:install -- specs workflows` installs the configured specifications and workflow fragments together.
+
+While editing installed copies, run `mise run harness:generate` to regenerate agent instructions, Codex configuration and roles without reinstalling files.
+Review the installed copies and generated outputs.
+To share approved edits, run `mise run harness:return` to copy them back to the catalog.
+Once the installed copies match the catalog, record the approved source lock with `mise run harness:lock:record` and verify it with `mise run harness:lock:check`.
