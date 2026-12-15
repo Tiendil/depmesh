@@ -282,13 +282,18 @@ class TestSelectionMatches:
             )
         ]
 
-    def test_union__reports_a_conflict_in_first_conflicting_partition(self) -> None:
+    def test_union__reports_smallest_conflict_in_first_conflicting_partition(self) -> None:
         matches = (
-            SelectionMatches(partitions=(make_selection_partition("@/b.py", "@/m.py", "@/z.py", M="first"),)),
             SelectionMatches(
                 partitions=(
-                    make_selection_partition("@/a.py", "@/b.py", M="first"),
-                    make_selection_partition("@/c.py", "@/m.py", "@/z.py", M="second"),
+                    make_selection_partition("@/b.py", "@/z.py", M="other"),
+                    make_selection_partition("@/m.py", M="first"),
+                )
+            ),
+            SelectionMatches(
+                partitions=(
+                    make_selection_partition("@/a.py", "@/b.py", M="other"),
+                    make_selection_partition("@/c.py", "@/z.py", missing_filenames=("@/m.py",), M="second"),
                 )
             ),
             SelectionMatches(partitions=(make_selection_partition("@/0.py", "@/b.py", M="third"),)),
@@ -297,7 +302,7 @@ class TestSelectionMatches:
         (failure,) = SelectionMatches.union(iter(matches)).unwrap_err()
 
         assert isinstance(failure, errors.AmbiguousSelection)
-        assert failure.identity in {"@/m.py", "@/z.py"}
+        assert failure.identity == "@/m.py"
         assert failure.first == {"M": "first"}
         assert failure.second == {"M": "second"}
 

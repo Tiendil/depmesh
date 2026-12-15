@@ -378,7 +378,7 @@ class TestDiscoverSelection:
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.scope == ("rule selection", "fileset `source`", "union")
 
-    def test_rule_ambiguity_reports_a_conflicting_identity(self, tmp_path: Path) -> None:
+    def test_rule_ambiguity_reports_smallest_conflicting_identity(self, tmp_path: Path) -> None:
         make_files(tmp_path, "z.py", "a.py")
         catalog = make_valid_catalog(
             first=define(glob("@/*"), module="library"), second=define(reference("first"), module="storage")
@@ -388,7 +388,7 @@ class TestDiscoverSelection:
         (failure,) = discover_matches(catalog, selection).unwrap_err()
 
         assert isinstance(failure, errors.AmbiguousSelection)
-        assert failure.identity in {"@/a.py", "@/z.py"}
+        assert failure.identity == "@/a.py"
         assert failure.scope == ("rule selection", "property selection")
 
     @pytest.mark.parametrize(

@@ -131,16 +131,19 @@ class SelectionMatches:
 
     @classmethod
     def union(cls, matches: Iterable[SelectionMatches]) -> Result[SelectionMatches]:
-        """Combine matches, requiring overlapping filenames to have equal bindings."""
+        """Combine matches, reporting the smallest conflicting path in the first partition with a conflict."""
         partitions = tuple(partition for match in matches for partition in match.partitions)
         assignments: dict[ProjectPathId, Bindings] = {}
         for partition in partitions:
+            bindings = partition.bindings
+            conflict: ProjectPathId | None = None
             for identity in partition.files:
-                first = assignments.setdefault(identity, partition.bindings)
-                if first != partition.bindings:
-                    return Err(
-                        [errors.AmbiguousSelection.from_conflict(identity, first.values, partition.bindings.values)]
-                    )
+                previous = assignments.setdefault(identity, bindings)
+                if previous != bindings and (conflict is None or identity < conflict):
+                    conflict = identity
+            if conflict is not None:
+                first = assignments[conflict]
+                return Err([errors.AmbiguousSelection.from_conflict(conflict, first.values, bindings.values)])
         return Ok(cls.from_partitions(partitions))
 
     def project(self, names: frozenset[BindingName]) -> SelectionMatches:
