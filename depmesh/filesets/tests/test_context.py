@@ -9,24 +9,8 @@ from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from pytest_mock import MockerFixture
 
 from depmesh.domain.entities import FileState
-from depmesh.filesets import errors, file_state
-from depmesh.filesets.context import validate_known_fileset
-from depmesh.filesets.entities import FilesetName
-from depmesh.filesets.tests.make import define, exact, make_files, make_valid_catalog, workspace_scope
-
-
-class TestValidateKnownFileset:
-    def test_declared_name_is_valid(self) -> None:
-        catalog = make_valid_catalog(subject=define(exact("@/a.py")))
-
-        with workspace_scope(catalog):
-            assert validate_known_fileset(FilesetName("subject")).unwrap() is None
-
-    def test_unknown_name_is_error(self) -> None:
-        with workspace_scope():
-            assert validate_known_fileset(FilesetName("absent")).unwrap_err() == [
-                errors.UnknownFileset(fileset=FilesetName("absent"))
-            ]
+from depmesh.filesets import file_state
+from depmesh.filesets.tests.make import make_files
 
 
 @pytest.mark.usefixtures("project_settings")

@@ -16,7 +16,6 @@ from depmesh.filesets import (
     match_selection,
     validate_rule_selection,
 )
-from depmesh.filesets.context import validate_known_fileset
 from depmesh.filesets.entities import (
     BindingName,
     FilesetName,
@@ -76,7 +75,7 @@ class TestMatchFileset:
         with workspace_scope(catalog):
             with error_scope("rule selection", environment=True):
                 (failure,) = match_fileset(FilesetName("subject"), path).unwrap_err()
-                (following,) = validate_known_fileset(FilesetName("absent")).unwrap_err()
+                following = errors.UnknownFileset(fileset=FilesetName("absent"))
 
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.scope == ("rule selection", "fileset `subject`", "fileset `source`", "union")

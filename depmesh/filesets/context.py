@@ -1,4 +1,4 @@
-"""Checks against the active project and workspace."""
+"""File state checks in the active project."""
 
 from __future__ import annotations
 
@@ -10,16 +10,6 @@ from llm_tool_cli.paths import ProjectPathId, resolve_project_path
 from llm_tool_cli.paths.errors import PathResolutionFailed
 
 from depmesh.domain.entities import FileState
-from depmesh.filesets import errors
-from depmesh.filesets.entities import FilesetName
-
-
-def validate_known_fileset(fileset: FilesetName) -> Result[None]:
-    from depmesh.workspace import workspace
-
-    if fileset not in workspace.get().catalog.definitions:
-        return Err([errors.UnknownFileset(fileset=fileset)])
-    return Ok(None)
 
 
 @unwrap_to_error

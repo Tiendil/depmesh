@@ -22,7 +22,6 @@ from depmesh.filesets import (
     errors,
     validate_rule_selection,
 )
-from depmesh.filesets.context import validate_known_fileset
 from depmesh.filesets.entities import MISSING, FilesetName
 from depmesh.filesets.matching import match_fileset
 from depmesh.filesets.tests.make import (
@@ -91,7 +90,7 @@ class TestFilesetDiscovery:
             discovery = FilesetDiscovery()
             with error_scope("rule selection", environment=True):
                 (failure,) = discovery.discover_fileset_matches(FilesetName("subject")).unwrap_err()
-                (following,) = validate_known_fileset(FilesetName("absent")).unwrap_err()
+                following = errors.UnknownFileset(fileset=FilesetName("absent"))
 
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.scope == ("rule selection", "fileset `subject`", "fileset `source`", "union")
