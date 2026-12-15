@@ -50,8 +50,12 @@ class TestFileState:
 
         assert file_state(path).unwrap() == expected
 
-    def test_broken_symlink_is_rejected(self, tmp_path: Path) -> None:
-        (tmp_path / "link.py").symlink_to(tmp_path / "missing.py")
+    @pytest.mark.parametrize("target_exists", [False, True])
+    def test_symlink_is_rejected_even_if_target_is_missing(self, tmp_path: Path, target_exists: bool) -> None:
+        target = tmp_path / "target.py"
+        if target_exists:
+            target.touch()
+        (tmp_path / "link.py").symlink_to(target)
 
         assert file_state(ProjectPathId("@/link.py")).is_err(InvalidProjectPath)
 

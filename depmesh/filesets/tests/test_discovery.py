@@ -22,7 +22,6 @@ from depmesh.filesets import (
     discover_fileset,
     discover_selection,
     errors,
-    is_fileset_member,
     validate_rule_selection,
 )
 from depmesh.filesets.context import validate_known_fileset
@@ -172,7 +171,7 @@ class TestDiscoverFileset:
         fileset = FilesetName("subject")
 
         with workspace_scope(catalog):
-            assert is_fileset_member(fileset, ProjectPathId("@/future.py")).unwrap()
+            assert match_fileset(fileset, ProjectPathId("@/future.py")).unwrap() is not None
             (partition,) = discover_fileset(FilesetDiscovery(), fileset).unwrap()
         assert dict(partition.files) == {"@/future.py": FileState.missing}
 

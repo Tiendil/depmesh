@@ -39,22 +39,6 @@ def resolve_member_properties(fileset: FilesetName, identity: ProjectPathId) -> 
 
 @error_scope("fileset query", environment=True)
 @unwrap_to_error
-def is_fileset_member(
-    fileset: FilesetName,
-    identity: ProjectPathId,
-) -> Result[bool]:
-    """Check whether a path belongs to a named fileset in the active project.
-
-    This check skips rendering the fileset's own property templates.
-    """
-    validate_known_fileset(fileset).unwrap()
-    if file_state(identity).unwrap() is None:
-        return Ok(False)
-    return match_fileset(fileset, identity).map(lambda bindings: bindings is not None)
-
-
-@error_scope("fileset query", environment=True)
-@unwrap_to_error
 def resolve_fileset_properties(
     fileset: FilesetName,
     identity: ProjectPathId,

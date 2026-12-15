@@ -1,21 +1,18 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
 from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Result
 from llm_tool_cli.paths import ProjectPathId
-from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
-from pytest_mock import MockerFixture
+from llm_tool_cli.paths.errors import InvalidProjectPath
 
 from depmesh.filesets import (
     Bindings,
     FilesetCatalog,
     SelectionExpression,
     errors,
-    is_fileset_member,
     match_selection,
     resolve_fileset_properties,
     validate_rule_selection,
@@ -36,6 +33,7 @@ from depmesh.filesets.tests.make import (
     intersection,
     literal,
     make_bindings,
+    make_files,
     make_valid_catalog,
     reference,
     select,
@@ -45,11 +43,6 @@ from depmesh.filesets.tests.make import (
 )
 
 pytestmark = pytest.mark.usefixtures("project_settings")
-
-
-def member(catalog: FilesetCatalog, path: str, fileset: str = "subject") -> Result[bool]:
-    with workspace_scope(catalog):
-        return is_fileset_member(FilesetName(fileset), ProjectPathId(path))
 
 
 def resolve(catalog: FilesetCatalog, path: str, fileset: str = "subject") -> Result[ResolvedProperties | None]:
@@ -95,100 +88,23 @@ class TestMatchFileset:
         assert failure.scope == ("rule selection", "fileset `subject`", "fileset `source`", "union")
         assert following.scope == ("rule selection",)
 
-
-class TestIsFilesetMember:
-    def test_membership_accepts_existing_and_prospective_files(self, tmp_path: Path) -> None:
-        catalog = make_valid_catalog(subject=define(exact("@/src/a.py")))
-        assert member(catalog, "@/src/a.py").unwrap()
-
-        path = tmp_path / "src/a.py"
-        path.parent.mkdir()
-        path.write_text("", encoding="utf-8")
-        assert member(catalog, "@/src/a.py").unwrap()
-
-        path.unlink()
-        assert member(catalog, "@/src/a.py").unwrap()
-
-    def test_nonmember_is_false(self) -> None:
-        catalog = make_valid_catalog(subject=define(exact("@/src/a.py")))
-
-        assert not member(catalog, "@/src/b.py").unwrap()
-
-    def test_empty_union_has_no_members(self) -> None:
-        catalog = make_valid_catalog(subject=define(union()))
-
-        assert not member(catalog, "@/a.py").unwrap()
-
-    def test_unknown_fileset_fails(self) -> None:
-        assert member(make_valid_catalog(), "@/a.py").unwrap_err() == [
-            errors.UnknownFileset(scope=("fileset query",), fileset=FilesetName("subject"))
-        ]
-
-    def test_existing_directory_is_not_a_member(self, tmp_path: Path) -> None:
-        (tmp_path / "data.py").mkdir()
-        catalog = make_valid_catalog(subject=define(glob("@/*.py")))
-
-        assert not member(catalog, "@/data.py").unwrap()
-
-    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO creation is unavailable.")
-    def test_nonregular_entry_is_not_a_member(self, tmp_path: Path) -> None:
-        os.mkfifo(tmp_path / "pipe.py")
-        catalog = make_valid_catalog(subject=define(exact("@/pipe.py")))
-
-        assert not member(catalog, "@/pipe.py").unwrap()
-
-    @pytest.mark.parametrize("target_exists", [False, True])
-    def test_symlink_is_rejected_even_if_target_is_missing(self, tmp_path: Path, target_exists: bool) -> None:
-        target = tmp_path / "target.py"
-        if target_exists:
-            target.write_text("", encoding="utf-8")
-        (tmp_path / "link.py").symlink_to(target)
-        catalog = make_valid_catalog(subject=define(exact("@/link.py")))
-
-        assert member(catalog, "@/link.py").is_err(InvalidProjectPath)
-
-    def test_filesystem_access_failure_is_not_missing(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        path = tmp_path / "locked.py"
-        original_lstat = Path.lstat
-
-        def lstat(target: Path) -> os.stat_result:
-            if target == path:
-                raise PermissionError("permission denied")
-            return original_lstat(target)
-
-        mocker.patch.object(Path, "lstat", autospec=True, side_effect=lstat)
-        catalog = make_valid_catalog(subject=define(exact("@/locked.py")))
-
-        assert member(catalog, "@/locked.py").is_err(PathResolutionFailed)
-
-    def test_bare_membership_does_not_render_required_empty_property(self) -> None:
-        catalog = make_valid_catalog(
-            subject=define(glob("@/src/{**package}/{*module}.py"), package="{package}"),
-        )
-
-        assert member(catalog, "@/src/api.py").unwrap()
-
-    def test_membership_still_resolves_required_properties_of_referenced_selector(self) -> None:
+    def test_resolves_required_properties_of_referenced_selector(self) -> None:
         catalog = make_valid_catalog(
             source=define(glob("@/src/{**package}/{*module}.py"), package="{package}"),
             subject=define(select("source", package=literal("core"))),
         )
 
-        (failure,) = member(catalog, "@/src/api.py").unwrap_err()
+        with workspace_scope(catalog):
+            (failure,) = match_fileset(FilesetName("subject"), ProjectPathId("@/src/api.py")).unwrap_err()
+
         assert isinstance(failure, errors.RequiredPropertyBinding)
         assert failure.scope == (
-            "fileset query",
             "fileset `subject`",
             "property selection",
             "fileset `source`",
             "file `@/src/api.py`",
             "property `package`",
         )
-
-    def test_bare_membership_still_rejects_relevant_ambiguity(self) -> None:
-        catalog = make_valid_catalog(subject=define(ambiguous_selection(), module="{module}"))
-
-        assert member(catalog, "@/src/library/storage/operations.py").is_err(errors.AmbiguousSelection)
 
 
 class TestResolveMemberProperties:
@@ -381,6 +297,22 @@ class TestResolveFilesetProperties:
 
 
 class TestMatchSelection:
+    def test_exact_member_matches_before_creation_while_present_and_after_deletion(self, tmp_path: Path) -> None:
+        catalog = make_valid_catalog(source=define(exact("@/src/a.py")))
+        selection = reference("source")
+        assert match(catalog, selection, "@/src/a.py").unwrap() is not None
+
+        make_files(tmp_path, "src/a.py")
+        assert match(catalog, selection, "@/src/a.py").unwrap() is not None
+
+        (tmp_path / "src/a.py").unlink()
+        assert match(catalog, selection, "@/src/a.py").unwrap() is not None
+
+    def test_empty_union_has_no_members(self) -> None:
+        catalog = make_valid_catalog(source=define(union()))
+
+        assert match(catalog, reference("source"), "@/a.py").unwrap() is None
+
     def test_bare_fileset_reference_supplies_no_bindings_and_skips_templates(self) -> None:
         catalog = make_valid_catalog(
             source=define(glob("@/src/{**package}/{*module}.py"), package="{package}", kind="code"),
