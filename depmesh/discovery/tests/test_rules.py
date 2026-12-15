@@ -280,7 +280,7 @@ class TestEvaluateRule:
         make_files(tmp_path, "src.py", "doc.md")
         catalog = make_valid_catalog(
             first=define(exact("@/src.py"), module="library"),
-            second=define(exact("@/src.py"), module="storage"),
+            second=define(reference("first"), module="storage"),
             target=define(exact("@/doc.md"), topic="library"),
         )
         rule = make_rule(

@@ -185,7 +185,7 @@ class TestIntersectionSelection:
         self, other_value: str, expected: Bindings | None
     ) -> None:
         catalog = make_valid_catalog(
-            first=define(exact("@/a.py"), module=""), second=define(exact("@/a.py"), module=other_value)
+            first=define(exact("@/a.py"), module=""), second=define(reference("first"), module=other_value)
         )
         path = ProjectPathId("@/a.py")
         selection = intersection(

@@ -21,6 +21,8 @@ from depmesh.filesets import (
     SelectionValidationContext,
     UnionSelection,
     validate_catalog,
+    validate_fixed_groups,
+    validate_physical_selectors,
 )
 from depmesh.filesets.entities import (
     IDENTITY_SELECTOR,
@@ -34,7 +36,9 @@ from depmesh.filesets.entities import (
     PropertyConstraint,
     PropertyName,
     PropertyValue,
+    SelectionLocation,
     VariableConstraint,
+    fileset_owner,
 )
 from depmesh.workspace import Workspace, workspace
 
@@ -94,6 +98,11 @@ def make_catalog(**definitions: FilesetDefinition) -> FilesetCatalog:
 def make_valid_catalog(**definitions: FilesetDefinition) -> FilesetCatalog:
     catalog = make_catalog(**definitions)
     validate_catalog(catalog).unwrap()
+    validate_physical_selectors(catalog).unwrap()
+    validate_fixed_groups(
+        (definition.selection, SelectionLocation(fileset_owner(name)))
+        for name, definition in catalog.definitions.items()
+    ).unwrap()
     return catalog
 
 

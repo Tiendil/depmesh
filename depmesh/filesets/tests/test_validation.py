@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from llm_tool_cli.core.result import UnwrapError
 
 from depmesh.filesets import (
     FilesetCatalog,
@@ -36,6 +37,40 @@ from depmesh.filesets.tests.make import (
     variable,
 )
 from depmesh.filesets.validation import _property_naming_errors
+
+
+class TestMakeValidCatalog:
+    def test_rejects_duplicate_physical_selectors(self) -> None:
+        with pytest.raises(UnwrapError) as caught:
+            make_valid_catalog(first=define(glob("@/src/{*module}.py")), second=define(glob("@/src/*.py")))
+
+        assert caught.value.errors == [
+            errors.DuplicatePhysicalSelector(
+                locations=("fileset `first` > glob `@/src/{*module}.py`", "fileset `second` > glob `@/src/*.py`")
+            )
+        ]
+
+    def test_rejects_repeated_fixed_groups(self) -> None:
+        with pytest.raises(UnwrapError) as caught:
+            make_valid_catalog(
+                a=define(exact("@/a.py")),
+                b=define(exact("@/b.py")),
+                first=define(union(reference("a"), reference("b"))),
+                second=define(difference(union(reference("b"), reference("a")), exact("@/excluded.py"))),
+            )
+
+        assert caught.value.errors == [
+            errors.RepeatedFixedGroup(locations=("fileset `first`", "fileset `second` > difference[0]"))
+        ]
+
+    def test_accepts_bare_and_scoped_references_to_a_shared_group(self) -> None:
+        definitions = {
+            "shared": define(union(glob("@/src/{*module}.py"), exact("@/README.md")), module="{module?}"),
+            "bare": define(reference("shared"), kind="code"),
+            "scoped": define(select("shared", module=variable("M")), module="{M}"),
+        }
+
+        assert make_valid_catalog(**definitions) == make_catalog(**definitions)
 
 
 class TestValidateCatalog:

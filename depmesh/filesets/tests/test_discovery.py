@@ -321,7 +321,7 @@ class TestDiscoverSelection:
     def test_catalog_wide_selector_does_not_combine_different_property_maps(self, tmp_path: Path) -> None:
         make_files(tmp_path, "a.py", "b.py", "unrelated.py")
         catalog = make_valid_catalog(
-            kind=define(union(exact("@/a.py"), exact("@/b.py")), kind="code"),
+            kind=define(union(reference("module"), reference("complete")), kind="code"),
             module=define(exact("@/a.py"), module="library"),
             complete=define(exact("@/b.py"), kind="code", module="storage"),
         )
@@ -381,7 +381,7 @@ class TestDiscoverSelection:
     def test_rule_ambiguity_reports_a_conflicting_identity(self, tmp_path: Path) -> None:
         make_files(tmp_path, "z.py", "a.py")
         catalog = make_valid_catalog(
-            first=define(glob("@/*"), module="library"), second=define(glob("@/*"), module="storage")
+            first=define(glob("@/*"), module="library"), second=define(reference("first"), module="storage")
         )
         selection = select(None, module=variable("M"))
 

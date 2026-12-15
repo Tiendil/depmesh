@@ -403,7 +403,7 @@ class TestMatchSelection:
     def test_explicit_intersection_can_combine_bindings_from_separate_maps(self) -> None:
         catalog = make_valid_catalog(
             first=define(exact("@/a.py"), kind="code"),
-            second=define(exact("@/a.py"), module="library"),
+            second=define(reference("first"), module="library"),
         )
         selection = intersection(
             select("first", kind=variable("K")),
@@ -415,7 +415,7 @@ class TestMatchSelection:
     def test_catalog_wide_selector_conflicting_bindings_are_ambiguous(self) -> None:
         catalog = make_valid_catalog(
             first=define(exact("@/a.py"), module="library"),
-            second=define(exact("@/a.py"), module="storage"),
+            second=define(reference("first"), module="storage"),
         )
         selection = select(None, module=variable("M"))
 
@@ -428,7 +428,7 @@ class TestMatchSelection:
     def test_explicit_rule_union_rejects_conflicting_shared_variable(self) -> None:
         catalog = make_valid_catalog(
             first=define(exact("@/a.py"), module="library"),
-            second=define(exact("@/a.py"), module="storage"),
+            second=define(reference("first"), module="storage"),
         )
         selection = union(select("first", module=variable("M")), select("second", module=variable("M")))
 

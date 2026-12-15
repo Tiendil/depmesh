@@ -104,8 +104,9 @@ class TestQueryFilesetDependencies:
     ) -> None:
         make_files(tmp_path, "shared.py", "source.py", "target.py")
         catalog = make_valid_catalog(
-            source=define(union(exact("@/shared.py"), exact("@/source.py"))),
-            target=define(union(exact("@/shared.py"), exact("@/target.py"))),
+            shared=define(exact("@/shared.py")),
+            source=define(union(reference("shared"), exact("@/source.py"))),
+            target=define(union(reference("shared"), exact("@/target.py"))),
         )
         rule = make_rule(reference("source"), reference("target"))
         relations = make_relation(rules=(rule,)), make_relation("owns", "owned_by")
@@ -304,7 +305,7 @@ class TestQueryFilesetDependencies:
             source=define(exact("@/source.py"), module="library"),
             valid=define(exact("@/doc.md")),
             first=define(exact("@/ambiguous.md"), topic="library"),
-            second=define(exact("@/ambiguous.md"), topic="storage"),
+            second=define(reference("first"), topic="storage"),
         )
         valid = make_rule(reference("source"), reference("valid"))
         ambiguous = make_rule(

@@ -176,7 +176,7 @@ class TestUnionSelection:
             assert selection.match(path, frozenset()).unwrap() == Bindings()
 
     def test_match__agrees_when_both_alternatives_bind_missing(self) -> None:
-        catalog = make_valid_catalog(first=define(exact("@/a.py"), module=""), second=define(exact("@/a.py")))
+        catalog = make_valid_catalog(first=define(exact("@/a.py"), module=""), second=define(reference("first")))
         path = ProjectPathId("@/a.py")
         selection = union(
             select("first", module=variable("M", optional=True)), select("second", module=variable("M", optional=True))

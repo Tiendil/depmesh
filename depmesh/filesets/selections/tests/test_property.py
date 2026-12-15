@@ -8,7 +8,14 @@ from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from pytest_mock import MockerFixture
 
-from depmesh.filesets import Bindings, FilesetDiscovery, SelectionMatches, SelectionPartition, errors
+from depmesh.filesets import (
+    Bindings,
+    FilesetDiscovery,
+    SelectionExpression,
+    SelectionMatches,
+    SelectionPartition,
+    errors,
+)
 from depmesh.filesets.entities import (
     MISSING,
     BindingGuarantee,
@@ -239,7 +246,7 @@ class TestPropertySelection:
         make_files(tmp_path, "src/api.py")
         catalog = make_valid_catalog(
             first=define(exact("@/src/api.py"), module="library"),
-            second=define(exact("@/src/api.py"), module="storage"),
+            second=define(reference("first"), module="storage"),
             last=define(glob("@/src/{**package}/api.py"), module="{package}"),
         )
         selection = select(None, module=variable("M"))
@@ -330,10 +337,14 @@ class TestPropertySelection:
 
         assert selection._match_constraints(ProjectPathId("@/a.py"), properties) == expected
 
-    @pytest.mark.parametrize(("second_path", "expected"), [("@/a.py", make_bindings(M="storage")), ("@/b.py", None)])
-    def test_match__scoped_selector_uses_only_named_fileset(self, second_path: str, expected: Bindings | None) -> None:
+    @pytest.mark.parametrize(
+        ("second", "expected"), [(reference("first"), make_bindings(M="storage")), (exact("@/b.py"), None)]
+    )
+    def test_match__scoped_selector_uses_only_named_fileset(
+        self, second: SelectionExpression, expected: Bindings | None
+    ) -> None:
         catalog = make_valid_catalog(
-            first=define(exact("@/a.py"), module="library"), second=define(exact(second_path), module="storage")
+            first=define(exact("@/a.py"), module="library"), second=define(second, module="storage")
         )
         path = ProjectPathId("@/a.py")
         selection = select("second", module=variable("M"))
@@ -369,7 +380,7 @@ class TestPropertySelection:
 
     def test_match__catalog_wide_selector_does_not_merge_property_maps(self) -> None:
         catalog = make_valid_catalog(
-            first=define(exact("@/a.py"), kind="code"), second=define(exact("@/a.py"), module="library")
+            first=define(exact("@/a.py"), kind="code"), second=define(reference("first"), module="library")
         )
         path = ProjectPathId("@/a.py")
         selection = select(None, kind=literal("code"), module=variable("M"))
@@ -380,7 +391,7 @@ class TestPropertySelection:
     def test_match__catalog_wide_matches_ignore_irrelevant_binding_differences(self) -> None:
         catalog = make_valid_catalog(
             first=define(exact("@/a.py"), module="library", kind="code"),
-            second=define(exact("@/a.py"), module="library", kind="test"),
+            second=define(reference("first"), module="library", kind="test"),
         )
         selection = select(None, module=variable("M"), kind=variable("K"))
         path = ProjectPathId("@/a.py")
@@ -420,7 +431,7 @@ class TestPropertySelection:
     def test_match__later_property_error_precedes_agreement(self) -> None:
         catalog = make_valid_catalog(
             first=define(exact("@/src/api.py"), module="library"),
-            second=define(exact("@/src/api.py"), module="storage"),
+            second=define(reference("first"), module="storage"),
             last=define(glob("@/src/{**package}/api.py"), module="{package}"),
         )
         path = ProjectPathId("@/src/api.py")
