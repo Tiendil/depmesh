@@ -6,7 +6,6 @@ from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
 
 from depmesh.filesets.bindings import SelectionMatches
-from depmesh.filesets.context import validate_known_fileset
 from depmesh.filesets.entities import DeclaredPropertyName, FilesetName, FilesetPartition, FileStates, PropertyValue
 from depmesh.filesets.properties import resolve_property_map
 
@@ -72,14 +71,3 @@ def discover_selection(
 ) -> Result[SelectionMatches]:
     """Discover matches of a validated selection with all bindings relevant."""
     return selection.discover_matches(discovery, frozenset(selection.binding_availability()))
-
-
-@error_scope("fileset query", environment=True)
-@unwrap_to_error
-def discover_fileset(
-    discovery: FilesetDiscovery,
-    fileset: FilesetName,
-) -> Result[tuple[FilesetPartition, ...]]:
-    """Discover members in the active project and group them by their complete resolved property maps."""
-    validate_known_fileset(fileset).unwrap()
-    return discovery.discover_fileset(fileset)
