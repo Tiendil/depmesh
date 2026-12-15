@@ -1792,7 +1792,7 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
                 }
             ]
         else:
-            assert f"artifact{separator}{artifact}" in result.stdout.splitlines()
+            assert f"artifact{separator}{json.dumps(artifact)}" in result.stdout.splitlines()
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
     def test_inspection_omits_artifacts_without_memberships(self, tmp_path: Path, protocol: str) -> None:

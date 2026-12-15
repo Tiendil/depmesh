@@ -5,6 +5,7 @@ import pytest
 from llm_tool_cli.core.entities import ToolName
 from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.protocol import Protocol
+from llm_tool_cli.protocol.logic_cells.base import LogicCell
 from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutputCell, LLMOutputCell
 from llm_tool_cli.protocol.output_cells.base import OutputCell, RenderContext
 from llm_tool_cli.protocol.tests.helpers import cell_payloads
@@ -20,7 +21,7 @@ from depmesh.domain.entities import (
 )
 from depmesh.filesets import PropertyTemplate
 from depmesh.filesets.entities import DeclaredPropertyName, FilesetName, PropertyValue
-from depmesh.protocol.cells import DependenciesCell, FilesetMembershipsCell, fileset_cell, relation_cells
+from depmesh.protocol.cells import DependenciesCell, FilesetCell, FilesetMembershipsCell, _display_name, relation_cells
 
 
 def dependency(relation: str, artifact: str, state: FileState = FileState.present) -> Dependency:
@@ -38,7 +39,55 @@ def payloads(cells: list[OutputCell]) -> list[dict[str, object]]:
     return [cell.model_dump(exclude={"id"}) for cell in cells]
 
 
+def render_one(cell: LogicCell, protocol: Protocol) -> str:
+    (output,) = cell.render(protocol)
+    context = RenderContext(index=0, total=1, tool_name=ToolName("depmesh"))
+    return output.render(context).decode("utf-8")
+
+
+class TestDisplayName:
+    @pytest.mark.parametrize("name", ["modules", "@/café notes.md", "draft (missing) copy"])
+    def test_leaves_ordinary_names_unchanged(self, name: str) -> None:
+        assert _display_name(name) == name
+
+    @pytest.mark.parametrize(
+        "name", [" leading", "trailing ", 'a"b', "a'b", "a\\b", "a\nb", "a\rb", "a\tb", "a (missing)"]
+    )
+    def test_quotes_ambiguous_names_as_json_strings(self, name: str) -> None:
+        assert _display_name(name) == json.dumps(name)
+
+
 class TestDependenciesCell:
+    @pytest.mark.parametrize(
+        ("artifact", "state", "display"),
+        [
+            ("@/ok", FileState.present, "@/ok"),
+            ("@/ok ", FileState.present, '"@/ok "'),
+            ("@/a\nb", FileState.present, r'"@/a\nb"'),
+            ("@/a\u2028b", FileState.present, r'"@/a\u2028b"'),
+            (r"@/a\nb", FileState.present, r'"@/a\\nb"'),
+            ("@/a\rb", FileState.present, r'"@/a\rb"'),
+            ("@/a\tb", FileState.present, r'"@/a\tb"'),
+            ('@/a"b', FileState.present, r'"@/a\"b"'),
+            ("@/file", FileState.missing, "@/file (missing)"),
+            ("@/file (missing)", FileState.present, '"@/file (missing)"'),
+            ("@/file (missing)", FileState.missing, '"@/file (missing)" (missing)'),
+        ],
+    )
+    def test_render__keeps_path_and_state_distinct_on_one_line(
+        self, artifact: str, state: FileState, display: str
+    ) -> None:
+        result = QueryResult(dependencies=(dependency("tests", artifact, state),))
+        cell = DependenciesCell(result=result, directions=())
+
+        for protocol in (Protocol.human, Protocol.llm):
+            lines = render_one(cell, protocol).splitlines()
+            # The last line is the human separator or the closing LLM frame.
+            assert lines[lines.index("") + 1 : -1] == [f"- {display}"]
+
+        (record,) = cell_payloads([json.loads(render_one(cell, Protocol.automation))])
+        assert (record["dependency"], record["state"]) == (artifact, state.value)
+
     def test_model_validate__rejects_journal_delivery(self) -> None:
         with pytest.raises(pydantic.ValidationError, match="is_journal"):
             DependenciesCell.model_validate(
@@ -174,11 +223,15 @@ class TestRelationCells:
 
 
 class TestFilesetCell:
+    def test_model_validate__rejects_journal_delivery(self) -> None:
+        with pytest.raises(pydantic.ValidationError, match="is_journal"):
+            FilesetCell.model_validate({"fileset": "modules", "properties": {}, "is_journal": True})
+
     @pytest.mark.parametrize("protocol", list(Protocol))
-    def test_projects_sorted_property_definitions(self, protocol: Protocol) -> None:
-        cell = fileset_cell(
-            FilesetName("modules"),
-            {
+    def test_render__projects_sorted_property_definitions(self, protocol: Protocol) -> None:
+        cell = FilesetCell(
+            fileset=FilesetName("modules"),
+            properties={
                 DeclaredPropertyName("module"): PropertyTemplate("{module}"),
                 DeclaredPropertyName("kind"): PropertyTemplate(" detail=value "),
             },
@@ -198,8 +251,48 @@ class TestFilesetCell:
             }
         ]
 
+    def test_render__quotes_fileset_metadata_and_preserves_template_text(self) -> None:
+        name = FilesetName("group\nname")
+        template = " {module}\n\t{module?}\\n "
+        cell = FilesetCell(fileset=name, properties={DeclaredPropertyName("label"): PropertyTemplate(template)})
+        properties = [f"label={template}"]
+
+        for protocol, separator in ((Protocol.human, ": "), (Protocol.llm, "=")):
+            lines = render_one(cell, protocol).splitlines()
+            assert f"fileset{separator}{json.dumps(name)}" in lines
+            assert f"properties{separator}{properties}" in lines
+
+        assert cell_payloads([json.loads(render_one(cell, Protocol.automation))]) == [
+            {"type": "fileset", "fileset": name, "properties": properties, "content": None}
+        ]
+
 
 class TestFilesetMembershipsCell:
+    def test_render__keeps_artifact_names_and_property_values_on_their_own_lines(self) -> None:
+        artifact = ProjectPathId("@/src/line\nbreak.py")
+        name = FilesetName("module\rname")
+        value = PropertyValue("a\nb\rc\td\\n")
+        cell = FilesetMembershipsCell(
+            artifact=artifact,
+            state=FileState.present,
+            memberships={name: {DeclaredPropertyName("kind"): value}},
+        )
+
+        for protocol, separator in ((Protocol.human, ": "), (Protocol.llm, "=")):
+            lines = render_one(cell, protocol).splitlines()
+            assert f"artifact{separator}{json.dumps(artifact)}" in lines
+            assert lines[lines.index("") + 1 : -1] == [r"""- "module\rname" ['kind=a\nb\rc\td\\n']"""]
+
+        assert cell_payloads([json.loads(render_one(cell, Protocol.automation))]) == [
+            {
+                "type": "fileset_memberships",
+                "artifact": artifact,
+                "state": "present",
+                "memberships": {name: {"kind": value}},
+                "content": None,
+            }
+        ]
+
     @pytest.fixture
     def cell(self) -> FilesetMembershipsCell:
         return FilesetMembershipsCell(

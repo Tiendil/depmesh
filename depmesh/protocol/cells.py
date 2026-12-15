@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import ClassVar, Literal
 
@@ -14,6 +15,8 @@ from depmesh.discovery.entities import QueryResult
 from depmesh.domain.entities import FileState, RelationDirection
 from depmesh.filesets import PropertyDefinitions
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
+
+_MISSING_SUFFIX = " (missing)"
 
 
 class DependenciesCell(LogicCell):
@@ -70,11 +73,26 @@ def relation_cells(directions: tuple[RelationDirection, ...]) -> list[ContentCel
     return cells
 
 
-def fileset_cell(fileset: FilesetName, properties: PropertyDefinitions) -> ContentCell:
-    return ContentCell(
-        kind="fileset",
-        meta={"type": "fileset", "fileset": fileset, "properties": _property_metadata(properties)},
-    )
+class FilesetCell(LogicCell):
+    is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
+    fileset: FilesetName
+    properties: PropertyDefinitions
+
+    def render_human(self) -> list[OutputCell]:
+        return self._render(HumanOutputCell, _display_name(self.fileset))
+
+    def render_llm(self) -> list[OutputCell]:
+        return self._render(LLMOutputCell, _display_name(self.fileset))
+
+    def render_automation(self) -> list[OutputCell]:
+        return self._render(AutomationOutputCell, self.fileset)
+
+    def _render(self, cell_type: type[OutputCell], name: str) -> list[OutputCell]:
+        return [
+            cell_type.build_meta(
+                kind="fileset", type="fileset", fileset=name, properties=_property_metadata(self.properties)
+            )
+        ]
 
 
 class FilesetMembershipsCell(LogicCell):
@@ -93,11 +111,16 @@ class FilesetMembershipsCell(LogicCell):
 
     def _render_text(self, cell_type: type[OutputCell]) -> list[OutputCell]:
         content = "\n".join(
-            f"- {name} {_property_metadata(properties)}" for name, properties in sorted(self.memberships.items())
+            f"- {_display_name(name)} {_property_metadata(properties)}"
+            for name, properties in sorted(self.memberships.items())
         )
         return [
             cell_type.build_markdown(
-                kind=self._kind, content=content, type=self._kind, artifact=self.artifact, state=self.state.value
+                kind=self._kind,
+                content=content,
+                type=self._kind,
+                artifact=_display_name(self.artifact),
+                state=self.state.value,
             )
         ]
 
@@ -112,8 +135,20 @@ class FilesetMembershipsCell(LogicCell):
         ]
 
 
+def _display_name(name: str) -> str:
+    if (
+        not name.isprintable()
+        or name != name.strip()
+        or name.endswith(_MISSING_SUFFIX)
+        or any(character in name for character in ('"', "'", "\\"))
+    ):
+        return json.dumps(name)
+    return name
+
+
 def _display_file(artifact: str, state: FileState) -> str:
-    return f"{artifact} (missing)" if state is FileState.missing else artifact
+    name = _display_name(artifact)
+    return name + _MISSING_SUFFIX if state is FileState.missing else name
 
 
 def _property_metadata(properties: PropertyDefinitions | ResolvedProperties) -> list[str]:

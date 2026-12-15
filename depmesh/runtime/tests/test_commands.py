@@ -15,8 +15,8 @@ from pytest_mock import MockerFixture
 from depmesh.discovery import query
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
-from depmesh.filesets import FilesetDefinition, GlobSelection
-from depmesh.protocol.cells import DependenciesCell, FilesetMembershipsCell
+from depmesh.filesets import FilesetDefinition, GlobSelection, PropertyTemplate
+from depmesh.protocol.cells import DependenciesCell, FilesetCell, FilesetMembershipsCell
 from depmesh.runtime import commands
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
@@ -317,11 +317,15 @@ class TestListFilesets:
     def test_catalog_lists_ordered_definitions(self, collected_output: CollectingEmitter) -> None:
         commands.list_filesets().unwrap()
 
-        assert [cell.model_dump()["meta"] for cell in collected_output.cells] == [
-            {"type": "fileset", "fileset": "code", "properties": ["module={module}"]},
-            {"type": "fileset", "fileset": "named_tests", "properties": ["module={module}"]},
-            {"type": "fileset", "fileset": "readme", "properties": []},
-            {"type": "fileset", "fileset": "shared_test", "properties": []},
+        definitions = []
+        for cell in collected_output.cells:
+            assert isinstance(cell, FilesetCell)
+            definitions.append((cell.fileset, cell.properties))
+        assert definitions == [
+            ("code", {"module": PropertyTemplate("{module}")}),
+            ("named_tests", {"module": PropertyTemplate("{module}")}),
+            ("readme", {}),
+            ("shared_test", {}),
         ]
 
     def test_empty_catalog(self, collected_output: CollectingEmitter) -> None:

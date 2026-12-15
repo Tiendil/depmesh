@@ -17,7 +17,7 @@ from depmesh.discovery.query import collect_dependency_matches, resolve_dependen
 from depmesh.domain.entities import ArtifactId, RelationDirection, RelationId
 from depmesh.filesets import FilesetDiscovery, FilesetMatcher, file_state
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
-from depmesh.protocol.cells import DependenciesCell, FilesetMembershipsCell, fileset_cell, relation_cells
+from depmesh.protocol.cells import DependenciesCell, FilesetCell, FilesetMembershipsCell, relation_cells
 from depmesh.workspace import Workspace, workspace
 
 
@@ -52,7 +52,9 @@ def relations() -> Result[None]:
 
 def list_filesets() -> Result[None]:
     definitions = sorted(workspace.get().catalog.definitions.items())
-    return output.get().emit([fileset_cell(name, definition.properties) for name, definition in definitions])
+    return output.get().emit(
+        [FilesetCell(fileset=name, properties=definition.properties) for name, definition in definitions]
+    )
 
 
 @unwrap_to_error
