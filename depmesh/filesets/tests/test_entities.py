@@ -9,6 +9,7 @@ from depmesh.domain.entities import FileState
 from depmesh.filesets import errors
 from depmesh.filesets.entities import (
     MISSING,
+    BindingMap,
     BindingName,
     BindingText,
     DeclaredPropertyName,
@@ -27,6 +28,8 @@ from depmesh.filesets.entities import (
     VariableConstraint,
     fileset_owner,
 )
+from depmesh.filesets.properties import PropertyTemplate
+from depmesh.filesets.tests.make import literal, variable
 
 
 class TestFilesetName:
@@ -227,6 +230,50 @@ class TestLiteralConstraint:
         assert restored == constraint
         assert any(isinstance(value, MissingValue) for value in restored.values)
 
+    def test_binding_name__literal_does_not_bind_a_variable(self) -> None:
+        assert literal("$M").binding_name is None
+
+    @pytest.mark.parametrize(
+        ("constraint", "expected"),
+        [(literal(MISSING, "code", "@/a.py"), True), (literal(MISSING, "prefix@/a.py"), False)],
+    )
+    def test_has_path_literal__checks_each_choice(self, constraint: LiteralConstraint, expected: bool) -> None:
+        assert constraint.has_path_literal() == expected
+
+    @pytest.mark.parametrize(
+        ("constraint", "template", "expected"),
+        [
+            (literal("code"), None, False),
+            (literal("code", MISSING), None, True),
+            (literal("code"), PropertyTemplate(""), False),
+            (literal(MISSING), PropertyTemplate(""), True),
+            (literal("code"), PropertyTemplate("code"), True),
+            (literal("code", MISSING), PropertyTemplate("test"), False),
+            (literal("code"), PropertyTemplate("{kind}"), True),
+        ],
+    )
+    def test_may_match_template__filters_only_known_values(
+        self, constraint: LiteralConstraint, template: PropertyTemplate | None, expected: bool
+    ) -> None:
+        assert constraint.may_match_template(template) == expected
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [(PropertyValue("code"), {}), (PropertyValue("MISSING"), None), (MISSING, {})],
+    )
+    def test_match__accepted_choices_supply_no_bindings(
+        self, value: PropertyValue | MissingValue, expected: BindingMap | None
+    ) -> None:
+        assert literal("code", MISSING).match(value) == expected
+
+    def test_match__literal_missing_text_does_not_accept_missing_value(self) -> None:
+        assert literal("MISSING").match(MISSING) is None
+
+    def test_comparison_parts__sorts_choices_and_distinguishes_missing_from_text(self) -> None:
+        constraint = literal("test", MISSING, "code", "MISSING")
+
+        assert constraint.comparison_parts(PropertyName("kind")) == ("kind", "literal", "", "MISSING", "code", "test")
+
 
 class TestVariableConstraint:
     def test_model_validate__required_binding_by_default(self) -> None:
@@ -238,6 +285,57 @@ class TestVariableConstraint:
     def test_model_validate__invalid_binding_name(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError):
             VariableConstraint.model_validate({"name": name})
+
+    @pytest.mark.parametrize("optional", [False, True])
+    def test_binding_name__reports_variable_name(self, optional: bool) -> None:
+        assert variable("M", optional=optional).binding_name == BindingName("M")
+
+    def test_has_path_literal__variables_have_no_literals(self) -> None:
+        assert not variable("M").has_path_literal()
+
+    @pytest.mark.parametrize(
+        ("optional", "template", "expected"),
+        [
+            (False, None, False),
+            (True, None, True),
+            (False, PropertyTemplate(""), True),
+            (False, PropertyTemplate("{kind}"), True),
+        ],
+    )
+    def test_may_match_template__required_variable_needs_a_declaration(
+        self, optional: bool, template: PropertyTemplate | None, expected: bool
+    ) -> None:
+        assert variable("M", optional=optional).may_match_template(template) == expected
+
+    @pytest.mark.parametrize(
+        ("optional", "value", "expected"),
+        [
+            (False, PropertyValue("  code  "), {BindingName("M"): BindingText("  code  ")}),
+            (True, PropertyValue("MISSING"), {BindingName("M"): BindingText("MISSING")}),
+            (False, MISSING, None),
+            (True, MISSING, {BindingName("M"): MISSING}),
+        ],
+    )
+    def test_match__binds_present_values_and_only_optional_missing_values(
+        self, optional: bool, value: PropertyValue | MissingValue, expected: BindingMap | None
+    ) -> None:
+        assert variable("M", optional=optional).match(value) == expected
+
+    @pytest.mark.parametrize(
+        ("name", "optional", "accepts_missing"),
+        [
+            ("kind", False, "False"),
+            ("kind", True, "True"),
+            ("identity", False, "False"),
+            ("identity", True, "False"),
+        ],
+    )
+    def test_comparison_parts__normalizes_optionality_only_for_identity(
+        self, name: str, optional: bool, accepts_missing: str
+    ) -> None:
+        constraint = variable("M", optional=optional)
+
+        assert constraint.comparison_parts(PropertyName(name)) == (name, "variable", "M", accepts_missing)
 
 
 class TestFileStates:

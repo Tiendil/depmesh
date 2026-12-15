@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator, Mapping
 from enum import StrEnum
-from typing import Annotated, NamedTuple, NewType, assert_never
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Annotated, NamedTuple, NewType, assert_never
 
 import pydantic
 from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.paths import ProjectPathId, is_project_path_id
 
 from depmesh.domain.entities import FileState
+
+if TYPE_CHECKING:
+    from depmesh.filesets.properties import PropertyTemplate
 
 _FilesetName = NewType("_FilesetName", str)
 _PropertyName = NewType("_PropertyName", str)
@@ -127,6 +132,7 @@ MISSING = MissingValue()
 # Empty binding text remains distinct from either case.
 BindingValue = BindingText | MissingValue
 BindingMap = Mapping[BindingName, BindingValue]
+_EMPTY_BINDINGS: BindingMap = MappingProxyType({})
 
 
 class BindingGuarantee(StrEnum):
@@ -143,15 +149,84 @@ type BindingSource = tuple[BindingName, PropertyName | None]
 ResolvedProperties = Mapping[DeclaredPropertyName, PropertyValue]
 
 
-class LiteralConstraint(BaseEntity):
+class Constraint(BaseEntity, ABC):
+    """A condition on one property of a fileset member."""
+
+    @abstractmethod
+    def may_match_template(self, template: PropertyTemplate | None) -> bool:
+        """Check whether a property declaration could match without rendering it."""
+        ...
+
+    @abstractmethod
+    def match(self, value: PropertyValue | MissingValue) -> BindingMap | None:
+        """Return the supplied bindings on success, including an empty map, or None on failure."""
+        ...
+
+    @abstractmethod
+    def comparison_parts(self, property_name: PropertyName) -> tuple[str, ...]:
+        """Return the normalized parts of this property's structural key."""
+        ...
+
+    @property
+    @abstractmethod
+    def binding_name(self) -> BindingName | None:
+        """Return the name bound on success, if any."""
+        ...
+
+    @abstractmethod
+    def has_path_literal(self) -> bool:
+        """Check whether the constraint contains a literal file identity."""
+        ...
+
+
+class LiteralConstraint(Constraint):
     """One or more literal property values. MISSING selects a missing property."""
 
     values: frozenset[PropertyValue | MissingValue] = pydantic.Field(min_length=1)
 
+    def may_match_template(self, template: PropertyTemplate | None) -> bool:
+        if template is None or not template.root:
+            return MISSING in self.values
+        return template.root in self.values or bool(template.references())
 
-class VariableConstraint(BaseEntity):
+    def match(self, value: PropertyValue | MissingValue) -> BindingMap | None:
+        return _EMPTY_BINDINGS if value in self.values else None
+
+    def comparison_parts(self, property_name: PropertyName) -> tuple[str, ...]:
+        # Literal strings are nonempty, so the empty string uniquely represents MISSING.
+        literals = sorted(value if isinstance(value, str) else "" for value in self.values)
+        return (property_name, "literal", *literals)
+
+    @property
+    def binding_name(self) -> None:
+        return None
+
+    def has_path_literal(self) -> bool:
+        return any(isinstance(value, str) and value.startswith("@/") for value in self.values)
+
+
+class VariableConstraint(Constraint):
     name: BindingName
     optional: bool = False
+
+    def may_match_template(self, template: PropertyTemplate | None) -> bool:
+        return self.optional or template is not None
+
+    def match(self, value: PropertyValue | MissingValue) -> BindingMap | None:
+        if isinstance(value, MissingValue):
+            return {self.name: MISSING} if self.optional else None
+        return {self.name: BindingText(value)}
+
+    def comparison_parts(self, property_name: PropertyName) -> tuple[str, ...]:
+        accepts_missing = self.optional and property_name != IDENTITY_SELECTOR
+        return (property_name, "variable", self.name, str(accepts_missing))
+
+    @property
+    def binding_name(self) -> BindingName:
+        return self.name
+
+    def has_path_literal(self) -> bool:
+        return False
 
 
 PropertyConstraint = LiteralConstraint | VariableConstraint

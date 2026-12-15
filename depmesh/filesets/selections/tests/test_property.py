@@ -484,14 +484,27 @@ class TestPropertySelection:
     ) -> None:
         assert select("source", kind=first).comparison_key() != select("source", kind=second).comparison_key()
 
-    @pytest.mark.parametrize(
-        "other",
-        [select(None, module=variable("M")), select("source", module=variable("M", optional=True))],
-        ids=["scope", "binding_form"],
-    )
-    def test_comparison_key__retains_scope_and_bindings(self, other: PropertySelection) -> None:
-        selector = select("source", module=variable("M"))
+    @pytest.mark.parametrize("fileset", ["source", None])
+    def test_comparison_key__ignores_identity_optionality(self, fileset: str | None) -> None:
+        required = select(fileset, identity=variable("P"))
+        optional = select(fileset, identity=variable("P", optional=True))
 
+        assert required.comparison_key() == optional.comparison_key()
+
+    @pytest.mark.parametrize(
+        ("selector", "other"),
+        [
+            (select("source", module=variable("M")), select(None, module=variable("M"))),
+            (select("source", module=variable("M")), select("source", module=variable("M", optional=True))),
+            (select("source", identity=variable("P")), select(None, identity=variable("P"))),
+            (select("source", identity=variable("P")), select("other", identity=variable("P"))),
+            (select("source", identity=variable("P")), select("source", identity=variable("Q"))),
+        ],
+        ids=["scope", "binding_form", "identity_scope", "identity_fileset", "identity_variable"],
+    )
+    def test_comparison_key__retains_scope_and_bindings(
+        self, selector: PropertySelection, other: PropertySelection
+    ) -> None:
         assert selector.comparison_key() != other.comparison_key()
 
     @pytest.mark.parametrize(

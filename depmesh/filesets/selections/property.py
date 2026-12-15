@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from typing import TYPE_CHECKING, assert_never
+from typing import TYPE_CHECKING
 
 import pydantic
 from llm_tool_cli.core.errors import error_scope
@@ -17,19 +17,16 @@ from depmesh.filesets.entities import (
     BindingGuarantee,
     BindingName,
     BindingSource,
-    BindingText,
     BindingValue,
     FilesetName,
     FilesetPartition,
     FileStates,
-    LiteralConstraint,
     MissingValue,
     PropertyConstraint,
     PropertyName,
     PropertyValue,
     ResolvedProperties,
     StructuralSelectorKey,
-    VariableConstraint,
 )
 from depmesh.filesets.matching import resolve_member_properties
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
@@ -44,7 +41,8 @@ class PropertySelection(Selection):
 
     @pydantic.model_validator(mode="after")
     def validate_identity_constraint(self) -> PropertySelection:
-        if isinstance(self.properties.get(IDENTITY_SELECTOR), LiteralConstraint):
+        identity = self.properties.get(IDENTITY_SELECTOR)
+        if identity is not None and identity.binding_name is None:
             raise ValueError("`identity` must use a variable constraint")
         return self
 
@@ -55,30 +53,12 @@ class PropertySelection(Selection):
             yield self.fileset
             return
 
-        required: set[PropertyName] = set()
-        literals: list[tuple[PropertyName, LiteralConstraint]] = []
-        for name, constraint in self.properties.items():
-            match constraint:
-                case VariableConstraint(optional=optional):
-                    requires_declaration = not optional and name != IDENTITY_SELECTOR
-                case LiteralConstraint(values=choices):
-                    requires_declaration = MISSING not in choices
-                    literals.append((name, constraint))
-                case _:
-                    assert_never(constraint)
-            if requires_declaration:
-                required.add(name)
-
         for fileset, definition in workspace.get().catalog.definitions.items():
-            if not required <= definition.properties.keys():
-                continue
-            for name, literal in literals:
-                template = definition.properties.get(name)
-                if template is None or template.references():
-                    continue
-                if (template.root or MISSING) not in literal.values:
-                    break
-            else:
+            if all(
+                constraint.may_match_template(definition.properties.get(name))
+                for name, constraint in self.properties.items()
+                if name != IDENTITY_SELECTOR
+            ):
                 yield fileset
 
     @unwrap_to_error
@@ -139,23 +119,13 @@ class PropertySelection(Selection):
                 if property_name == IDENTITY_SELECTOR
                 else properties.get(property_name, MISSING)
             )
-            match constraint:
-                case LiteralConstraint(values=choices):
-                    if value not in choices:
-                        return None
-                case VariableConstraint(name=name, optional=optional):
-                    bound: BindingValue
-                    if isinstance(value, MissingValue):
-                        if not optional:
-                            return None
-                        bound = MISSING
-                    else:
-                        bound = BindingText(value)
-                    if name in bindings and bindings[name] != bound:
-                        return None
-                    bindings[name] = bound
-                case _:
-                    assert_never(constraint)
+            matched = constraint.match(value)
+            if matched is None:
+                return None
+            for name in matched:
+                bound = matched[name]
+                if bindings.setdefault(name, bound) != bound:
+                    return None
         return Bindings(bindings)
 
     def binding_availability(self) -> BindingAvailability:
@@ -163,21 +133,15 @@ class PropertySelection(Selection):
 
     def binding_sources(self) -> Iterator[BindingSource]:
         for name, constraint in self.properties.items():
-            if isinstance(constraint, VariableConstraint):
+            if (binding_name := constraint.binding_name) is not None:
                 source_property = name if self.fileset is not None and name != IDENTITY_SELECTOR else None
-                yield constraint.name, source_property
+                yield binding_name, source_property
 
     def comparison_key(self) -> StructuralSelectorKey:
-        constraints: list[str] = []
-        for property_name, constraint in sorted(self.properties.items()):
-            match constraint:
-                case LiteralConstraint(values=values):
-                    literals = sorted(value if isinstance(value, str) else "" for value in values)
-                    constraints.append(self._encode_key_parts(property_name, "literal", *literals))
-                case VariableConstraint(name=name, optional=optional):
-                    constraints.append(self._encode_key_parts(property_name, "variable", name, str(optional)))
-                case _:
-                    assert_never(constraint)
+        constraints = (
+            self._encode_key_parts(*constraint.comparison_parts(name))
+            for name, constraint in sorted(self.properties.items())
+        )
         return self._structural_key(self.fileset or "", *constraints)
 
     def is_fixed_operand(self) -> bool:
@@ -195,11 +159,7 @@ class PropertySelection(Selection):
         for name, constraint in self.properties.items():
             if name not in context.property_names:
                 return Err([errors.UnknownProperty(property_name=name)])
-            if (
-                not context.in_fileset
-                and isinstance(constraint, LiteralConstraint)
-                and any(isinstance(value, str) and value.startswith("@/") for value in constraint.values)
-            ):
+            if not context.in_fileset and constraint.has_path_literal():
                 return Err(
                     [
                         errors.InvalidSelection(

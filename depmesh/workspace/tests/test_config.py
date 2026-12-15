@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from llm_tool_cli.config import load_config
+from llm_tool_cli.config.errors import ValidationFailed
 
 from depmesh.discovery.entities import Rule, RuleExpressionText
 from depmesh.discovery.query import query_fileset_dependencies
@@ -19,6 +20,51 @@ from depmesh.domain.entities import (
 from depmesh.filesets import FilesetDiscovery
 from depmesh.filesets.tests.make import reference
 from depmesh.workspace import Config, construct_workspace, workspace
+
+
+class TestLoadConfig:
+    @pytest.mark.parametrize("selection", ["a[identity=$N] | a[identity=$N?]", "a[identity=$N?] | a[identity=$N]"])
+    def test_rejects_duplicate_identity_selectors_in_fileset(self, tmp_path: Path, selection: str) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text(f'version = 2\n[filesets]\na = "@/a"\nselected = "{selection}"\n', encoding="utf-8")
+
+        (error,) = load_config(config_path, Config).unwrap_err()
+
+        assert isinstance(error, ValidationFailed)
+        assert "filesets.selected.files" in error.reason
+        assert "duplicate union operands at union[0] and union[1]" in error.reason
+
+    @pytest.mark.parametrize("scope", ["a", "*"])
+    @pytest.mark.parametrize(
+        ("expression", "endpoint"),
+        [
+            ("{scope}[identity=$N] | {scope}[identity=$N?] => a[identity=$N]", "source"),
+            ("{scope}[identity=$N?] | {scope}[identity=$N] => a[identity=$N]", "source"),
+            ("a[identity=$N] => {scope}[identity=$N] | {scope}[identity=$N?]", "target"),
+            ("a[identity=$N] => {scope}[identity=$N?] | {scope}[identity=$N]", "target"),
+        ],
+    )
+    def test_rejects_duplicate_identity_selectors_in_rule(
+        self, tmp_path: Path, scope: str, expression: str, endpoint: str
+    ) -> None:
+        rule = expression.format(scope=scope)
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text(
+            f"""version = 2
+[filesets]
+a = "@/a"
+[relations.links]
+reverse_id = "linked_by"
+rules = ["{rule}"]
+""",
+            encoding="utf-8",
+        )
+
+        (error,) = load_config(config_path, Config).unwrap_err()
+
+        assert isinstance(error, ValidationFailed)
+        assert f"rule `{rule}` > {endpoint} selection" in error.reason
+        assert "duplicate union operands at union[0] and union[1]" in error.reason
 
 
 class TestConstructWorkspace:
