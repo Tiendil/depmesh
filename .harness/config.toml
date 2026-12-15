@@ -138,39 +138,54 @@ shared = [
   "behaviors/write_ownership.md",
   "behaviors/writing_tests.md",
   "behaviors/writing_tests_prohibited.md",
+  "descriptions/default.md",
+  "descriptions/disabled.md",
+  "descriptions/qa_automation.md",
+  "descriptions/research_analysis.md",
+  "descriptions/research_document_extractor.md",
+  "descriptions/reviewer_business.md",
+  "descriptions/reviewer_technical.md",
+  "descriptions/reviewer_user_experience.md",
+  "presets/default.toml",
+  "presets/qa_automation.toml",
+  "presets/research_analysis.toml",
+  "presets/research_document_extractor.toml",
+  "presets/reviewer_business.toml",
+  "presets/reviewer_technical.toml",
+  "presets/reviewer_user_experience.toml",
 ]
 
 # Codex worker roles. Import paths and inline file references are relative to the repository root.
 # An entry can override whole preset fields. File references in a preset are relative to its directory.
 # Generate .codex/agents/ with mise run harness:generate.
 [[workers.role]]
-import = ".vendor/shared-harness/catalog/workers/presets/default.toml"
+import = ".harness/workers/presets/default.toml"
 
 [[workers.role]]
-import = ".vendor/shared-harness/catalog/workers/presets/qa_automation.toml"
+import = ".harness/workers/presets/qa_automation.toml"
 
 [[workers.role]]
-import = ".vendor/shared-harness/catalog/workers/presets/research_document_extractor.toml"
+import = ".harness/workers/presets/research_document_extractor.toml"
 
 [[workers.role]]
-import = ".vendor/shared-harness/catalog/workers/presets/research_analysis.toml"
+import = ".harness/workers/presets/research_analysis.toml"
 
 [[workers.role]]
-import = ".vendor/shared-harness/catalog/workers/presets/reviewer_business.toml"
+import = ".harness/workers/presets/reviewer_business.toml"
 
 [[workers.role]]
-import = ".vendor/shared-harness/catalog/workers/presets/reviewer_technical.toml"
+import = ".harness/workers/presets/reviewer_technical.toml"
 
 [[workers.role]]
-import = ".vendor/shared-harness/catalog/workers/presets/reviewer_user_experience.toml"
+import = ".harness/workers/presets/reviewer_user_experience.toml"
 
 # Disabled built-in roles.
 [[workers.role]]
 name = "worker"
-description = { file = ".vendor/shared-harness/catalog/workers/descriptions/disabled.md" }
-fragments = [".vendor/shared-harness/catalog/workers/descriptions/disabled.md"]
+description = { file = ".harness/workers/descriptions/disabled.md" }
+fragments = [".harness/workers/descriptions/disabled.md"]
 
 [[workers.role]]
 name = "explorer"
-description = { file = ".vendor/shared-harness/catalog/workers/descriptions/disabled.md" }
-fragments = [".vendor/shared-harness/catalog/workers/descriptions/disabled.md"]
+description = { file = ".harness/workers/descriptions/disabled.md" }
+fragments = [".harness/workers/descriptions/disabled.md"]
