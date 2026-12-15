@@ -15,35 +15,54 @@ if TYPE_CHECKING:
     from depmesh.filesets.selections import SelectionExpression
 
 
-def match_fileset(fileset: FilesetName, identity: ProjectPathId) -> Result[Bindings | None]:
-    """Match an eligible path in a declared fileset using its relevant bindings."""
-    from depmesh.workspace import workspace
+class FilesetMatcher:
+    """Reuse single-path matches within one operation in the active workspace."""
 
-    with error_scope(f"fileset `{fileset}`", environment=True):
-        return workspace.get().catalog.definitions[fileset].match(identity)
+    __slots__ = ("_matches",)
 
+    def __init__(self) -> None:
+        self._matches: dict[tuple[FilesetName, ProjectPathId], Bindings | None] = {}
 
-@unwrap_to_error
-def resolve_member_properties(fileset: FilesetName, identity: ProjectPathId) -> Result[ResolvedProperties | None]:
-    """Resolve a declared fileset's property map if the eligible path is a member."""
-    from depmesh.workspace import workspace
+    def match_fileset(self, fileset: FilesetName, identity: ProjectPathId) -> Result[Bindings | None]:
+        """Match an eligible path using the definition's own relevant bindings."""
+        key = (fileset, identity)
+        if key in self._matches:
+            return Ok(self._matches[key])
 
-    with error_scope(f"fileset `{fileset}`", environment=True):
-        definition = workspace.get().catalog.definitions[fileset]
-        bindings = definition.match(identity).unwrap()
+        from depmesh.workspace import workspace
+
+        with error_scope(f"fileset `{fileset}`", environment=True):
+            result = workspace.get().catalog.definitions[fileset].match(self, identity)
+        if result.is_ok():
+            self._matches[key] = result.unwrap()
+        return result
+
+    @unwrap_to_error
+    def resolve_member_properties(
+        self, fileset: FilesetName, identity: ProjectPathId
+    ) -> Result[ResolvedProperties | None]:
+        """Resolve a declared fileset's property map if the eligible path is a member."""
+        bindings = self.match_fileset(fileset, identity).unwrap()
         if bindings is None:
             return Ok(None)
-        with error_scope(f"file `{identity}`", environment=True):
+
+        from depmesh.workspace import workspace
+
+        with (
+            error_scope(f"fileset `{fileset}`", environment=True),
+            error_scope(f"file `{identity}`", environment=True),
+        ):
+            definition = workspace.get().catalog.definitions[fileset]
             return resolve_property_map(definition.properties, bindings)
 
-
-@error_scope("rule selection", environment=True)
-@unwrap_to_error
-def match_selection(
-    selection: SelectionExpression,
-    identity: ProjectPathId,
-) -> Result[Bindings | None]:
-    """Match a validated rule selection against one file, with all its bindings relevant."""
-    if file_state(identity).unwrap() is None:
-        return Ok(None)
-    return selection.match(identity, frozenset(selection.binding_availability()))
+    @error_scope("rule selection", environment=True)
+    @unwrap_to_error
+    def match_selection(
+        self,
+        selection: SelectionExpression,
+        identity: ProjectPathId,
+    ) -> Result[Bindings | None]:
+        """Match a validated rule selection against one file, with all its bindings relevant."""
+        if file_state(identity).unwrap() is None:
+            return Ok(None)
+        return selection.match(self, identity, frozenset(selection.binding_availability()))

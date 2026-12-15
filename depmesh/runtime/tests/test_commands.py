@@ -17,7 +17,7 @@ from pytest_mock import MockerFixture
 
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
-from depmesh.filesets import GlobSelection
+from depmesh.filesets import FilesetDefinition, GlobSelection
 from depmesh.protocol.cells import DependenciesCell
 from depmesh.runtime import commands
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
@@ -228,6 +228,20 @@ class TestListFilesets:
 
 @pytest.mark.usefixtures("workspace_scope")
 class TestInspectFilesetMemberships:
+    def test_shares_matches_only_within_one_inspection(
+        self, collected_output: CollectingEmitter, project: PathInput, mocker: MockerFixture
+    ) -> None:
+        evaluate = mocker.spy(FilesetDefinition, "match")
+        for path in ("@/a.py", "@/b.py"):
+            config = Config.model_validate({"version": 2, "filesets": {"base": path, "alias": "base"}})
+            validate_declarations(config).unwrap()
+            with workspace.scope(construct_workspace(config)):
+                commands.inspect_fileset_memberships([ArtifactId("@/a.py")], cwd=project).unwrap()
+
+            assert evaluate.call_count == 2
+            evaluate.reset_mock()
+            assert len(collected_output.cells) == 1
+
     def test_memberships_use_sorted_distinct_paths(
         self, collected_output: CollectingEmitter, project: PathInput
     ) -> None:

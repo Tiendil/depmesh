@@ -7,7 +7,7 @@ import pytest
 from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 
-from depmesh.filesets import Bindings, FilesetDiscovery, SelectionMatches, SelectionPartition, errors
+from depmesh.filesets import Bindings, FilesetDiscovery, FilesetMatcher, SelectionMatches, SelectionPartition, errors
 from depmesh.filesets.entities import (
     MISSING,
     BindingAvailability,
@@ -160,7 +160,7 @@ class TestIntersectionSelection:
         path = ProjectPathId(identity)
         selection = intersection(glob("@/src/{*M}/*.py"), glob("@/src/*/{*M}.py"))
 
-        result = selection.match(path, frozenset(BindingName(name) for name in relevant))
+        result = selection.match(FilesetMatcher(), path, frozenset(BindingName(name) for name in relevant))
 
         assert result.unwrap() == expected
 
@@ -168,15 +168,17 @@ class TestIntersectionSelection:
         path = ProjectPathId("@/src/a/b.py")
         selection = intersection(glob("@/src/{*M}/*.py"), glob("@/src/*/{*N}.py"))
 
-        assert selection.match(path, frozenset({BindingName("M"), BindingName("N")})).unwrap() == make_bindings(
-            M="a", N="b"
-        )
+        assert selection.match(
+            FilesetMatcher(), path, frozenset({BindingName("M"), BindingName("N")})
+        ).unwrap() == make_bindings(M="a", N="b")
 
     def test_match__unbound_name_in_one_operand_does_not_constrain_intersection(self) -> None:
         path = ProjectPathId("@/src/api.py")
         selection = intersection(union(glob("@/other/{*M}.py"), exact("@/src/api.py")), glob("@/src/{*M}.py"))
 
-        assert selection.match(path, frozenset({BindingName("M")})).unwrap() == make_bindings(M="api")
+        assert selection.match(FilesetMatcher(), path, frozenset({BindingName("M")})).unwrap() == make_bindings(
+            M="api"
+        )
 
     @pytest.mark.parametrize(
         ("other_value", "expected"), [("", make_bindings(M=MISSING)), ("module", None), ("MISSING", None)]
@@ -193,7 +195,7 @@ class TestIntersectionSelection:
         )
 
         with workspace_scope(catalog):
-            assert selection.match(path, frozenset({BindingName("M")})).unwrap() == expected
+            assert selection.match(FilesetMatcher(), path, frozenset({BindingName("M")})).unwrap() == expected
 
     def test_match__missing_binding_is_not_equal_to_empty_capture(self) -> None:
         catalog = make_valid_catalog(metadata=define(exact("@/src/api.py"), module=""))
@@ -201,19 +203,19 @@ class TestIntersectionSelection:
         selection = intersection(glob("@/src/{**M}/api.py"), select("metadata", module=variable("M", optional=True)))
 
         with workspace_scope(catalog):
-            assert selection.match(path, frozenset()).unwrap() is None
+            assert selection.match(FilesetMatcher(), path, frozenset()).unwrap() is None
 
     def test_match__nested_union_ambiguity_is_relevant_to_intersection(self) -> None:
         path = ProjectPathId("@/src/library/storage/operations.py")
         selection = intersection(ambiguous_selection(), glob("@/src/{*module}/**/*.py"))
 
-        assert selection.match(path, frozenset()).is_err(errors.AmbiguousSelection)
+        assert selection.match(FilesetMatcher(), path, frozenset()).is_err(errors.AmbiguousSelection)
 
     def test_match__one_nonmatching_operand_prevents_match(self) -> None:
         path = ProjectPathId("@/a.py")
         selection = intersection(exact("@/a.py"), exact("@/b.py"))
 
-        assert selection.match(path, frozenset()).unwrap() is None
+        assert selection.match(FilesetMatcher(), path, frozenset()).unwrap() is None
 
     @pytest.mark.parametrize(
         "operands",
@@ -230,7 +232,7 @@ class TestIntersectionSelection:
         selection = intersection(*operands, select("source", target=literal("ignored")))
 
         with workspace_scope(catalog):
-            assert selection.match(path, frozenset()).is_err(InvalidProjectPath)
+            assert selection.match(FilesetMatcher(), path, frozenset()).is_err(InvalidProjectPath)
 
     @pytest.mark.parametrize(
         ("selection", "expected"),

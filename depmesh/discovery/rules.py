@@ -11,7 +11,6 @@ from depmesh.filesets import (
     FilesetCatalog,
     FilesetDiscovery,
     discover_selection,
-    match_selection,
     validate_rule_selection,
 )
 
@@ -67,7 +66,7 @@ def evaluate_rule(
     """Discover related files using a validated rule in either direction."""
     queried, opposite = (rule.target, rule.source) if reverse else (rule.source, rule.target)
     with error_scope("target" if reverse else "source", environment=True):
-        bindings = match_selection(queried, identity).unwrap()
+        bindings = discovery.matcher.match_selection(queried, identity).unwrap()
     if bindings is None:
         return Ok(())
 

@@ -28,11 +28,11 @@ from depmesh.filesets.entities import (
     ResolvedProperties,
     StructuralSelectorKey,
 )
-from depmesh.filesets.matching import resolve_member_properties
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 
 if TYPE_CHECKING:
     from depmesh.filesets.discovery import FilesetDiscovery
+    from depmesh.filesets.matching import FilesetMatcher
 
 
 class PropertySelection(Selection):
@@ -74,7 +74,7 @@ class PropertySelection(Selection):
             combined = SelectionMatches.union(matches).unwrap()
         if self.fileset is not None:
             return Ok(combined)
-        return self._match_missing(relevant, combined, combined.missing_filenames)
+        return self._match_missing(discovery.matcher, relevant, combined, combined.missing_filenames)
 
     def _match_partition(
         self, partition: FilesetPartition, relevant: frozenset[BindingName]
@@ -95,12 +95,13 @@ class PropertySelection(Selection):
     @unwrap_to_error
     def match(
         self,
+        matcher: FilesetMatcher,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
         matches: list[Bindings] = []
         for fileset in self._candidate_filesets():
-            properties = resolve_member_properties(fileset, identity).unwrap()
+            properties = matcher.resolve_member_properties(fileset, identity).unwrap()
             if properties is not None:
                 bindings = self._match_constraints(identity, properties)
                 if bindings is not None:

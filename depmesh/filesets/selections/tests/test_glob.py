@@ -9,7 +9,7 @@ from llm_tool_cli.paths import ProjectGlobPattern, ProjectPathId
 from llm_tool_cli.paths.errors import FilesUnreadable, InvalidProjectPath
 from pytest_mock import MockerFixture
 
-from depmesh.filesets import Bindings, FilesetDiscovery, SelectionMatches, errors
+from depmesh.filesets import Bindings, FilesetDiscovery, FilesetMatcher, SelectionMatches, errors
 from depmesh.filesets.entities import (
     BindingGuarantee,
     BindingName,
@@ -103,7 +103,7 @@ class TestGlobSelection:
         path = ProjectPathId(identity)
         selection = glob("@/src/{**package}/{*module}.py")
 
-        result = selection.match(path, frozenset(BindingName(name) for name in relevant))
+        result = selection.match(FilesetMatcher(), path, frozenset(BindingName(name) for name in relevant))
 
         assert result.unwrap() == expected
 
@@ -181,7 +181,9 @@ class TestGlobSelection:
 
         copied = selection.model_copy(deep=True)
 
-        assert copied.match(ProjectPathId("@/src/api.py"), relevant).unwrap() == make_bindings(module="api")
+        assert copied.match(FilesetMatcher(), ProjectPathId("@/src/api.py"), relevant).unwrap() == make_bindings(
+            module="api"
+        )
 
     def test_replace__uses_new_pattern_without_changing_original(self) -> None:
         selection = glob("@/src/{*module}.py")
@@ -189,8 +191,12 @@ class TestGlobSelection:
 
         changed = selection.replace(pattern="@/tests/test_{*module}.py")
 
-        assert changed.match(ProjectPathId("@/tests/test_api.py"), relevant).unwrap() == make_bindings(module="api")
-        assert selection.match(ProjectPathId("@/src/api.py"), relevant).unwrap() == make_bindings(module="api")
+        assert changed.match(
+            FilesetMatcher(), ProjectPathId("@/tests/test_api.py"), relevant
+        ).unwrap() == make_bindings(module="api")
+        assert selection.match(FilesetMatcher(), ProjectPathId("@/src/api.py"), relevant).unwrap() == make_bindings(
+            module="api"
+        )
 
     def test_model_validate__reuses_parsed_pattern_across_operations(
         self, tmp_path: Path, mocker: MockerFixture
@@ -205,7 +211,7 @@ class TestGlobSelection:
         parse_spy = mocker.spy(ProjectGlobPattern, "parse")
 
         for _ in range(2):
-            assert selection.match(identity, relevant).unwrap() == make_bindings(module="api")
+            assert selection.match(FilesetMatcher(), identity, relevant).unwrap() == make_bindings(module="api")
             assert selection.binding_availability() == {module: BindingGuarantee.guaranteed}
             assert list(selection.binding_sources()) == [(module, None)]
             selection.comparison_key()

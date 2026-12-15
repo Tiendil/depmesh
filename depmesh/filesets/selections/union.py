@@ -18,6 +18,7 @@ from depmesh.filesets.selections.base import SetOperation
 
 if TYPE_CHECKING:
     from depmesh.filesets.discovery import FilesetDiscovery
+    from depmesh.filesets.matching import FilesetMatcher
     from depmesh.filesets.selections import SelectionExpression
 
 
@@ -44,16 +45,17 @@ class UnionSelection(SetOperation):
         with error_scope("union", environment=True):
             matches = [alternative.discover_matches(discovery, relevant).unwrap() for alternative in self.alternatives]
             combined = SelectionMatches.union(matches).unwrap()
-        return self._match_missing(relevant, combined, combined.missing_filenames)
+        return self._match_missing(discovery.matcher, relevant, combined, combined.missing_filenames)
 
     @error_scope("union", environment=True)
     @unwrap_to_error
     def match(
         self,
+        matcher: FilesetMatcher,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
-        matches = [alternative.match(identity, relevant).unwrap() for alternative in self.alternatives]
+        matches = [alternative.match(matcher, identity, relevant).unwrap() for alternative in self.alternatives]
         return agree_matches(identity, matches)
 
     def binding_availability(self) -> BindingAvailability:

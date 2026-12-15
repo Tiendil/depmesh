@@ -5,13 +5,14 @@ from pathlib import Path
 import pytest
 from llm_tool_cli.paths import PathInput
 from llm_tool_cli.paths.errors import InvalidProjectPath
+from pytest_mock import MockerFixture
 
 from depmesh.discovery import errors, query_fileset_dependencies, validate_relations
 from depmesh.discovery.entities import QueryResult
 from depmesh.discovery.query import normalize_input_artifacts, selected_relation_ids
 from depmesh.discovery.tests.make import make_relation, make_rule
 from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationDirection, RelationId
-from depmesh.filesets import FilesetDiscovery, SelectionExpression
+from depmesh.filesets import FilesetDefinition, FilesetDiscovery, SelectionExpression
 from depmesh.filesets import errors as fileset_errors
 from depmesh.filesets.entities import BindingName
 from depmesh.filesets.tests.make import (
@@ -64,6 +65,20 @@ class TestSelectedRelationIds:
 
 @pytest.mark.usefixtures("project_settings")
 class TestQueryFilesetDependencies:
+    def test_reuses_input_matches_for_missing_candidates_and_reverse_direction(self, mocker: MockerFixture) -> None:
+        catalog = make_valid_catalog(explicit=define(exact("@/future.py")), python_files=define(glob("@/*.py")))
+        python_files = reference("python_files")
+        rule = make_rule(python_files, intersection(reference("explicit"), python_files))
+        relations = (make_relation(rules=(rule,)),)
+        validate_relations(catalog, relations).unwrap()
+        evaluate = mocker.spy(FilesetDefinition, "match")
+
+        with workspace_scope(catalog):
+            result = query_fileset_dependencies(FilesetDiscovery(), relations, ArtifactId("@/future.py")).unwrap()
+
+        assert grouped_paths(result) == {"tested_by": ["@/future.py"]}
+        assert evaluate.call_count == 2
+
     @pytest.mark.parametrize("package_path", ["", "core/nested"])
     def test_reuses_identity_reference_rule_in_both_directions(self, tmp_path: Path, package_path: str) -> None:
         package = Path("src") / package_path

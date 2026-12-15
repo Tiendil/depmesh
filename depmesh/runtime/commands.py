@@ -14,7 +14,7 @@ from llm_tool_cli.protocol.logic_cells.base import LogicCell
 from depmesh.discovery.entities import QueryResult
 from depmesh.discovery.query import normalize_input_artifacts, query_fileset_dependencies, selected_relation_ids
 from depmesh.domain.entities import ArtifactId, Dependency
-from depmesh.filesets import FilesetDiscovery, file_state, resolve_member_properties
+from depmesh.filesets import FilesetDiscovery, FilesetMatcher, file_state
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
 from depmesh.protocol.cells import DependenciesCell, fileset_cell, fileset_memberships_cell, relation_cells
 from depmesh.workspace import workspace
@@ -62,6 +62,7 @@ def inspect_fileset_memberships(artifacts: list[ArtifactId], *, cwd: PathInput) 
     fileset_names = sorted(workspace.get().catalog.definitions)
     resolve_project_root(project_config.get().project_dir).unwrap()
     input_artifacts = _normalize_artifacts(artifacts, cwd=cwd).unwrap()
+    matcher = FilesetMatcher()
     cells: list[LogicCell] = []
     for artifact in input_artifacts:
         identity = ProjectPathId(artifact)
@@ -72,7 +73,7 @@ def inspect_fileset_memberships(artifacts: list[ArtifactId], *, cwd: PathInput) 
         filesets: dict[FilesetName, ResolvedProperties] = {}
         with error_scope("fileset query", environment=True):
             for name in fileset_names:
-                properties = resolve_member_properties(name, identity).unwrap()
+                properties = matcher.resolve_member_properties(name, identity).unwrap()
                 if properties is not None:
                     filesets[name] = properties
         if filesets:

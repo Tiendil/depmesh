@@ -7,7 +7,7 @@ import pytest
 from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 
-from depmesh.filesets import Bindings, FilesetDiscovery, SelectionMatches, SelectionPartition, errors
+from depmesh.filesets import Bindings, FilesetDiscovery, FilesetMatcher, SelectionMatches, SelectionPartition, errors
 from depmesh.filesets.entities import (
     BindingGuarantee,
     BindingName,
@@ -130,7 +130,7 @@ class TestDifferenceSelection:
         path = ProjectPathId(identity)
         selection = difference(glob("@/src/{*M}-*.py"), glob("@/src/*-{*M}.py"))
 
-        result = selection.match(path, frozenset(BindingName(name) for name in relevant))
+        result = selection.match(FilesetMatcher(), path, frozenset(BindingName(name) for name in relevant))
 
         assert result.unwrap() == expected
 
@@ -143,7 +143,7 @@ class TestDifferenceSelection:
         path = ProjectPathId(identity)
         selection = difference(glob("@/src/{*M}.py"), glob("@/tests/{*M}.py"))
 
-        assert selection.match(path, frozenset({BindingName("M")})).unwrap() == expected
+        assert selection.match(FilesetMatcher(), path, frozenset({BindingName("M")})).unwrap() == expected
 
     @pytest.mark.parametrize("ambiguous_inclusion", [False, True])
     def test_match__nested_union_ambiguity_is_relevant_to_difference_comparison(
@@ -154,7 +154,7 @@ class TestDifferenceSelection:
         ambiguous = ambiguous_selection()
         selection = difference(ambiguous, consistent) if ambiguous_inclusion else difference(consistent, ambiguous)
 
-        assert selection.match(path, frozenset()).is_err(errors.AmbiguousSelection)
+        assert selection.match(FilesetMatcher(), path, frozenset()).is_err(errors.AmbiguousSelection)
 
     def test_match__exclusion_error_is_not_hidden_by_nonmatching_inclusion(self) -> None:
         path = ProjectPathId("@/a.py")
@@ -162,7 +162,7 @@ class TestDifferenceSelection:
         selection = difference(exact("@/b.py"), select("source", target=literal("ignored")))
 
         with workspace_scope(catalog):
-            assert selection.match(path, frozenset()).is_err(InvalidProjectPath)
+            assert selection.match(FilesetMatcher(), path, frozenset()).is_err(InvalidProjectPath)
 
     def test_binding_availability__only_inclusion_supplies_bindings(self) -> None:
         selection = difference(glob("@/{*A}.py"), glob("@/{*B}.py"))

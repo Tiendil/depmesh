@@ -7,6 +7,7 @@ from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
 
 from depmesh.filesets.bindings import SelectionMatches
 from depmesh.filesets.entities import DeclaredPropertyName, FilesetName, FilesetPartition, FileStates, PropertyValue
+from depmesh.filesets.matching import FilesetMatcher
 from depmesh.filesets.properties import resolve_property_map
 
 if TYPE_CHECKING:
@@ -18,9 +19,10 @@ PropertyMapKey = tuple[tuple[DeclaredPropertyName, PropertyValue], ...]
 class FilesetDiscovery:
     """Reuse discoveries within one operation in the active project and workspace."""
 
-    __slots__ = ("_fileset_matches", "_fileset_partitions")
+    __slots__ = ("matcher", "_fileset_matches", "_fileset_partitions")
 
     def __init__(self) -> None:
+        self.matcher = FilesetMatcher()
         self._fileset_matches: dict[FilesetName, SelectionMatches] = {}
         self._fileset_partitions: dict[FilesetName, tuple[FilesetPartition, ...]] = {}
 

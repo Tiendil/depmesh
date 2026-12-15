@@ -19,6 +19,7 @@ from depmesh.filesets.selections.base import SelectionValidationContext, SetOper
 
 if TYPE_CHECKING:
     from depmesh.filesets.discovery import FilesetDiscovery
+    from depmesh.filesets.matching import FilesetMatcher
     from depmesh.filesets.selections import SelectionExpression
 
 
@@ -36,17 +37,18 @@ class DifferenceSelection(SetOperation):
         inclusion = self.include.discover_matches(discovery, relevant | comparison).unwrap()
         exclusion = self.exclude.discover_matches(discovery, comparison).unwrap()
         matches = inclusion.subtract(exclusion).project(relevant)
-        return self._match_missing(relevant, matches, inclusion.missing_filenames)
+        return self._match_missing(discovery.matcher, relevant, matches, inclusion.missing_filenames)
 
     @unwrap_to_error
     def match(
         self,
+        matcher: FilesetMatcher,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
         comparison = frozenset(self.exclude.binding_availability())
-        inclusion = self.include.match(identity, relevant | comparison).unwrap()
-        exclusion = self.exclude.match(identity, comparison).unwrap()
+        inclusion = self.include.match(matcher, identity, relevant | comparison).unwrap()
+        exclusion = self.exclude.match(matcher, identity, comparison).unwrap()
         if inclusion is None:
             return Ok(None)
         if exclusion is not None and inclusion.is_compatible(exclusion):

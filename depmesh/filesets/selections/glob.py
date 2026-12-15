@@ -27,6 +27,7 @@ from depmesh.filesets.selections.base import Selection, SelectionValidationConte
 
 if TYPE_CHECKING:
     from depmesh.filesets.discovery import FilesetDiscovery
+    from depmesh.filesets.matching import FilesetMatcher
 
 
 class GlobSelection(Selection):
@@ -75,6 +76,7 @@ class GlobSelection(Selection):
 
     def match(
         self,
+        matcher: FilesetMatcher,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:

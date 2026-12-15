@@ -13,6 +13,7 @@ from depmesh.filesets import (
     FilesetCatalog,
     FilesetDefinition,
     FilesetDiscovery,
+    FilesetMatcher,
     FilesetSelection,
     IntersectionSelection,
     PropertySelection,
@@ -64,9 +65,10 @@ class TestFilesetDefinition:
         self, properties: dict[str, str], expected: Bindings
     ) -> None:
         definition = define(glob("@/src/{**package}/{*module}.py"), **properties)
+        matcher = FilesetMatcher()
 
-        assert definition.match(ProjectPathId("@/src/api.py")).unwrap() == expected
-        assert definition.match(ProjectPathId("@/other.py")).unwrap() is None
+        assert definition.match(matcher, ProjectPathId("@/src/api.py")).unwrap() == expected
+        assert definition.match(matcher, ProjectPathId("@/other.py")).unwrap() is None
 
     @pytest.mark.usefixtures("project_settings")
     def test_discover_matches__groups_property_bindings_without_rendering(self, tmp_path: Path) -> None:

@@ -7,7 +7,7 @@ import pytest
 from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 
-from depmesh.filesets import Bindings, FilesetDiscovery, SelectionMatches
+from depmesh.filesets import Bindings, FilesetDiscovery, FilesetMatcher, SelectionMatches
 from depmesh.filesets.entities import (
     BindingName,
     FilesetName,
@@ -62,7 +62,7 @@ class TestExactPathSelection:
     def test_match__compares_exact_identity(self, identity: str, expected: Bindings | None) -> None:
         path = ProjectPathId(identity)
 
-        assert exact("@/a.py").match(path, frozenset({BindingName("M")})).unwrap() == expected
+        assert exact("@/a.py").match(FilesetMatcher(), path, frozenset({BindingName("M")})).unwrap() == expected
 
     def test_binding_availability__no_bindings(self) -> None:
         assert exact("@/README.md").binding_availability() == {}

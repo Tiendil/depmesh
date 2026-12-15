@@ -11,6 +11,7 @@ from pytest_mock import MockerFixture
 from depmesh.filesets import (
     Bindings,
     FilesetDiscovery,
+    FilesetMatcher,
     SelectionExpression,
     SelectionMatches,
     SelectionPartition,
@@ -350,7 +351,7 @@ class TestPropertySelection:
         selection = select("second", module=variable("M"))
 
         with workspace_scope(catalog):
-            assert selection.match(path, frozenset({BindingName("M")})).unwrap() == expected
+            assert selection.match(FilesetMatcher(), path, frozenset({BindingName("M")})).unwrap() == expected
 
     @pytest.mark.parametrize(
         "selection",
@@ -366,7 +367,7 @@ class TestPropertySelection:
         )
 
         with workspace_scope(catalog):
-            result = selection.match(ProjectPathId("@/src/api.py"), frozenset({BindingName("P")}))
+            result = selection.match(FilesetMatcher(), ProjectPathId("@/src/api.py"), frozenset({BindingName("P")}))
 
         assert result.unwrap() == make_bindings(P="@/tests/api.py")
 
@@ -376,7 +377,9 @@ class TestPropertySelection:
         selection = select(None, module=variable("M", optional=True))
 
         with workspace_scope(catalog):
-            assert selection.match(path, frozenset({BindingName("M")})).unwrap() == make_bindings(M=MISSING)
+            assert selection.match(FilesetMatcher(), path, frozenset({BindingName("M")})).unwrap() == make_bindings(
+                M=MISSING
+            )
 
     def test_match__catalog_wide_selector_does_not_merge_property_maps(self) -> None:
         catalog = make_valid_catalog(
@@ -386,7 +389,7 @@ class TestPropertySelection:
         selection = select(None, kind=literal("code"), module=variable("M"))
 
         with workspace_scope(catalog):
-            assert selection.match(path, frozenset({BindingName("M")})).unwrap() is None
+            assert selection.match(FilesetMatcher(), path, frozenset({BindingName("M")})).unwrap() is None
 
     def test_match__catalog_wide_matches_ignore_irrelevant_binding_differences(self) -> None:
         catalog = make_valid_catalog(
@@ -397,8 +400,9 @@ class TestPropertySelection:
         path = ProjectPathId("@/a.py")
 
         with workspace_scope(catalog):
-            assert selection.match(path, frozenset({BindingName("M")})).unwrap() == make_bindings(M="library")
-            (failure,) = selection.match(path, frozenset({BindingName("M"), BindingName("K")})).unwrap_err()
+            matcher = FilesetMatcher()
+            assert selection.match(matcher, path, frozenset({BindingName("M")})).unwrap() == make_bindings(M="library")
+            (failure,) = selection.match(matcher, path, frozenset({BindingName("M"), BindingName("K")})).unwrap_err()
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.scope == ("property selection",)
 
@@ -408,7 +412,7 @@ class TestPropertySelection:
         selection = select("source", first=variable("M"), second=variable("M"))
 
         with workspace_scope(catalog):
-            assert selection.match(path, frozenset()).unwrap() is None
+            assert selection.match(FilesetMatcher(), path, frozenset()).unwrap() is None
 
     @pytest.mark.parametrize(
         "selection",
@@ -426,7 +430,7 @@ class TestPropertySelection:
         path = ProjectPathId("@/src/library/storage/operations.py")
 
         with workspace_scope(catalog):
-            assert selection.match(path, frozenset()).is_err(errors.AmbiguousSelection)
+            assert selection.match(FilesetMatcher(), path, frozenset()).is_err(errors.AmbiguousSelection)
 
     def test_match__later_property_error_precedes_agreement(self) -> None:
         catalog = make_valid_catalog(
@@ -438,7 +442,7 @@ class TestPropertySelection:
         selection = select(None, module=variable("M"))
 
         with workspace_scope(catalog):
-            (failure,) = selection.match(path, frozenset({BindingName("M")})).unwrap_err()
+            (failure,) = selection.match(FilesetMatcher(), path, frozenset({BindingName("M")})).unwrap_err()
 
         assert isinstance(failure, errors.RequiredPropertyBinding)
         assert failure.scope == ("property selection", "fileset `last`", "file `@/src/api.py`", "property `module`")

@@ -23,7 +23,6 @@ from depmesh.filesets import (
     validate_rule_selection,
 )
 from depmesh.filesets.entities import MISSING, FilesetName
-from depmesh.filesets.matching import match_fileset
 from depmesh.filesets.tests.make import (
     ambiguous_selection,
     define,
@@ -64,12 +63,16 @@ class TestFilesetDiscovery:
 
         with workspace_scope(catalog):
             discovery = FilesetDiscovery()
-            assert match_fileset(fileset, ProjectPathId("@/src/api.py")).unwrap() == make_bindings(package="")
+            assert discovery.matcher.match_fileset(fileset, ProjectPathId("@/src/api.py")).unwrap() == make_bindings(
+                package=""
+            )
             assert discovery.discover_fileset_matches(fileset).unwrap().partitions == (
                 make_selection_partition("@/src/api.py", "@/src/other.py", package=""),
                 make_selection_partition("@/src/core/api.py", "@/src/core/other.py", package="core"),
             )
-            assert match_fileset(fileset, ProjectPathId("@/src/core/api.py")).unwrap() == make_bindings(package="core")
+            assert discovery.matcher.match_fileset(
+                fileset, ProjectPathId("@/src/core/api.py")
+            ).unwrap() == make_bindings(package="core")
 
     def test_discover_fileset_matches__propagates_discovery_error(self, tmp_path: Path) -> None:
         (tmp_path / "linked").symlink_to(tmp_path)
@@ -169,8 +172,9 @@ class TestFilesetDiscovery:
         fileset = FilesetName("subject")
 
         with workspace_scope(catalog):
-            assert match_fileset(fileset, ProjectPathId("@/future.py")).unwrap() is not None
-            (partition,) = FilesetDiscovery().discover_fileset(fileset).unwrap()
+            discovery = FilesetDiscovery()
+            assert discovery.matcher.match_fileset(fileset, ProjectPathId("@/future.py")).unwrap() is not None
+            (partition,) = discovery.discover_fileset(fileset).unwrap()
         assert dict(partition.files) == {"@/future.py": FileState.missing}
 
     def test_discover_fileset__applies_nested_membership_and_property_constraints(self, tmp_path: Path) -> None:

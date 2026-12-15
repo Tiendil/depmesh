@@ -7,7 +7,7 @@ import pytest
 from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 
-from depmesh.filesets import Bindings, FilesetDiscovery, errors
+from depmesh.filesets import Bindings, FilesetDiscovery, FilesetMatcher, errors
 from depmesh.filesets.entities import BindingName, FilesetName
 from depmesh.filesets.selections import FilesetSelection
 from depmesh.filesets.tests.make import (
@@ -71,7 +71,7 @@ class TestFilesetSelection:
         path = ProjectPathId(identity)
 
         with workspace_scope(catalog):
-            result = reference("source").match(path, frozenset({BindingName("package")}))
+            result = reference("source").match(FilesetMatcher(), path, frozenset({BindingName("package")}))
 
         assert result.unwrap() == expected
 
@@ -81,7 +81,7 @@ class TestFilesetSelection:
         path = ProjectPathId("@/src/library/storage/operations.py")
 
         with workspace_scope(catalog):
-            (failure,) = selection.match(path, frozenset()).unwrap_err()
+            (failure,) = selection.match(FilesetMatcher(), path, frozenset()).unwrap_err()
 
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.scope == ("fileset `source`", "union")

@@ -17,6 +17,7 @@ from depmesh.filesets.selections.base import SetOperation
 
 if TYPE_CHECKING:
     from depmesh.filesets.discovery import FilesetDiscovery
+    from depmesh.filesets.matching import FilesetMatcher
     from depmesh.filesets.selections import SelectionExpression
 
 
@@ -35,16 +36,17 @@ class IntersectionSelection(SetOperation):
         for other in matches[1:]:
             combined = combined.intersect(other)
         missing_filenames = frozenset(filename for match in matches for filename in match.missing_filenames)
-        return self._match_missing(relevant, combined.project(relevant), missing_filenames)
+        return self._match_missing(discovery.matcher, relevant, combined.project(relevant), missing_filenames)
 
     @unwrap_to_error
     def match(
         self,
+        matcher: FilesetMatcher,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
         operand_names = relevant | self.shared_binding_names()
-        matches = [operand.match(identity, operand_names).unwrap() for operand in self.operands]
+        matches = [operand.match(matcher, identity, operand_names).unwrap() for operand in self.operands]
         successful = [bindings for bindings in matches if bindings is not None]
         if len(successful) != len(matches):
             return Ok(None)
