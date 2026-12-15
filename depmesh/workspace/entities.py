@@ -9,19 +9,10 @@ import pydantic
 from llm_tool_cli.config import BaseConfig
 from llm_tool_cli.core.entities import BaseEntity
 
-from depmesh.discovery import validate_relations
 from depmesh.discovery.entities import Relation, Rule, RuleExpressionText
 from depmesh.domain.entities import RelationDescription, RelationDirection, RelationId
 from depmesh.expressions import RuleExpressionInput, SelectionInput
-from depmesh.filesets import (
-    FilesetCatalog,
-    FilesetDefinition,
-    PropertyDefinitions,
-    SelectionExpression,
-    validate_catalog,
-    validate_fixed_groups,
-    validate_physical_selectors,
-)
+from depmesh.filesets import FilesetCatalog, FilesetDefinition, PropertyDefinitions, SelectionExpression
 from depmesh.filesets.entities import FilesetName, SelectionLocation, SelectionOwner, fileset_owner
 
 
@@ -86,25 +77,14 @@ class Config(BaseConfig[Literal[2]]):
     relations: Mapping[RelationId, RelationInput] = pydantic.Field(default_factory=dict)
 
     @cached_property
+    def catalog(self) -> FilesetCatalog:
+        return FilesetCatalog(definitions=self.filesets)
+
+    @cached_property
     def declared_relations(self) -> tuple[Relation, ...]:
         return tuple(table.to_relation(name) for name, table in self.relations.items())
 
-    @pydantic.model_validator(mode="after")
-    def validate_references(self) -> Config:
-        catalog = FilesetCatalog(definitions=self.filesets)
-        validation = validate_catalog(catalog)
-        if validation.is_ok():
-            validation = validate_relations(catalog, self.declared_relations)
-        if validation.is_ok():
-            validation = validate_physical_selectors(catalog)
-        if validation.is_ok():
-            validation = validate_fixed_groups(self._selection_roots())
-        if validation.is_err():
-            messages = [" > ".join((*error.scope, error.format_message())) for error in validation.unwrap_err()]
-            raise ValueError("\n".join(messages))
-        return self
-
-    def _selection_roots(self) -> Iterator[tuple[SelectionExpression, SelectionLocation]]:
+    def selection_roots(self) -> Iterator[tuple[SelectionExpression, SelectionLocation]]:
         """Locate every fileset definition and rule endpoint in declaration order."""
         for name, definition in self.filesets.items():
             yield definition.selection, SelectionLocation(fileset_owner(name))

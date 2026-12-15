@@ -20,7 +20,7 @@ from depmesh.filesets.entities import (
     VariableConstraint,
     fileset_owner,
 )
-from depmesh.filesets.tests.make import reference
+from depmesh.filesets.tests.make import define, exact, make_catalog, reference
 from depmesh.workspace.entities import Config, RelationInput
 
 
@@ -107,8 +107,6 @@ class TestConfig:
     @pytest.mark.parametrize(
         "filesets",
         [
-            {"a": "unknown"},
-            {"a": "b", "b": "a"},
             {"a": "@/../outside"},
             {"a": "@/src/{*bad-name}.py"},
             {"a": "@/../*.py"},
@@ -117,12 +115,10 @@ class TestConfig:
             {"a": {"intersection": ["@/a.md", "@/b.md"]}},
             {"a": {"difference": ["@/a.md", "@/b.md"]}},
             {"a": {"files": {"glob": "@/src/*.py"}}},
-            {"a": {"files": "@/a.md", "properties": {"module": "a"}}, "b": 'a | *[module="a"]'},
             {"a": ["@/a.md"]},
             {"a": {"files": "@/a.md", "unknown": True}},
             {"a": {"files": "@/a.md", "properties": {"identity": "reserved"}}},
             {"a": {"files": "@/a.md", "properties": {" label ": "literal"}}},
-            {"a": {"files": "@/a.md", "properties": {"label": "{unknown}"}}},
             {"a": {"files": "@/a.md", "properties": {"label": 3}}},
             {"a": {"properties": {"label": "literal"}}},
             {"a": {"path": "@/a.md"}},
@@ -195,34 +191,6 @@ class TestConfig:
         with pytest.raises(pydantic.ValidationError):
             Config.model_validate({"version": 2, "relations": relations})
 
-    def test_model_validate__names_the_relation_with_matching_direction_ids(self) -> None:
-        with pytest.raises(pydantic.ValidationError) as caught:
-            Config.model_validate(
-                {
-                    "version": 2,
-                    "relations": {
-                        "links": {"reverse_id": "linked_by"},
-                        "test_for": {"reverse_id": "test_for"},
-                    },
-                }
-            )
-
-        (error,) = caught.value.errors()
-        assert "`test_for`" in error["msg"]
-        assert "canonical and reverse relation ids must differ" in error["msg"]
-
-    def test_model_validate__rejects_duplicate_direction_ids(self) -> None:
-        with pytest.raises(pydantic.ValidationError, match="duplicate relation id `tests`"):
-            Config.model_validate(
-                {
-                    "version": 2,
-                    "relations": {
-                        "test_for": {"reverse_id": "tests"},
-                        "tests": {"reverse_id": "test"},
-                    },
-                }
-            )
-
     @pytest.mark.parametrize(
         ("selector", "expected"),
         [
@@ -260,20 +228,11 @@ class TestConfig:
             ["a", "a"],
             b"a => a",
             "a -> a",
-            "a => unknown",
-            "a | @/src/*.md => a",
-            'a => a - glob("@/a.md")',
-            'exact("@/a.md") => a',
-            '*[module="@/a.md"] => a',
-            'a => *[module in ["a", "@/a.md"]]',
             "*[module in []] => a",
             "*[module in [$M]] => a[module=$M]",
-            "*[module=$M] => a",
-            "a => *[module=$M]",
             "*[module=$invalid-name] => a",
             "a[module=$ M?] => a[module=$M]",
             '*[identity="literal"] => a',
-            '*[unknown="x"] => a',
         ],
     )
     def test_model_validate__rejects_invalid_rules(self, rule: object) -> None:
@@ -298,6 +257,18 @@ class TestConfig:
     def test_model_validate__rejects_unknown_top_level_fields(self) -> None:
         with pytest.raises(pydantic.ValidationError):
             Config.model_validate({"version": 2, "unknown": True})
+
+    def test_catalog__includes_shorthand_and_descriptor_definitions(self) -> None:
+        config = Config.model_validate(
+            {
+                "version": 2,
+                "filesets": {"docs": "@/docs.md", "guide": {"files": "docs", "properties": {"kind": "guide"}}},
+            }
+        )
+
+        assert config.catalog == make_catalog(
+            docs=define(exact("@/docs.md")), guide=define(reference("docs"), kind="guide")
+        )
 
     def test_declared_relations__keeps_unused_relations_in_declaration_order(self) -> None:
         config = Config.model_validate(
@@ -345,7 +316,7 @@ class TestConfig:
             ),
         )
 
-    def test__selection_roots__locates_definitions_and_both_endpoints_in_declaration_order(self) -> None:
+    def test_selection_roots__locates_definitions_and_both_endpoints_in_declaration_order(self) -> None:
         config = Config.model_validate(
             {
                 "version": 2,
@@ -357,7 +328,7 @@ class TestConfig:
             }
         )
 
-        assert list(config._selection_roots()) == [
+        assert list(config.selection_roots()) == [
             (config.filesets[FilesetName("z")].selection, SelectionLocation(fileset_owner(FilesetName("z")))),
             (config.filesets[FilesetName("a")].selection, SelectionLocation(fileset_owner(FilesetName("a")))),
             (config.filesets[FilesetName("both")].selection, SelectionLocation(fileset_owner(FilesetName("both")))),

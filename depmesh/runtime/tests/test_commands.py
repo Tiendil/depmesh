@@ -20,7 +20,7 @@ from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationI
 from depmesh.filesets import GlobSelection
 from depmesh.protocol.cells import DependenciesCell
 from depmesh.runtime import commands
-from depmesh.workspace import Config, construct_workspace, workspace
+from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
 
 @pytest.fixture
@@ -64,6 +64,7 @@ properties = { module = "{module}" }
 def workspace_scope(project: PathInput) -> Iterator[None]:
     path = ProjectConfigPath(project / "depmesh.toml")
     config = load_config(path, Config).unwrap()
+    validate_declarations(config).unwrap()
     with project_config.scope(ProjectConfig(config_path=path)), workspace.scope(construct_workspace(config)):
         yield
 

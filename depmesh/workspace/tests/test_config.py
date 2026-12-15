@@ -6,7 +6,9 @@ from pathlib import Path
 import pytest
 from llm_tool_cli.config import load_config
 from llm_tool_cli.config.errors import ValidationFailed
+from llm_tool_cli.core.errors import EnvironmentError
 
+from depmesh.discovery import errors as discovery_errors
 from depmesh.discovery.entities import Rule, RuleExpressionText
 from depmesh.discovery.query import query_fileset_dependencies
 from depmesh.domain.entities import (
@@ -18,8 +20,10 @@ from depmesh.domain.entities import (
     RelationId,
 )
 from depmesh.filesets import FilesetDiscovery
+from depmesh.filesets import errors as fileset_errors
+from depmesh.filesets.entities import BindingName, FilesetName
 from depmesh.filesets.tests.make import reference
-from depmesh.workspace import Config, construct_workspace, workspace
+from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
 
 class TestLoadConfig:
@@ -67,12 +71,118 @@ rules = ["{rule}"]
         assert "duplicate union operands at union[0] and union[1]" in error.reason
 
 
+class TestValidateDeclarations:
+    def test_accepts_valid_configuration(self) -> None:
+        config = Config.model_validate(
+            {
+                "version": 2,
+                "filesets": {"docs": "@/docs/*.md", "guide": "docs"},
+                "relations": {"links": {"reverse_id": "linked_by", "rules": ["guide => docs"]}},
+            }
+        )
+
+        assert validate_declarations(config).unwrap() is None
+
+    def test_reports_all_catalog_errors_before_invalid_relations(self, tmp_path: Path) -> None:
+        path = tmp_path / "depmesh.toml"
+        path.write_text(
+            """version = 2
+[filesets]
+z = "unknown"
+a = { files = "@/a.md", properties = { label = "{unknown}" } }
+[relations.links]
+reverse_id = "links"
+""",
+            encoding="utf-8",
+        )
+        config = load_config(path, Config).unwrap()
+
+        assert validate_declarations(config).unwrap_err() == [
+            fileset_errors.UnknownFileset(scope=("fileset `z`",), fileset=FilesetName("unknown")),
+            fileset_errors.InvalidTemplateBinding(
+                scope=("fileset `a`", "property `label`"),
+                binding=BindingName("unknown"),
+                reason="is not supplied by the selection",
+            ),
+        ]
+
+    @pytest.mark.parametrize(
+        ("filesets", "error_type"),
+        [
+            ({"a": "b", "b": "a"}, fileset_errors.CircularFilesetReference),
+            (
+                {"a": {"files": "@/a.md", "properties": {"module": "a"}}, "b": 'a | *[module="a"]'},
+                fileset_errors.InvalidSelection,
+            ),
+        ],
+    )
+    def test_rejects_invalid_fileset_declarations(self, filesets: object, error_type: type[EnvironmentError]) -> None:
+        config = Config.model_validate({"version": 2, "filesets": filesets})
+
+        assert validate_declarations(config).is_err(error_type)
+
+    @pytest.mark.parametrize(
+        ("relations", "duplicate"),
+        [
+            ({"links": {"reverse_id": "linked_by"}, "test_for": {"reverse_id": "test_for"}}, "test_for"),
+            ({"test_for": {"reverse_id": "tests"}, "tests": {"reverse_id": "test"}}, "tests"),
+        ],
+    )
+    def test_reports_duplicate_direction_before_duplicate_selectors(self, relations: object, duplicate: str) -> None:
+        config = Config.model_validate(
+            {"version": 2, "relations": relations, "filesets": {"first": "@/a", "second": "@/a"}}
+        )
+
+        assert validate_declarations(config).unwrap_err() == [
+            discovery_errors.DuplicateRelationId(scope=(f"relation `{duplicate}`",), relation=RelationId(duplicate))
+        ]
+
+    @pytest.mark.parametrize(
+        ("rule", "error_type"),
+        [
+            ("a => unknown", fileset_errors.UnknownFileset),
+            ("a | @/src/*.md => a", fileset_errors.InvalidSelection),
+            ('a => a - glob("@/a.md")', fileset_errors.InvalidSelection),
+            ('exact("@/a.md") => a', fileset_errors.InvalidSelection),
+            ('*[module="@/a.md"] => a', fileset_errors.InvalidSelection),
+            ('a => *[module in ["a", "@/a.md"]]', fileset_errors.InvalidSelection),
+            ("*[module=$M] => a", discovery_errors.RuleBindingsMismatch),
+            ("a => *[module=$M]", discovery_errors.RuleBindingsMismatch),
+            ('*[unknown="x"] => a', fileset_errors.UnknownProperty),
+        ],
+    )
+    def test_rejects_invalid_rules(self, rule: str, error_type: type[EnvironmentError]) -> None:
+        config = Config.model_validate(
+            {
+                "version": 2,
+                "relations": {"tested_by": {"reverse_id": "tests", "rules": [rule]}},
+                "filesets": {"a": {"files": "@/a.md", "properties": {"module": "a"}}},
+            }
+        )
+
+        assert validate_declarations(config).is_err(error_type)
+
+    @pytest.mark.parametrize(
+        ("second", "error_type"),
+        [("@/a", fileset_errors.DuplicatePhysicalSelector), ("@/b", fileset_errors.RepeatedFixedGroup)],
+    )
+    def test_checks_duplicate_selectors_before_repeated_groups(
+        self, second: str, error_type: type[EnvironmentError]
+    ) -> None:
+        config = Config.model_validate(
+            {"version": 2, "filesets": {"a": "@/a", "b": second, "first": "a | b", "second": "b | a"}}
+        )
+
+        assert validate_declarations(config).is_err(error_type)
+
+
 class TestConstructWorkspace:
     def test_loads_minimal_configuration(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text("version = 2\n", encoding="utf-8")
 
         config = load_config(config_path, Config).unwrap()
+        validate_declarations(config).unwrap()
         compiled_workspace = construct_workspace(config)
 
         assert not compiled_workspace.relations
@@ -129,6 +239,7 @@ properties = { module = "{module}", ref = "@/specs/{module}.md ", state = "  ", 
             path.touch()
 
         config = load_config(config_path, Config).unwrap()
+        validate_declarations(config).unwrap()
         with workspace.scope(construct_workspace(config)):
             compiled_workspace = workspace.get()
             result = query_fileset_dependencies(
@@ -154,6 +265,7 @@ reverse_description = "Specifications for the artifact."
         )
 
         config = load_config(config_path, Config).unwrap()
+        validate_declarations(config).unwrap()
         compiled_workspace = construct_workspace(config)
 
         assert compiled_workspace.directions_by_id == {
@@ -187,7 +299,9 @@ class TestBaseConfigFixture:
         lines = read_base_config_fixture().splitlines()
         config_path.write_text("\n".join(line.removeprefix("# ") for line in lines), encoding="utf-8")
 
-        compiled_workspace = construct_workspace(load_config(config_path, Config).unwrap())
+        config = load_config(config_path, Config).unwrap()
+        validate_declarations(config).unwrap()
+        compiled_workspace = construct_workspace(config)
 
         (relation,) = compiled_workspace.relations
         assert relation.id == "governs"
@@ -209,6 +323,7 @@ class TestBaseConfigFixture:
         config_path.write_text(read_base_config_fixture(), encoding="utf-8")
 
         config = load_config(config_path, Config).unwrap()
+        validate_declarations(config).unwrap()
         compiled_workspace = construct_workspace(config)
 
         assert compiled_workspace.directions_by_id == {

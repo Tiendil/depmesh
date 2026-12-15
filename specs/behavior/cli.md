@@ -280,6 +280,8 @@ The command MUST report the installed version of distribution `depmesh` under th
 
 Commands MUST follow the Command error handling and Exit statuses contracts in `specs/behavior/cli.md` in `llm-tool-cli`.
 Configuration diagnostics MUST propagate unchanged.
+After schema validation, each distinct kind of declaration error MUST have its own code.
+The CLI MUST emit one error cell per reported declaration error in validation order, preserving its context, scope and corrective guidance.
 Protocol-option parsing MUST retain the distinct diagnostics and fallback protocol required by the shared contract.
 
 The following automation error for a missing configuration includes the path and reason.

@@ -68,11 +68,11 @@ class DuplicatePhysicalSelector(EnvironmentError):
 
 class RepeatedFixedGroup(EnvironmentError):
     code: str = "repeated_fixed_group"
-    message: str = (
-        "repeated fixed group at\n  {error.formatted_locations}\n"
-        "Define the group in one named fileset and reference it at the other locations. "
-        "If you need captured values, expose them as properties and bind them with scoped property selectors."
-    )
+    message: str = "repeated fixed group at\n  {error.formatted_locations}"
+    ways_to_fix: list[str] = [
+        "Define the group in one named fileset and reference it at the other locations.",
+        "If you need captured values, expose them as properties and bind them with scoped property selectors.",
+    ]
     locations: tuple[str, ...]
 
     @property

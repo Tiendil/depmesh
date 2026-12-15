@@ -35,15 +35,11 @@ class TestRule:
 
 
 class TestRelation:
-    def test_validate_distinct_ids__accepts_lowercase_ascii_ids(self) -> None:
+    def test_model_validate__accepts_lowercase_ascii_ids(self) -> None:
         relation = Relation(id=RelationId("tested_by_2"), reverse_id=RelationId("2_tests"))
 
         assert relation.id == "tested_by_2"
         assert relation.reverse_id == "2_tests"
-
-    def test_validate_distinct_ids__rejects_identical_ids(self) -> None:
-        with pytest.raises(pydantic.ValidationError, match="canonical and reverse relation ids must differ"):
-            Relation(id=RelationId("same"), reverse_id=RelationId("same"))
 
     @pytest.mark.parametrize("field", ["id", "reverse_id"])
     def test_model_validate__rejects_padded_direction_id(self, field: str) -> None:

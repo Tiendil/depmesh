@@ -23,7 +23,7 @@ from llm_tool_cli.protocol.tests.helpers import assert_error_cells, cell_payload
 from pytest_mock import MockerFixture
 from typer.testing import CliRunner
 
-from depmesh.cli.application import app, main
+from depmesh.cli.application import _validate_config, app, initialize_settings, main
 from depmesh.core import errors as core_errors
 from depmesh.discovery import errors as discovery_errors
 from depmesh.domain.entities import RelationId
@@ -81,6 +81,28 @@ class SharedFailure(shared_errors.EnvironmentError):
 class ProjectFailure(core_errors.EnvironmentError):
     code: str = "project_failure"
     context: str
+
+
+class TestInitializeSettings:
+    def test_registers_declaration_validation_on_repeated_initialization(self) -> None:
+        initialize_settings()
+
+        config = settings.static_config.get()
+        assert config.tool_name == "depmesh"
+        assert config.config_filename == "depmesh.toml"
+        assert config.config_validator is not None
+
+
+class TestValidateConfig:
+    def test_accepts_valid_configuration(self) -> None:
+        assert _validate_config(Config(version=2)).unwrap() is None
+
+    def test_preserves_declaration_error_and_scope(self) -> None:
+        config = Config.model_validate({"version": 2, "relations": {"links": {"reverse_id": "links"}}})
+
+        assert _validate_config(config).unwrap_err() == [
+            discovery_errors.DuplicateRelationId(relation=RelationId("links"), scope=("relation `links`",))
+        ]
 
 
 class TestCommandContext:
@@ -151,6 +173,64 @@ class TestCommandContext:
         assert result.exit_code == 2
         assert [record["code"] for record in json_lines(result.stdout)] == ["config_unreadable"]
         assert not project_config.is_set()
+
+    @pytest.mark.parametrize("command", ["relations", "init"])
+    @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
+    def test_declaration_errors_preserve_order_and_suppress_success(
+        self, tmp_path: Path, mocker: MockerFixture, command: str, protocol: str
+    ) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        text = """version = 2
+[filesets]
+z = "missing"
+a = { files = "@/a.md", properties = { label = "{absent}" } }
+[relations.links]
+reverse_id = "linked_by"
+"""
+        if command == "init":
+            (tmp_path / "fixtures").mkdir()
+            (tmp_path / "fixtures/base_config.toml").write_text(text, encoding="utf-8")
+            mocker.patch("llm_tool_cli.config.files.importlib.resources.files", return_value=tmp_path)
+        else:
+            config_path.write_text(text, encoding="utf-8")
+
+        result = CliRunner().invoke(app, ["--config", str(config_path), "-p", protocol, command])
+
+        assert result.exit_code == 2
+        assert not result.stderr
+        assert config_path.read_text(encoding="utf-8") == text
+        assert not project_config.is_set()
+        assert not workspace.is_set()
+        if protocol == "automation":
+            first, second = cell_payloads(json_lines(result.stdout))
+            assert first == {
+                "type": "error",
+                "code": "unknown_fileset",
+                "fileset": "missing",
+                "content": first["content"],
+            }
+            assert second == {
+                "type": "error",
+                "code": "invalid_template_binding",
+                "binding": "absent",
+                "reason": "is not supplied by the selection",
+                "content": second["content"],
+            }
+            first_text, second_text = first["content"], second["content"]
+            assert isinstance(first_text, str) and isinstance(second_text, str)
+        else:
+            assert "Configuration created." not in result.stdout
+            assert "operation_succeeded" not in result.stdout
+            assert "relation: " not in result.stdout
+            assert "kind=relation" not in result.stdout
+            marker = "Error: " if protocol == "human" else "kind=error\n"
+            _, first_text, second_text = result.stdout.split(marker)
+            assert "unknown_fileset" in first_text
+            assert "invalid_template_binding" in second_text
+        assert first_text.count("Scope: fileset `z`") == 1
+        assert first_text.count("Declare the referenced fileset") == 1
+        assert second_text.count("Scope: fileset `a` > property `label`") == 1
+        assert second_text.count("Reference a binding supplied by the selection") == 1
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
     @pytest.mark.parametrize("command, code", [("relations", "config_unreadable"), ("init", "config_already_exists")])
@@ -1095,17 +1175,6 @@ target = 'glob("~/tests/*.py")'
                 '[filesets]\na = "@/a.py"\n',
                 "relations.tests.rules\n  Value error, rule `a => a | )` > target selection at line 1, column 10",
             ),
-            (
-                'version = 2\n[relations.tested_by]\nreverse_id = "tests"\n'
-                '[relations.tests]\nreverse_id = "targets"\n',
-                "relation `tests` > duplicate relation id `tests`",
-            ),
-            (
-                'version = 2\n[relations.tests]\nreverse_id = "tested_by"\nrules = ["a => a | @/b.py"]\n'
-                '[filesets]\na = "@/a.py"\n',
-                "rule `a => a | @/b.py` (`tests`) > target > rule selection > "
-                "physical selections are not allowed in rules",
-            ),
         ],
     )
     def test_automation_invalid_schema_preserves_validation_details(
@@ -1129,6 +1198,44 @@ target = 'glob("~/tests/*.py")'
         assert reason in record["reason"]
         assert "validation" not in record
         assert result.stderr == ""
+
+    @pytest.mark.parametrize(
+        ("text", "fields", "scope", "remedy"),
+        [
+            (
+                'version = 2\n[relations.tested_by]\nreverse_id = "tests"\n'
+                '[relations.tests]\nreverse_id = "targets"\n',
+                {"code": "duplicate_relation_id", "relation": "tests"},
+                "relation `tests`",
+                "Assign a unique id to every canonical and reverse relation direction.",
+            ),
+            (
+                'version = 2\n[relations.tests]\nreverse_id = "tested_by"\nrules = ["a => a | @/b.py"]\n'
+                '[filesets]\na = "@/a.py"\n',
+                {"code": "invalid_selection", "reason": "physical selections are not allowed in rules"},
+                "rule `a => a | @/b.py` (`tests`) > target > rule selection",
+                "Use a selection form allowed in this context.",
+            ),
+        ],
+    )
+    def test_automation_declaration_errors_preserve_context(
+        self, tmp_path: Path, text: str, fields: dict[str, str], scope: str, remedy: str
+    ) -> None:
+        config_path = tmp_path / "invalid.toml"
+        config_path.write_text(text, encoding="utf-8")
+
+        result = CliRunner().invoke(
+            app, ["--config", str(config_path), "-p", "automation", "dependencies", "@/src/a.py"]
+        )
+
+        assert result.exit_code == 2
+        assert not result.stderr
+        (record,) = cell_payloads(json_lines(result.stdout))
+        content = record["content"]
+        assert record == {"type": "error", **fields, "content": content}
+        assert isinstance(content, str)
+        assert content.count(f"Scope: {scope}") == 1
+        assert content.count(remedy) == 1
 
     @pytest.mark.parametrize(
         ("version_header", "expected_reason"),
@@ -1198,16 +1305,15 @@ search = "docs | guides"
         assert result.exit_code == 2
         assert not result.stderr
         (record,) = cell_payloads(json_lines(result.stdout))
-        assert record["type"] == "error"
-        assert record["code"] == "config_validation_failed"
-        assert record["path"] == str(config_path)
-        reason = record["reason"]
-        assert isinstance(reason, str)
-        assert "repeated fixed group" in reason
-        assert "fileset `search`" in reason
         label = "rule `(guides | docs) - drafts => docs | guides` (`links`)"
-        assert f"{label} > source > difference[0]" in reason
-        assert f"{label} > target" in reason
+        locations = ["fileset `search`", f"{label} > source > difference[0]", f"{label} > target"]
+        content = record["content"]
+        assert record == {"type": "error", "code": "repeated_fixed_group", "locations": locations, "content": content}
+        assert isinstance(content, str)
+        assert "repeated fixed group" in content
+        assert all(location in content for location in locations)
+        assert content.count("Define the group in one named fileset") == 1
+        assert content.count("scoped property selectors") == 1
 
     def test_rejects_equal_normalized_union_operands(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
@@ -1254,16 +1360,22 @@ properties = { module_name = "{M}" }
         assert result.exit_code == 2
         assert not result.stderr
         (record,) = cell_payloads(json_lines(result.stdout))
-        assert record["type"] == "error"
-        assert record["code"] == "config_validation_failed"
-        assert record["path"] == str(config_path)
-        reason = record["reason"]
-        assert isinstance(reason, str)
-        assert "fileset `derived`" in reason
-        assert "`module_name`" in reason
-        assert "`module`" in reason
+        content = record["content"]
+        assert record == {
+            "type": "error",
+            "code": "renamed_property_copy",
+            "property_name": "module_name",
+            "source_property": "module",
+            "content": content,
+        }
+        assert isinstance(content, str)
+        assert "Scope: fileset `derived`" in content
+        assert "`module_name`" in content
+        assert "`module`" in content
+        assert content.count("Declare the direct copy under the selected property name.") == 1
 
-    def test_rejects_duplicate_selectors_in_unused_filesets(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
+    def test_rejects_duplicate_selectors_in_unused_filesets(self, tmp_path: Path, protocol: str) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 2
@@ -1277,18 +1389,30 @@ docs = "@/guide.md | @/./README.md"
             encoding="utf-8",
         )
 
-        result = CliRunner().invoke(app, ["--config", str(config_path), "-p", "automation", "relations"])
+        result = CliRunner().invoke(app, ["--config", str(config_path), "-p", protocol, "relations"])
 
         assert result.exit_code == 2
         assert not result.stderr
-        (record,) = cell_payloads(json_lines(result.stdout))
-        assert record["type"] == "error"
-        assert record["code"] == "config_validation_failed"
-        assert record["path"] == str(config_path)
-        reason = record["reason"]
-        assert isinstance(reason, str)
-        assert "fileset `readme` > exact path `@/README.md`" in reason
-        assert "fileset `docs` > union[1] > exact path `@/README.md`" in reason
+        locations = [
+            "fileset `readme` > exact path `@/README.md`",
+            "fileset `docs` > union[1] > exact path `@/README.md`",
+        ]
+        if protocol == "automation":
+            (record,) = cell_payloads(json_lines(result.stdout))
+            content = record["content"]
+            assert record == {
+                "type": "error",
+                "code": "duplicate_physical_selector",
+                "locations": locations,
+                "content": content,
+            }
+            assert isinstance(content, str)
+        else:
+            content = result.stdout
+            assert "duplicate_physical_selector" in content
+        assert all(location in content for location in locations)
+        assert content.count("Declare the selector in one named fileset") == 1
+        assert content.count("Expose capture-derived values as properties") == 1
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
     def test_absent_description_omits_content_and_media_type(
@@ -1969,6 +2093,23 @@ class TestMain:
         captured = capsys.readouterr()
         assert not captured.err
         assert captured.out == f"version: {metadata.version('depmesh')}\n\n"
+
+    def test_registers_declaration_validation(
+        self, tmp_path: Path, mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        path = tmp_path / "depmesh.toml"
+        path.write_text('version = 2\n[relations.links]\nreverse_id = "links"\n', encoding="utf-8")
+        mocker.patch.object(sys, "argv", ["depmesh", "--config", str(path), "-p", "automation", "relations"])
+
+        with pytest.raises(SystemExit) as caught:
+            main()
+
+        assert caught.value.code == 2
+        captured = capsys.readouterr()
+        assert not captured.err
+        (record,) = cell_payloads(json_lines(captured.out))
+        assert record["code"] == "duplicate_relation_id"
+        assert record["relation"] == "links"
 
     def test_initializes_name_before_parsing(self, mocker: MockerFixture, capsys: pytest.CaptureFixture[str]) -> None:
         mocker.patch.object(sys, "argv", ["depmesh", "--protocol", "invalid", "version"])

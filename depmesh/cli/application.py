@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+import pydantic
 import typer
 from llm_tool_cli.cli.application import create_app
 from llm_tool_cli.cli.commands.initialization import register_init_command
@@ -13,12 +14,13 @@ from llm_tool_cli.cli.context import command_context
 from llm_tool_cli.config import load_project
 from llm_tool_cli.core import settings
 from llm_tool_cli.core.entities import ToolName
+from llm_tool_cli.core.result import Result
 from llm_tool_cli.paths import PathInput
 
 from depmesh.cli.entities import ArtifactsArgument, RelationOption
 from depmesh.protocol import SkillDocument
 from depmesh.runtime import commands
-from depmesh.workspace import Config, construct_workspace, workspace
+from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
 app = create_app(help="Inspect configured relations, dependencies, and filesets.")
 filesets_app = typer.Typer(help="List filesets and inspect artifact memberships.", no_args_is_help=True)
@@ -28,8 +30,22 @@ register_version_command(app, distribution="depmesh")
 register_init_command(app, config_class=Config, package="depmesh.workspace", template="base_config.toml")
 
 
+def _validate_config(config: pydantic.BaseModel) -> Result[None]:
+    # Both load_project and the registered init command use Config as their schema.
+    assert isinstance(config, Config)
+    return validate_declarations(config)
+
+
+def initialize_settings() -> None:
+    settings.initialize(
+        name=ToolName("depmesh"),
+        config_filename=settings.ConfigFilename("depmesh.toml"),
+        config_validator=_validate_config,
+    )
+
+
 def main() -> None:
-    settings.initialize(name=ToolName("depmesh"), config_filename=settings.ConfigFilename("depmesh.toml"))
+    initialize_settings()
     app()
 
 

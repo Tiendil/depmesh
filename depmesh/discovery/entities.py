@@ -33,12 +33,6 @@ class Relation(BaseEntity):
     reverse_description: RelationDescription | None = None
     rules: tuple[Rule, ...] = ()
 
-    @pydantic.model_validator(mode="after")
-    def validate_distinct_ids(self) -> Relation:
-        if self.id == self.reverse_id:
-            raise ValueError(f"relation `{self.id}`: canonical and reverse relation ids must differ")
-        return self
-
 
 class QueryResult(BaseEntity):
     dependencies: tuple[Dependency, ...]

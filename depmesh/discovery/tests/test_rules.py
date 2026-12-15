@@ -122,6 +122,13 @@ class TestValidateRelations:
     def test_accepts_declared_relation_without_rules(self) -> None:
         assert validate_relations(make_valid_catalog(), (make_relation(),)).unwrap() is None
 
+    def test_rejects_identical_ids_within_one_relation(self) -> None:
+        relations = (make_relation("same", "same"),)
+
+        assert validate_relations(make_valid_catalog(), relations).unwrap_err() == [
+            errors.DuplicateRelationId(scope=("relation `same`",), relation=RelationId("same")),
+        ]
+
     def test_accepts_multiple_rules_in_one_relation(self, binding_catalog: FilesetCatalog) -> None:
         rules = (
             make_rule(reference("source"), reference("target")),

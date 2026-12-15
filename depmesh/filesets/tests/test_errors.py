@@ -79,17 +79,19 @@ class TestDuplicatePhysicalSelector:
 
 
 class TestRepeatedFixedGroup:
-    def test_format_message__identifies_locations_and_explains_reuse(self) -> None:
+    def test_format_message__keeps_reuse_guidance_separate_from_locations(self) -> None:
         locations = ("fileset `docs`", "rule `(a | b) - c => d` (`links`) > source > difference[0]")
         error = errors.RepeatedFixedGroup(locations=locations)
 
         assert error.cli_exit_code == ExitCode.configuration_error
         assert error.code == "repeated_fixed_group"
         message = error.format_message()
-        assert error.formatted_locations in message
-        assert all(location in error.formatted_locations for location in locations)
-        assert "one named fileset" in message
-        assert "scoped property selectors" in message
+        assert "\n  ".join(locations) in message
+        reuse, capture = error.ways_to_fix
+        assert "one named fileset" in reuse
+        assert "scoped property selectors" in capture
+        assert reuse not in message
+        assert capture not in message
 
 
 class TestDuplicatePropertyCopy:

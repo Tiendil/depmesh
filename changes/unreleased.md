@@ -8,10 +8,12 @@
 - Define each repeated fixed group in one named fileset and reference it from other filesets and rule endpoints. If a consumer needs captures, expose them as properties and bind them with a scoped property selector.
 - Use one property name per binding and reference form for direct copies. When every binding source is a scoped selector of the same resolved property name, use that name on the copy.
 - Replace `deps` with `dependencies` and `rels` with `relations` in Depmesh invocations.
+- Read all error records when handling configuration failures in automation. Declaration errors now use specific codes such as `duplicate_physical_selector` and `unknown_fileset`. Schema failures still use `config_validation_failed`.
 
 ### Changes
 
-- Update `llm-tool-cli` to 0.3.8.
+- Update `llm-tool-cli` to 0.3.9.
+- Report each declaration error with its own context and corrective guidance during project loading and `init`.
 - Reject duplicate exact paths and equivalent glob matchers across filesets when loading configuration.
 - Reject duplicate normalized operands within a union when loading configuration.
 - Reject repeated fixed groups at any nesting level in fileset definitions and rule endpoints when loading configuration.
