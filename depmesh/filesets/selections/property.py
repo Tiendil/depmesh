@@ -48,16 +48,36 @@ class PropertySelection(Selection):
             raise ValueError("`identity` must use a variable constraint")
         return self
 
+    def _candidate_filesets(self) -> Iterator[FilesetName]:
+        from depmesh.workspace import workspace
+
+        if self.fileset is not None:
+            yield self.fileset
+            return
+
+        required: set[PropertyName] = set()
+        for name, constraint in self.properties.items():
+            match constraint:
+                case VariableConstraint(optional=optional):
+                    requires_declaration = not optional and name != IDENTITY_SELECTOR
+                case LiteralConstraint(values=choices):
+                    requires_declaration = MISSING not in choices
+                case _:
+                    assert_never(constraint)
+            if requires_declaration:
+                required.add(name)
+
+        for fileset, definition in workspace.get().catalog.definitions.items():
+            if required <= definition.properties.keys():
+                yield fileset
+
     @unwrap_to_error
     def discover_matches(
         self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]
     ) -> Result[SelectionMatches]:
-        from depmesh.workspace import workspace
-
         with error_scope("property selection", environment=True):
-            names = (self.fileset,) if self.fileset is not None else workspace.get().catalog.definitions
             matches: list[SelectionMatches] = []
-            for fileset in names:
+            for fileset in self._candidate_filesets():
                 members = discovery.discover_fileset(fileset).unwrap()
                 partitions = (match for partition in members for match in self._match_partition(partition, relevant))
                 matches.append(SelectionMatches.from_partitions(partitions))
@@ -88,11 +108,8 @@ class PropertySelection(Selection):
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
-        from depmesh.workspace import workspace
-
-        names = (self.fileset,) if self.fileset is not None else workspace.get().catalog.definitions
         matches: list[Bindings] = []
-        for fileset in names:
+        for fileset in self._candidate_filesets():
             properties = resolve_member_properties(fileset, identity).unwrap()
             if properties is not None:
                 bindings = self._match_constraints(identity, properties)

@@ -47,6 +47,31 @@ from depmesh.filesets.tests.make import (
 @pytest.mark.usefixtures("project_settings")
 class TestPropertySelection:
     @pytest.mark.parametrize(
+        ("selection", "expected"),
+        [
+            (select("plain", module=variable("M")), ("plain",)),
+            (select(None, kind=literal("code"), module=variable("M")), ("both",)),
+            (select(None, kind=literal("code", MISSING), module=variable("M")), ("module", "both")),
+            (
+                select(None, kind=literal(MISSING), module=variable("M", optional=True), identity=variable("P")),
+                ("plain", "module", "kind", "both"),
+            ),
+        ],
+    )
+    def test__candidate_filesets__filters_only_by_required_property_names_in_catalog_scope(
+        self, selection: PropertySelection, expected: tuple[str, ...]
+    ) -> None:
+        catalog = make_valid_catalog(
+            plain=define(exact("@/plain.py")),
+            module=define(exact("@/module.py"), module="api"),
+            kind=define(exact("@/kind.py"), kind="code"),
+            both=define(exact("@/both.py"), module="api", kind="test"),
+        )
+
+        with workspace_scope(catalog):
+            assert tuple(selection._candidate_filesets()) == expected
+
+    @pytest.mark.parametrize(
         ("fileset", "expected"),
         [
             ("source", (make_selection_partition("@/src/library/api.py"),)),
@@ -88,15 +113,19 @@ class TestPropertySelection:
     def test_discover_matches__does_not_enumerate_unselected_fileset(self, tmp_path: Path) -> None:
         make_files(tmp_path, "a.py")
         (tmp_path / "linked").symlink_to(tmp_path)
-        catalog = make_valid_catalog(source=define(exact("@/a.py"), module="code"), bad=define(glob("@/linked/*.py")))
+        catalog = make_valid_catalog(
+            source=define(exact("@/a.py"), module="code", kind="source"),
+            bad=define(glob("@/linked/*.py"), module="other"),
+        )
         scoped = select("source", module=literal("code"))
+        required_kind = select(None, kind=literal("source"))
         whole_catalog = select(None, module=literal("code"))
 
         with workspace_scope(catalog):
             discovery = FilesetDiscovery()
-            assert scoped.discover_matches(discovery, frozenset()).unwrap().partitions == (
-                make_selection_partition("@/a.py"),
-            )
+            expected = (make_selection_partition("@/a.py"),)
+            assert scoped.discover_matches(discovery, frozenset()).unwrap().partitions == expected
+            assert required_kind.discover_matches(discovery, frozenset()).unwrap().partitions == expected
             assert whole_catalog.discover_matches(discovery, frozenset()).is_err(InvalidProjectPath)
 
     def test_discover_matches__evaluates_constraints_once_per_complete_property_partition(
@@ -303,6 +332,18 @@ class TestPropertySelection:
 
         with workspace_scope(catalog):
             assert selection.match(path, frozenset({BindingName("M")})).unwrap() == expected
+
+    def test_match__skips_filesets_without_the_required_property_before_rendering(self) -> None:
+        catalog = make_valid_catalog(
+            unrelated=define(glob("@/src/{**package}/api.py"), package="{package}"),
+            source=define(exact("@/src/api.py"), module="api"),
+        )
+        selection = select(None, module=variable("M"))
+
+        with workspace_scope(catalog):
+            result = selection.match(ProjectPathId("@/src/api.py"), frozenset({BindingName("M")}))
+
+        assert result.unwrap() == make_bindings(M="api")
 
     def test_match__catalog_wide_missing_selector_accepts_undeclared_property_in_member(self) -> None:
         catalog = make_valid_catalog(source=define(exact("@/a.py")), other=define(exact("@/b.py"), module="other"))
