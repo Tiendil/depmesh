@@ -1,101 +1,62 @@
 # `depmesh` Initialization
 
-`depmesh init` creates a starter `depmesh.toml` with schema version 2, one governance relation with two directions, and commented fileset and rule examples.
+## Create the Starter
 
-For details on syntax and validation, run `depmesh -p llm skill configuration`.
-
-## Create The Starter File
-
-Run initialization from the directory that should contain `depmesh.toml`.
+Run this command in the project root to create `depmesh.toml`.
 
 ```bash
 depmesh -p llm init
 ```
 
-Use the global `--config` option to choose a different target, for example when preparing a version 2 configuration in a project that already has `depmesh.toml`.
+Initialization creates only the configuration file and never overwrites an existing entry. To choose another target, use `depmesh -p llm --config ./backend/depmesh.toml init`. The target directory becomes the project root.
 
-```bash
-depmesh -p llm --config depmesh-v2.toml init
-depmesh -p llm --config depmesh-v2.toml relations
-```
+The version 2 starter defines one relation with two directions, `governs` and `governed_by`. Its example filesets and rules are commented out.
 
-Choose an existing directory for the new configuration. That directory becomes the project root. Initialization creates only the configuration file and refuses to overwrite an existing entry. On success, it reports the path of the new file.
+For fileset, property, and rule syntax with TOML examples, run `depmesh -p llm skill configuration`.
 
-The starter contains this declaration.
+## Find Relations in Your Project
 
-```toml
-version = 2
+Keep the starter relation if it fits. Define your own relations for the lookups people need, using the project's vocabulary.
 
-[relations.governs]
-reverse_id = "governed_by"
-description = "Artifacts governed by the specification."
-reverse_description = "Specifications that apply to the artifact."
-```
+Pick a file people often change. Identify the other files they consult, update, or regenerate when it changes. Check contributor guides, build tasks, and recent changes to confirm what connects each pair.
 
-## Fill The Configuration
+| Project | Where to look | Example IDs (canonical / reverse) |
+|---|---|---|
+| API or SDK | Code generation tasks that turn `api/orders.yaml` into `clients/orders.ts` | `generates` / `generated_from` |
+| UI library | Component directories pairing `Button.tsx` with `Button.stories.tsx` | `has_story` / `story_for` |
+| Monorepo | Package directories with their own `package.json` and `CHANGELOG.md` | `has_changelog` / `changelog_for` |
+| Data pipeline | Import jobs pairing `data/orders.csv` with `schemas/orders.json` | `has_schema` / `schema_for` |
+| Multilingual documentation | Parallel language directories with `en/install.md` and its translation `fr/install.md` | `has_translation` / `translation_of` |
 
-1. Inspect the project's layout and identify the files that play a role in the relationships you want to query. Common examples are source files, tests, and specifications.
-2. Name those groups as filesets. Use a named singleton for a specific document and a glob for files that follow a shared layout. Use fileset names that describe what members represent.
-3. Use each relation's canonical ID as its table key, as in `[relations.governs]`. Set `reverse_id` and describe the files each direction returns. Use `artifact` for a generic input. If you call the results artifacts, name the input's role, as in “Artifacts governed by the specification.”
-4. Put the relation's rules in its `rules` array. Write each rule as a single string, `"source => target"`. The reverse ID queries the same rule from the target.
-5. Add properties and shared variables where many file pairs follow the same convention. Ask a developer to approve new property names or changes to their meaning.
+## Choose Filesets Before Writing Rules
 
-### Connect Implementation To A Specification
+Group the files on each side by their role. Give each group a fileset name. A single document can have its own fileset. Decide which members should match using the project's paths and naming conventions.
 
-For a project with an application spec, use one scope for the implementation files it governs and name the spec separately. The following example shows the starter with a rule enabled. Adapt the paths and edit the existing relation table in place.
+The configuration skill illustrates two ways to connect files.
 
-```toml
-version = 2
+- `governs` connects one Python specification to every file in the `production` fileset.
+- `tested_by` pairs each module with its corresponding test. The test's `named_for` property identifies the module by path.
 
-[filesets]
-application = "@/src/app/**/*.py"
-application_spec = "@/specs/behavior/app.md"
+Use a property when a shared value determines which files form a pair. Ask the developer to approve new property names or changes to their meaning.
 
-[relations.governs]
-reverse_id = "governed_by"
-description = "Artifacts governed by the specification."
-reverse_description = "Specifications that apply to the artifact."
+## Describe Both Directions
 
-rules = [
-  "application_spec => application",
-]
-```
+Name each direction and describe the files it returns. Call the queried file an “artifact” by default. If the description calls the results “artifacts,” name the queried file's role.
 
-Use narrow fileset scopes when different specifications govern different parts of the implementation.
+The starter illustrates this with two descriptions.
 
-### Connect Modules To Tests
+- `governed_by` — Specifications that apply to the artifact.
+- `governs` — Artifacts governed by the specification.
 
-When modules and tests have matching names, bind a shared property value to connect each pair.
+## Check the Configuration
 
-```toml
-[filesets.modules]
-files = "@/src/{*module}.py"
-properties = { module = "{module}" }
+For each relation, pick a representative pair and list the results you expect in each direction. Check the descriptions, fileset memberships, and query results using your project's IDs and paths.
 
-[filesets.module_tests]
-files = "@/tests/test_{*module}.py"
-properties = { module = "{module}" }
-
-[relations.tested_by]
-reverse_id = "tests"
-description = "Tests that verify the artifact."
-reverse_description = "Artifacts verified by the test."
-
-rules = [
-  "modules[module=$M] => module_tests[module=$M]",
-]
-```
-
-For `@/src/app.py`, the source binds `M` to `app`, which also matches `@/tests/test_app.py`. The `tests` direction looks up the module from the test with the same binding.
-
-## Validate The Configuration
-
-List the IDs and descriptions, then query representative paths in each direction. The commands below check the governance rule. Use the IDs and paths for the rules you added. If you created `depmesh-v2.toml`, pass `--config depmesh-v2.toml` before each subcommand to validate that file.
+In the configuration skill's test example, `tested_by` should return the matching test and `tests` should return its module.
 
 ```bash
 depmesh -p llm relations
-depmesh -p llm dependencies --relation governs @/specs/behavior/app.md
-depmesh -p llm dependencies --relation governed_by @/src/app/main.py
+depmesh -p llm filesets inspect @/src/app.py @/src/tests/test_app.py
+depmesh -p llm dependencies -r tested_by @/src/app.py
+depmesh -p llm dependencies -r tests @/src/tests/test_app.py
 ```
-
-If a result includes unrelated files, narrow the filesets or add a shared property constraint to the rule. For empty results, check the relation ID, fileset membership, and whether the expected files exist. If the rule uses variables, check that both endpoints bind the same values.
