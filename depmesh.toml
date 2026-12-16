@@ -1,406 +1,141 @@
-version = 1
+version = 2
 
-#############################
-# Relation: tested_by / tests
-#############################
+[filesets]
+application_python = "@/depmesh/**/*.py"
+application_tests = "@/depmesh/**/tests/**/*.py | @/depmesh/**/conftest.py"
+production_python = "application_python - application_tests"
+utility_python = "@/bin/**/*.py"
+project_python = "application_python | utility_python"
 
-[[relations]]
-id = "tested_by"
+readme = "@/README.md"
+changelog = "@/CHANGELOG.md | @/changes/*.md"
+depmesh_config = "@/depmesh.toml"
+module_layout_metadata = "depmesh_config | @/tach.toml"
+starter_config = "@/depmesh/workspace/fixtures/*.toml"
+skill_fixtures = "@/depmesh/skills/fixtures/*.md"
+runtime_python = "@/depmesh/runtime/**/*.py"
+cli_artifacts = '''
+  @/depmesh/cli/**/*.py
+  | runtime_python
+  | @/depmesh/protocol/**/*.py
+  | @/depmesh/skills/**/*.py
+  | @/depmesh/skills/**/*.md
+  | starter_config
+  | @/depmesh/__init__.py
+  | @/depmesh/__main__.py
+'''
+configuration_scope = '''
+  depmesh_config
+  | skill_fixtures
+  | @/depmesh/workspace/**/*.py
+  | @/depmesh/filesets/**/*.py
+  | runtime_python
+  | starter_config
+  | @/depmesh/discovery/**/*.py
+'''
+expression_scope = "configuration_scope | @/depmesh/expressions/**/*.py"
+programming_code_scope = '''
+  project_python
+  | @/bin/**/*.sh
+  | @/mise.toml
+  | @/.mise/tasks/*.toml
+  | spec.programming.dto
+'''
+programming_test_scope = '''
+  application_tests
+  | spec.architecture.modules_roles
+  | spec.python.tests
+  | spec.python.pytest
+'''
+
+specifications = "@/specs/**/*.md"
+meta_specs = '''
+  @/specs/meta/format.md
+  | @/specs/meta/content.md
+  | @/specs/meta/directories.md
+  | @/specs/meta/dictionary.md
+  | @/specs/meta/language.md
+'''
+architecture_specs = "@/specs/architecture/**/*.md"
+python_specs = "@/specs/python/**/*.md"
+software_specs = '''
+  architecture_specs
+  | @/specs/behavior/**/*.md
+  | @/specs/programming/**/*.md
+  | python_specs
+'''
+shared_python_specs = "python_specs - @/specs/python/errors.*.md"
+python_error_strategies = "spec.python.exceptions | spec.python.results"
+application_specs = '''
+  @/specs/architecture/*.md
+  | spec.programming.dto
+  | spec.programming.errors
+  | python_error_strategies
+'''
+
+"spec.architecture.errors" = "@/specs/architecture/errors.md"
+"spec.architecture.modules_roles" = "@/specs/architecture/modules_and_roles.md"
+"spec.behavior.cli" = "@/specs/behavior/cli.md"
+"spec.behavior.config" = "@/specs/behavior/config.md"
+"spec.behavior.expressions" = "@/specs/behavior/expressions.md"
+"spec.behavior.skill_fixtures" = "@/specs/behavior/skill_fixtures.md"
+"spec.documentation.changelog" = "@/specs/documentation/changelog.md"
+"spec.documentation.readme" = "@/specs/documentation/readme.md"
+"spec.documentation.skill_fixtures" = "@/specs/documentation/skill_fixtures.md"
+"spec.programming.code" = "@/specs/programming/code.md"
+"spec.programming.content" = "@/specs/programming/content.md"
+"spec.programming.dto" = "@/specs/programming/dto.md"
+"spec.programming.errors" = "@/specs/programming/errors.md"
+"spec.programming.modules_roles" = "@/specs/programming/modules_and_roles.md"
+"spec.programming.tests" = "@/specs/programming/tests.md"
+"spec.python.dto_foundation" = "@/specs/python/libs/pydantic.dto_foundation.md"
+"spec.python.exceptions" = "@/specs/python/errors.exceptions.md"
+"spec.python.pytest" = "@/specs/python/libs/pytest.md"
+"spec.python.results" = "@/specs/python/errors.results.md"
+"spec.python.tests" = "@/specs/python/tests.md"
+
+# Sibling tests use the subject's path. The package capture can be empty.
+[filesets.sibling_tests]
+files = "@/depmesh/{**package_path}/tests/test_{*module}.py"
+properties = { named_for = "@/depmesh/{package_path?}/{module}.py" }
+
+[relations.tested_by]
+reverse_id = "tests"
 description = "Tests that verify the artifact."
+reverse_description = "Artifacts verified by the test."
 
-[[relations]]
-id = "tests"
-description = "Artifacts verified by the test."
+rules = [
+  "production_python[identity=$P] => sibling_tests[named_for=$P]",
+]
 
-# Production modules, including package initializers, are verified by sibling tests/test_<module>.py files.
-# Allow an empty package capture for modules in the root package.
-[[rules]]
-relation = "tested_by"
-input = { type = "all", items = [
-  { type = "glob", pattern = "@/depmesh/{**package_path}/{*module}.py" },
-  { type = "not", item = { type = "glob", pattern = "@/depmesh/**/tests/**/*.py" } },
-] }
-output = { type = "files", pattern = "@/depmesh/{package_path?}/tests/test_{module}.py" }
-
-# tests/test_<module>.py files map back to the existing production modules they verify.
-[[rules]]
-relation = "tests"
-input = { type = "all", items = [
-  { type = "glob", pattern = "@/depmesh/{**package_path}/tests/test_{*module}.py" },
-  { type = "not", item = { type = "glob", pattern = "@/depmesh/**/tests/**/tests/*.py" } },
-] }
-output = { type = "files", pattern = "@/depmesh/{package_path?}/{module}.py" }
-
-################################
-# Relation: governed_by / governs
-################################
-
-[[relations]]
-id = "governed_by"
-description = "Specifications that apply to the artifact."
-
-[[relations]]
-id = "governs"
+[relations.governs]
+reverse_id = "governed_by"
 description = "Artifacts governed by the specification."
+reverse_description = "Specifications that apply to the artifact."
 
-# Every specification, including copied specifications, is governed by the general meta specifications.
-[[rules]]
-relation = "governed_by"
-input = { type = "glob", pattern = "@/specs/**/*.md" }
-output = { type = "list", artifacts = [
-  "@/specs/meta/format.md",
-  "@/specs/meta/content.md",
-  "@/specs/meta/directories.md",
-  "@/specs/meta/dictionary.md",
-  "@/specs/meta/language.md",
-] }
+rules = [
+  # Requirements for specifications.
+  "meta_specs => specifications",
+  "spec.programming.content => software_specs",
+  "spec.programming.modules_roles => architecture_specs",
+  "spec.programming.errors => python_error_strategies | spec.architecture.errors",
+  "python_error_strategies => spec.architecture.errors",
 
-# General meta specifications govern every specification document.
-[[rules]]
-relation = "governs"
-input = { type = "one_of", artifacts = [
-  "@/specs/meta/format.md",
-  "@/specs/meta/content.md",
-  "@/specs/meta/directories.md",
-  "@/specs/meta/dictionary.md",
-  "@/specs/meta/language.md",
-] }
-output = { type = "files", pattern = "@/specs/**/*.md" }
+  # Shared code, language, and testing conventions.
+  "spec.programming.code => programming_code_scope",
+  "shared_python_specs => project_python | spec.architecture.modules_roles",
+  "spec.programming.dto => spec.architecture.modules_roles | spec.python.dto_foundation",
+  "spec.programming.tests => programming_test_scope",
+  "spec.python.tests => spec.python.pytest",
 
-# Software specifications are additionally governed by programming content requirements.
-[[rules]]
-relation = "governed_by"
-input = { type = "any", items = [
-  { type = "glob", pattern = "@/specs/architecture/**/*.md" },
-  { type = "glob", pattern = "@/specs/behavior/**/*.md" },
-  { type = "glob", pattern = "@/specs/programming/**/*.md" },
-  { type = "glob", pattern = "@/specs/python/**/*.md" },
-] }
-output = { type = "list", artifacts = ["@/specs/programming/content.md"] }
-
-# Programming content requirements govern software specifications, including copied specifications.
-[[rules]]
-relation = "governs"
-input = { type = "one_of", artifacts = ["@/specs/programming/content.md"] }
-output = { type = "union", items = [
-  { type = "files", pattern = "@/specs/architecture/**/*.md" },
-  { type = "files", pattern = "@/specs/behavior/**/*.md" },
-  { type = "files", pattern = "@/specs/programming/**/*.md" },
-  { type = "files", pattern = "@/specs/python/**/*.md" },
-] }
-
-# The shared modules and roles spec governs project architecture specs.
-[[rules]]
-relation = "governed_by"
-input = { type = "glob", pattern = "@/specs/architecture/**/*.md" }
-output = { type = "list", artifacts = ["@/specs/programming/modules_and_roles.md"] }
-
-[[rules]]
-relation = "governs"
-input = { type = "one_of", artifacts = ["@/specs/programming/modules_and_roles.md"] }
-output = { type = "files", pattern = "@/specs/architecture/**/*.md" }
-
-# The common error conventions govern both Python error specifications and the project error architecture.
-[[rules]]
-relation = "governed_by"
-input = { type = "one_of", artifacts = [
-  "@/specs/python/errors.exceptions.md",
-  "@/specs/python/errors.results.md",
-  "@/specs/architecture/errors.md",
-] }
-output = { type = "list", artifacts = ["@/specs/programming/errors.md"] }
-
-[[rules]]
-relation = "governs"
-input = { type = "one_of", artifacts = ["@/specs/programming/errors.md"] }
-output = { type = "list", artifacts = [
-  "@/specs/python/errors.exceptions.md",
-  "@/specs/python/errors.results.md",
-  "@/specs/architecture/errors.md",
-] }
-
-# Both Python error specifications govern the project error architecture.
-[[rules]]
-relation = "governed_by"
-input = { type = "one_of", artifacts = ["@/specs/architecture/errors.md"] }
-output = { type = "list", artifacts = [
-  "@/specs/python/errors.exceptions.md",
-  "@/specs/python/errors.results.md",
-] }
-
-[[rules]]
-relation = "governs"
-input = { type = "one_of", artifacts = [
-  "@/specs/python/errors.exceptions.md",
-  "@/specs/python/errors.results.md",
-] }
-output = { type = "list", artifacts = ["@/specs/architecture/errors.md"] }
-
-# Copied code conventions apply to application and utility source code and the DTO architecture.
-[[rules]]
-relation = "governed_by"
-input = { type = "any", items = [
-  { type = "glob", pattern = "@/depmesh/**/*.py" },
-  { type = "glob", pattern = "@/bin/**/*.py" },
-  { type = "glob", pattern = "@/bin/**/*.sh" },
-  { type = "one_of", artifacts = [
-    "@/conftest.py",
-    "@/mise.toml",
-    "@/specs/programming/dto.md",
-  ] },
-  { type = "glob", pattern = "@/.mise/tasks/*.toml" },
-] }
-output = { type = "list", artifacts = ["@/specs/programming/code.md"] }
-
-# Copied code conventions govern project source code and the DTO architecture.
-[[rules]]
-relation = "governs"
-input = { type = "one_of", artifacts = ["@/specs/programming/code.md"] }
-output = { type = "union", items = [
-  { type = "files", pattern = "@/depmesh/**/*.py" },
-  { type = "files", pattern = "@/bin/**/*.py" },
-  { type = "files", pattern = "@/bin/**/*.sh" },
-  { type = "list", artifacts = [
-    "@/conftest.py",
-    "@/mise.toml",
-    "@/specs/programming/dto.md",
-  ] },
-  { type = "files", pattern = "@/.mise/tasks/*.toml" },
-] }
-
-# Shared Python specifications other than the error strategies govern project Python files and the module layout.
-[[rules]]
-relation = "governed_by"
-input = { type = "any", items = [
-  { type = "glob", pattern = "@/depmesh/**/*.py" },
-  { type = "glob", pattern = "@/bin/**/*.py" },
-  { type = "one_of", artifacts = [
-    "@/conftest.py",
-    "@/specs/architecture/modules_and_roles.md",
-  ] },
-] }
-output = { type = "difference", include = { type = "files", pattern = "@/specs/python/**/*.md" }, exclude = { type = "files", pattern = "@/specs/python/errors.*.md" } }
-
-[[rules]]
-relation = "governs"
-input = { type = "all", items = [
-  { type = "glob", pattern = "@/specs/python/**/*.md" },
-  { type = "not", item = { type = "glob", pattern = "@/specs/python/errors.*.md" } },
-] }
-output = { type = "union", items = [
-  { type = "files", pattern = "@/depmesh/**/*.py" },
-  { type = "files", pattern = "@/bin/**/*.py" },
-  { type = "list", artifacts = [
-    "@/conftest.py",
-    "@/specs/architecture/modules_and_roles.md",
-  ] },
-] }
-
-# The module architecture and Pydantic DTO foundation follow the shared DTO architecture.
-[[rules]]
-relation = "governed_by"
-input = { type = "one_of", artifacts = [
-  "@/specs/architecture/modules_and_roles.md",
-  "@/specs/python/libs/pydantic.dto_foundation.md",
-] }
-output = { type = "list", artifacts = ["@/specs/programming/dto.md"] }
-
-[[rules]]
-relation = "governs"
-input = { type = "one_of", artifacts = ["@/specs/programming/dto.md"] }
-output = { type = "list", artifacts = [
-  "@/specs/architecture/modules_and_roles.md",
-  "@/specs/python/libs/pydantic.dto_foundation.md",
-] }
-
-# Shared test conventions govern tests, test setup, test architecture, and the Python testing specifications.
-[[rules]]
-relation = "governed_by"
-input = { type = "any", items = [
-  { type = "glob", pattern = "@/depmesh/**/tests/**/*.py" },
-  { type = "one_of", artifacts = [
-    "@/conftest.py",
-    "@/specs/architecture/modules_and_roles.md",
-    "@/specs/python/tests.md",
-    "@/specs/python/libs/pytest.md",
-  ] },
-] }
-output = { type = "list", artifacts = ["@/specs/programming/tests.md"] }
-
-[[rules]]
-relation = "governs"
-input = { type = "one_of", artifacts = ["@/specs/programming/tests.md"] }
-output = { type = "union", items = [
-  { type = "files", pattern = "@/depmesh/**/tests/**/*.py" },
-  { type = "list", artifacts = [
-    "@/conftest.py",
-    "@/specs/architecture/modules_and_roles.md",
-    "@/specs/python/tests.md",
-    "@/specs/python/libs/pytest.md",
-  ] },
-] }
-
-# Pytest conventions follow the shared Python testing conventions.
-[[rules]]
-relation = "governed_by"
-input = { type = "one_of", artifacts = ["@/specs/python/libs/pytest.md"] }
-output = { type = "list", artifacts = ["@/specs/python/tests.md"] }
-
-[[rules]]
-relation = "governs"
-input = { type = "one_of", artifacts = ["@/specs/python/tests.md"] }
-output = { type = "list", artifacts = ["@/specs/python/libs/pytest.md"] }
-
-# Depmesh application and test setup files follow the project architecture and adopted shared programming and error specifications.
-[[rules]]
-relation = "governed_by"
-input = { type = "any", items = [
-  { type = "glob", pattern = "@/depmesh/**/*.py" },
-  { type = "one_of", artifacts = ["@/conftest.py"] },
-] }
-output = { type = "union", items = [
-  { type = "files", pattern = "@/specs/architecture/*.md" },
-  { type = "list", artifacts = [
-    "@/specs/programming/dto.md",
-    "@/specs/programming/errors.md",
-    "@/specs/python/errors.exceptions.md",
-    "@/specs/python/errors.results.md",
-  ] },
-] }
-
-# Project architecture and adopted shared programming and error specifications govern Depmesh Python files and the repository's test entrypoint.
-[[rules]]
-relation = "governs"
-input = { type = "any", items = [
-  { type = "glob", pattern = "@/specs/architecture/*.md" },
-  { type = "one_of", artifacts = [
-    "@/specs/programming/dto.md",
-    "@/specs/programming/errors.md",
-    "@/specs/python/errors.exceptions.md",
-    "@/specs/python/errors.results.md",
-  ] },
-] }
-output = { type = "union", items = [
-  { type = "files", pattern = "@/depmesh/**/*.py" },
-  { type = "list", artifacts = ["@/conftest.py"] },
-] }
-
-# CLI, runtime, protocol, and skill artifacts, entrypoints, and starter configuration fixtures are governed by the CLI behavior spec.
-[[rules]]
-relation = "governed_by"
-input = { type = "any", items = [
-  { type = "glob", pattern = "@/depmesh/cli/**/*.py" },
-  { type = "glob", pattern = "@/depmesh/runtime/**/*.py" },
-  { type = "glob", pattern = "@/depmesh/protocol/**/*.py" },
-  { type = "glob", pattern = "@/depmesh/skills/**/*.py" },
-  { type = "glob", pattern = "@/depmesh/skills/**/*.md" },
-  { type = "glob", pattern = "@/depmesh/workspace/fixtures/*.toml" },
-  { type = "one_of", artifacts = [
-    "@/depmesh/__init__.py",
-    "@/depmesh/__main__.py",
-  ] },
-] }
-output = { type = "list", artifacts = ["@/specs/behavior/cli.md"] }
-
-# The CLI behavior spec governs CLI, runtime, protocol, and skill artifacts, entrypoints, and starter configuration fixtures.
-[[rules]]
-relation = "governs"
-input = { type = "one_of", artifacts = ["@/specs/behavior/cli.md"] }
-output = { type = "union", items = [
-  { type = "files", pattern = "@/depmesh/cli/**/*.py" },
-  { type = "files", pattern = "@/depmesh/runtime/**/*.py" },
-  { type = "files", pattern = "@/depmesh/protocol/**/*.py" },
-  { type = "files", pattern = "@/depmesh/skills/**/*.py" },
-  { type = "files", pattern = "@/depmesh/skills/**/*.md" },
-  { type = "files", pattern = "@/depmesh/workspace/fixtures/*.toml" },
-  { type = "list", artifacts = [
-    "@/depmesh/__init__.py",
-    "@/depmesh/__main__.py",
-  ] },
-] }
-
-# Built-in skill fixtures are governed by the skill fixture behavior spec.
-[[rules]]
-relation = "governed_by"
-input = { type = "glob", pattern = "@/depmesh/skills/fixtures/*.md" }
-output = { type = "list", artifacts = ["@/specs/behavior/skill_fixtures.md"] }
-
-# The skill fixture behavior spec governs built-in skill fixtures.
-[[rules]]
-relation = "governs"
-input = { type = "one_of", artifacts = ["@/specs/behavior/skill_fixtures.md"] }
-output = { type = "files", pattern = "@/depmesh/skills/fixtures/*.md" }
-
-# Configuration files and fixtures, workspace/discovery/runtime code, and built-in skill fixtures are governed by the configuration behavior spec.
-[[rules]]
-relation = "governed_by"
-input = { type = "any", items = [
-  { type = "one_of", artifacts = ["@/depmesh.toml"] },
-  { type = "glob", pattern = "@/depmesh/skills/fixtures/*.md" },
-  { type = "glob", pattern = "@/depmesh/workspace/**/*.py" },
-  { type = "glob", pattern = "@/depmesh/runtime/**/*.py" },
-  { type = "glob", pattern = "@/depmesh/workspace/fixtures/*.toml" },
-  { type = "glob", pattern = "@/depmesh/discovery/**/*.py" },
-] }
-output = { type = "list", artifacts = ["@/specs/behavior/config.md"] }
-
-# The configuration behavior spec governs configuration files and fixtures, workspace/discovery/runtime code, and built-in skill fixtures.
-[[rules]]
-relation = "governs"
-input = { type = "one_of", artifacts = ["@/specs/behavior/config.md"] }
-output = { type = "union", items = [
-  { type = "list", artifacts = ["@/depmesh.toml"] },
-  { type = "files", pattern = "@/depmesh/skills/fixtures/*.md" },
-  { type = "files", pattern = "@/depmesh/workspace/**/*.py" },
-  { type = "files", pattern = "@/depmesh/runtime/**/*.py" },
-  { type = "files", pattern = "@/depmesh/workspace/fixtures/*.toml" },
-  { type = "files", pattern = "@/depmesh/discovery/**/*.py" },
-] }
-
-# The dependency configuration and module checker are governed by the module layout.
-[[rules]]
-relation = "governed_by"
-input = { type = "one_of", artifacts = [
-  "@/depmesh.toml",
-  "@/tach.toml",
-] }
-output = { type = "list", artifacts = ["@/specs/architecture/modules_and_roles.md"] }
-
-# The module layout governs the dependency configuration and module checker.
-[[rules]]
-relation = "governs"
-input = { type = "one_of", artifacts = ["@/specs/architecture/modules_and_roles.md"] }
-output = { type = "list", artifacts = [
-  "@/depmesh.toml",
-  "@/tach.toml",
-] }
-
-# README.md is governed by its documentation spec.
-[[rules]]
-relation = "governed_by"
-input = { type = "one_of", artifacts = ["@/README.md"] }
-output = { type = "list", artifacts = ["@/specs/documentation/readme.md"] }
-
-# The README documentation spec governs README.md.
-[[rules]]
-relation = "governs"
-input = { type = "one_of", artifacts = ["@/specs/documentation/readme.md"] }
-output = { type = "list", artifacts = ["@/README.md"] }
-
-# Changelog artifacts are governed by the changelog documentation spec.
-[[rules]]
-relation = "governed_by"
-input = { type = "any", items = [
-  { type = "one_of", artifacts = ["@/CHANGELOG.md"] },
-  { type = "glob", pattern = "@/changes/*.md" },
-] }
-output = { type = "list", artifacts = ["@/specs/documentation/changelog.md"] }
-
-# The changelog documentation spec governs changelog artifacts.
-[[rules]]
-relation = "governs"
-input = { type = "one_of", artifacts = ["@/specs/documentation/changelog.md"] }
-output = { type = "union", items = [
-  { type = "list", artifacts = ["@/CHANGELOG.md"] },
-  { type = "files", pattern = "@/changes/*.md" },
-] }
+  # Project architecture, behavior, and documentation.
+  "application_specs => application_python",
+  "spec.behavior.cli => cli_artifacts",
+  "spec.behavior.skill_fixtures => skill_fixtures",
+  "spec.behavior.config => configuration_scope",
+  "spec.behavior.expressions => expression_scope",
+  "spec.architecture.modules_roles => module_layout_metadata",
+  "spec.documentation.readme => readme",
+  "spec.documentation.changelog => changelog",
+  "spec.documentation.skill_fixtures => skill_fixtures",
+]

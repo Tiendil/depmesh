@@ -120,6 +120,8 @@ These principles are your primary guide for making implementation decisions.
 
 - You MUST follow Simplicity-first principles.
 - Simplicity does not mean merging unrelated interfaces at any cost. Do not combine APIs when doing so introduces mutually exclusive optional arguments, invalid states, pervasive runtime branching, etc.
+- Agents MAY write tests first, write production code first, or alternate between the two.
+  Agents SHOULD choose the approach that best supports effective and convenient implementation of the task.
 
 ## Behavior
 
@@ -176,6 +178,10 @@ If a whole-file read is truncated, you MUST repeat it with sufficient output cap
 Special exceptions to the above rules are:
 
 - You may skip reading each file when bulk editing of particular parts of text artifacts (replacing a particular string in all source files, renaming a particular function, etc.).
+
+#### Editing specifications
+
+You MUST limit specification edits to the project repository unless the developer explicitly authorizes edits elsewhere.
 
 ### Introducing changes
 
@@ -251,16 +257,18 @@ This index lists the available specifications and their goals.
 - `specs/architecture/errors.md` — the architecture of failure handling.
 - `specs/architecture/modules_and_roles.md` — Depmesh's package layout, roles, and dependency rules.
 - `specs/behavior/cli.md` — Depmesh's command-line interface.
-- `specs/behavior/config.md` — Depmesh configuration, relations, and discovery rules.
+- `specs/behavior/config.md` — Depmesh configuration and the rules that establish relations between members of named filesets.
+- `specs/behavior/expressions.md` — how Depmesh expressions select files, bind values, and define rule endpoints.
 - `specs/behavior/skill_fixtures.md` — packaged Markdown documentation printed by `depmesh skill`.
 - `specs/dictionary.md` — project-specific terminology shared by multiple specifications.
 - `specs/documentation/changelog.md` — requirements for changelog documentation.
 - `specs/documentation/readme.md` — the root README's content, structure, and tone.
+- `specs/documentation/skill_fixtures.md` — how to select, organize, and illustrate information in skill fixtures for coding agents.
 - `specs/meta/content.md` — general requirements for the content and abstraction level of specification contracts.
 - `specs/meta/dictionary.md` — conventions for project-level dictionaries and shared project terminology.
 - `specs/meta/directories.md` — conventions for organizing specification files into subject areas.
 - `specs/meta/format.md` — the structure and style conventions for specifications in this project.
-- `specs/meta/language.md` — language conventions for specifications and for written communication among agents and with the developer.
+- `specs/meta/language.md` — language conventions for project documentation, specifications, and written communication among agents and with the developer.
 - `specs/meta/project_areas.md` — the specification areas used by depmesh.
 - `specs/programming/code.md` — conventions for program implementations.
 - `specs/programming/content.md` — content requirements for programming specifications.
@@ -284,16 +292,30 @@ You MUST run all listed tools on the host machine unless explicitly instructed t
 
 ### `mise`
 
-Use mise to discover and run project tasks. Project tasks tagged `agent` are available to agents, subject to all other project instructions and task-specific restrictions.
+Use mise to discover and run project tasks.
+All project instructions and task-specific restrictions apply.
 
-You MUST ask the developer for permission before running any other mise task or directly invoking any project script.
-Approved tasks and authorized workflows may run their configured scripts and child tasks; this does not authorize invoking those internals directly or bypassing this rule through a generic runner.
-Adding the `agent` tag to any other task requires developer approval.
+The following mise task tags define when agents may run a task.
 
-Run `mise tasks ls --no-global --hidden --tag agent` to inspect tagged task metadata.
+- `agent` — You MAY run the task within the scope of your assignment.
+- `agent-ask` — You MAY propose the task and MUST have explicit developer permission to run it.
+
+You MUST also have explicit developer permission to run any other mise task or directly invoke a project script.
+An explicit request from the developer counts as permission.
+Do not ask again if the developer has already authorized the operation.
+Permission covers only the requested operation.
+
+Approved tasks and authorized workflows may run their configured scripts and child tasks.
+This does not authorize invoking those internals directly or bypassing this rule through a generic runner.
+Adding either tag to a task requires developer approval.
+A task MUST NOT have both tags.
+
+Run `mise tasks ls --json --no-global --hidden --tag agent --tag agent-ask` to inspect task tags and sources.
 Pass task arguments after `--`, for example `mise run <task> -- <arguments>`.
 
-The following tasks are available to agents. This list includes task definitions within this repository and its vendored files:
+Both lists include tasks defined in this repository and its vendored files.
+
+#### Tasks tagged `agent`
 
 - `mise run check:depmesh:autoflake` — Check for unused Python imports and variables
 - `mise run check:depmesh:black` — Check Python code formatting
@@ -311,13 +333,18 @@ The following tasks are available to agents. This list includes task definitions
 - `mise run depmesh:uv` — Run uv in the development container
 - `mise run docker:build` — Build the development image after approved Docker or dependency changes
 - `mise run harness:agents.md:generate` — Regenerate AGENTS.md
-- `mise run harness:generate` — Regenerate harness
-- `mise run harness:load` — Update shared harness
-- `mise run harness:lock:check` — Check for unapplied harness source changes
-- `mise run harness:skills:install` — Install shared harness skills
-- `mise run harness:specs:install` — Install selected shared harness specifications
+- `mise run harness:generate` — Regenerate AGENTS.md, Codex configuration and roles from project inputs
+- `mise run harness:lock:check` — Compare installed copies with the catalog and verify the harness source lock
 - `mise run journal:tail` — Show or follow project journal records
 - `mise run journal:task` — Run Taskwarrior with the project journal configuration
+
+#### Tasks tagged `agent-ask`
+
+- `mise run harness:initialize` — Load the harness, install configured files, regenerate outputs and check the source lock
+- `mise run harness:install` — Install all configured files or a requested subset from the shared catalog
+- `mise run harness:load` — Update the shared harness checkout
+- `mise run harness:lock:record` — Record harness source hashes when installed copies match the catalog
+- `mise run harness:return` — Copy project edits back to the shared catalog for all configured files or a requested subset
 
 ### `donna`
 
@@ -351,16 +378,28 @@ Format Depmesh's Python code, check formatting, module boundaries, code conventi
 
 Agents MUST use `depmesh` to discover dependency types supported by its configuration.
 
-The `governed_by` relation identifies the specifications that govern an artifact.
-Agents MUST read each returned specification in full before making decisions about the artifact, reviewing it, or changing it.
-Agents MUST follow the applicable requirements in those specifications.
+Agents SHOULD look for opportunities to improve dependency discovery through `depmesh`.
+
+When the project's structure or dependencies change, agents SHOULD review and update the `depmesh` configuration to maintain full coverage of dependencies within existing relations.
+
+Agents MUST obtain the developer's permission before adding a new relation.
+
+Agents SHOULD propose a new relation only when all of the following conditions hold.
+
+- The changes being made introduce a kind of dependency between files that is new to the project.
+- No existing relation represents this kind of dependency.
+- Discovering dependencies through the relation would help agents perform their work.
+- The relation is straightforward to express in `depmesh`.
+- Project contracts, conventions, or explicit declarations establish the relation.
+
+When in doubt about whether a new relation is warranted, agents SHOULD refrain from proposing it.
+
+Agents MUST run `mise run depmesh:cli -- -p llm dependencies @/path/to/artifact` before making decisions about the artifact, reviewing it, or changing it.
+`@/path/to/artifact` is a project root-relative path to the artifact being queried.
+Agents MUST follow the applicable requirements in returned relations.
 
 Depmesh uses its own working-tree CLI for harness queries.
-Agents MUST run depmesh through the Docker-backed mise task, not an installed host release:
-
-```bash
-mise run depmesh:cli -- -p llm dependencies --relation governed_by @/path/to/artifact
-```
+Agents MUST run depmesh through the Docker-backed mise task, not an installed host release.
 
 At the start of each work session, read the `depmesh` usage instructions:
 
@@ -490,9 +529,18 @@ The following topics are out of scope:
 - `artifact` — an entity whose dependencies can be queried by `depmesh`.
   Artifacts are currently identified by project paths, but the concept is not limited to path-based identifiers.
 - `dependency` — an artifact related to an input artifact by a configured relation.
-- `relation` — a configured single-direction dependency category that connects artifacts.
-- `relation id` — the identifier used to select a configured relation.
-- `relation description` — optional text configured for a relation and rendered in outputs that need explanatory context.
+- `configuration root` — the directory containing the selected configuration file.
+- `fileset` — a named collection of file identities.
+- `selection expression` — a condition that selects file identities and supplies bindings for each match.
+- `binding` — a name paired with a string or the distinguished value `MISSING`.
+- `MISSING` — a binding value that represents an absent resolved property.
+- `UNBOUND` — the absence of a binding for a name in a match.
+- `property definition` — a named string template declared by a fileset.
+- `resolved property` — a named nonempty string value that belongs to a member in a particular fileset.
+- `relation` — a configured dependency category that connects artifacts and supports queries in two directions.
+- `relation id` — the identifier used to query one direction of a configured relation.
+- `relation description` — optional text that describes the results of one query direction.
+- `rule` — a declaration that establishes a relation between artifacts selected by its source and target expressions.
 - `protocol` — a CLI output contract selected by `--protocol`.
 - `human protocol` — output protocol optimized for terminal users.
 - `llm protocol` — output protocol optimized for coding agents that invoke `depmesh` as a tool.
@@ -530,15 +578,16 @@ It adds the following areas.
 
 ## Goal of the document
 
-This document describes language conventions for specifications and for written communication among agents and with the developer.
+This document describes language conventions for project documentation, specifications, and written communication among agents and with the developer.
 
 ## Scope
 
-This specification applies to prose in specifications and to messages agents write to one another or to the developer.
+This specification applies to prose in project documentation and specifications.
+It also applies to messages agents write to one another or to the developer.
 
 ## Prose
 
-Prose SHOULD address its intended human readers and provide the context they need.
+Prose SHOULD give its primary readers the context they need.
 Prose SHOULD explain or reference project knowledge that readers need to understand or act on the text.
 Prose SHOULD use a limited vocabulary of familiar words and keep sentence structures simple.
 Prose SHOULD NOT use rare, ornate, invented, or needlessly formal wording when familiar wording conveys the intended meaning.
@@ -555,6 +604,12 @@ A sentence SHOULD name the actor when responsibility matters.
 Long noun phrases SHOULD be rewritten when they obscure relationships between components, actions, or properties.
 A sentence SHOULD repeat a name when a pronoun or other reference could identify more than one thing.
 
+Prose SHOULD use direct, affirmative phrasing by default.
+Agent instructions SHOULD state actions and their conditions directly.
+When humans are the primary readers, prose SHOULD use a direct contrast if both sides are accurate and the comparison helps readers recognize a problem, understand a tradeoff, or see why an action matters.
+
+Revisions SHOULD preserve the author's intended meaning and emphasis.
+
 Prose SHOULD state conditions, alternatives, and the order of actions explicitly where they affect interpretation.
 Prose SHOULD state quantities, units, and bounds precisely where they affect behavior.
 Distinctions such as “all” versus “some” or “either” versus “both” SHOULD be explicit where they affect behavior.
@@ -563,7 +618,7 @@ Vague qualifiers such as “fast,” “adequate,” or “normally” SHOULD be
 Prose SHOULD NOT use idioms, decorative metaphors, or promotional claims.
 Prose SHOULD NOT use rhetorical questions or filler.
 Prose SHOULD state uncertainty and missing information plainly where they affect interpretation.
-A specification or message MAY depart from these recommendations when doing so improves readability or when strict adherence would add little practical value.
+A document whose primary readers are humans MAY depart from these prose recommendations when doing so improves readability or when strict adherence offers those readers little practical value.
 
 ## Normative requirements
 
@@ -660,6 +715,12 @@ Code SHOULD use static exhaustiveness checking to verify that coverage when supp
 Callers MUST NOT rely on behavior outside the interface’s contract, including implementation details they can see in the source code or observe at runtime.
 
 A module MAY expose a public interface before it has production callers if a current requirement calls for the capability and direct tests verify the interface’s documented contract.
+
+### Visibility
+
+A code element's visibility MUST follow its intended interface contract.
+Private visibility MUST express an intentional restriction on use outside the element's owning scope.
+The absence of current external callers MUST NOT by itself justify private visibility.
 
 ## Types at module boundaries
 
@@ -790,7 +851,6 @@ This document describes Depmesh's package layout, roles, and dependency rules.
 ## Scope
 
 This specification applies to Python source files under `./depmesh/`, their import boundaries, and ownership of packaged skill and configuration resources.
-It also defines test-support access from the repository's `conftest.py`.
 Observable behavior and repository utility code outside the application package are out of scope.
 
 ## File and package layout
@@ -801,37 +861,39 @@ Each declared module MUST use the Python package whose source path corresponds t
 
 ## Modules
 
-The `depmesh` root module owns application startup.
+The `depmesh` root module owns application startup and package-wide test setup.
 The following modules are its direct children.
 
 - `depmesh.core` owns project error bases and domain-independent utilities.
 - `depmesh.domain` owns universal Depmesh concepts and pure shared logic.
   It MUST NOT contain narrower subsystem concepts merely because multiple modules use them.
   It MUST remain independent of subsystem rules, configuration and workspace specifics, and CLI and rendering concerns.
-- `depmesh.discovery` owns dependency rules, predicate matching, templates and captures, artifact source evaluation, dependency queries, and contextual warnings.
+- `depmesh.discovery` owns relations, their rules, and dependency queries.
+- `depmesh.expressions` owns the syntax of selection and rule expressions and parses them into typed selections from `depmesh.filesets`.
+  It MUST remain independent of rule declarations, workspace loading, and filesystem access.
+- `depmesh.filesets` owns named filesets, selection expressions, bindings, property definitions and resolution, membership, and member discovery.
+  It MUST remain independent of relation rules, workspace loading, and CLI and rendering concerns.
 - `depmesh.workspace` owns the configuration schema, workspace compilation, and the starter configuration under `depmesh/workspace/fixtures/`.
-- `depmesh.protocol` owns dependency and relation cells and their application-specific projections.
+- `depmesh.protocol` owns dependency, relation, and fileset cells and their application-specific projections.
 - `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.
+  It coordinates fileset listing and inspection.
   It MUST NOT parse CLI arguments, select the output protocol, or write output.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.
 - `depmesh.cli` owns argument parsing, runtime invocation, and integration with shared output and error handling.
 
-The `depmesh.discovery.predicates` and `depmesh.discovery.sources` packages are internal component families owned directly by `depmesh.discovery`, not separate architectural modules.
+The `depmesh.filesets.selections` package is an internal component family owned directly by `depmesh.filesets`, not a separate architectural module.
 
 ## Roles
 
 Role placement paths are relative to the root of the most specific owning module.
 
-- **Tests** — Python files below directories named `tests` contain colocated tests and test support code.
+- **Tests** — Python files below directories named `tests` and pytest `conftest.py` files contain tests or test support code.
 - **Entities** — `entities.py` files outside test directories define the module's types, entities, and semantic values.
 - **Errors** — `errors.py` directly inside a declared module defines its error models and internal exceptions, following `./specs/architecture/errors.md`.
 - **Public** — `__init__.py`, `application.py`, `query.py`, `cells.py`, and `commands.py` directly inside a declared module expose module-specific interfaces.
 - **Private** — All other Python files contain implementation or initialization code for their owning module.
 
 Depmesh follows the DTO-centric architecture in `./specs/programming/dto.md`.
-DTOs, including configuration DTOs, and their model validators MUST be pure and local to their data.
-They MUST NOT perform external I/O or process execution.
-They MUST NOT read invocation context.
 
 A rich domain entity owns application operations or state transitions beyond pure operations on its fields.
 Introducing a rich domain entity or converting a DTO into one MUST have explicit developer approval before implementation.
@@ -840,8 +902,8 @@ Introducing a rich domain entity or converting a DTO into one MUST have explicit
 
 Every declared module MAY contain files with the Public, Private, and Tests roles.
 
-- `cli`, `domain`, `discovery`, `workspace`, and `skills` MAY also use Entities.
-- `core` and `discovery` MAY also use Errors.
+- `cli`, `domain`, `discovery`, `filesets`, `workspace`, and `skills` MAY also use Entities.
+- `core`, `discovery`, and `filesets` MAY also use Errors.
 
 ## Dependencies and public interfaces
 
@@ -857,16 +919,16 @@ Named imports follow `./specs/python/language.md`.
 The existing `depmesh.protocol.SkillDocument` facade exposes the definition owned by `depmesh.skills.entities`.
 
 The `tests.make`, `tests.helpers`, and `tests.fixtures` submodules are interfaces for test-only reuse, subject to module dependency rules.
-The repository's `conftest.py` MAY import those interfaces as the pytest entrypoint outside the application layout.
 Production code MUST NOT import test code.
 
 ### Role dependencies
 
 Within the same module, imports between files with the same role are allowed.
+Files with any role MAY import files with the Public or Private role.
+Files with the Public or Private role MAY import files with any role except Tests.
 Other same-module imports are allowed only in the following directions.
 
-- Public and Private — Public, Private, Entities, and Errors.
-- Entities — Private and Errors.
+- Entities — Errors.
 - Errors — Entities.
 - Tests — all roles.
 
@@ -887,7 +949,7 @@ The following kinds are ordered from the highest to the lowest dependency layer.
 - Edge — `depmesh.cli`.
 - Coordination — `depmesh.runtime`.
 - Projection — `depmesh.protocol`.
-- Domain-level — `depmesh.workspace` and `depmesh.discovery`.
+- Domain-level — `depmesh.workspace`, `depmesh.discovery`, `depmesh.expressions`, and `depmesh.filesets`.
 - Foundational — `depmesh.domain`, `depmesh.skills`, and `depmesh.core`.
 
 The root startup module `depmesh` is outside the declared kinds and follows the explicit startup dependency rule below.
@@ -896,10 +958,17 @@ The root startup module `depmesh` is outside the declared kinds and follows the 
 
 Module dependencies MUST go to a module of the same kind or a lower kind, subject to the public-interface and role rules.
 Every permitted direct module dependency MUST be declared explicitly in `tach.toml`.
-Tach MUST enforce the declared module paths and an acyclic dependency graph.
+Tach MUST enforce the declared module paths and dependency directions.
 The layers in `tach.toml` MUST preserve the order between module kinds and MAY define finer dependency layers within a kind.
+The domain-level modules MUST share one layer.
 
-The startup module MAY depend only on `depmesh.cli`.
+**Exception** The dependency of `depmesh.filesets` on `depmesh.workspace` for access to the active workspace MAY form the following cycles under the acyclicity requirement in `./specs/programming/modules_and_roles.md`.
+
+- `filesets → workspace → filesets`
+- `filesets → workspace → discovery → filesets`
+- `filesets → workspace → expressions → filesets`
+
+Production code in the startup module MAY depend only on `depmesh.cli`.
 Tach represents its `__main__.py` separately as `depmesh.__main__`.
 Other modules MUST NOT depend on the startup module.
 
@@ -916,7 +985,6 @@ Depmesh supplies the identity, document definitions, schema, and template define
 Command-facing runtime operations MUST submit complete logic cells directly to shared output and return `Result[None]` when no other value is useful.
 Internal discovery and workspace APIs MAY return typed data.
 CLI code MUST NOT query rules, aggregate results, inspect cell payloads or warning storage, or assemble domain payloads.
-Artifact sources MUST submit warning cells directly to shared output while retaining typed query results.
 
 Logic cells MUST carry projection data without runtime-state reads or output writes.
 Prepared content with identical payloads across protocols, including relation cells, MUST use shared content cells that prohibit journaling.
@@ -927,13 +995,16 @@ Tests of output-producing domain code MUST use a fresh function-scoped collectin
 CLI tests MUST use the setup and finalization provided by `llm_tool_cli` without resetting application buffers themselves.
 Tests SHOULD reuse the automation payload and error assertion helpers provided by `llm_tool_cli` when applicable.
 
-The workspace MUST use shared strict version validation with Depmesh's supported versions and defaults.
+The workspace MUST use shared strict version validation.
 It MUST compile the validated configuration yielded by the shared project scope.
-Compiled workspaces MUST contain domain relations and compiled rules independent of the input file shape and without copies of the active project path or root.
-Runtime query operations MUST receive the compiled workspace explicitly and read the active project root from shared project settings.
+Compiled workspaces MUST contain relations with their compiled rules, independent of the input file shape and without copies of the active project path or root.
+Each configuration-dependent command MUST bind one compiled workspace through a shared context value.
+The workspace binding MUST remain active through command execution and output finalization.
+Runtime access to the compiled workspace and its catalog definitions MUST go through the active binding.
+Runtime query operations MUST read the active project root from shared project settings.
 
-Discovery MUST use `llm_tool_cli.paths` for path and glob processing and enumeration.
-It MUST use shared capture validation during schema loading and shared glob matching after template substitution.
-Depmesh owns template substitution, capture-to-output binding, and contextual warnings.
+The filesets module MUST use `llm_tool_cli.paths` for path processing, glob matching, and file enumeration.
+It MUST use shared capture validation during schema loading.
+Fileset discovery caches MUST belong to a single selection operation.
 
 <!-- END SPECIFICATION: specs/architecture/modules_and_roles.md -->

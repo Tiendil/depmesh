@@ -1,73 +1,111 @@
 from __future__ import annotations
 
-import re
+from collections.abc import Iterator, Mapping
+from enum import StrEnum
 from functools import cached_property
-from typing import Literal
+from typing import Annotated, Literal
 
 import pydantic
-from llm_tool_cli.config.fields import ConfigVersion
+from llm_tool_cli.config import BaseConfig
 from llm_tool_cli.core.entities import BaseEntity
 
-from depmesh.discovery.entities import DependencyRule, DependencyRuleConfig
-from depmesh.domain.entities import (
-    Relation,
-    RelationDescription,
-    RelationId,
-)
-
-RELATION_ID_RE = re.compile(r"^[a-z0-9_]+$")
+from depmesh.discovery.entities import Relation, Rule, RuleExpressionText
+from depmesh.domain.entities import RelationDescription, RelationDirection, RelationId
+from depmesh.expressions import RuleExpressionInput, SelectionInput
+from depmesh.filesets import FilesetCatalog, FilesetDefinition, PropertyDefinitions, SelectionExpression
+from depmesh.filesets.entities import FilesetName, SelectionLocation, SelectionOwner, fileset_owner
 
 
-class RelationConfig(Relation):
-    def to_relation(self) -> Relation:
+class RuleEndpoint(StrEnum):
+    source = "source"
+    target = "target"
+
+
+class _FilesetDescriptor(BaseEntity):
+    files: SelectionInput
+    properties: PropertyDefinitions = pydantic.Field(default_factory=dict)
+
+
+type FilesetInput = Annotated[
+    FilesetDefinition,
+    pydantic.ValidateAs(
+        _FilesetDescriptor, lambda value: FilesetDefinition(selection=value.files, properties=value.properties)
+    ),
+    pydantic.BeforeValidator(lambda value: {"files": value} if isinstance(value, str) else value),
+]
+
+
+class RelationInput(BaseEntity):
+    reverse_id: RelationId
+    description: RelationDescription | None = None
+    reverse_description: RelationDescription | None = None
+    rules: tuple[RuleExpressionInput, ...] = ()
+
+    @pydantic.field_validator("rules", mode="wrap")
+    @classmethod
+    def validate_rules(
+        cls, value: object, handler: pydantic.ValidatorFunctionWrapHandler
+    ) -> tuple[RuleExpressionInput, ...]:
+        """Keep each parser error at the rules field without an array index."""
+        try:
+            rules: tuple[RuleExpressionInput, ...] = handler(value)
+        except pydantic.ValidationError as error:
+            raise pydantic.ValidationError.from_exception_data(
+                error.title,
+                [
+                    {"type": issue["type"], "input": issue["input"], "ctx": issue.get("ctx", {})}
+                    for issue in error.errors()
+                ],
+            ) from error
+        return rules
+
+    def to_relation(self, relation_id: RelationId) -> Relation:
         return Relation(
-            id=self.id,
+            id=relation_id,
+            reverse_id=self.reverse_id,
             description=self.description,
+            reverse_description=self.reverse_description,
+            rules=tuple(
+                Rule(expression=RuleExpressionText(text), source=source, target=target)
+                for text, source, target in self.rules
+            ),
         )
 
-    @pydantic.field_validator("id")
-    @classmethod
-    def validate_relation_id(cls, value: str) -> RelationId:
-        if not RELATION_ID_RE.fullmatch(value):
-            raise ValueError("relation id must contain only lowercase ASCII letters, digits, and underscores")
-        return RelationId(value)
 
-    @pydantic.field_validator("description")
-    @classmethod
-    def validate_description(cls, value: str | None) -> RelationDescription | None:
-        if value == "":
-            raise ValueError("relation descriptions must be non-empty when present")
-        return RelationDescription(value) if value is not None else None
+class Config(BaseConfig[Literal[2]]):
+    filesets: Mapping[FilesetName, FilesetInput] = pydantic.Field(default_factory=dict)
+    relations: Mapping[RelationId, RelationInput] = pydantic.Field(default_factory=dict)
 
+    @cached_property
+    def catalog(self) -> FilesetCatalog:
+        return FilesetCatalog(definitions=self.filesets)
 
-class Config(BaseEntity):
-    version: ConfigVersion[Literal[1]] = 1
-    relations: tuple[RelationConfig, ...] = ()
-    rules: tuple[DependencyRuleConfig, ...] = ()
+    @cached_property
+    def declared_relations(self) -> tuple[Relation, ...]:
+        return tuple(table.to_relation(name) for name, table in self.relations.items())
 
-    @pydantic.model_validator(mode="after")
-    def validate_references(self) -> "Config":
-        seen_ids: set[RelationId] = set()
-
-        for relation in self.relations:
-            if relation.id in seen_ids:
-                raise ValueError(f"duplicate relation id `{relation.id}`")
-            seen_ids.add(relation.id)
-
-        relation_ids = {relation.id for relation in self.relations}
-        for rule in self.rules:
-            if rule.relation not in relation_ids:
-                raise ValueError(f"rule references unknown relation `{rule.relation}`")
-
-        return self
+    def selection_roots(self) -> Iterator[tuple[SelectionExpression, SelectionLocation]]:
+        """Locate every fileset definition and rule endpoint in declaration order."""
+        for name, definition in self.filesets.items():
+            yield definition.selection, SelectionLocation(fileset_owner(name))
+        for relation in self.declared_relations:
+            for rule in relation.rules:
+                label = rule.diagnostic_label(relation.id)
+                for side, selection in ((RuleEndpoint.source, rule.source), (RuleEndpoint.target, rule.target)):
+                    yield selection, SelectionLocation(SelectionOwner(f"{label} > {side}"))
 
 
 class Workspace(BaseEntity):
-    model_config = pydantic.ConfigDict(arbitrary_types_allowed=True)
-
-    relations: tuple[Relation, ...] = ()
-    rules: tuple[DependencyRule, ...] = ()
+    catalog: FilesetCatalog
+    relations: tuple[Relation, ...]
 
     @cached_property
-    def relations_by_id(self) -> dict[RelationId, Relation]:
-        return {relation.id: relation for relation in self.relations}
+    def directions_by_id(self) -> dict[RelationId, RelationDirection]:
+        return {
+            relation_id: RelationDirection(id=relation_id, description=description)
+            for relation in self.relations
+            for relation_id, description in (
+                (relation.id, relation.description),
+                (relation.reverse_id, relation.reverse_description),
+            )
+        }

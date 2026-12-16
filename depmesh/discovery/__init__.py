@@ -1,4 +1,12 @@
-from depmesh.discovery.entities import DependencyRule, QueryResult
-from depmesh.discovery.query import normalize_input_artifacts, query_dependencies, selected_relation_ids
+from depmesh.discovery.entities import QueryResult, Relation, Rule
+from depmesh.discovery.query import query_fileset_dependencies, query_identity_dependencies
+from depmesh.discovery.rules import validate_relations
 
-__all__ = ["DependencyRule", "QueryResult", "normalize_input_artifacts", "query_dependencies", "selected_relation_ids"]
+__all__ = [
+    "QueryResult",
+    "Relation",
+    "Rule",
+    "query_fileset_dependencies",
+    "query_identity_dependencies",
+    "validate_relations",
+]

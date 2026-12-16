@@ -1,61 +1,121 @@
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+
 from llm_tool_cli.cli import errors as cli_errors
 from llm_tool_cli.config.project import project_config
-from llm_tool_cli.core.result import Result, unwrap_to_error
+from llm_tool_cli.core.errors import error_scope
+from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.output import output
-from llm_tool_cli.paths import PathInput, resolve_project_root
+from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, normalize_path, resolve_project_root
 from llm_tool_cli.paths.errors import InvalidProjectPath
+from llm_tool_cli.protocol.logic_cells.base import LogicCell
 
-from depmesh.discovery.entities import QueryResult
-from depmesh.discovery.query import normalize_input_artifacts, query_dependencies, selected_relation_ids
-from depmesh.domain.entities import ArtifactId, Dependency, RelationId
-from depmesh.protocol.cells import DependenciesCell, relation_cells
-from depmesh.workspace import Workspace
+from depmesh.discovery.entities import DependencyMatches
+from depmesh.discovery.errors import UnknownRelationFilter
+from depmesh.discovery.query import collect_dependency_matches, resolve_dependency_matches
+from depmesh.domain.entities import ArtifactId, RelationDirection, RelationId
+from depmesh.filesets import FilesetDiscovery, FilesetMatcher, file_state
+from depmesh.filesets.entities import FilesetName, ResolvedProperties
+from depmesh.protocol.cells import DependenciesCell, FilesetCell, FilesetMembershipsCell, relation_cells
+from depmesh.workspace import Workspace, workspace
 
 
 @unwrap_to_error
 def dependencies(
     artifacts: list[ArtifactId],
-    relation_filters: list[RelationId],
+    relation_filters: Sequence[str],
     *,
-    workspace: Workspace,
     cwd: PathInput,
 ) -> Result[None]:
-    project_dir = project_config.get().project_dir
-    project_root = resolve_project_root(PathInput(project_dir)).unwrap()
-    relation_ids = selected_relation_ids(workspace.relations_by_id, relation_filters).unwrap()
-    dependencies: set[Dependency] = set()
+    compiled_workspace, root = _artifact_query_context().unwrap()
+    relation_ids = selected_relation_ids(compiled_workspace.directions_by_id, relation_filters).unwrap()
+    identities = normalize_input_artifacts(artifacts, root, cwd=cwd).unwrap()
 
-    input_artifacts = (
-        normalize_input_artifacts(project_root, artifacts, cwd=cwd)
-        .map_err(
-            lambda failures: [
-                (
-                    cli_errors.InvalidArguments(reason=error.format_message())
-                    if isinstance(error, InvalidProjectPath)
-                    else error
-                )
-                for error in failures
-            ]
-        )
-        .unwrap()
+    discovery = FilesetDiscovery()
+    matches: DependencyMatches = {}
+    for identity in identities:
+        collect_dependency_matches(
+            discovery, compiled_workspace.relations, identity, relation_ids=relation_ids, matches=matches
+        ).unwrap()
+
+    result = resolve_dependency_matches(matches).unwrap()
+    return output.get().emit(
+        [DependenciesCell(result=result, directions=tuple(compiled_workspace.directions_by_id.values()))]
     )
 
-    for artifact in input_artifacts:
-        result = query_dependencies(
-            project_root,
-            workspace.relations_by_id,
-            workspace.rules,
-            artifact,
-            relation_ids=relation_ids,
-            cwd=cwd,
-        ).unwrap()
-        dependencies.update(result.dependencies)
 
-    result = QueryResult(dependencies=tuple(sorted(dependencies, key=lambda item: (item.relation, item.dependency))))
-    return output.get().emit([DependenciesCell(result=result, relations=workspace.relations)])
+def relations() -> Result[None]:
+    directions = tuple(workspace.get().directions_by_id.values())
+    return output.get().emit(list(relation_cells(directions)))
 
 
-def relations(*, workspace: Workspace) -> Result[None]:
-    return output.get().emit(list(relation_cells(workspace.relations)))
+def list_filesets() -> Result[None]:
+    definitions = sorted(workspace.get().catalog.definitions.items())
+    return output.get().emit(
+        [FilesetCell(fileset=name, properties=definition.properties) for name, definition in definitions]
+    )
+
+
+@unwrap_to_error
+def inspect_fileset_memberships(artifacts: list[ArtifactId], *, cwd: PathInput) -> Result[None]:
+    compiled_workspace, root = _artifact_query_context().unwrap()
+    identities = normalize_input_artifacts(artifacts, root, cwd=cwd).unwrap()
+    fileset_names = sorted(compiled_workspace.catalog.definitions)
+    matcher = FilesetMatcher()
+    cells: list[LogicCell] = []
+    for identity in identities:
+        state = file_state(identity).unwrap()
+        if state is None:
+            continue
+
+        memberships: dict[FilesetName, ResolvedProperties] = {}
+        with error_scope("fileset query", environment=True):
+            for name in fileset_names:
+                properties = matcher.resolve_member_properties(name, identity).unwrap()
+                if properties is not None:
+                    memberships[name] = properties
+        if memberships:
+            cells.append(FilesetMembershipsCell(artifact=identity, state=state, memberships=memberships))
+
+    return output.get().emit(cells)
+
+
+@unwrap_to_error
+def _artifact_query_context() -> Result[tuple[Workspace, ProjectRootPath]]:
+    """Resolve the active project root before checking filters or artifact arguments."""
+    compiled_workspace = workspace.get()
+    root = resolve_project_root(project_config.get().project_dir).unwrap()
+    return Ok((compiled_workspace, root))
+
+
+@unwrap_to_error
+def normalize_input_artifacts(
+    artifacts: list[ArtifactId], root: ProjectRootPath, *, cwd: PathInput | None = None
+) -> Result[list[ProjectPathId]]:
+    """Resolve command arguments to distinct, sorted project identities."""
+    identities: set[ProjectPathId] = set()
+    for artifact in artifacts:
+        normalized = normalize_path(artifact, root, cwd=cwd)
+        if normalized.is_err(InvalidProjectPath):
+            (error,) = normalized.unwrap_err()
+            return Err([cli_errors.InvalidArguments(reason=error.format_message())])
+        identities.add(normalized.unwrap())
+    return Ok(sorted(identities))
+
+
+def selected_relation_ids(
+    directions_by_id: Mapping[RelationId, RelationDirection],
+    relation_filters: Sequence[str] | None,
+) -> Result[set[RelationId]]:
+    """Select all directions when the command supplies no filters."""
+    if not relation_filters:
+        return Ok(set(directions_by_id))
+
+    selected: set[RelationId] = set()
+    for relation_filter in relation_filters:
+        direction = directions_by_id.get(RelationId(relation_filter))
+        if direction is None:
+            return Err([UnknownRelationFilter(relation=relation_filter)])
+        selected.add(direction.id)
+    return Ok(selected)

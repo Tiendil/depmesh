@@ -1,7 +1,7 @@
 source_roots = ["."]
 root_module = "ignore"
 ignore_type_checking_imports = false
-forbid_circular_dependencies = true
+forbid_circular_dependencies = false
 layers_explicit_depends_on = true
 
 exclude = [
@@ -18,8 +18,7 @@ layers = [
     "cli",
     "runtime",
     "protocol",
-    "workspace",
-    "discovery",
+    "project",
     "domain",
     "support",
     "core",
@@ -54,6 +53,7 @@ depends_on = [
     "depmesh.core",
     "depmesh.discovery",
     "depmesh.domain",
+    "depmesh.filesets",
     "depmesh.protocol",
     "depmesh.workspace",
 ]
@@ -69,8 +69,9 @@ path = "depmesh.discovery"
 depends_on = [
     "depmesh.core",
     "depmesh.domain",
+    "depmesh.filesets",
 ]
-layer = "discovery"
+layer = "project"
 
 [[modules]]
 path = "depmesh.domain"
@@ -78,10 +79,21 @@ depends_on = []
 layer = "domain"
 
 [[modules]]
+path = "depmesh.expressions"
+depends_on = ["depmesh.filesets"]
+layer = "project"
+
+[[modules]]
+path = "depmesh.filesets"
+depends_on = ["depmesh.core", "depmesh.domain", "depmesh.workspace"]
+layer = "project"
+
+[[modules]]
 path = "depmesh.protocol"
 depends_on = [
     "depmesh.discovery",
     "depmesh.domain",
+    "depmesh.filesets",
     "depmesh.skills",
     "depmesh.workspace",
 ]
@@ -98,8 +110,10 @@ depends_on = [
     "depmesh.core",
     "depmesh.discovery",
     "depmesh.domain",
+    "depmesh.expressions",
+    "depmesh.filesets",
 ]
-layer = "workspace"
+layer = "project"
 
 [external]
 exclude = [

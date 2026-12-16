@@ -1,69 +1,52 @@
 from __future__ import annotations
 
+from itertools import groupby
+from typing import Annotated, NewType
+
 import pydantic
 from llm_tool_cli.core.entities import BaseEntity
+from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.discovery.predicates.base import ArtifactPredicateBase
-from depmesh.discovery.predicates.compiler import compile_predicate
-from depmesh.discovery.predicates.entities import ArtifactPredicateConfig
-from depmesh.discovery.sources.base import ArtifactSourceBase
-from depmesh.discovery.sources.compiler import compile_source
-from depmesh.discovery.sources.entities import ArtifactSourceConfig
-from depmesh.domain.entities import ArtifactId, Dependency, RelationId
+from depmesh.domain.entities import Dependency, RelationDescription, RelationId
+from depmesh.filesets import SelectionExpression
 
-
-class DependencyRuleConfig(BaseEntity):
-    relation: RelationId
-    input_predicate: ArtifactPredicateConfig = pydantic.Field(  # type: ignore[pydantic-alias]
-        validation_alias=pydantic.AliasChoices("input", "input_predicate"),
-        serialization_alias="input",
-    )
-    output_source: ArtifactSourceConfig = pydantic.Field(  # type: ignore[pydantic-alias]
-        validation_alias=pydantic.AliasChoices("output", "output_source"),
-        serialization_alias="output",
-    )
-
-    @pydantic.model_validator(mode="after")
-    def validate_templates(self) -> "DependencyRuleConfig":
-        input_variables = self.input_predicate.variables()
-        if input_variables:
-            raise ValueError(f"input predicate references unknown capture `{sorted(input_variables)[0]}`")
-
-        output_variables = self.output_source.variables()
-
-        missing = output_variables - self.input_predicate.captures()
-        if missing:
-            raise ValueError(
-                f"output source references capture `{sorted(missing)[0]}` "
-                "that is not provided by every input predicate"
-            )
-
-        return self
+RuleExpressionText = NewType("RuleExpressionText", str)
+type DependencyMatches = dict[ProjectPathId, set[RelationId]]
 
 
-class DependencyRule(BaseEntity):
-    model_config = pydantic.ConfigDict(arbitrary_types_allowed=True)
+class Rule(BaseEntity):
+    """Two compiled selections and their original expression."""
 
-    relation: RelationId
-    input_predicate: ArtifactPredicateBase
-    output_source: ArtifactSourceBase
+    expression: Annotated[
+        RuleExpressionText, pydantic.StringConstraints(strict=True, strip_whitespace=False, min_length=1)
+    ]
+    source: SelectionExpression
+    target: SelectionExpression
+
+    def diagnostic_label(self, relation_id: RelationId) -> str:
+        return f"rule `{self.expression}` (`{relation_id}`)"
 
 
-def compile_dependency_rule(config: DependencyRuleConfig) -> DependencyRule:
-    return DependencyRule(
-        relation=config.relation,
-        input_predicate=compile_predicate(config.input_predicate),
-        output_source=compile_source(config.output_source),
-    )
+class Relation(BaseEntity):
+    """A relation and the rules shared by its two query directions."""
+
+    id: RelationId
+    reverse_id: RelationId
+    description: RelationDescription | None = None
+    reverse_description: RelationDescription | None = None
+    rules: tuple[Rule, ...] = ()
 
 
 class QueryResult(BaseEntity):
     dependencies: tuple[Dependency, ...]
 
-    def grouped(self) -> dict[RelationId, list[ArtifactId]]:
-        grouped: dict[RelationId, set[ArtifactId]] = {}
+    @pydantic.field_validator("dependencies")
+    @classmethod
+    def canonical_dependencies(cls, dependencies: tuple[Dependency, ...]) -> tuple[Dependency, ...]:
+        """Order by relation and artifact, keeping the last occurrence of each pair."""
+        by_key = {(dependency.relation, dependency.artifact): dependency for dependency in dependencies}
+        return tuple(by_key[key] for key in sorted(by_key))
 
-        for dependency in self.dependencies:
-            grouped.setdefault(dependency.relation, set()).add(dependency.dependency)
-
-        return {relation: sorted(dependencies) for relation, dependencies in sorted(grouped.items())}
+    def grouped_by_relation_id(self) -> dict[RelationId, list[Dependency]]:
+        groups = groupby(self.dependencies, key=lambda dependency: dependency.relation)
+        return {relation_id: list(group) for relation_id, group in groups}

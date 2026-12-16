@@ -2,266 +2,318 @@
 
 ## Goal of the document
 
-This document describes Depmesh configuration, relations, and discovery rules.
+This document describes Depmesh configuration and the rules that establish relations between members of named filesets.
 
 ## Scope
 
-This specification applies to the configuration-file contract and the semantics of configured dependency discovery.
-The following are out of scope:
-
-- CLI invocation and output.
-- ordering and exits.
-- module ownership.
-- discovery algorithms.
-- caching/performance.
-
-Requirements govern semantics without prescribing implementation strategy.
-
-## Dictionary
-
-- `configuration file` — project relations/rules in TOML, canonically `depmesh.toml`.
-- `configuration root` — active file's containing directory.
-- `rule` — connects matching inputs to output sources for one relation.
-- `artifact predicate` — matches rule inputs or filters source results.
-- `artifact source` — produces output artifacts.
-- `capture` — named input-predicate value available to the same rule's outputs.
-- `template variable` — capture reference in a source or source-local predicate.
+This specification applies to the configuration file, its validation, and the observable semantics of filesystem-backed dependency discovery.
 
 ## Configuration file discovery
 
-Depmesh MUST follow the contract in `specs/behavior/config.md` in `llm-tool-cli`, with default filename `depmesh.toml`, for:
-
-- discovery.
-- resolution.
-- loading.
-- initialization.
-
-Configuration commands MUST select and validate Depmesh configuration using invocation cwd and optional `--config` under that contract.
-The selected file's parent MUST be configuration root; configuration failures MUST preserve the contract's diagnostic information.
-
-## Active configuration
-
-Configuration-dependent commands MUST validate the selected configuration before performing their requested work.
+Depmesh MUST follow the Path resolution, Existing configuration selection, Configuration loading, and Configuration initialization contracts in `specs/behavior/config.md` in `llm-tool-cli`.
+The default configuration filename MUST be `depmesh.toml`.
+Configuration-dependent commands MUST select and validate the file using the invocation directory and optional `--config` before performing their requested work.
 The selected configuration file and configuration root MUST remain consistent through execution and output.
-Project-independent commands MUST NOT require or load workspace configuration.
+Configuration failures MUST preserve the diagnostic information specified by the shared contract.
 
 ## TOML structure
 
-Top-level fields MAY be `version`, `relations`, and `rules`; unknown fields MUST fail.
-The supported schema version and omitted-value default MUST be `1`.
-Version values and diagnostics MUST follow the Version contract in `specs/behavior/config.md` in `llm-tool-cli`; non-integer or unsupported versions MUST fail.
+The configuration MUST accept these top-level fields.
+
+- `version` — the required integer `2`, validated under the Version contract in `specs/behavior/config.md` in `llm-tool-cli`.
+- `filesets` — a table of named fileset definitions, defaulting to an empty table.
+- `relations` — a table of relation declarations keyed by canonical ID, defaulting to an empty table.
+
+Validation MUST reject unknown schema fields.
+
+In this configuration, `@/specs/python.md` governs every `.py` file under the configuration root.
 
 ```toml
-version = 1
+version = 2
 
-[[relations]]
-id = "tests"
-description = "Tests that verify the artifact."
+[filesets]
+python_files = "@/**/*.py"
+python_spec = "@/specs/python.md"
 
-[[rules]]
-relation = "tests"
-input = { type = "glob", pattern = "@/depmesh/{*module}.py" }
-output = { type = "list", artifacts = ["@/depmesh/tests/test_{module}.py"] }
+[relations.governs]
+reverse_id = "governed_by"
+description = "Artifacts governed by the specification."
+reverse_description = "Specifications that apply to the artifact."
+rules = [
+  "python_spec => python_files",
+]
 ```
 
 ## Relations
 
-Optional `relations` MUST be an array, defaulting empty, containing every relation referenced by rules.
-Each entry MUST have a unique nonempty string `id` using only lowercase ASCII letters, ASCII digits, and `_`.
-Optional `description` MUST be a nonempty string when present and default to `None`.
-Relations are directional; reverse lookups MUST have separate relations/rules.
+Each relation MUST be declared once in the `relations` table.
+The key is the canonical ID, as in `[relations.governs]`.
+The declaration MUST include a `reverse_id`.
+Both IDs MUST contain one or more lowercase ASCII letters, ASCII digits, or underscores.
+Canonical and reverse IDs MUST be distinct across all declarations, including within a single declaration.
 
-### Relation descriptions
+A declaration MAY include `description` and `reverse_description`.
+Each supplied description MUST be a nonempty string and applies to its corresponding query direction.
+Each direction's description SHOULD be written independently and explain the returned artifacts and the queried artifact's role.
+Use `artifact` for a generic input and a specific role for the input when the description calls the outputs artifacts.
 
-Descriptions SHOULD explain returned right-side artifacts, not discovery mechanisms, and clarify the queried source's role.
-The source SHOULD default to `artifact`; when outputs are called artifacts, it SHOULD instead use a specific domain role.
-Descriptions SHOULD use roles such as:
+Depmesh MUST apply the same rule semantics to every relation ID.
+Depmesh MUST return only direct relations established by configured rules.
+A rule MAY establish a relation from an artifact to itself.
 
-- specification.
-- test.
-- source module.
-- dictionary.
-- index.
-- artifact.
+## Filesets
 
-Reverse descriptions SHOULD be independently written.
+Depmesh MUST support project-defined filesets and properties across programming languages and project layouts.
+The `filesets` table maps names to definitions.
+Fileset names MUST be nonempty, unique, and case-sensitive.
+Fileset names beginning with `@/` MUST fail validation.
+Dots in names are literal characters.
+Use quoted TOML keys for names that contain dots.
 
-**Example:** `governed_by`: “Specifications that apply to the artifact”; `governs`: “Artifacts governed by the specification.”
-“Artifacts governed by the artifact” hides the queried role.
+A definition MUST be either a selection expression or a descriptor with a required `files` selection expression and an optional `properties` table.
+Both the shorthand and the `files` field MUST follow the [selection expression contract](./expressions.md) for fileset definitions.
+The shorthand expression and a descriptor with no `properties` both declare an empty property map.
+Descriptors MAY use inline or ordinary TOML tables.
+
+A fileset MAY have zero or more members.
+Membership and member properties MUST follow from the configuration and the normalized path under [File existence](#file-existence).
+Membership and property resolution for a known path MUST be independent of other fileset members.
+A member MUST have exactly one resolved property map in a fileset, including an empty map when no properties resolve.
+A file MAY belong to any number of filesets, including none.
+Each membership MUST retain its own property map.
+
+Fileset definitions MAY refer to other filesets, including filesets declared later in the configuration.
+This applies to both bare fileset references and scoped property selectors.
+References MUST name declared filesets and MUST form an acyclic graph.
+
+## Property definitions and values
+
+Each fileset MUST have one property definition map.
+A property name describes what its value means for a member of that fileset.
+Names in the map MUST contain one or more lowercase ASCII letters, ASCII digits, or underscores.
+The map MUST reject the reserved name `identity`.
+
+A definition MUST be a string template, with leading and trailing whitespace preserved.
+A template MAY be a constant or refer to bindings supplied by the fileset's selection.
+A property selector in that selection can bind values from another fileset for use in these templates.
+The new fileset resolves only the properties it declares.
+
+A required reference `{name}` MUST name a [binding guaranteed by the selection](./expressions.md#binding-availability).
+Evaluation MUST require a nonempty string value for the binding.
+An empty string, `MISSING`, or `UNBOUND` MUST cause a required reference to fail, including when an optional reference would omit the same property.
+The diagnostic MUST identify the binding name and the property template.
+
+An optional reference `{name?}` MUST name a binding that the selection can supply.
+It MUST substitute any supplied string, including an empty capture.
+If the name is `UNBOUND` or the value is `MISSING`, evaluation MUST omit the entire property.
+
+Substitution MUST insert binding text unchanged as literal text.
+An empty rendered string, including an empty constant, MUST be omitted from the resolved map.
+A rendered value beginning with `@/` MUST be normalized as a file identity.
+All other nonempty values MUST retain their surrounding whitespace.
 
 ## Rules
 
-Optional `rules` MUST be an array.
-Each rule MUST contain `input` predicate, configured `relation` id, and `output` source.
-Evaluation MUST be directional: input matches activate the rule and every matching rule MUST contribute.
-Repeated outputs for the same relation MUST be treated as duplicates.
+Each relation MAY declare a `rules` array of [rule expressions](./expressions.md#rule-expressions).
+Omitting `rules` is equivalent to declaring an empty array.
+Each rule belongs to its enclosing relation.
+Rule order follows relation declaration order and then array order within each relation.
+Diagnostics MUST identify a rule by its relation's canonical ID and the full expression as decoded from TOML.
+Diagnostics MUST omit rule numbers and rule array indices.
 
-## Templates
+A query using the canonical ID uses the queried artifact as the source.
+A query using the reverse ID uses the queried artifact as the target.
+Both directions MUST use the same rules, selection conditions, and binding equality.
 
-Artifact sources and source-local predicates MAY reference captures using `{name}` or `{name?}` in paths, glob patterns, regular expressions, and command text.
-Both forms MUST refer to a capture provided by every matching input branch.
-Loading MUST reject unknown template variables, including optional references.
-Rule input predicates MUST NOT use template references.
-The `{name}` form MUST require a nonempty capture value.
-The `{name?}` form MUST allow an empty capture value.
-Evaluating a template with any empty required capture MUST fail the query with a diagnostic identifying the capture and template.
-Substitution MUST replace each reference with its capture value unchanged before evaluating the containing source or predicate.
-It MUST NOT interpret substituted text as a new template or modify surrounding text, including path separators.
+Variable names are shared across the endpoints, even when they bind different properties.
+Each endpoint MUST independently [guarantee a binding](./expressions.md#binding-availability) for every name used by the rule.
+An optional selector variable guarantees a binding even when the value is `MISSING`.
 
-**Example:** When `package` is empty and `module` is `api`, `@/src/{package?}/tests/test_{module}.py` expands to `@/src//tests/test_api.py`, which path normalization converts to `@/src/tests/test_api.py`.
-The same template with `{package}` instead of `{package?}` fails the query.
+**Example:** A rule can bind the same variable to a file's `identity` at one endpoint and a test's `named_for` value at the other.
 
-## Artifact predicates
+A rule MUST connect two identities exactly when they match their endpoints and their assignments for all rule variables are equal.
+When a rule has no variables, endpoint membership is sufficient.
+Depmesh MUST establish the unambiguous match at each endpoint independently of the other endpoint's bindings.
+All applicable rules MUST contribute their results.
+Repeated discoveries of the same pair under the same relation MUST contribute one result.
 
-Rule `input` and source-local `predicate` MUST be tables with `type`.
-Nested predicates MUST also be tables; `items` MUST be arrays of child predicates and `artifacts` arrays of identifiers.
-The following types MUST be supported; later schema versions MAY add types.
-Template references MUST follow Templates above.
-Paths/patterns MUST follow Path interpretation below.
+### Sibling Python tests
 
-### One-of Predicate
-
-`type = "one_of"` MUST require nonempty `artifacts`.
-It MUST compare identifiers after normalization and MUST NOT define captures.
-
-### Glob Predicate
-
-`type = "glob"` MUST require `pattern` and follow the Glob patterns contract in `specs/behavior/paths.md` in `llm-tool-cli`.
-Invalid pattern project paths MUST be non-matches; other pattern-preparation failures MUST propagate.
-Successful input captures MUST become available to the rule's output.
-**Example:** `@/depmesh/{*module}.py` captures the module name.
-
-### Regex Predicate
-
-`type = "regex"` MUST require `pattern` and match normalized identifiers.
-Named groups MAY capture values; input captures MUST become available to output.
-A named group that does not participate in a successful match MUST provide an empty string.
-Schema-1 regex dialect is implementation-defined, but differences from Python regex MUST be documented before examples/generated configuration rely on them.
+When a package puts its tests in a `tests` subdirectory, the test path can identify the module it verifies.
+Use a test's `named_for` property to store that path and match it to the module's `identity`.
 
 ```toml
-input = { type = "regex", pattern = "^@/depmesh/(?P<module>[a-z_]+)\\.py$" }
+version = 2
+
+[filesets]
+python_files = "@/src/**/*.py"
+test_files = "@/src/**/tests/**/*.py"
+production = "python_files - test_files"
+
+[filesets.named_tests]
+files = "@/src/{**package}/tests/test_{*module}.py"
+properties = { named_for = "@/src/{package?}/{module}.py" }
+
+[relations.tested_by]
+reverse_id = "tests"
+rules = [
+  "production[identity=$P] => named_tests[named_for=$P]",
+]
 ```
 
-### Any Predicate
+For `@/src/tests/test_app.py`, the recursive capture supplies an empty string.
+The optional reference substitutes that string and path normalization produces `@/src/app.py`.
+The rule connects the test to that file when it also belongs to `production`.
 
-`type = "any"` MUST require nonempty child `items` and match when any child matches.
-Children MUST be evaluated in configuration order, using the first matching child's captures.
-Template validation MUST expose only names provided by every child.
+Query `tested_by` from the module and `tests` from the test.
+
+```bash
+depmesh -p llm dependencies -r tested_by @/src/app.py
+depmesh -p llm dependencies -r tests @/src/tests/test_app.py
+```
+
+## File existence
+
+Membership checks and property resolution for a supplied identity MUST consider both existing regular files and missing paths.
+Existing directories and other nonregular entries are ineligible.
+
+Glob discovery MUST enumerate existing regular files under the File enumeration contract in `specs/behavior/paths.md` in `llm-tool-cli`.
+This includes hidden files and files outside version control.
+Exact-path selections MUST also discover eligible missing paths.
+Fileset references and property selectors MUST pass through discovered missing paths that satisfy the selection.
+A union or intersection can obtain a missing candidate from any operand.
+A difference MAY obtain a missing candidate only from its inclusion operand.
+Every discovered path MUST satisfy the full expression, including binding constraints and exclusions.
+
+A relation between two existing eligible files MUST be discoverable from either endpoint using its corresponding relation ID.
+A supplied missing path can match a glob.
+Discovering that path from the other endpoint requires an exact-path selection that contributes it.
+
+Discovery MUST reflect file creation, renaming, and deletion without manual synchronization.
+Discovery MUST leave project files intact.
+Results MUST be independent of which artifacts were queried previously.
+Discovery MUST operate without requiring a separate indexing or refresh command or a running service.
+
+## Validation and errors
+
+Depmesh MUST perform all declaration checks when loading a configuration.
+A violation MUST fail configuration loading with a configuration error.
+Declaration checks MUST be independent of current fileset membership.
+Depmesh MUST accept unused filesets and selections with no current matches when they pass all declaration checks.
+
+### Schema, declarations, and bindings
+
+Configuration loading MUST enforce the declaration constraints in the following contracts.
+
+- [TOML structure](#toml-structure), including the schema version and supported fields.
+- [Relations](#relations), including distinct IDs in both directions.
+- [Filesets](#filesets), including declared names and acyclic references.
+- [Selection and rule expressions](./expressions.md), including context restrictions and binding availability.
+- [Property definitions and values](#property-definitions-and-values), including template references to available bindings.
+- [Rules](#rules), including binding guarantees for both endpoints.
+
+### Duplicate physical selectors
+
+This check MUST compare exact-path and glob selectors declared in different filesets, including selectors nested within set operations.
+It MUST compare exact paths by their normalized identities and compare globs by their canonical path matchers.
+Exact paths and globs are distinct selector forms because they have different discovery behavior for missing files.
+
+To compare globs, Depmesh MUST use the normalized matcher structure under the contract referenced in [Paths and globs](./expressions.md#paths-and-globs).
+Captured and uncaptured forms of the same wildcard MUST contribute the same matching operation to this comparison, regardless of capture names.
+The comparison MUST preserve wildcard boundaries, character classes, and recursive wildcard behavior.
+
+The check MUST report an error when different filesets declare the same normalized exact path as a selector.
+It MUST also report an error when different filesets declare globs with the same canonical matcher, including captured and uncaptured forms.
+The error MUST name the fileset and locate the selector for each occurrence.
+Each error requires one named fileset to define the shared selector, with references at the other occurrences involved in the error.
+A bare reference to that fileset supplies membership.
+When a consumer needs capture-derived values, use properties of the shared fileset and bind those properties through a scoped selector.
+
+**Example:** With `readme = "@/README.md"` and a declared `guides` fileset, `documentation = "readme | guides"` includes the README through the shared declaration.
+
+**Counterexample:** With the same `readme` and `guides` filesets, `documentation = "@/./README.md | guides"` fails configuration loading.
+The nested exact selector normalizes to the identity declared by `readme`.
+
+**Example:** Separate filesets can declare `"@/src/{*left}{*right}.py"` and `"@/src/**.py"`.
+The first pattern has two wildcards that each stay within a path segment.
+The recursive wildcard in the second pattern can cross directory boundaries.
+
+**Counterexample:** Declaring `"@/src/{**package}/{*module}.py"` in one fileset and `"@/src/**/*.py"` in another fails configuration loading.
+Both patterns have the same canonical matcher.
+
+### Repeated fixed groups
+
+A fixed group is a set operation with at least one operand whose leaf selections are bare fileset references, exact paths, or globs.
+An empty union MAY appear within a fixed group.
+Depmesh MUST check complete fixed groups at every nesting level in fileset definitions and both rule endpoints.
+If the same fixed group is used in multiple places, one named fileset MUST define the whole group and the other occurrences MUST reference that fileset.
+Consumers that need capture-derived values MUST bind them through scoped property selectors of the shared fileset.
+Repeated declarations MUST fail configuration loading.
+The diagnostic MUST identify an occurrence by its fileset or rule endpoint and its location within the selection.
+
+The following configuration violates this rule.
+`published_documents` repeats the entire union from `search_documents` inside a difference, with its operands in a different order.
 
 ```toml
-input = { type = "any", items = [
-  { type = "glob", pattern = "@/depmesh/{*module}.py" },
-  { type = "glob", pattern = "@/depmesh/{*module}/__init__.py" },
-] }
+version = 2
+
+[filesets]
+docs = "@/docs/**/*.md"
+examples = "@/examples/**/*.md"
+guides = "@/guides/**/*.md"
+readme = "@/README.md"
+drafts = "@/**/drafts/**/*.md"
+search_documents = "docs | examples | guides | readme"
+published_documents = "(examples | docs | guides | readme) - drafts"
 ```
 
-### All Predicate
+### Property naming
 
-`type = "all"` MUST require nonempty child `items` and match only when all match.
-Template validation MUST expose names provided by any child.
-Duplicate names MUST NOT expose conflicting values to outputs.
+A template directly copies a binding when its complete text consists of a single required or optional binding reference.
+If all sources of a copied binding are scoped selectors of the same resolved property name, the property that declares the copied value MUST use that name.
+Within one fileset, a direct copy of a binding in a given required or optional form MUST be declared under at most one property name.
+A property naming error MUST identify the fileset and the affected properties by name.
 
-### Not Predicate
+**Example:** A fileset using `files = "module_sources[module=$M]"` can declare `properties = { module = "{M}" }` to copy the value under the source property name.
+The same property map can include `module_label = "Module {M}"` because that template derives a new string.
 
-`type = "not"` MUST require one child `item` and match only its non-match.
-It MUST expose no captures, including during template validation.
+**Counterexample:** With the same scoped selector, `properties = { module_name = "{M}" }` fails configuration loading because the template copies `module` under a different name.
 
-## Artifact sources
+**Counterexample:** With `files = "@/modules/{*name}.md"`, `properties = { module = "{name}", module_name = "{name}" }` fails configuration loading.
+Both property names directly copy the same capture.
 
-Rule `output` MUST be a table with `type`.
-Nested sources MUST also be tables; `items` MUST be arrays of child sources and `artifacts` arrays of identifiers.
-The following types MUST be supported; later schema versions MAY add types.
-Template references MUST follow Templates above.
+### Errors during matching and discovery
 
-### Files Source
+Depmesh MUST report [ambiguous matches](./expressions.md#validation-and-errors) as specified for selection expressions.
+A conflicting property assignment MUST be a configuration error when encountered.
+The diagnostic MUST identify the file, the affected fileset or rule expression, and the conflicting property assignments.
+Template evaluation errors and invalid paths MUST follow the applicable configuration or environment error contracts.
+Filesystem access failures MUST follow the shared environment error contract.
 
-`type = "files"` MUST enumerate existing regular files under configuration root under the File enumeration contract in `specs/behavior/paths.md` in `llm-tool-cli`.
-Optional `pattern` MUST limit matches; omission MUST select all files.
-Pattern captures MUST constrain matching without binding other sources.
-Invalid paths or glob syntax MUST produce an invalid-pattern warning and empty result; other enumeration failures MUST propagate.
+## Configuration authoring
 
-```toml
-output = { type = "files", pattern = "@/depmesh/tests/test_{module}.py" }
-```
+Projects SHOULD define semantic filesets before writing relation rules.
+Use named singleton filesets for individual files and reuse names for shared scopes.
+Physical layout belongs in fileset definitions.
+Configurations SHOULD prefer root-anchored paths.
+Introduce properties and variables where a repeated relationship depends on a shared value.
+A rule MAY rely on its filesets' names and declared properties so that projects can reuse the rule with different physical layouts.
 
-### List Source
-
-`type = "list"` MUST require nonempty `artifacts`, producing them after template substitution/normalization.
-
-### Command Source
-
-`type = "command"` MUST require shell `command` and execute after substitution in configuration root.
-Stdout MUST contain one dependency id per line; empty lines MUST be ignored and surrounding whitespace SHOULD be trimmed.
-Stderr SHOULD be diagnostics and MAY become warnings.
-Non-zero exits SHOULD warn and continue when possible.
-
-```toml
-output = { type = "command", command = "python -m tools.find_imports {module}" }
-```
-
-### Union Source
-
-`type = "union"` MUST require nonempty child `items`, produce all their artifacts, and treat repeated artifacts as duplicates.
-
-```toml
-output = { type = "union", items = [
-  { type = "list", artifacts = ["@/depmesh/tests/test_{module}.py"] },
-  { type = "files", pattern = "@/depmesh/tests/{module}/test_*.py" },
-] }
-```
-
-### Intersection Source
-
-`type = "intersection"` MUST require nonempty child `items` and produce only artifacts present in every child result.
-
-### Difference Source
-
-`type = "difference"` MUST require child `include`/`exclude` sources.
-It MUST remove exclude artifacts from include artifacts, treating duplicates in each child as duplicates before subtraction.
-
-```toml
-output.type = "difference"
-output.include = { type = "command", command = "python -m tools.list_related_specs {module}" }
-output.exclude = { type = "list", artifacts = ["@/specs/meta/content.md"] }
-```
-
-### Filter Source
-
-`type = "filter"` MUST require child `source` and `predicate` tables and return only matching source artifacts.
-
-```toml
-output.type = "filter"
-output.source = { type = "files", pattern = "@/specs/**/*.md" }
-output.predicate = { type = "not", item = { type = "one_of", artifacts = ["@/specs/meta/content.md"] } }
-```
-
-## Path interpretation
-
-Configured paths/globs and produced ids MUST follow `specs/behavior/paths.md` in `llm-tool-cli`, based at configuration root, after template substitution.
-Predicates, lists, and commands MAY refer to missing targets.
-Configurations SHOULD prefer canonical root-anchored paths except when demonstrating other input forms.
-
-## Invalid configuration
-
-Loading MUST reject:
-
-- unsupported versions.
-- missing required relation fields.
-- duplicate relation ids.
-- unknown rule relation ids.
-- malformed predicates/sources.
-- unknown output variables.
-- unknown top-level fields.
+Use property selectors to pull in a specific binding when composing filesets.
+Scope selectors to a named fileset when different memberships give a property different meanings.
+When a local capture serves only to supply one property by direct copy, authors SHOULD use the property name for the capture to make the mapping clear.
+A template that derives a value may name the capture for its role in the path.
+For example, `module = "app.{command}"` uses a command name to derive a module.
+Agents MUST obtain human developer approval before introducing a new property name or changing the meaning of an existing one.
 
 ## Compatibility rules
 
-Compatibility SHOULD preserve:
+Breaking changes to the configuration contract MUST be specified before implementation.
+Configuration versions MUST be consecutive positive integers starting at 1.
+The configuration version MUST increase by one when a change requires editing a previously valid configuration or changes its meaning incompatibly.
+This includes changes to which artifacts a rule connects, even if the configuration still loads.
+All such changes in one release MUST share a single version increment.
+Compatible additions and changes confined to the CLI or output protocols MUST NOT trigger an increment.
 
-- filename.
-- version semantics.
-- top-level/nested field names.
-- predicate/source semantics.
-- capture/template meanings.
-
-New optional fields, versions, and predicate/source types MAY be compatible additions.
-Breaking changes MUST be specified before implementation.
+Each increment MUST include the corresponding [migration step](./skill_fixtures.md#migration-steps) and an updated migration index.
+The release's [changelog migration section](../documentation/changelog.md#version-record-structure) MUST direct users to that step.

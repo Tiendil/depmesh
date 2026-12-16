@@ -51,7 +51,6 @@ Coding agents often need to answer practical questions before editing:
 
 - Which tests should be read before changing this file?
 - Which specifications govern this module?
-- Which files import this shared helper?
 - Which artifacts are affected by this specification change?
 
 `depmesh` answers those questions through configured relations.
@@ -59,14 +58,15 @@ Coding agents often need to answer practical questions before editing:
 For example, a project can define relations such as:
 
 - `tested_by` — tests that verify an artifact.
+- `tests` — artifacts verified by a test.
+- `governs` — artifacts governed by a specification.
 - `governed_by` — specifications that apply to an artifact.
-- `imports` — Python files imported by an artifact.
-- `imported_by` — Python files that import an artifact.
 
 ## Features
 
 - **Unified queries** — One interface for discovering project dependencies.
-- **Configurable discovery** — Use path patterns, fixed lists, CLI commands, or project-specific scripts behind the scenes.
+- **Configurable filesets** — Name individual files and groups defined by glob patterns, set operations, or file properties.
+- **Reverse lookups** — Query either direction of a relation from the same rules.
 
 ## Quick Usage
 
@@ -94,7 +94,7 @@ Query several artifacts together:
 depmesh dependencies @/src/app.py @/src/service.py
 ```
 
-Results are merged across inputs, deduplicated within each relation, and sorted by relation and dependency.
+You can query a path before the file exists. Exact paths can select missing dependencies. Depmesh merges results across inputs, deduplicates entries within each relation, and sorts by relation and dependency.
 Run separate queries when you need to know which input produced each dependency.
 
 Initialize a starter configuration:
@@ -114,9 +114,10 @@ Other built-in docs:
 ```bash
 depmesh skill configuration
 depmesh skill initialization
+depmesh skill migrations
 ```
 
-The [CLI specification](./specs/behavior/cli.md) describes the complete command interface.
+See the option and output contracts in the [CLI specification](./specs/behavior/cli.md).
 
 ### Output protocols
 
@@ -133,7 +134,7 @@ depmesh -p llm dependencies @/src/app.py
 ```
 
 Without `-p`, `skill` uses `llm` and other commands use `human`.
-Human and LLM dependency output groups paths by relation; automation emits one record per dependency.
+Human and LLM output group dependencies by relation and mark missing files with `(missing)`. Automation emits one record per dependency with `state` set to `present` or `missing`.
 
 Ordinary results appear after successful command completion.
 Warnings appear after results or reported errors.
@@ -188,40 +189,50 @@ Use a global `--config PATH` to select a file explicitly:
 depmesh --config /path/to/project/depmesh.toml relations
 ```
 
-The configuration declares:
+The configuration has two main tables.
 
-- relations that can be queried.
-- rules that match queried artifacts.
-- sources that produce dependency artifacts.
+- `filesets` names groups of project files and can define properties of their members.
+- `relations` defines relations and the rules that connect files. The arrow in `source => target` points in the direction named by the table key.
 
-Minimal relation example:
+In this example, the README specification governs the README, and `@/specs/python.md` governs every `.py` file. The `@/**/*.py` glob matches files in the project root and its subdirectories.
 
 ```toml
-version = 1
+version = 2
 
-[[relations]]
-id = "tested_by"
-description = "Tests that verify the artifact."
+[filesets]
+readme = "@/README.md"
+readme_spec = "@/specs/documentation/readme.md"
+python_files = "@/**/*.py"
+python_spec = "@/specs/python.md"
 
-[[rules]]
-relation = "tested_by"
-input = { type = "glob", pattern = "./src/{**package_path}/{*module}.py" }
-output = { type = "files", pattern = "./src/{package_path?}/tests/test_{module}.py" }
+[relations.governs]
+reverse_id = "governed_by"
+description = "Artifacts governed by the specification."
+reverse_description = "Specifications that apply to the artifact."
+
+rules = [
+  "readme_spec => readme",
+  "python_spec => python_files",
+]
 ```
 
-This defines one relation named `tested_by`. The rule matches source files like `./src/cli/app.py`, captures `cli` as `package_path` and `app` as `module`, and looks for `./src/cli/tests/test_app.py` as the dependency.
-The `?` in `{package_path?}` permits an empty package path, so the same rule also works for modules directly under `src/`.
+Use an existing Python file and specification to see results in both directions. Adjust `python_spec` and the command paths for your project. Query `governs` from the specification to list the files it governs and `governed_by` from a file to find its specification.
 
-Configured relative paths and patterns use the configuration directory as their base; relative CLI artifact paths use the invocation's current working directory.
-Prefer root-anchored paths such as `@/src/app.py` when a reference should be independent of the current directory.
+```bash
+depmesh dependencies -r governs @/specs/python.md
+depmesh dependencies -r governed_by @/src/app.py
+```
 
-Run `depmesh skill configuration` for the agent-oriented configuration guide.
+Relative configuration patterns use the configuration directory as their base. Relative CLI artifact paths use the invocation's current working directory. Use paths such as `@/src/app.py` to refer to the same file from any directory within the project.
 
-For the full configuration contract, see [the configuration specification](./specs/behavior/config.md).
+Rules can also pair files by naming convention. The `tested_by` example in `depmesh skill configuration` pairs `@/src/app.py` with `@/src/tests/test_app.py` by deriving the module path from the test’s directory and filename. The same rule handles nested modules.
+
+See the configuration file discovery and project root rules in the [configuration specification](./specs/behavior/config.md).
 
 ## Specifications
 
-Project behavior and architecture are specified in [./specs](./specs). Start with the specification index in [AGENTS.md](./AGENTS.md) when looking for the source of truth.
+The [specification index](./AGENTS.md) links to the project's behavior and architecture specs in [./specs](./specs).
+Run `depmesh skill configuration` for configuration syntax and `depmesh skill initialization` for setup.
 
 ## Development
 
@@ -245,15 +256,21 @@ mise run depmesh:cli -- relations
 The [shared harness](https://github.com/Tiendil/harness) provides reusable agent instructions, specifications, skills, and Polish workflow fragments.
 Ordinary development tasks do not require its checkout.
 
-Prepare the shared checkout and regenerate project artifacts from the repository root:
+From the repository root, prepare the shared checkout, install the configured files, regenerate project artifacts and check the source lock.
 
 ```bash
 mise bootstrap repos apply
+mise run harness:install
 mise run harness:generate
+mise run harness:lock:check
 ```
 
 The checkout lives in `.vendor/shared-harness` and uses the repository and reference configured in [`.harness/config.toml`](./.harness/config.toml).
-For an approved update, run `mise run harness:load`, then refresh affected selected specifications and workflow fragments with `mise run harness:specs:install` and `mise run harness:workflows:install`.
-Run `mise run harness:generate` to install the selected skills and regenerate agent instructions and Codex configuration and roles.
-Its final lock check fails if harness sources differ from the recorded lock.
-Review the installed copies and generated outputs before recording the approved source lock with `mise run harness:lock:record`, then verify it with `mise run harness:lock:check`.
+For an approved update, run `mise run harness:load`, then `mise run harness:install` to refresh all configured files.
+To refresh a subset, pass paths relative to `catalog/`.
+For example, `mise run harness:install -- specs workflows` installs the configured specifications and workflow fragments together.
+
+While editing installed copies, run `mise run harness:generate` to regenerate agent instructions, Codex configuration and roles without reinstalling files.
+Review the installed copies and generated outputs.
+To share approved edits, run `mise run harness:return` to copy them back to the catalog.
+Once the installed copies match the catalog, record the approved source lock with `mise run harness:lock:record` and verify it with `mise run harness:lock:check`.

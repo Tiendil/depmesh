@@ -1,340 +1,192 @@
 # `depmesh` Configuration
 
-`depmesh.toml` tells `depmesh` which dependency relations exist in a project and how to discover artifacts for each relation.
+## Configuration Structure
 
-The file has two main parts:
+`depmesh.toml` describes project files and their relationships using three top-level fields.
 
-- `relations` name the dependency types that can be queried.
-- `rules` describe how a queried artifact is matched and where dependencies come from.
+- `version` selects the configuration format.
+- `filesets` defines named groups of files and optional properties for their members.
+- `relations` names both query directions for each relationship. Each relation's `rules` determine which pairs of files it connects.
 
-A rule has an `input` predicate and an `output` source. When the predicate matches the queried artifact, the source produces dependency artifacts for the rule's relation.
+This release of Depmesh accepts `version = 2`. The number identifies the configuration format, independently of the package version. A release that requires edits to valid configurations or changes their meaning incompatibly increments this number once and provides a migration step. For an existing file in an older format, run `depmesh -p llm skill migrations`.
 
-Glob and regex predicates can capture named values from the queried artifact. Output sources can reuse those captures as template variables. Capture names must match exactly: a capture named `module` is referenced as `{module}` in the output.
-
-The configuration file is TOML with schema version `1`.
-
-Minimal file:
+This example adapts the version 2 starter from `depmesh -p llm init`.
 
 ```toml
-version = 1
+version = 2
 
-[[relations]]
-id = "governed_by"
-description = "Specifications that apply to the artifact."
+[filesets]
+python_spec = "@/specs/python.md"
+python_files = "@/src/**/*.py"
+test_files = "@/src/**/tests/**/*.py"
+production = "python_files - test_files"
 
-[[relations]]
-id = "governs"
+[relations.governs]
+reverse_id = "governed_by"
 description = "Artifacts governed by the specification."
+reverse_description = "Specifications that apply to the artifact."
+rules = ["python_spec => production"]
 ```
 
-Top-level fields:
+The directory containing `depmesh.toml` is the configuration root. Paths use `@/` for that root and `/` between segments.
 
-- `version`: optional integer, currently `1`.
-- `relations`: optional list of relation definitions.
-- `rules`: optional list of dependency discovery rules.
+The `production` fileset selects Python files under `src/` outside `tests/` directories. The `governs` rule connects `@/specs/python.md` to every member of `production`.
 
-Unknown top-level fields are invalid.
+## Select Files
 
-If `version` is omitted, Depmesh uses schema version `1`. It must be an integer: `"1"`, `1.0`, booleans, and unsupported versions are rejected.
+Choose filesets before writing rules. Name each fileset for the role its members play, whether it selects one document (`python_spec`) or many files (`production`). Define shared selections once and reuse their names in other filesets and rules.
 
-## Relations
+### Expression Syntax
 
-Relations define the dependency vocabulary for the project. Each relation id can be listed with `depmesh -p llm relations` and selected with `depmesh -p llm dependencies --relation RELATION_ID`.
+A **selection** describes which files to include. Write it as a TOML string, either directly in a fileset definition or in its `files` field. In the opening example, `production = "python_files - test_files"` includes `@/src/app.py` and excludes `@/src/tests/test_app.py`.
+
+A **rule** connects files selected on the left of `=>` (sources) to files selected on the right (targets). Write each rule as one string in `rules`. With `rules = ["python_spec => production"]`, a `governed_by` query for `@/src/app.py` returns `@/specs/python.md`.
+
+A bare fileset name selects its members without binding values. Add constraints in square brackets to filter members or bind property values to variables.
+
+The table shows selections inside TOML strings and uses the `named_tests` fileset defined below. “Both” means fileset definitions and rule endpoints.
+
+| Selection | What it matches | Where allowed |
+|---|---|---|
+| `@/src/app.py` | One exact path, even if the file is missing | Fileset definitions |
+| `@/src/**/*.py` | Python files anywhere under `src/` | Fileset definitions |
+| `@/src/{*module}.py` | Python files directly in `src/`. For `@/src/app.py`, `module` captures `app`. | Fileset definitions |
+| `@/src/{**module_path}.py` | Python files at any depth under `src/`. For `@/src/library/app.py`, `module_path` captures `library/app`. | Fileset definitions |
+| `production` | All members of the named fileset | Both |
+| `named_tests[package="library"]` | Tests whose `package` property equals `library` | Both |
+| `named_tests[package=$M]` | Tests with a package. A test in `library` binds `M` to `library`. | Both |
+| `named_tests[named_for="@/src/app.py"]` | Tests for the module at the given path | Fileset definitions |
+| `*[kind="test"]` | Files whose `kind` is `test` in any fileset | Rule endpoints |
+
+In a glob, `*` matches within one path segment and `**` can cross `/` separators. Naming either wildcard binds the matched text for use in property templates.
+
+For the same path, `exact("@/README.md")` can return a missing file while `glob("@/README.md")` discovers only an existing file.
+
+Combine selections in either context.
+
+- `production | test_files` selects files in either set (union).
+- `python_files & test_files` selects files in both sets (intersection).
+- `python_files - test_files` selects Python files outside the test directories (difference).
+- `[]` selects no files.
+
+Group mixed operators and nested differences with parentheses. For example, `(backend | frontend) - tests` excludes tests from both groups.
+
+#### Grammar
+
+In the grammar, double quotes mark literal tokens, `|` separates alternatives, and parentheses group them. Brackets mean optional and braces mean zero or more repetitions.
+
+```ebnf
+rule       = selection "=>" selection
+selection  = term
+           | term "|" term { "|" term }
+           | term "&" term { "&" term }
+           | term "-" term
+term       = fileset_name | selector | file | "[]" | "(" selection ")"
+file       = path | ("exact" | "glob") "(" string ")"
+selector   = (fileset_name | "*") "[" constraint { "," constraint } "]"
+constraint = property_name "=" (value | variable)
+           | property_name "in" "[" value { "," value } "]"
+           | "identity" "=" variable
+value      = string | "missing"
+variable   = "$" binding_name [ "?" ]
+```
+
+A `path` is an exact path or glob starting with `@/`. Paths and fileset names can be bare or quoted. A `string` is a nonempty double-quoted JSON string.
+
+## Define Member Properties
+
+A file can have different properties in each fileset it belongs to. Ask the developer to approve new property names or changes to their meaning.
+
+The `named_tests` fileset extends the opening example. It uses each test's directory and filename to derive the path of the module it verifies.
 
 ```toml
-[[relations]]
-id = "tests"
-description = "Tests that verify the artifact."
+[filesets.named_tests]
+files = "@/src/{**package}/tests/test_{*module}.py"
+
+[filesets.named_tests.properties]
+kind = "test"
+package = "{package?}"
+named_for = "@/src/{package?}/{module}.py"
 ```
 
-Fields:
+A fileset with properties uses `files` for its selection and `properties` for its templates.
 
-- `id`: required relation id.
-- `description`: optional non-empty text.
+- `kind` is constant. The other properties use values captured by the glob.
+- `{*module}` captures text within one path segment. `{**package}` can span directories.
+- `{module}` inserts a required nonempty value. `{package?}` inserts any supplied string, including an empty one. A missing or unbound value in an optional reference omits the whole property.
+- Depmesh omits empty property values and normalizes values starting with `@/` as file paths.
 
-Relation ids must be unique and contain only lowercase ASCII letters, digits, and underscores.
+For `@/src/library/tests/test_app.py`, `named_for` resolves to `@/src/library/app.py`. For `@/src/tests/test_app.py`, the `package` capture is empty. Depmesh omits the `package` property and normalizes `named_for` to `@/src/app.py`.
 
-Descriptions should describe the artifacts returned by the relation and should make the queried artifact role clear when needed.
+### Filter and Bind Properties
 
-Use `artifact` as the default term for the queried relation source. When the returned dependencies must be called `artifacts`, choose a more specific source role instead, such as `specification`, `test`, `dictionary`, or `index`:
+Combine constraints with commas. For example, `library_tests = 'named_tests[kind="test", package="library"]'` checks both values in one membership.
+
+| Constraint | Meaning |
+|---|---|
+| `package="library"` | Match this value |
+| `package=missing` | Match an absent property |
+| `package in ["library", "cli", missing]` | Match any listed value |
+| `package=$M` | Bind the resolved value to `M` |
+| `package=$M?` | Bind the value or `MISSING` if absent |
+
+`MISSING` equals only `MISSING`. A name is unbound (`UNBOUND`) when the matching branch supplies no binding for it.
+
+Each path must have one unambiguous set of bindings for the names in use. Overlapping union branches must agree on those names and their values. Intersection combines compatible bindings. Difference excludes compatible matches and keeps the left side's bindings.
+
+### The `identity` Selector
+
+The built-in `identity` selector binds a variable to a file's normalized project path. It works in every fileset without a property declaration.
+
+For `@/src/app.py`, both `production[identity=$P]` and `python_files[identity=$P]` bind `P` to `@/src/app.py`. A rule can match this path against a property of another file, such as a test's `named_for`.
+
+## Define Relations
+
+Both directions of a relation use the same rules. A query returns direct matches from all applicable rules.
+
+Each description explains how the returned files relate to the queried file.
+
+- `description` applies to the canonical ID (the table key). In the opening example, `governs` takes a specification (source) and returns the files it governs (targets).
+- `reverse_description` applies to `reverse_id`. Here, `governed_by` takes a file (target) and returns the specifications that apply to it (sources).
+
+Call the queried file an “artifact” by default. If you call the results “artifacts,” name the queried file's role, as in “Artifacts governed by the specification.”
+
+### How Rules Pair Files
+
+Each side of `=>` selects files. A rule without variables connects every selected source to every selected target.
+
+When a rule uses variables, both sides bind the same variable names. The rule connects a source and a target when they agree on the value of every variable. Different properties can supply those values.
+
+In this `tested_by` example, `$P` represents the path of the module under test.
 
 ```toml
-[[relations]]
-id = "governs"
-description = "Artifacts governed by the specification."
+[relations.tested_by]
+reverse_id = "tests"
+rules = ["production[identity=$P] => named_tests[named_for=$P]"]
 ```
 
-Relations are directional. Declare a second relation for reverse lookup:
+The rule connects `@/src/app.py` to `@/src/tests/test_app.py` because the module's `identity` and the test's `named_for` both equal `@/src/app.py`.
 
-```toml
-[[relations]]
-id = "imports"
-description = "Python files imported by the artifact."
+### Missing Files
 
-[[relations]]
-id = "imported_by"
-description = "Python files that import the artifact."
-```
+When you pass a missing path to `dependencies` or `filesets inspect`, Depmesh still checks fileset membership and resolves properties. A glob can match the supplied path.
 
-## Rules
+When Depmesh searches the other side of a rule, globs discover only existing files. Only an exact path selection can supply a missing dependency. Storing a path in a property does not make the file discoverable.
 
-Rules are the bridge between a queried artifact and the dependency artifacts returned for one relation.
+Suppose `@/src/tests/test_app.py` exists and `@/src/app.py` is missing.
 
-Each rule says: for this relation, when the queried artifact matches this predicate, evaluate this source to produce dependencies.
+- Querying `tested_by` for the module returns the test because the supplied module path matches `production`.
+- Querying `tests` for the test returns nothing. Its `named_for` property resolves to `@/src/app.py`, but `production` discovers modules through a glob.
 
-```toml
-[[rules]]
-relation = "tests"
-input = { type = "glob", pattern = "@/src/{*module}.py" }
-output = { type = "files", pattern = "@/tests/test_{module}.py" }
-```
+With `python_files = "@/src/**/*.py | @/src/app.py"`, the exact path lets the second query return `@/src/app.py (missing)`.
 
-Fields:
+## Check the Configuration
 
-- `relation`: required relation id declared in `relations`.
-- `input`: required artifact predicate.
-- `output`: required artifact source.
-
-When the input predicate matches an input artifact, the output source produces dependencies for the configured relation.
-
-## Recommendations
-
-Prefer glob or regex patterns over enumerating individual files when a dependency rule applies to a family of artifacts.
-
-Pattern-based rules are more scalable and more evolution-proof: they continue to cover new files that follow the same project layout without requiring configuration edits.
-
-It is usually better to overspecify dependencies by adding a connection that is not required than to underspecify dependencies by missing a connection that should be reported.
-
-## Paths
-
-Paths in configuration should be stable from the configuration root, which is the directory containing the active `depmesh.toml`.
-
-Project file paths should start with `@/` and use `/`.
-
-Relative paths and patterns may be used in configuration and are resolved against the directory containing `depmesh.toml`.
-
-Dependency output uses canonical root-anchored paths such as `@/src/app.py`.
-
-Examples:
-
-```toml
-input = { type = "one_of", artifacts = ["@/README.md"] }
-output = { type = "files", pattern = "@/specs/**/*.md" }
-```
-
-## Captures And Templates
-
-Captures connect matched artifact paths to generated dependency paths or commands.
-
-Use captures when a dependency path is derived from part of the queried artifact path.
-
-Output sources can reference captures with `{name}`:
-
-```toml
-[[rules]]
-relation = "tests"
-input = { type = "glob", pattern = "@/src/{*module}.py" }
-output = { type = "list", artifacts = ["@/tests/test_{module}.py"] }
-```
-
-Every template variable used by `output` must be provided by the rule's `input` predicate.
-
-Use `{name}` when the capture must contain a nonempty value, and `{name?}` when an empty value is allowed.
-An empty required capture fails the query.
-Both forms substitute the capture's text unchanged, and both require the same input capture declaration.
-
-```toml
-[[rules]]
-relation = "tests"
-input = { type = "glob", pattern = "@/src/{**package}/{*module}.py" }
-output = { type = "files", pattern = "@/src/{package?}/tests/test_{module}.py" }
-```
-
-For `@/src/api.py`, this pattern selects `@/src/tests/test_api.py` if it exists.
-For `@/src/core/api.py`, it selects `@/src/core/tests/test_api.py`.
-An optional reference must still name a capture supplied by every matching input branch.
-Optional references can appear inside filenames, command arguments, and regular expressions.
-For example, `test_{module?}.py` becomes `test_.py` when `module` is empty.
-Substitution leaves surrounding separators unchanged; root-anchored path normalization collapses redundant non-trailing separators, as in the example above.
-It does not remove trailing separators or reinterpret an empty path as the project root.
-
-## Predicates
-
-Predicates decide whether a rule applies to the queried artifact. Rule-level predicates live in `input`; source-local predicates can also filter source results.
-
-Choose the narrowest predicate that describes the artifact family for the rule.
-
-### one_of
-
-Matches exactly one of the configured artifact ids.
-
-```toml
-input = { type = "one_of", artifacts = [
-  "@/README.md",
-  "@/pyproject.toml",
-] }
-```
-
-### glob
-
-Matches an artifact with a glob pattern.
-
-```toml
-input = { type = "glob", pattern = "@/src/{*module}.py" }
-input = { type = "glob", pattern = "@/packages/{**package_path}/README.md" }
-```
-
-`{*name}` captures part of one path segment. `{**name}` captures zero or more path segments.
-Recursive captures can have suffixes: `@/src/{**module_path}.py` captures `core/api` from `@/src/core/api.py`.
-An omitted recursive directory, as in `@/packages/{**package_path}/README.md` matching `@/packages/README.md`, gives an empty capture.
-Names must start with an ASCII letter or underscore, contain only ASCII letters, digits, and underscores, and be unique within a pattern.
-
-Predicates and file sources share case-sensitive glob syntax: `*` and `?` stay within a segment, while `**` crosses directories even in patterns such as `a**.py`.
-`**/` also matches zero directory levels.
-Use bracket classes such as `[ab]` and `[!a]`, or bracket escapes such as `[*]`, `[?]`, and `[[]` for literal wildcard characters.
-Hidden entries participate like ordinary filenames.
-Only the literal prefix before the first wildcard is resolved as a filesystem path; symlinks below the project root are prohibited.
-Predicates can match missing references.
-
-### regex
-
-Matches the normalized artifact id with a regular expression.
-
-```toml
-input = { type = "regex", pattern = "^@/src/(?P<module>[a-z_]+)\\.py$" }
-```
-
-Named capture groups are available as output template variables.
-A named group that does not participate in a match provides an empty string.
-
-### any
-
-Matches when at least one child predicate matches.
-
-```toml
-input = { type = "any", items = [
-  { type = "glob", pattern = "@/src/{*module}.py" },
-  { type = "glob", pattern = "@/src/{*module}/__init__.py" },
-] }
-```
-
-For template validation, `any` exposes only captures provided by every child predicate.
-
-### all
-
-Matches when every child predicate matches.
-
-```toml
-input = { type = "all", items = [
-  { type = "glob", pattern = "@/src/{*module}.py" },
-  { type = "not", item = { type = "glob", pattern = "@/src/**/__init__.py" } },
-] }
-```
-
-For template validation, `all` exposes captures provided by any child predicate.
-
-### not
-
-Matches when its child predicate does not match.
-
-```toml
-input = { type = "not", item = { type = "glob", pattern = "@/src/**/__init__.py" } }
-```
-
-`not` exposes no captures.
-
-## Sources
-
-Sources produce dependency artifacts after a rule predicate matches. Sources may return fixed artifact ids, filesystem paths, command output, or combinations of other sources.
-
-Sources can use template variables from the rule predicate captures.
-
-### list
-
-Produces fixed artifact ids.
-
-```toml
-output = { type = "list", artifacts = ["@/README.md", "@/docs/index.md"] }
-```
-
-### files
-
-Produces files under the configuration root, optionally filtered by a glob pattern.
-
-```toml
-output = { type = "files", pattern = "@/tests/test_{module}.py" }
-```
-
-Without `pattern`, it produces all files under the configuration root.
-File sources select existing regular files and skip symlinks.
-Templates are substituted before glob matching; captures written inside a file-source pattern affect matching but do not create bindings for other sources.
-Invalid patterns produce a warning and no files; filesystem read failures remain errors.
-
-### command
-
-Runs a shell command from the configuration root. The command prints one dependency id per stdout line.
-
-```toml
-output = { type = "command", command = "python ./tools/list_imports.py @/src/{module}.py" }
-```
-
-Empty stdout lines are ignored. Stderr and non-zero exits produce warnings; valid stdout dependencies still contribute to the result. Execution or output-decoding failures, and invalid paths printed on stdout, fail the query.
-
-### union
-
-Produces the union of child sources.
-
-```toml
-output = { type = "union", items = [
-  { type = "files", pattern = "@/tests/test_{module}.py" },
-  { type = "files", pattern = "@/tests/{module}/test_*.py" },
-] }
-```
-
-### intersection
-
-Produces artifacts returned by every child source.
-
-```toml
-output = { type = "intersection", items = [
-  { type = "files", pattern = "@/specs/**/*.md" },
-  {
-    type = "filter",
-    source = { type = "files", pattern = "@/specs/**/*.md" },
-    predicate = { type = "regex", pattern = "^@/specs/.+{module}.+\\.md$" },
-  },
-] }
-```
-
-### difference
-
-Produces artifacts from `include` except artifacts from `exclude`.
-
-```toml
-output.type = "difference"
-output.include = { type = "files", pattern = "@/specs/**/*.md" }
-output.exclude = { type = "list", artifacts = ["@/specs/meta/content.md"] }
-```
-
-### filter
-
-Filters a child source with a predicate.
-
-```toml
-output = {
-  type = "filter",
-  source = { type = "files", pattern = "@/specs/**/*.md" },
-  predicate = { type = "not", item = { type = "one_of", artifacts = ["@/specs/meta/content.md"] } },
-}
-```
-
-## Validation
-
-After editing `depmesh.toml`, list relations and query a representative artifact:
+List the relation IDs, inspect the resolved properties, and query a representative pair in both directions.
 
 ```bash
 depmesh -p llm relations
-depmesh -p llm dependencies --relation governed_by @/src/app.py
+depmesh -p llm filesets inspect @/src/app.py @/src/tests/test_app.py
+depmesh -p llm dependencies -r tested_by @/src/app.py
+depmesh -p llm dependencies -r tests @/src/tests/test_app.py
 ```
-
-Use relation names and artifacts from the project. Fix configuration errors first, then check that returned dependencies and warnings match the intended rules.

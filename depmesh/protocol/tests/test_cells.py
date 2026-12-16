@@ -1,20 +1,35 @@
+import json
+
 import pydantic
 import pytest
+from llm_tool_cli.core.entities import ToolName
+from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.protocol import Protocol
+from llm_tool_cli.protocol.logic_cells.base import LogicCell
 from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutputCell, LLMOutputCell
-from llm_tool_cli.protocol.output_cells.base import OutputCell
+from llm_tool_cli.protocol.output_cells.base import OutputCell, RenderContext
+from llm_tool_cli.protocol.tests.helpers import cell_payloads
 
 from depmesh.discovery.entities import QueryResult
-from depmesh.domain.entities import ArtifactId, Dependency, Relation, RelationDescription, RelationId
-from depmesh.protocol.cells import DependenciesCell, relation_cells
+from depmesh.domain.entities import (
+    ArtifactId,
+    Dependency,
+    FileState,
+    RelationDescription,
+    RelationDirection,
+    RelationId,
+)
+from depmesh.filesets import PropertyTemplate
+from depmesh.filesets.entities import DeclaredPropertyName, FilesetName, PropertyValue
+from depmesh.protocol.cells import DependenciesCell, FilesetCell, FilesetMembershipsCell, _display_name, relation_cells
 
 
-def dependency(relation: str, artifact: str) -> Dependency:
-    return Dependency(relation=RelationId(relation), dependency=ArtifactId(artifact))
+def dependency(relation: str, artifact: str, state: FileState = FileState.present) -> Dependency:
+    return Dependency(relation=RelationId(relation), artifact=ArtifactId(artifact), state=state)
 
 
-def relation(id_: str, description: str | None = None) -> Relation:
-    return Relation(
+def direction(id_: str, description: str | None = None) -> RelationDirection:
+    return RelationDirection(
         id=RelationId(id_),
         description=RelationDescription(description) if description is not None else None,
     )
@@ -24,18 +39,66 @@ def payloads(cells: list[OutputCell]) -> list[dict[str, object]]:
     return [cell.model_dump(exclude={"id"}) for cell in cells]
 
 
+def render_one(cell: LogicCell, protocol: Protocol) -> str:
+    (output,) = cell.render(protocol)
+    context = RenderContext(index=0, total=1, tool_name=ToolName("depmesh"))
+    return output.render(context).decode("utf-8")
+
+
+class TestDisplayName:
+    @pytest.mark.parametrize("name", ["modules", "@/café notes.md", "draft (missing) copy"])
+    def test_leaves_ordinary_names_unchanged(self, name: str) -> None:
+        assert _display_name(name) == name
+
+    @pytest.mark.parametrize(
+        "name", [" leading", "trailing ", 'a"b', "a'b", "a\\b", "a\nb", "a\rb", "a\tb", "a (missing)"]
+    )
+    def test_quotes_ambiguous_names_as_json_strings(self, name: str) -> None:
+        assert _display_name(name) == json.dumps(name)
+
+
 class TestDependenciesCell:
+    @pytest.mark.parametrize(
+        ("artifact", "state", "display"),
+        [
+            ("@/ok", FileState.present, "@/ok"),
+            ("@/ok ", FileState.present, '"@/ok "'),
+            ("@/a\nb", FileState.present, r'"@/a\nb"'),
+            ("@/a\u2028b", FileState.present, r'"@/a\u2028b"'),
+            (r"@/a\nb", FileState.present, r'"@/a\\nb"'),
+            ("@/a\rb", FileState.present, r'"@/a\rb"'),
+            ("@/a\tb", FileState.present, r'"@/a\tb"'),
+            ('@/a"b', FileState.present, r'"@/a\"b"'),
+            ("@/file", FileState.missing, "@/file (missing)"),
+            ("@/file (missing)", FileState.present, '"@/file (missing)"'),
+            ("@/file (missing)", FileState.missing, '"@/file (missing)" (missing)'),
+        ],
+    )
+    def test_render__keeps_path_and_state_distinct_on_one_line(
+        self, artifact: str, state: FileState, display: str
+    ) -> None:
+        result = QueryResult(dependencies=(dependency("tests", artifact, state),))
+        cell = DependenciesCell(result=result, directions=())
+
+        for protocol in (Protocol.human, Protocol.llm):
+            lines = render_one(cell, protocol).splitlines()
+            # The last line is the human separator or the closing LLM frame.
+            assert lines[lines.index("") + 1 : -1] == [f"- {display}"]
+
+        (record,) = cell_payloads([json.loads(render_one(cell, Protocol.automation))])
+        assert (record["dependency"], record["state"]) == (artifact, state.value)
+
     def test_model_validate__rejects_journal_delivery(self) -> None:
         with pytest.raises(pydantic.ValidationError, match="is_journal"):
             DependenciesCell.model_validate(
-                {"result": QueryResult(dependencies=()), "relations": (), "is_journal": True}
+                {"result": QueryResult(dependencies=()), "directions": (), "is_journal": True}
             )
 
     @pytest.mark.parametrize("protocol", list(Protocol))
     def test_render__repeated_calls_preserve_payloads_and_input(self, protocol: Protocol) -> None:
         cell = DependenciesCell(
             result=QueryResult(dependencies=(dependency("tests", "@/a.py"),)),
-            relations=(relation("tests", "Tests for café."),),
+            directions=(direction("tests", "Tests for café."),),
         )
         original = cell.model_dump()
 
@@ -47,76 +110,70 @@ class TestDependenciesCell:
         assert {output.id for output in first}.isdisjoint(output.id for output in second)
         assert cell.model_dump() == original
 
-    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
-    def test_render__grouped_markdown_is_sorted_and_deduplicated(self, protocol: Protocol) -> None:
+    @pytest.fixture
+    def dependencies_cell(self) -> DependenciesCell:
         result = QueryResult(
             dependencies=(
-                dependency("tests", "@/tests/b.py"),
-                dependency("specs", "@/specs/a.md"),
-                dependency("tests", "@/tests/a.py"),
-                dependency("tests", "@/tests/a.py"),
-            )
-        )
-
-        cells = DependenciesCell(result=result, relations=(relation("tests", "Tests for café."),)).render(protocol)
-
-        assert payloads(cells) == [
-            {
-                "kind": "dependencies",
-                "media_type": "text/markdown",
-                "content": "- @/specs/a.md",
-                "meta": {"type": "dependencies", "relation": "specs"},
-            },
-            {
-                "kind": "dependencies",
-                "media_type": "text/markdown",
-                "content": "Tests for café.\n\n- @/tests/a.py\n- @/tests/b.py",
-                "meta": {"type": "dependencies", "relation": "tests"},
-            },
-        ]
-
-    def test_render__automation_keeps_individual_structured_dependencies(self) -> None:
-        result = QueryResult(
-            dependencies=(
-                dependency("tests", "@/b.py"),
+                dependency("tests", "@/b.py", FileState.missing),
                 dependency("imports", "@/a.py"),
                 dependency("tests", "@/a.py"),
                 dependency("tests", "@/a.py"),
             )
         )
+        return DependenciesCell(result=result, directions=(direction("tests", "Tests for café."),))
 
-        cells = DependenciesCell(result=result, relations=()).render(Protocol.automation)
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__grouped_markdown_is_sorted_and_deduplicated(
+        self, protocol: Protocol, dependencies_cell: DependenciesCell
+    ) -> None:
+        assert payloads(dependencies_cell.render(protocol)) == [
+            {
+                "kind": "dependencies",
+                "media_type": "text/markdown",
+                "content": "- @/a.py",
+                "meta": {"type": "dependencies", "relation": "imports"},
+            },
+            {
+                "kind": "dependencies",
+                "media_type": "text/markdown",
+                "content": "Tests for café.\n\n- @/a.py\n- @/b.py (missing)",
+                "meta": {"type": "dependencies", "relation": "tests"},
+            },
+        ]
 
-        assert payloads(cells) == [
+    def test_render__automation_keeps_individual_structured_dependencies(
+        self, dependencies_cell: DependenciesCell
+    ) -> None:
+        assert payloads(dependencies_cell.render(Protocol.automation)) == [
             {
                 "kind": "dependency",
                 "media_type": None,
                 "content": None,
-                "meta": {"type": "dependency", "relation": "imports", "dependency": "@/a.py"},
+                "meta": {"type": "dependency", "relation": "imports", "dependency": "@/a.py", "state": "present"},
             },
             {
                 "kind": "dependency",
                 "media_type": None,
                 "content": None,
-                "meta": {"type": "dependency", "relation": "tests", "dependency": "@/a.py"},
+                "meta": {"type": "dependency", "relation": "tests", "dependency": "@/a.py", "state": "present"},
             },
             {
                 "kind": "dependency",
                 "media_type": None,
                 "content": None,
-                "meta": {"type": "dependency", "relation": "tests", "dependency": "@/b.py"},
+                "meta": {"type": "dependency", "relation": "tests", "dependency": "@/b.py", "state": "missing"},
             },
         ]
 
     @pytest.mark.parametrize("protocol", list(Protocol))
     def test_render__empty_result(self, protocol: Protocol) -> None:
-        assert DependenciesCell(result=QueryResult(dependencies=()), relations=()).render(protocol) == []
+        assert DependenciesCell(result=QueryResult(dependencies=()), directions=()).render(protocol) == []
 
-    @pytest.mark.parametrize("description", [None, "", "Artifacts tested by this artifact."])
+    @pytest.mark.parametrize("description", [None, "Artifacts tested by this artifact."])
     def test_render__optional_description(self, description: str | None) -> None:
         cells = DependenciesCell(
             result=QueryResult(dependencies=(dependency("tested_by", "@/a.py"),)),
-            relations=(relation("tested_by", description),),
+            directions=(direction("tested_by", description),),
         ).render(Protocol.llm)
 
         prefix = f"{description}\n\n" if description else ""
@@ -133,7 +190,7 @@ class TestDependenciesCell:
     def test_render__results_use_selected_output_type(self, protocol: Protocol, cell_type: type[OutputCell]) -> None:
         cell = DependenciesCell(
             result=QueryResult(dependencies=(dependency("tests", "@/a.py"),)),
-            relations=(),
+            directions=(),
         )
 
         outputs = cell.render(protocol)
@@ -143,8 +200,8 @@ class TestDependenciesCell:
 
 
 class TestRelationCells:
-    def test_sorted_cells_use_description_as_content_and_preserve_relation_identity(self) -> None:
-        cells = relation_cells((relation("tests", "Tests for café."), relation("imports")))
+    def test_sorted_cells_use_description_as_content_and_preserve_direction_ids(self) -> None:
+        cells = relation_cells((direction("tests", "Tests for café."), direction("imports")))
 
         assert [cell.model_dump() for cell in cells] == [
             {
@@ -164,8 +221,137 @@ class TestRelationCells:
     def test_empty(self) -> None:
         assert relation_cells(()) == []
 
-    def test_empty_description_is_preserved(self) -> None:
-        cell = relation_cells((relation("tests", ""),))[0]
-        assert cell.content == ""
-        assert cell.media_type == "text/markdown"
-        assert "description" not in cell.meta
+
+class TestFilesetCell:
+    def test_model_validate__rejects_journal_delivery(self) -> None:
+        with pytest.raises(pydantic.ValidationError, match="is_journal"):
+            FilesetCell.model_validate({"fileset": "modules", "properties": {}, "is_journal": True})
+
+    @pytest.mark.parametrize("protocol", list(Protocol))
+    def test_render__projects_sorted_property_definitions(self, protocol: Protocol) -> None:
+        cell = FilesetCell(
+            fileset=FilesetName("modules"),
+            properties={
+                DeclaredPropertyName("module"): PropertyTemplate("{module}"),
+                DeclaredPropertyName("kind"): PropertyTemplate(" detail=value "),
+            },
+        )
+
+        assert not cell.is_journal
+        assert payloads(cell.render(protocol)) == [
+            {
+                "kind": "fileset",
+                "media_type": None,
+                "content": None,
+                "meta": {
+                    "type": "fileset",
+                    "fileset": "modules",
+                    "properties": ["kind= detail=value ", "module={module}"],
+                },
+            }
+        ]
+
+    def test_render__quotes_fileset_metadata_and_preserves_template_text(self) -> None:
+        name = FilesetName("group\nname")
+        template = " {module}\n\t{module?}\\n "
+        cell = FilesetCell(fileset=name, properties={DeclaredPropertyName("label"): PropertyTemplate(template)})
+        properties = [f"label={template}"]
+
+        for protocol, separator in ((Protocol.human, ": "), (Protocol.llm, "=")):
+            lines = render_one(cell, protocol).splitlines()
+            assert f"fileset{separator}{json.dumps(name)}" in lines
+            assert f"properties{separator}{properties}" in lines
+
+        assert cell_payloads([json.loads(render_one(cell, Protocol.automation))]) == [
+            {"type": "fileset", "fileset": name, "properties": properties, "content": None}
+        ]
+
+
+class TestFilesetMembershipsCell:
+    def test_render__keeps_artifact_names_and_property_values_on_their_own_lines(self) -> None:
+        artifact = ProjectPathId("@/src/line\nbreak.py")
+        name = FilesetName("module\rname")
+        value = PropertyValue("a\nb\rc\td\\n")
+        cell = FilesetMembershipsCell(
+            artifact=artifact,
+            state=FileState.present,
+            memberships={name: {DeclaredPropertyName("kind"): value}},
+        )
+
+        for protocol, separator in ((Protocol.human, ": "), (Protocol.llm, "=")):
+            lines = render_one(cell, protocol).splitlines()
+            assert f"artifact{separator}{json.dumps(artifact)}" in lines
+            assert lines[lines.index("") + 1 : -1] == [r"""- "module\rname" ['kind=a\nb\rc\td\\n']"""]
+
+        assert cell_payloads([json.loads(render_one(cell, Protocol.automation))]) == [
+            {
+                "type": "fileset_memberships",
+                "artifact": artifact,
+                "state": "present",
+                "memberships": {name: {"kind": value}},
+                "content": None,
+            }
+        ]
+
+    @pytest.fixture
+    def cell(self) -> FilesetMembershipsCell:
+        return FilesetMembershipsCell(
+            artifact=ProjectPathId("@/src/api.py"),
+            state=FileState.missing,
+            memberships={
+                FilesetName("modules"): {
+                    DeclaredPropertyName("module"): PropertyValue("api"),
+                    DeclaredPropertyName("kind"): PropertyValue(" detail = value "),
+                },
+                FilesetName("application"): {},
+            },
+        )
+
+    def test_model_validate__rejects_journal_delivery(self, cell: FilesetMembershipsCell) -> None:
+        assert not cell.is_journal
+        with pytest.raises(pydantic.ValidationError, match="is_journal"):
+            FilesetMembershipsCell.model_validate({**cell.model_dump(), "is_journal": True})
+
+    def test_render__projects_the_same_memberships_without_a_workspace(self, cell: FilesetMembershipsCell) -> None:
+        original = cell.model_dump()
+        (human,) = cell.render(Protocol.human)
+        (llm,) = cell.render(Protocol.llm)
+        (automation,) = cell.render(Protocol.automation)
+
+        assert isinstance(human, HumanOutputCell)
+        assert isinstance(llm, LLMOutputCell)
+        assert isinstance(automation, AutomationOutputCell)
+        metadata = {"type": "fileset_memberships", "artifact": "@/src/api.py", "state": "missing"}
+        assert (
+            payloads([human])
+            == payloads([llm])
+            == [
+                {
+                    "kind": "fileset_memberships",
+                    "media_type": "text/markdown",
+                    "content": "- application []\n- modules ['kind= detail = value ', 'module=api']",
+                    "meta": metadata,
+                }
+            ]
+        )
+        context = RenderContext(index=0, total=1, tool_name=ToolName("depmesh"))
+        assert automation.kind == "fileset_memberships"
+        assert cell_payloads([json.loads(automation.render(context))]) == [
+            {
+                **metadata,
+                "memberships": {
+                    "application": {},
+                    "modules": {"kind": " detail = value ", "module": "api"},
+                },
+                "content": None,
+            }
+        ]
+        assert cell.model_dump() == original
+
+    @pytest.mark.parametrize("protocol", list(Protocol))
+    def test_render__repeated_calls_generate_fresh_ids(self, cell: FilesetMembershipsCell, protocol: Protocol) -> None:
+        (first,) = cell.render(protocol)
+        (second,) = cell.render(protocol)
+
+        assert first.id != second.id
+        assert payloads([first]) == payloads([second])

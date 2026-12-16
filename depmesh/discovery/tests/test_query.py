@@ -3,389 +3,403 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from llm_tool_cli.output.tests.helpers import warning_messages
-from llm_tool_cli.paths import PathInput, ProjectRootPath, resolve_project_root
+from llm_tool_cli.paths import PathInput, ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from pytest_mock import MockerFixture
 
-from depmesh.discovery import errors
-from depmesh.discovery.entities import DependencyRule, DependencyRuleConfig, compile_dependency_rule
-from depmesh.discovery.query import normalize_input_artifacts, query_dependencies, selected_relation_ids
-from depmesh.domain.entities import ArtifactId, Relation, RelationId
+from depmesh.discovery import errors, validate_relations
+from depmesh.discovery.entities import QueryResult
+from depmesh.discovery.query import (
+    collect_dependency_matches,
+    query_fileset_dependencies,
+    query_identity_dependencies,
+    resolve_dependency_matches,
+)
+from depmesh.discovery.tests.make import make_relation, make_rule
+from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
+from depmesh.filesets import FilesetDefinition, FilesetDiscovery, SelectionExpression
+from depmesh.filesets import errors as fileset_errors
+from depmesh.filesets.entities import BindingName
+from depmesh.filesets.tests.make import (
+    define,
+    difference,
+    exact,
+    glob,
+    intersection,
+    make_files,
+    make_valid_catalog,
+    reference,
+    select,
+    union,
+    variable,
+    workspace_scope,
+)
 
 
-def touch(path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("", encoding="utf-8")
+def grouped_paths(result: QueryResult) -> dict[RelationId, list[ArtifactId]]:
+    return {
+        relation_id: [dependency.artifact for dependency in dependencies]
+        for relation_id, dependencies in result.grouped_by_relation_id().items()
+    }
 
 
-def project_root(path: Path) -> ProjectRootPath:
-    return resolve_project_root(PathInput(path)).unwrap()
+@pytest.mark.usefixtures("project_settings")
+class TestCollectDependencyMatches:
+    def test_accumulates_repeated_rules_without_replacing_prior_matches(self) -> None:
+        catalog = make_valid_catalog(source=define(exact("@/source")), target=define(exact("@/target")))
+        rule = make_rule(reference("source"), reference("target"))
+        relations = (make_relation(rules=(rule, rule)),)
+        validate_relations(catalog, relations).unwrap()
+        target = ProjectPathId("@/target")
+        matches = {target: {RelationId("tests")}}
 
-
-def make_relation(relation_id: str) -> Relation:
-    return Relation(id=RelationId(relation_id))
-
-
-def make_relation_index(*relations: Relation) -> dict[RelationId, Relation]:
-    return {relation.id: relation for relation in relations}
-
-
-def make_relation_ids(*relations: Relation) -> set[RelationId]:
-    return set(make_relation_index(*relations))
-
-
-def make_rules(*raw_rules: dict[str, object]) -> tuple[DependencyRule, ...]:
-    return tuple(compile_dependency_rule(DependencyRuleConfig.model_validate(rule)) for rule in raw_rules)
-
-
-class TestNormalizeInputArtifacts:
-    @pytest.mark.parametrize("base", [None, "nested"])
-    def test_rejects_empty_path_with_shared_diagnostic(self, tmp_path: Path, base: str | None) -> None:
-        cwd = None if base is None else PathInput(tmp_path / base)
-
-        result = normalize_input_artifacts(project_root(tmp_path), [ArtifactId("")], cwd=cwd)
-
-        assert result.unwrap_err() == [InvalidProjectPath(path="")]
-
-    def test_dot_identifies_explicit_non_root_base(self, tmp_path: Path) -> None:
-        result = normalize_input_artifacts(
-            project_root(tmp_path), [ArtifactId(".")], cwd=PathInput(tmp_path / "nested")
-        )
-
-        assert result.unwrap() == [ArtifactId("@/nested")]
-
-
-class TestQueryDependencies:
-    @pytest.mark.parametrize(
-        ("source", "template"),
-        [
-            ({"type": "files", "pattern": "@/{package}/file.py"}, "@/{package}/file.py"),
-            ({"type": "list", "artifacts": ["@/{package}/file.py"]}, "@/{package}/file.py"),
-            ({"type": "command", "command": "printf '@/file_{package}.py'"}, "printf '@/file_{package}.py'"),
-            (
-                {
-                    "type": "filter",
-                    "source": {"type": "list", "artifacts": ["@/file.py"]},
-                    "predicate": {"type": "one_of", "artifacts": ["@/{package}/file.py"]},
-                },
-                "@/{package}/file.py",
-            ),
-            (
-                {
-                    "type": "filter",
-                    "source": {"type": "list", "artifacts": ["@/file.py"]},
-                    "predicate": {"type": "glob", "pattern": "@/{package}/file.py"},
-                },
-                "@/{package}/file.py",
-            ),
-            (
-                {
-                    "type": "filter",
-                    "source": {"type": "list", "artifacts": ["@/file.py"]},
-                    "predicate": {"type": "regex", "pattern": "^@/{package}"},
-                },
-                "^@/{package}",
-            ),
-        ],
-    )
-    def test_propagates_empty_required_capture(
-        self, tmp_path: Path, mocker: MockerFixture, source: dict[str, object], template: str
-    ) -> None:
-        execute = mocker.patch("depmesh.discovery.sources.command.subprocess.run")
-        relations = (make_relation("tests"),)
-        rules = make_rules(
-            {
-                "relation": "tests",
-                "input": {"type": "glob", "pattern": "@/src/{**package}/{*module}.py"},
-                "output": source,
-            }
-        )
-
-        result = query_dependencies(
-            project_root(tmp_path),
-            make_relation_index(*relations),
-            rules,
-            ArtifactId("@/src/api.py"),
-            relation_ids=make_relation_ids(*relations),
-        )
-
-        assert result.unwrap_err() == [errors.EmptyRequiredCapture(capture="package", template=template)]
-        assert warning_messages() == []
-        execute.assert_not_called()
-
-    @pytest.mark.parametrize("failure_in_predicate", [True, False])
-    def test_propagates_rule_failure(self, tmp_path: Path, failure_in_predicate: bool) -> None:
-        relations = (make_relation("tests"),)
-        rules = make_rules(
-            {
-                "relation": "tests",
-                "input": {"type": "one_of", "artifacts": ["../outside.py" if failure_in_predicate else "@/src/a.py"]},
-                "output": {"type": "list", "artifacts": ["@/a.py" if failure_in_predicate else "../outside.py"]},
-            }
-        )
-
-        result = query_dependencies(
-            project_root(tmp_path),
-            make_relation_index(*relations),
-            rules,
-            ArtifactId("@/src/a.py"),
-            relation_ids=make_relation_ids(*relations),
-        )
-
-        assert result.unwrap_err() == [InvalidProjectPath(path=str(tmp_path / "../outside.py"))]
-
-    def test_deduplicates_and_orders_dependencies_from_one_artifact(self, tmp_path: Path) -> None:
-        touch(tmp_path / "src/a.py")
-        touch(tmp_path / "tests/test_a.py")
-        touch(tmp_path / "tests/test_b.py")
-        relations = (make_relation("tests"),)
-        rules = make_rules(
-            {
-                "relation": "tests",
-                "input": {"type": "glob", "pattern": "@/src/{*module}.py"},
-                "output": {
-                    "type": "union",
-                    "items": [
-                        {"type": "list", "artifacts": ["@/tests/test_{module}.py"]},
-                        {"type": "files", "pattern": "@/tests/test_*.py"},
-                    ],
-                },
-            }
-        )
-
-        result = query_dependencies(
-            project_root(tmp_path),
-            make_relation_index(*relations),
-            rules,
-            ArtifactId("@/src/a.py"),
-            relation_ids=make_relation_ids(*relations),
-            cwd=PathInput(tmp_path),
-        ).unwrap()
-
-        assert result.grouped() == {"tests": ["@/tests/test_a.py", "@/tests/test_b.py"]}
-
-    def test_uses_filter_source_with_regex_predicate(self, tmp_path: Path) -> None:
-        touch(tmp_path / "src/a.py")
-        touch(tmp_path / "specs/a.md")
-        touch(tmp_path / "specs/b.md")
-        relations = (make_relation("specs"),)
-        rules = make_rules(
-            {
-                "relation": "specs",
-                "input": {"type": "regex", "pattern": r"^@/src/(?P<module>[a-z]+)\.py$"},
-                "output": {
-                    "type": "filter",
-                    "source": {"type": "files", "pattern": "@/specs/*.md"},
-                    "predicate": {"type": "regex", "pattern": r"^@/specs/{module}\.md$"},
-                },
-            }
-        )
-
-        result = query_dependencies(
-            project_root(tmp_path),
-            make_relation_index(*relations),
-            rules,
-            ArtifactId("@/src/a.py"),
-            relation_ids=make_relation_ids(*relations),
-            cwd=PathInput(tmp_path),
-        ).unwrap()
-
-        assert result.grouped() == {"specs": ["@/specs/a.md"]}
-
-    def test_uses_command_source(self, tmp_path: Path) -> None:
-        touch(tmp_path / "src/a.py")
-        touch(tmp_path / "tests/test_a.py")
-        relations = (make_relation("tests"),)
-        rules = make_rules(
-            {
-                "relation": "tests",
-                "input": {"type": "glob", "pattern": "@/src/{*module}.py"},
-                "output": {"type": "command", "command": "printf '@/tests/test_{module}.py\\n'"},
-            }
-        )
-
-        result = query_dependencies(
-            project_root(tmp_path),
-            make_relation_index(*relations),
-            rules,
-            ArtifactId("@/src/a.py"),
-            relation_ids=make_relation_ids(*relations),
-            cwd=PathInput(tmp_path),
-        ).unwrap()
-
-        assert result.grouped() == {"tests": ["@/tests/test_a.py"]}
-
-    def test_files_source_missing_file_returns_empty_result(self, tmp_path: Path) -> None:
-        touch(tmp_path / "src/a.py")
-        relations = (make_relation("tests"),)
-        rules = make_rules(
-            {
-                "relation": "tests",
-                "input": {"type": "glob", "pattern": "@/src/{**package}/{*module}.py"},
-                "output": {"type": "files", "pattern": "@/tests/{package?}/test_{module}.py"},
-            }
-        )
-
-        result = query_dependencies(
-            project_root(tmp_path),
-            make_relation_index(*relations),
-            rules,
-            ArtifactId("@/src/a.py"),
-            relation_ids=make_relation_ids(*relations),
-            cwd=PathInput(tmp_path),
-        ).unwrap()
-
-        assert result.grouped() == {}
-        assert warning_messages() == []
-
-    @pytest.mark.parametrize("package_path", ["", "core/nested"])
-    def test_maps_modules_and_tests_with_optional_package_path(self, tmp_path: Path, package_path: str) -> None:
-        package = Path("src") / package_path
-        module = (package / "__init__.py").as_posix()
-        test = (package / "tests/test___init__.py").as_posix()
-        touch(tmp_path / module)
-        touch(tmp_path / test)
-        relations = (make_relation("tested_by"), make_relation("tests"))
-        rules = make_rules(
-            {
-                "relation": "tested_by",
-                "input": {
-                    "type": "all",
-                    "items": [
-                        {"type": "glob", "pattern": "@/src/{**package}/{*module}.py"},
-                        {"type": "not", "item": {"type": "glob", "pattern": "@/src/**/tests/**/*.py"}},
-                    ],
-                },
-                "output": {"type": "files", "pattern": "@/src/{package?}/tests/test_{module}.py"},
-            },
-            {
-                "relation": "tests",
-                "input": {"type": "glob", "pattern": "@/src/{**package}/tests/test_{*module}.py"},
-                "output": {"type": "files", "pattern": "@/src/{package?}/{module}.py"},
-            },
-        )
-
-        for artifact, expected in [(module, {"tested_by": ["@/" + test]}), (test, {"tests": ["@/" + module]})]:
-            result = query_dependencies(
-                project_root(tmp_path),
-                make_relation_index(*relations),
-                rules,
-                ArtifactId("@/" + artifact),
-                relation_ids=make_relation_ids(*relations),
+        with workspace_scope(catalog):
+            collect_dependency_matches(
+                FilesetDiscovery(),
+                relations,
+                ProjectPathId("@/source"),
+                relation_ids={RelationId("tested_by"), RelationId("tests")},
+                matches=matches,
             ).unwrap()
 
-            assert result.grouped() == expected
-        assert warning_messages() == []
+        assert matches == {target: {RelationId("tested_by"), RelationId("tests")}}
 
-    def test_relation_filter_uses_explicit_relation_id(self, tmp_path: Path) -> None:
-        touch(tmp_path / "src/a.py")
-        touch(tmp_path / "tests/test_a.py")
-        touch(tmp_path / "specs/a.md")
-        relations = (make_relation("tests"), make_relation("specs"))
-        rules = make_rules(
-            {
-                "relation": "tests",
-                "input": {"type": "glob", "pattern": "@/src/{*module}.py"},
-                "output": {"type": "list", "artifacts": ["@/tests/test_{module}.py"]},
-            },
-            {
-                "relation": "specs",
-                "input": {"type": "glob", "pattern": "@/src/{*module}.py"},
-                "output": {"type": "list", "artifacts": ["@/specs/{module}.md"]},
-            },
+
+@pytest.mark.usefixtures("project_settings")
+class TestResolveDependencyMatches:
+    def test_omits_ineligible_paths_and_retains_missing_files(self, tmp_path: Path) -> None:
+        (tmp_path / "folder").mkdir()
+        relation = RelationId("tests")
+        matches = {ProjectPathId("@/folder"): {relation}, ProjectPathId("@/future"): {relation}}
+
+        result = resolve_dependency_matches(matches).unwrap()
+
+        assert result.dependencies == (
+            Dependency(relation=relation, artifact=ArtifactId("@/future"), state=FileState.missing),
         )
 
-        result = query_dependencies(
-            project_root(tmp_path),
-            make_relation_index(*relations),
-            rules,
-            ArtifactId("@/src/a.py"),
-            relation_ids={RelationId("tests")},
-            cwd=PathInput(tmp_path),
-        ).unwrap()
+    def test_propagates_file_state_failure(self, tmp_path: Path) -> None:
+        (tmp_path / "linked").symlink_to(tmp_path)
 
-        assert result.grouped() == {"tests": ["@/tests/test_a.py"]}
+        result = resolve_dependency_matches({ProjectPathId("@/linked"): {RelationId("tests")}})
 
-    def test_all_selected_relations_can_contribute_for_one_artifact(self, tmp_path: Path) -> None:
-        touch(tmp_path / "src/a.py")
-        touch(tmp_path / "tests/test_a.py")
-        touch(tmp_path / "specs/a.md")
-        relations = (make_relation("tests"), make_relation("specs"))
-        rules = make_rules(
-            {
-                "relation": "tests",
-                "input": {"type": "glob", "pattern": "@/src/{*module}.py"},
-                "output": {"type": "list", "artifacts": ["@/tests/test_{module}.py"]},
-            },
-            {
-                "relation": "specs",
-                "input": {"type": "glob", "pattern": "@/src/{*module}.py"},
-                "output": {"type": "list", "artifacts": ["@/specs/{module}.md"]},
-            },
+        assert result.is_err(InvalidProjectPath)
+
+
+@pytest.mark.usefixtures("project_settings")
+class TestQueryIdentityDependencies:
+    @pytest.mark.parametrize(
+        ("relation_ids", "expected"),
+        [({RelationId("tested_by")}, {"tested_by": ["@/target.py"]}), (set(), {})],
+    )
+    def test_does_not_evaluate_unselected_relation_rules(
+        self, tmp_path: Path, relation_ids: set[RelationId], expected: dict[str, list[str]]
+    ) -> None:
+        make_files(tmp_path, "source.py", "target.py")
+        (tmp_path / "linked").symlink_to(tmp_path)
+        catalog = make_valid_catalog(
+            source=define(exact("@/source.py")),
+            target=define(exact("@/target.py")),
+            invalid=define(glob("@/linked/*.py")),
+        )
+        invalid = make_rule(reference("invalid"), reference("source"))
+        valid = make_rule(reference("source"), reference("target"))
+        relations = (
+            make_relation("governs", "governed_by", rules=(invalid,)),
+            make_relation(rules=(valid,)),
+        )
+        validate_relations(catalog, relations).unwrap()
+
+        with workspace_scope(catalog):
+            result = query_identity_dependencies(
+                FilesetDiscovery(),
+                relations,
+                ProjectPathId("@/source.py"),
+                relation_ids=relation_ids,
+            ).unwrap()
+
+        assert grouped_paths(result) == expected
+
+
+@pytest.mark.usefixtures("project_settings")
+class TestQueryFilesetDependencies:
+    def test_reuses_input_matches_for_missing_candidates_and_reverse_direction(self, mocker: MockerFixture) -> None:
+        catalog = make_valid_catalog(explicit=define(exact("@/future.py")), python_files=define(glob("@/*.py")))
+        python_files = reference("python_files")
+        rule = make_rule(python_files, intersection(reference("explicit"), python_files))
+        relations = (make_relation(rules=(rule,)),)
+        validate_relations(catalog, relations).unwrap()
+        evaluate = mocker.spy(FilesetDefinition, "match_steps")
+
+        with workspace_scope(catalog):
+            result = query_fileset_dependencies(FilesetDiscovery(), relations, ArtifactId("@/future.py")).unwrap()
+
+        assert grouped_paths(result) == {"tested_by": ["@/future.py"]}
+        assert evaluate.call_count == 2
+
+    @pytest.mark.parametrize("package_path", ["", "core/nested"])
+    def test_reuses_identity_reference_rule_in_both_directions(self, tmp_path: Path, package_path: str) -> None:
+        package = Path("src") / package_path
+        subject = (package / "api.py").as_posix()
+        test = (package / "tests/test_api.py").as_posix()
+        other = (package / "tests/test_other.py").as_posix()
+        make_files(tmp_path, subject, test, other)
+        catalog = make_valid_catalog(
+            code=define(difference(glob("@/src/**/*.py"), glob("@/src/**/tests/**/*.py"))),
+            tests=define(
+                glob("@/src/{**package}/tests/test_{*module}.py"),
+                named_for="@/src/{package?}/{module}.py",
+            ),
+        )
+        rule = make_rule(select("code", identity=variable("P")), select(None, named_for=variable("P")))
+        relations = (make_relation(rules=(rule,)),)
+        validate_relations(catalog, relations).unwrap()
+
+        with workspace_scope(catalog):
+            canonical = query_fileset_dependencies(FilesetDiscovery(), relations, ArtifactId("@/" + subject)).unwrap()
+            reverse = query_fileset_dependencies(FilesetDiscovery(), relations, ArtifactId("@/" + test)).unwrap()
+
+        assert grouped_paths(canonical) == {"tested_by": ["@/" + test]}
+        assert grouped_paths(reverse) == {"tests": ["@/" + subject]}
+
+    @pytest.mark.parametrize(
+        ("relation_ids", "expected"),
+        [
+            (None, {"tested_by": ["@/shared.py", "@/target.py"], "tests": ["@/shared.py", "@/source.py"]}),
+            ({RelationId("tested_by")}, {"tested_by": ["@/shared.py", "@/target.py"]}),
+            ({RelationId("tests")}, {"tests": ["@/shared.py", "@/source.py"]}),
+            (set(), {}),
+            ({RelationId("owned_by")}, {}),
+        ],
+    )
+    def test_selects_direction_ids_and_retains_self_relations(
+        self, tmp_path: Path, relation_ids: set[RelationId] | None, expected: dict[str, list[str]]
+    ) -> None:
+        make_files(tmp_path, "shared.py", "source.py", "target.py")
+        catalog = make_valid_catalog(
+            shared=define(exact("@/shared.py")),
+            source=define(union(reference("shared"), exact("@/source.py"))),
+            target=define(union(reference("shared"), exact("@/target.py"))),
+        )
+        rule = make_rule(reference("source"), reference("target"))
+        relations = make_relation(rules=(rule,)), make_relation("owns", "owned_by")
+        validate_relations(catalog, relations).unwrap()
+
+        with workspace_scope(catalog):
+            result = query_fileset_dependencies(
+                FilesetDiscovery(),
+                relations,
+                ArtifactId("@/shared.py"),
+                relation_ids=relation_ids,
+            ).unwrap()
+
+        assert grouped_paths(result) == expected
+
+    def test_all_applicable_rules_contribute_deduplicated_and_ordered_dependencies(self, tmp_path: Path) -> None:
+        make_files(tmp_path, "source.py", "deps/z.py", "deps/a.py")
+        catalog = make_valid_catalog(
+            source=define(exact("@/source.py")),
+            all_deps=define(glob("@/deps/*.py")),
+            first=define(exact("@/deps/a.py")),
+        )
+        tests = (
+            make_rule(reference("source"), reference("first")),
+            make_rule(reference("source"), reference("all_deps")),
+        )
+        governs = make_rule(reference("first"), reference("source"))
+        relations = make_relation(rules=tests), make_relation("governs", "governed_by", rules=(governs,))
+        validate_relations(catalog, relations).unwrap()
+
+        with workspace_scope(catalog):
+            result = query_fileset_dependencies(FilesetDiscovery(), relations, ArtifactId("@/source.py")).unwrap()
+
+        assert result.dependencies == (
+            Dependency(
+                relation=RelationId("governed_by"), artifact=ArtifactId("@/deps/a.py"), state=FileState.present
+            ),
+            Dependency(relation=RelationId("tested_by"), artifact=ArtifactId("@/deps/a.py"), state=FileState.present),
+            Dependency(relation=RelationId("tested_by"), artifact=ArtifactId("@/deps/z.py"), state=FileState.present),
         )
 
-        result = query_dependencies(
-            project_root(tmp_path),
-            make_relation_index(*relations),
-            rules,
-            ArtifactId("@/src/a.py"),
-            relation_ids=make_relation_ids(*relations),
-            cwd=PathInput(tmp_path),
-        ).unwrap()
+    def test_explicit_dependency_keeps_its_identity_when_file_state_changes(self, tmp_path: Path) -> None:
+        catalog = make_valid_catalog(source=define(exact("@/source.py")), target=define(exact("@/dependency.py")))
+        rule = make_rule(reference("source"), reference("target"))
+        relations = (make_relation(rules=(rule,)),)
+        validate_relations(catalog, relations).unwrap()
 
-        assert result.grouped() == {
-            "specs": ["@/specs/a.md"],
-            "tests": ["@/tests/test_a.py"],
-        }
+        def dependency() -> Dependency:
+            with workspace_scope(catalog):
+                (match,) = (
+                    query_fileset_dependencies(FilesetDiscovery(), relations, ArtifactId("@/source.py"))
+                    .unwrap()
+                    .dependencies
+                )
+            return match
 
-    def test_reverse_lookup_requires_explicit_relation_and_rule(self, tmp_path: Path) -> None:
-        touch(tmp_path / "src/a.py")
-        touch(tmp_path / "tests/test_a.py")
-        relations = (make_relation("tested_by"),)
-        rules = make_rules(
-            {
-                "relation": "tested_by",
-                "input": {"type": "glob", "pattern": "@/tests/test_{*module}.py"},
-                "output": {"type": "list", "artifacts": ["@/src/{module}.py"]},
-            }
+        missing = Dependency(
+            relation=RelationId("tested_by"), artifact=ArtifactId("@/dependency.py"), state=FileState.missing
+        )
+        assert dependency() == missing
+
+        make_files(tmp_path, "dependency.py")
+        assert dependency() == missing.replace(state=FileState.present)
+
+        (tmp_path / "dependency.py").unlink()
+        assert dependency() == missing
+
+    @pytest.mark.parametrize(
+        ("selection", "includes_missing"),
+        [
+            (intersection(reference("explicit"), reference("python_files")), True),
+            (difference(reference("explicit"), reference("python_files")), False),
+        ],
+        ids=["intersection", "difference"],
+    )
+    def test_composed_selection_matches_missing_path_in_both_directions(
+        self, tmp_path: Path, selection: SelectionExpression, includes_missing: bool
+    ) -> None:
+        make_files(tmp_path, "source.py", "deps/existing.py")
+        catalog = make_valid_catalog(
+            source=define(exact("@/source.py")),
+            explicit=define(exact("@/deps/future.py")),
+            python_files=define(glob("@/deps/*.py")),
+            target=define(selection),
+        )
+        rule = make_rule(reference("source"), reference("target"))
+        relations = (make_relation(rules=(rule,)),)
+        validate_relations(catalog, relations).unwrap()
+
+        with workspace_scope(catalog):
+            forward = query_fileset_dependencies(FilesetDiscovery(), relations, ArtifactId("@/source.py")).unwrap()
+            reverse = query_fileset_dependencies(
+                FilesetDiscovery(), relations, ArtifactId("@/deps/future.py")
+            ).unwrap()
+
+        missing = Dependency(
+            relation=RelationId("tested_by"), artifact=ArtifactId("@/deps/future.py"), state=FileState.missing
+        )
+        present = Dependency(relation=RelationId("tests"), artifact=ArtifactId("@/source.py"), state=FileState.present)
+        assert forward.dependencies == ((missing,) if includes_missing else ())
+        assert reverse.dependencies == ((present,) if includes_missing else ())
+
+    @pytest.mark.parametrize("artifact", ["@/source.py", "@/deps/future.py"], ids=["forward", "reverse"])
+    def test_union_reports_ambiguous_missing_path_in_both_directions(self, tmp_path: Path, artifact: str) -> None:
+        make_files(tmp_path, "source.py")
+        catalog = make_valid_catalog(
+            source=define(exact("@/source.py")),
+            target=define(union(exact("@/deps/future.py"), glob("@/deps/{*module}.py")), module="{module?}"),
+        )
+        rule = make_rule(reference("source"), reference("target"))
+        relations = (make_relation(rules=(rule,)),)
+        validate_relations(catalog, relations).unwrap()
+
+        with workspace_scope(catalog):
+            result = query_fileset_dependencies(FilesetDiscovery(), relations, ArtifactId(artifact))
+
+        (failure,) = result.unwrap_err()
+        assert isinstance(failure, fileset_errors.AmbiguousSelection)
+        assert failure.identity == "@/deps/future.py"
+        assert {} in (failure.first, failure.second)
+        assert {BindingName("module"): "future"} in (failure.first, failure.second)
+
+    @pytest.mark.parametrize("form", ["absolute", "relative", "root_anchored"])
+    def test_normalizes_input_paths_before_matching(self, tmp_path: Path, form: str) -> None:
+        make_files(tmp_path, "src/a.py", "target.md")
+        catalog = make_valid_catalog(source=define(exact("@/src/a.py")), target=define(exact("@/target.md")))
+        rule = make_rule(reference("source"), reference("target"))
+        relations = (make_relation(rules=(rule,)),)
+        validate_relations(catalog, relations).unwrap()
+        artifact = {"absolute": str(tmp_path / "src/a.py"), "relative": "./a.py", "root_anchored": "@/src/./a.py"}[
+            form
+        ]
+
+        with workspace_scope(catalog):
+            result = query_fileset_dependencies(
+                FilesetDiscovery(),
+                relations,
+                ArtifactId(artifact),
+                cwd=PathInput(tmp_path / "src"),
+            ).unwrap()
+
+        assert grouped_paths(result) == {"tested_by": ["@/target.md"]}
+
+    def test_rejects_invalid_input_path(self) -> None:
+        assert query_fileset_dependencies(FilesetDiscovery(), (), ArtifactId("@/../outside.py")).is_err(
+            InvalidProjectPath
         )
 
-        result = query_dependencies(
-            project_root(tmp_path),
-            make_relation_index(*relations),
-            rules,
-            ArtifactId("@/tests/test_a.py"),
-            relation_ids={RelationId("tested_by")},
-            cwd=PathInput(tmp_path),
-        ).unwrap()
+    def test_empty_declarations_return_no_dependencies(self) -> None:
+        result = query_fileset_dependencies(FilesetDiscovery(), (), ArtifactId("@/a.py")).unwrap()
 
-        assert result.grouped() == {"tested_by": ["@/src/a.py"]}
+        assert result.dependencies == ()
 
-    def test_skips_rule_with_missing_relation(self, tmp_path: Path) -> None:
-        touch(tmp_path / "src/a.py")
-        touch(tmp_path / "tests/test_a.py")
-        rules = make_rules(
-            {
-                "relation": "tests",
-                "input": {"type": "glob", "pattern": "@/src/{*module}.py"},
-                "output": {"type": "list", "artifacts": ["@/tests/test_{module}.py"]},
-            }
+    def test_reports_first_unknown_filter_before_path_normalization(self) -> None:
+        result = query_fileset_dependencies(
+            FilesetDiscovery(),
+            (make_relation(),),
+            ArtifactId("@/../outside.py"),
+            relation_ids={RelationId("tests"), RelationId("zeta"), RelationId("absent")},
         )
 
-        result = query_dependencies(
-            project_root(tmp_path),
-            {},
-            rules,
-            ArtifactId("@/src/a.py"),
-            relation_ids={RelationId("tests")},
-            cwd=PathInput(tmp_path),
-        ).unwrap()
+        assert result.unwrap_err() == [errors.UnknownRelationFilter(relation="absent")]
 
-        assert result.grouped() == {}
+    @pytest.mark.parametrize(("artifact", "direction"), [("@/source.py", "tested_by"), ("@/ambiguous.md", "tests")])
+    def test_reports_failed_rule_under_its_canonical_relation_in_both_directions(
+        self, tmp_path: Path, artifact: str, direction: str
+    ) -> None:
+        make_files(tmp_path, "source.py", "doc.md", "ambiguous.md")
+        catalog = make_valid_catalog(
+            source=define(exact("@/source.py"), module="library"),
+            valid=define(exact("@/doc.md")),
+            first=define(exact("@/ambiguous.md"), topic="library"),
+            second=define(reference("first"), topic="storage"),
+        )
+        valid = make_rule(reference("source"), reference("valid"))
+        ambiguous = make_rule(
+            select("source", module=variable("M")),
+            union(select("first", topic=variable("M")), select("second", topic=variable("M"))),
+            expression="source[module=$M] => first[topic=$M] | second[topic=$M]",
+        )
+        relations = (
+            make_relation("links", "linked_by", rules=(valid,)),
+            make_relation(rules=(valid, ambiguous)),
+        )
+        validate_relations(catalog, relations).unwrap()
 
-    def test_unknown_relation_filter(self, tmp_path: Path) -> None:
-        relations = (make_relation("tests"),)
+        with workspace_scope(catalog):
+            result = query_fileset_dependencies(
+                FilesetDiscovery(), relations, ArtifactId(artifact), relation_ids={RelationId(direction)}
+            )
+        (failure,) = result.unwrap_err()
 
-        failures = selected_relation_ids(make_relation_index(*relations), [RelationId("missing")]).unwrap_err()
-        assert failures == [errors.UnknownRelationFilter(relation=RelationId("missing"))]
+        assert isinstance(failure, fileset_errors.AmbiguousSelection)
+        assert failure.identity == "@/ambiguous.md"
+        assert failure.scope == (
+            "rule `source[module=$M] => first[topic=$M] | second[topic=$M]` (`tested_by`)",
+            "target",
+            "rule selection",
+            "union",
+        )
+        assert {failure.first[BindingName("M")], failure.second[BindingName("M")]} == {"library", "storage"}
+
+    def test_subsequent_queries_reflect_filesystem_mutations(self, tmp_path: Path) -> None:
+        catalog = make_valid_catalog(source=define(exact("@/source.py")), target=define(glob("@/docs/*.md")))
+        rule = make_rule(reference("source"), reference("target"))
+        relations = (make_relation(rules=(rule,)),)
+        validate_relations(catalog, relations).unwrap()
+
+        def query() -> dict[RelationId, list[ArtifactId]]:
+            with workspace_scope(catalog):
+                result = query_fileset_dependencies(FilesetDiscovery(), relations, ArtifactId("@/source.py")).unwrap()
+            return grouped_paths(result)
+
+        assert query() == {}
+
+        make_files(tmp_path, "docs/first.md")
+        assert query() == {"tested_by": ["@/docs/first.md"]}
+
+        (tmp_path / "docs/first.md").rename(tmp_path / "docs/renamed.md")
+        assert query() == {"tested_by": ["@/docs/renamed.md"]}
+
+        (tmp_path / "docs/renamed.md").unlink()
+        assert query() == {}

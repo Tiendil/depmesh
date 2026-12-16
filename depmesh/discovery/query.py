@@ -1,105 +1,88 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
-
+from llm_tool_cli.config.project import project_config
+from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
-from llm_tool_cli.paths import PathInput, ProjectRootPath, normalize_path
+from llm_tool_cli.paths import PathInput, ProjectPathId, normalize_path
 
 from depmesh.discovery import errors
-from depmesh.discovery.artifacts import EvaluationContext
-from depmesh.discovery.entities import DependencyRule, QueryResult
-from depmesh.domain.entities import ArtifactId, Dependency, Relation, RelationId
+from depmesh.discovery.entities import DependencyMatches, QueryResult, Relation
+from depmesh.discovery.rules import evaluate_rule
+from depmesh.domain.entities import ArtifactId, Dependency, RelationId
+from depmesh.filesets import FilesetDiscovery, file_state
 
 
 @unwrap_to_error
-def query_dependencies(
-    root: ProjectRootPath,
-    relations_by_id: Mapping[RelationId, Relation],
-    rules: tuple[DependencyRule, ...],
+def query_fileset_dependencies(
+    discovery: FilesetDiscovery,
+    relations: tuple[Relation, ...],
     artifact: ArtifactId,
     *,
-    relation_ids: set[RelationId],
+    relation_ids: set[RelationId] | None = None,
     cwd: PathInput | None = None,
 ) -> Result[QueryResult]:
-    artifact = ArtifactId(
-        normalize_path(
-            str(artifact),
-            root,
-            cwd=cwd,
-        ).unwrap()
-    )
-    dependencies: set[Dependency] = set()
+    """Query a single artifact supplied as an identifier or filesystem path.
 
-    for rule in rules:
-        if rule.relation not in relation_ids:
-            continue
+    None selects every declared direction. An explicit set selects exactly those IDs.
+    """
+    known_ids = {relation_id for relation in relations for relation_id in (relation.id, relation.reverse_id)}
+    selected_ids = known_ids if relation_ids is None else relation_ids
+    unknown_ids = selected_ids - known_ids
+    if unknown_ids:
+        return Err([errors.UnknownRelationFilter(relation=min(unknown_ids))])
 
-        captures = rule.input_predicate.match(artifact, root)
-        if captures is None:
-            continue
-
-        relation = relations_by_id.get(rule.relation)
-        if relation is None:
-            continue
-
-        for dependency in _evaluate_rule_dependencies(root, rule, captures).unwrap():
-            dependencies.add(Dependency(relation=relation.id, dependency=dependency))
-
-    return Ok(QueryResult(dependencies=tuple(sorted(dependencies, key=lambda item: (item.relation, item.dependency)))))
+    identity = normalize_path(artifact, project_config.get().project_dir, cwd=cwd).unwrap()
+    return query_identity_dependencies(discovery, relations, identity, relation_ids=selected_ids)
 
 
 @unwrap_to_error
-def normalize_input_artifacts(
-    root: ProjectRootPath,
-    artifacts: list[ArtifactId],
+def query_identity_dependencies(
+    discovery: FilesetDiscovery,
+    relations: tuple[Relation, ...],
+    identity: ProjectPathId,
     *,
-    cwd: PathInput | None = None,
-) -> Result[list[ArtifactId]]:
-    return Ok(
-        sorted(
-            {
-                ArtifactId(
-                    normalize_path(
-                        str(artifact),
-                        root,
-                        cwd=cwd,
-                    ).unwrap()
-                )
-                for artifact in artifacts
-            }
-        )
-    )
-
-
-def selected_relation_ids(
-    relations_by_id: Mapping[RelationId, Relation],
-    relation_filters: list[RelationId] | None,
-) -> Result[set[RelationId]]:
-    if not relation_filters:
-        return Ok(set(relations_by_id))
-
-    selected: set[RelationId] = set()
-
-    for relation_filter in relation_filters:
-        relation = relations_by_id.get(relation_filter)
-        if relation is not None:
-            selected.add(relation.id)
-            continue
-
-        return Err([errors.UnknownRelationFilter(relation=relation_filter)])
-
-    return Ok(selected)
+    relation_ids: set[RelationId],
+) -> Result[QueryResult]:
+    """Evaluate a normalized project identity for the selected, validated relation directions."""
+    matches: DependencyMatches = {}
+    collect_dependency_matches(discovery, relations, identity, relation_ids=relation_ids, matches=matches).unwrap()
+    return resolve_dependency_matches(matches)
 
 
 @unwrap_to_error
-def _evaluate_rule_dependencies(
-    root: ProjectRootPath,
-    rule: DependencyRule,
-    captures: dict[str, str],
-) -> Result[list[ArtifactId]]:
-    dependencies: set[ArtifactId] = set()
-    context = EvaluationContext(root=root, relation_id=rule.relation, captures=captures)
+def collect_dependency_matches(
+    discovery: FilesetDiscovery,
+    relations: tuple[Relation, ...],
+    identity: ProjectPathId,
+    *,
+    relation_ids: set[RelationId],
+    matches: DependencyMatches,
+) -> Result[None]:
+    """Add the selected directions that reach each output path from this input."""
+    for relation in relations:
+        directions = ((relation.id, False), (relation.reverse_id, True))
+        selected = [(name, reverse) for name, reverse in directions if name in relation_ids]
+        if not selected:
+            continue
+        for rule in relation.rules:
+            with error_scope(rule.diagnostic_label(relation.id), environment=True):
+                for relation_id, reverse in selected:
+                    filenames = evaluate_rule(discovery, rule, identity, reverse=reverse).unwrap()
+                    for filename in filenames:
+                        matches.setdefault(filename, set()).add(relation_id)
+    return Ok(None)
 
-    dependencies.update(rule.output_source.evaluate(context).unwrap())
 
-    return Ok(sorted(dependencies))
+@unwrap_to_error
+def resolve_dependency_matches(matches: DependencyMatches) -> Result[QueryResult]:
+    """Check each output path once, in path order for deterministic failures."""
+    dependencies: list[Dependency] = []
+    for filename, matched_relation_ids in sorted(matches.items()):
+        state = file_state(filename).unwrap()
+        if state is not None:
+            dependencies.extend(
+                Dependency(relation=relation_id, artifact=ArtifactId(filename), state=state)
+                for relation_id in matched_relation_ids
+            )
+
+    return Ok(QueryResult(dependencies=tuple(dependencies)))

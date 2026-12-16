@@ -7,7 +7,6 @@ This document describes Depmesh's package layout, roles, and dependency rules.
 ## Scope
 
 This specification applies to Python source files under `./depmesh/`, their import boundaries, and ownership of packaged skill and configuration resources.
-It also defines test-support access from the repository's `conftest.py`.
 Observable behavior and repository utility code outside the application package are out of scope.
 
 ## File and package layout
@@ -18,37 +17,39 @@ Each declared module MUST use the Python package whose source path corresponds t
 
 ## Modules
 
-The `depmesh` root module owns application startup.
+The `depmesh` root module owns application startup and package-wide test setup.
 The following modules are its direct children.
 
 - `depmesh.core` owns project error bases and domain-independent utilities.
 - `depmesh.domain` owns universal Depmesh concepts and pure shared logic.
   It MUST NOT contain narrower subsystem concepts merely because multiple modules use them.
   It MUST remain independent of subsystem rules, configuration and workspace specifics, and CLI and rendering concerns.
-- `depmesh.discovery` owns dependency rules, predicate matching, templates and captures, artifact source evaluation, dependency queries, and contextual warnings.
+- `depmesh.discovery` owns relations, their rules, and dependency queries.
+- `depmesh.expressions` owns the syntax of selection and rule expressions and parses them into typed selections from `depmesh.filesets`.
+  It MUST remain independent of rule declarations, workspace loading, and filesystem access.
+- `depmesh.filesets` owns named filesets, selection expressions, bindings, property definitions and resolution, membership, and member discovery.
+  It MUST remain independent of relation rules, workspace loading, and CLI and rendering concerns.
 - `depmesh.workspace` owns the configuration schema, workspace compilation, and the starter configuration under `depmesh/workspace/fixtures/`.
-- `depmesh.protocol` owns dependency and relation cells and their application-specific projections.
+- `depmesh.protocol` owns dependency, relation, and fileset cells and their application-specific projections.
 - `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.
+  It coordinates fileset listing and inspection.
   It MUST NOT parse CLI arguments, select the output protocol, or write output.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.
 - `depmesh.cli` owns argument parsing, runtime invocation, and integration with shared output and error handling.
 
-The `depmesh.discovery.predicates` and `depmesh.discovery.sources` packages are internal component families owned directly by `depmesh.discovery`, not separate architectural modules.
+The `depmesh.filesets.selections` package is an internal component family owned directly by `depmesh.filesets`, not a separate architectural module.
 
 ## Roles
 
 Role placement paths are relative to the root of the most specific owning module.
 
-- **Tests** — Python files below directories named `tests` contain colocated tests and test support code.
+- **Tests** — Python files below directories named `tests` and pytest `conftest.py` files contain tests or test support code.
 - **Entities** — `entities.py` files outside test directories define the module's types, entities, and semantic values.
 - **Errors** — `errors.py` directly inside a declared module defines its error models and internal exceptions, following `./specs/architecture/errors.md`.
 - **Public** — `__init__.py`, `application.py`, `query.py`, `cells.py`, and `commands.py` directly inside a declared module expose module-specific interfaces.
 - **Private** — All other Python files contain implementation or initialization code for their owning module.
 
 Depmesh follows the DTO-centric architecture in `./specs/programming/dto.md`.
-DTOs, including configuration DTOs, and their model validators MUST be pure and local to their data.
-They MUST NOT perform external I/O or process execution.
-They MUST NOT read invocation context.
 
 A rich domain entity owns application operations or state transitions beyond pure operations on its fields.
 Introducing a rich domain entity or converting a DTO into one MUST have explicit developer approval before implementation.
@@ -57,8 +58,8 @@ Introducing a rich domain entity or converting a DTO into one MUST have explicit
 
 Every declared module MAY contain files with the Public, Private, and Tests roles.
 
-- `cli`, `domain`, `discovery`, `workspace`, and `skills` MAY also use Entities.
-- `core` and `discovery` MAY also use Errors.
+- `cli`, `domain`, `discovery`, `filesets`, `workspace`, and `skills` MAY also use Entities.
+- `core`, `discovery`, and `filesets` MAY also use Errors.
 
 ## Dependencies and public interfaces
 
@@ -74,16 +75,16 @@ Named imports follow `./specs/python/language.md`.
 The existing `depmesh.protocol.SkillDocument` facade exposes the definition owned by `depmesh.skills.entities`.
 
 The `tests.make`, `tests.helpers`, and `tests.fixtures` submodules are interfaces for test-only reuse, subject to module dependency rules.
-The repository's `conftest.py` MAY import those interfaces as the pytest entrypoint outside the application layout.
 Production code MUST NOT import test code.
 
 ### Role dependencies
 
 Within the same module, imports between files with the same role are allowed.
+Files with any role MAY import files with the Public or Private role.
+Files with the Public or Private role MAY import files with any role except Tests.
 Other same-module imports are allowed only in the following directions.
 
-- Public and Private — Public, Private, Entities, and Errors.
-- Entities — Private and Errors.
+- Entities — Errors.
 - Errors — Entities.
 - Tests — all roles.
 
@@ -104,7 +105,7 @@ The following kinds are ordered from the highest to the lowest dependency layer.
 - Edge — `depmesh.cli`.
 - Coordination — `depmesh.runtime`.
 - Projection — `depmesh.protocol`.
-- Domain-level — `depmesh.workspace` and `depmesh.discovery`.
+- Domain-level — `depmesh.workspace`, `depmesh.discovery`, `depmesh.expressions`, and `depmesh.filesets`.
 - Foundational — `depmesh.domain`, `depmesh.skills`, and `depmesh.core`.
 
 The root startup module `depmesh` is outside the declared kinds and follows the explicit startup dependency rule below.
@@ -113,10 +114,17 @@ The root startup module `depmesh` is outside the declared kinds and follows the 
 
 Module dependencies MUST go to a module of the same kind or a lower kind, subject to the public-interface and role rules.
 Every permitted direct module dependency MUST be declared explicitly in `tach.toml`.
-Tach MUST enforce the declared module paths and an acyclic dependency graph.
+Tach MUST enforce the declared module paths and dependency directions.
 The layers in `tach.toml` MUST preserve the order between module kinds and MAY define finer dependency layers within a kind.
+The domain-level modules MUST share one layer.
 
-The startup module MAY depend only on `depmesh.cli`.
+**Exception** The dependency of `depmesh.filesets` on `depmesh.workspace` for access to the active workspace MAY form the following cycles under the acyclicity requirement in `./specs/programming/modules_and_roles.md`.
+
+- `filesets → workspace → filesets`
+- `filesets → workspace → discovery → filesets`
+- `filesets → workspace → expressions → filesets`
+
+Production code in the startup module MAY depend only on `depmesh.cli`.
 Tach represents its `__main__.py` separately as `depmesh.__main__`.
 Other modules MUST NOT depend on the startup module.
 
@@ -133,7 +141,6 @@ Depmesh supplies the identity, document definitions, schema, and template define
 Command-facing runtime operations MUST submit complete logic cells directly to shared output and return `Result[None]` when no other value is useful.
 Internal discovery and workspace APIs MAY return typed data.
 CLI code MUST NOT query rules, aggregate results, inspect cell payloads or warning storage, or assemble domain payloads.
-Artifact sources MUST submit warning cells directly to shared output while retaining typed query results.
 
 Logic cells MUST carry projection data without runtime-state reads or output writes.
 Prepared content with identical payloads across protocols, including relation cells, MUST use shared content cells that prohibit journaling.
@@ -144,11 +151,14 @@ Tests of output-producing domain code MUST use a fresh function-scoped collectin
 CLI tests MUST use the setup and finalization provided by `llm_tool_cli` without resetting application buffers themselves.
 Tests SHOULD reuse the automation payload and error assertion helpers provided by `llm_tool_cli` when applicable.
 
-The workspace MUST use shared strict version validation with Depmesh's supported versions and defaults.
+The workspace MUST use shared strict version validation.
 It MUST compile the validated configuration yielded by the shared project scope.
-Compiled workspaces MUST contain domain relations and compiled rules independent of the input file shape and without copies of the active project path or root.
-Runtime query operations MUST receive the compiled workspace explicitly and read the active project root from shared project settings.
+Compiled workspaces MUST contain relations with their compiled rules, independent of the input file shape and without copies of the active project path or root.
+Each configuration-dependent command MUST bind one compiled workspace through a shared context value.
+The workspace binding MUST remain active through command execution and output finalization.
+Runtime access to the compiled workspace and its catalog definitions MUST go through the active binding.
+Runtime query operations MUST read the active project root from shared project settings.
 
-Discovery MUST use `llm_tool_cli.paths` for path and glob processing and enumeration.
-It MUST use shared capture validation during schema loading and shared glob matching after template substitution.
-Depmesh owns template substitution, capture-to-output binding, and contextual warnings.
+The filesets module MUST use `llm_tool_cli.paths` for path processing, glob matching, and file enumeration.
+It MUST use shared capture validation during schema loading.
+Fileset discovery caches MUST belong to a single selection operation.

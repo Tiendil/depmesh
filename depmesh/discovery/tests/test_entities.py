@@ -1,117 +1,109 @@
 from __future__ import annotations
 
+import pydantic
 import pytest
 
-from depmesh.discovery.entities import DependencyRuleConfig, QueryResult, compile_dependency_rule
-from depmesh.discovery.predicates.glob import GlobPredicate
-from depmesh.discovery.sources.list import ListSource
-from depmesh.domain.entities import ArtifactId, Dependency, RelationId
+from depmesh.discovery.entities import QueryResult, Relation, Rule, RuleExpressionText
+from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
+from depmesh.filesets.tests.make import reference
 
 
-class TestDependencyRuleConfig:
-    @pytest.mark.parametrize(
-        "output",
-        [
-            {"type": "list", "artifacts": ["@/tests/test_{module}.py"]},
-            {"type": "list", "artifacts": ["@/tests/{module?}/test.py"]},
-            {"type": "command", "command": "printf '@/tests/test_{module?}.py'"},
+class TestRule:
+    def test_diagnostic_label__preserves_the_full_expression_and_canonical_relation(self) -> None:
+        text = '  "source"\n    =>    target  '
+        rule = Rule(
+            expression=RuleExpressionText(text),
+            source=reference("source"),
+            target=reference("target"),
+        )
+
+        assert rule.diagnostic_label(RelationId("tested_by")) == f"rule `{text}` (`tested_by`)"
+
+    @pytest.mark.parametrize("expression", ["", None, b"source => target"])
+    def test_model_validate__rejects_invalid_expression_text(self, expression: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            Rule.model_validate(
+                {
+                    "expression": expression,
+                    "source": reference("source"),
+                    "target": reference("target"),
+                }
+            )
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("expression",)
+
+
+class TestRelation:
+    def test_model_validate__accepts_lowercase_ascii_ids(self) -> None:
+        relation = Relation(id=RelationId("tested_by_2"), reverse_id=RelationId("2_tests"))
+
+        assert relation.id == "tested_by_2"
+        assert relation.reverse_id == "2_tests"
+
+    @pytest.mark.parametrize("field", ["id", "reverse_id"])
+    def test_model_validate__rejects_padded_direction_id(self, field: str) -> None:
+        data = {"id": "tested_by", "reverse_id": "tests"}
+        data[field] = f" {data[field]} "
+
+        with pytest.raises(pydantic.ValidationError):
+            Relation.model_validate(data)
+
+    def test_model_validate__requires_both_direction_ids(self) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            Relation.model_validate({"id": "tested_by"})
+
+    def test_model_validate__allows_omitted_descriptions(self) -> None:
+        relation = Relation(id=RelationId("tested_by"), reverse_id=RelationId("tests"))
+
+        assert relation.description is None
+        assert relation.reverse_description is None
+
+    def test_model_validate__accepts_independent_nonempty_descriptions(self) -> None:
+        relation = Relation.model_validate(
             {
-                "type": "filter",
-                "source": {"type": "files"},
-                "predicate": {"type": "regex", "pattern": "^@/tests/test_{module?}"},
-            },
-        ],
-    )
-    def test_validate_templates__accepts_output_variables_from_input_predicate(
-        self, output: dict[str, object]
-    ) -> None:
-        rule = DependencyRuleConfig.model_validate(
-            {
-                "relation": "tests",
-                "input": {"type": "glob", "pattern": "@/src/{*module}.py"},
-                "output": output,
+                "id": "tested_by",
+                "reverse_id": "tests",
+                "description": " Tests that verify the artifact.",
+                "reverse_description": "Artifacts verified by the test. ",
             }
         )
 
-        assert rule.relation == RelationId("tests")
+        assert relation.description == " Tests that verify the artifact."
+        assert relation.reverse_description == "Artifacts verified by the test. "
 
-    @pytest.mark.parametrize(
-        "output",
-        [
-            {"type": "list", "artifacts": ["@/tests/test_{missing}.py"]},
-            {"type": "list", "artifacts": ["@/tests/{missing?}/test.py"]},
-            {"type": "command", "command": "printf '{missing?}'"},
-            {
-                "type": "filter",
-                "source": {"type": "files"},
-                "predicate": {"type": "regex", "pattern": "^{missing?}"},
-            },
-        ],
-    )
-    def test_validate_templates__rejects_unknown_output_variable(self, output: dict[str, object]) -> None:
-        with pytest.raises(ValueError, match="output source references capture `missing`"):
-            DependencyRuleConfig.model_validate(
-                {
-                    "relation": "tests",
-                    "input": {"type": "glob", "pattern": "@/src/{*module}.py"},
-                    "output": output,
-                }
-            )
+    @pytest.mark.parametrize("field", ["description", "reverse_description"])
+    def test_model_validate__rejects_empty_description(self, field: str) -> None:
+        data = {"id": "tested_by", "reverse_id": "tests"}
+        data[field] = ""
 
-    def test_validate_templates__requires_optional_capture_in_every_input_branch(self) -> None:
-        with pytest.raises(ValueError, match="output source references capture `package`"):
-            DependencyRuleConfig.model_validate(
-                {
-                    "relation": "tests",
-                    "input": {
-                        "type": "any",
-                        "items": [
-                            {"type": "glob", "pattern": "@/src/{**package}/{*module}.py"},
-                            {"type": "glob", "pattern": "@/scripts/{*module}.py"},
-                        ],
-                    },
-                    "output": {"type": "files", "pattern": "@/tests/{package?}/test_{module}.py"},
-                }
-            )
-
-    def test_validate_templates__rejects_optional_reference_in_input(self) -> None:
-        with pytest.raises(ValueError, match="input predicate references unknown capture `package`"):
-            DependencyRuleConfig.model_validate(
-                {
-                    "relation": "tests",
-                    "input": {"type": "glob", "pattern": "@/src/{package?}/{*module}.py"},
-                    "output": {"type": "list", "artifacts": ["@/tests/test.py"]},
-                }
-            )
-
-
-class TestCompileDependencyRule:
-    def test_compiles_runtime_predicate_and_output_source(self) -> None:
-        config = DependencyRuleConfig.model_validate(
-            {
-                "relation": "tests",
-                "input": {"type": "glob", "pattern": "@/src/{*module}.py"},
-                "output": {"type": "list", "artifacts": ["@/tests/test_{module}.py"]},
-            }
-        )
-
-        rule = compile_dependency_rule(config)
-
-        assert rule.relation == RelationId("tests")
-        assert isinstance(rule.input_predicate, GlobPredicate)
-        assert isinstance(rule.output_source, ListSource)
+        with pytest.raises(pydantic.ValidationError):
+            Relation.model_validate(data)
 
 
 class TestQueryResult:
-    def test_grouped__deduplicates_and_orders_dependencies(self) -> None:
-        result = QueryResult(
-            dependencies=(
-                Dependency(relation=RelationId("tests"), dependency=ArtifactId("@/tests/test_b.py")),
-                Dependency(relation=RelationId("tests"), dependency=ArtifactId("@/tests/test_a.py")),
-                Dependency(relation=RelationId("tests"), dependency=ArtifactId("@/tests/test_a.py")),
-            )
-        )
+    @pytest.fixture
+    def ordered(self) -> tuple[Dependency, ...]:
+        first = Dependency(relation=RelationId("tested_by"), artifact=ArtifactId("@/a.py"), state=FileState.missing)
+        second = first.replace(artifact=ArtifactId("@/b.py"), state=FileState.present)
+        reverse = first.replace(relation=RelationId("tests"))
+        return first, second, reverse
 
-        assert result.grouped() == {
-            RelationId("tests"): [ArtifactId("@/tests/test_a.py"), ArtifactId("@/tests/test_b.py")]
-        }
+    def test_model_validate__orders_pairs_and_keeps_the_last_state_for_each_pair(
+        self, ordered: tuple[Dependency, ...]
+    ) -> None:
+        first, second, reverse = ordered
+        result = QueryResult(dependencies=(reverse, second, first.replace(state=FileState.present), second, first))
+
+        assert result.dependencies == ordered
+
+    def test_grouped_by_relation_id__preserves_relation_and_artifact_order(
+        self, ordered: tuple[Dependency, ...]
+    ) -> None:
+        first, second, reverse = ordered
+        result = QueryResult(dependencies=ordered)
+
+        assert list(result.grouped_by_relation_id().items()) == [
+            (first.relation, [first, second]),
+            (reverse.relation, [reverse]),
+        ]

@@ -6,57 +6,141 @@ from llm_tool_cli.cli.errors import InvalidArguments
 from llm_tool_cli.config import load_config
 from llm_tool_cli.config.project import ProjectConfig, project_config
 from llm_tool_cli.core.result import Err
-from llm_tool_cli.output import output
-from llm_tool_cli.output.tests.helpers import CollectingEmitter, warning_messages
-from llm_tool_cli.paths import PathInput, ProjectConfigPath
+from llm_tool_cli.output.tests.helpers import CollectingEmitter
+from llm_tool_cli.paths import PathInput, ProjectConfigPath, ProjectPathId, ProjectRootPath
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
-from llm_tool_cli.protocol.logic_cells.warning import WarningCell
 from pytest_mock import MockerFixture
 
+from depmesh.discovery import query
 from depmesh.discovery.errors import UnknownRelationFilter
-from depmesh.domain.entities import ArtifactId, Dependency, RelationId
-from depmesh.protocol.cells import DependenciesCell
+from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
+from depmesh.filesets import FilesetDefinition, GlobSelection, PropertyTemplate
+from depmesh.protocol.cells import DependenciesCell, FilesetCell, FilesetMembershipsCell
 from depmesh.runtime import commands
-from depmesh.workspace import Config, Workspace, construct_workspace
+from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
 
 @pytest.fixture
 def project(tmp_path: Path) -> PathInput:
     (tmp_path / "depmesh.toml").write_text(
-        """[[relations]]
-id = "tests"
+        """version = 2
+[relations.tests]
+reverse_id = "tested_by"
 description = "Related tests."
-[[relations]]
-id = "docs"
-[[rules]]
-relation = "tests"
-input = { type = "glob", pattern = "@/src/{*module}.py" }
-output = { type = "list", artifacts = ["@/tests/{module}.py", "@/tests/shared.py"] }
-[[rules]]
-relation = "docs"
-input = { type = "glob", pattern = "@/src/*.py" }
-output = { type = "list", artifacts = ["@/README.md"] }
+reverse_description = "Tested modules."
+rules = [
+    "code[module=$M] => named_tests[module=$M]",
+    "code => shared_test",
+]
+
+[relations.docs]
+reverse_id = "docs_for"
+rules = ["code => readme"]
+
+[filesets]
+readme = "@/README.md"
+shared_test = "@/tests/shared.py"
+
+[filesets.code]
+files = "@/src/{*module}.py"
+properties = { module = "{module}" }
+
+[filesets.named_tests]
+files = "@/tests/{*module}.py"
+properties = { module = "{module}" }
 """,
         encoding="utf-8",
     )
+    (tmp_path / "tests").mkdir()
+    for path in ("README.md", "tests/a.py", "tests/b.py"):
+        (tmp_path / path).touch()
     return PathInput(tmp_path)
 
 
 @pytest.fixture
-def workspace(project: PathInput) -> Iterator[Workspace]:
+def workspace_scope(project: PathInput) -> Iterator[None]:
     path = ProjectConfigPath(project / "depmesh.toml")
     config = load_config(path, Config).unwrap()
-    with project_config.scope(ProjectConfig(config_path=path)):
-        yield construct_workspace(config)
+    validate_declarations(config).unwrap()
+    with project_config.scope(ProjectConfig(config_path=path)), workspace.scope(construct_workspace(config)):
+        yield
 
 
+@pytest.mark.usefixtures("workspace_scope")
+class TestArtifactQueryContext:
+    def test_returns_active_workspace_and_resolved_project_root(self, project: PathInput) -> None:
+        assert commands._artifact_query_context().unwrap() == (workspace.get(), ProjectRootPath(project.resolve()))
+
+    def test_propagates_root_resolution_failure(self, project: PathInput, mocker: MockerFixture) -> None:
+        error = PathResolutionFailed(path=str(project), reason="denied")
+        mocker.patch.object(commands, "resolve_project_root", return_value=Err([error]))
+
+        assert commands._artifact_query_context().unwrap_err() == [error]
+
+
+class TestNormalizeInputArtifacts:
+    @pytest.fixture
+    def root(self, tmp_path: Path) -> ProjectRootPath:
+        return ProjectRootPath(tmp_path.resolve())
+
+    def test_sorts_and_deduplicates_mixed_paths(self, root: ProjectRootPath) -> None:
+        cwd = PathInput(root / "src")
+        artifacts = [
+            ArtifactId("b.py"),
+            ArtifactId("@/src/./a.py"),
+            ArtifactId("./a.py"),
+            ArtifactId(str(cwd / "b.py")),
+            ArtifactId("b.py"),
+        ]
+
+        assert commands.normalize_input_artifacts(artifacts, root, cwd=cwd).unwrap() == [
+            ProjectPathId("@/src/a.py"),
+            ProjectPathId("@/src/b.py"),
+        ]
+
+    @pytest.mark.parametrize("base", [None, "nested"])
+    def test_rejects_empty_path_with_shared_diagnostic(self, root: ProjectRootPath, base: str | None) -> None:
+        cwd = None if base is None else PathInput(root / base)
+
+        result = commands.normalize_input_artifacts([ArtifactId("")], root, cwd=cwd)
+
+        assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path="").format_message())]
+
+    def test_dot_identifies_explicit_non_root_base(self, root: ProjectRootPath) -> None:
+        result = commands.normalize_input_artifacts([ArtifactId(".")], root, cwd=PathInput(root / "nested"))
+
+        assert result.unwrap() == [ProjectPathId("@/nested")]
+
+    def test_empty_input(self, root: ProjectRootPath) -> None:
+        assert commands.normalize_input_artifacts([], root).unwrap() == []
+
+
+@pytest.mark.usefixtures("workspace_scope")
+class TestSelectedRelationIds:
+    @pytest.mark.parametrize("filters", [None, []])
+    def test_omitted_filters_select_all_directions(self, filters: list[str] | None) -> None:
+        result = commands.selected_relation_ids(workspace.get().directions_by_id, filters)
+
+        assert result.unwrap() == {"docs", "docs_for", "tests", "tested_by"}
+
+    def test_repeated_filters_select_each_direction_once(self) -> None:
+        result = commands.selected_relation_ids(workspace.get().directions_by_id, ["docs_for", "docs", "docs_for"])
+
+        assert result.unwrap() == {"docs", "docs_for"}
+
+    def test_reports_first_unknown_filter_in_argument_order(self) -> None:
+        result = commands.selected_relation_ids(workspace.get().directions_by_id, ["tests", "zeta", "absent"])
+
+        assert result.unwrap_err() == [UnknownRelationFilter(relation="zeta")]
+
+
+@pytest.mark.usefixtures("workspace_scope")
 class TestDependencies:
     def test_merges_inputs_into_complete_cell_without_cli(
         self,
         collected_output: CollectingEmitter,
         project: PathInput,
-        workspace: Workspace,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         cwd = project / "src"
@@ -65,35 +149,92 @@ class TestDependencies:
         commands.dependencies(
             [ArtifactId("b.py"), ArtifactId("@/src/a.py"), ArtifactId("./a.py")],
             [],
-            workspace=workspace,
             cwd=PathInput(cwd),
         ).unwrap()
         cell = collected_output.cells[-1]
         assert isinstance(cell, DependenciesCell)
 
         assert cell.result.dependencies == (
-            Dependency(relation=RelationId("docs"), dependency=ArtifactId("@/README.md")),
-            Dependency(relation=RelationId("tests"), dependency=ArtifactId("@/tests/a.py")),
-            Dependency(relation=RelationId("tests"), dependency=ArtifactId("@/tests/b.py")),
-            Dependency(relation=RelationId("tests"), dependency=ArtifactId("@/tests/shared.py")),
+            Dependency(relation=RelationId("docs"), artifact=ArtifactId("@/README.md"), state=FileState.present),
+            Dependency(relation=RelationId("tests"), artifact=ArtifactId("@/tests/a.py"), state=FileState.present),
+            Dependency(relation=RelationId("tests"), artifact=ArtifactId("@/tests/b.py"), state=FileState.present),
+            Dependency(
+                relation=RelationId("tests"), artifact=ArtifactId("@/tests/shared.py"), state=FileState.missing
+            ),
         )
-        assert [(relation.id, relation.description) for relation in cell.relations] == [
-            ("tests", "Related tests."),
-            ("docs", None),
-        ]
+        assert {direction.id: direction.description for direction in cell.directions} == {
+            "tests": "Related tests.",
+            "tested_by": "Tested modules.",
+            "docs": None,
+            "docs_for": None,
+        }
         assert capsys.readouterr() == ("", "")
 
-    def test_filters_relations(
-        self, collected_output: CollectingEmitter, project: PathInput, workspace: Workspace
+    def test_discovers_shared_fileset_once_per_invocation(
+        self, collected_output: CollectingEmitter, project: PathInput, mocker: MockerFixture
     ) -> None:
-        commands.dependencies(
-            [ArtifactId("@/src/a.py")], [RelationId("docs"), RelationId("docs")], workspace=workspace, cwd=project
-        ).unwrap()
+        artifacts = [ArtifactId("@/src/a.py"), ArtifactId("@/src/new.py")]
+        discover = mocker.spy(GlobSelection, "discover_matches")
+
+        commands.dependencies(artifacts, [RelationId("tests")], cwd=project).unwrap()
+        assert discover.call_count == 1
+
+        (project / "tests/new.py").touch()
+        commands.dependencies(artifacts, [RelationId("tests")], cwd=project).unwrap()
+
+        assert discover.call_count == 2
+        initial, updated = collected_output.cells
+        assert isinstance(initial, DependenciesCell)
+        assert isinstance(updated, DependenciesCell)
+        new_test = Dependency(
+            relation=RelationId("tests"), artifact=ArtifactId("@/tests/new.py"), state=FileState.present
+        )
+        assert new_test not in initial.result.dependencies
+        assert new_test in updated.result.dependencies
+
+    def test_checks_each_output_state_once_across_inputs_rules_and_directions(
+        self, collected_output: CollectingEmitter, project: PathInput, mocker: MockerFixture
+    ) -> None:
+        config = Config.model_validate(
+            {
+                "version": 2,
+                "filesets": {"docs": "@/future.md | @/README.md"},
+                "relations": {"links": {"reverse_id": "linked_by", "rules": ["docs => docs", "docs => docs"]}},
+            }
+        )
+        validate_declarations(config).unwrap()
+        artifacts = [ArtifactId("@/future.md"), ArtifactId("README.md"), ArtifactId("future.md")]
+        state = mocker.spy(query, "file_state")
+
+        with workspace.scope(construct_workspace(config)):
+            commands.dependencies(artifacts, [], cwd=project).unwrap()
+
+        assert sorted(call.args[0] for call in state.call_args_list) == ["@/README.md", "@/future.md"]
+        (cell,) = collected_output.cells
+        assert isinstance(cell, DependenciesCell)
+        assert cell.result.dependencies == tuple(
+            Dependency(relation=RelationId(relation), artifact=ArtifactId(artifact), state=file_state)
+            for relation in ("linked_by", "links")
+            for artifact, file_state in (("@/README.md", FileState.present), ("@/future.md", FileState.missing))
+        )
+
+    def test_evaluates_distinct_paths_in_order_with_both_selected_directions(
+        self, collected_output: CollectingEmitter, project: PathInput, mocker: MockerFixture
+    ) -> None:
+        cwd = PathInput(project / "src")
+        cwd.mkdir()
+        (cwd / "a.py").touch()
+        artifacts = [ArtifactId("a.py"), ArtifactId("@/README.md"), ArtifactId("@/src/./a.py")]
+        collect = mocker.spy(commands, "collect_dependency_matches")
+
+        commands.dependencies(artifacts, ["docs", "docs_for", "docs"], cwd=cwd).unwrap()
+
+        assert [call.args[2] for call in collect.call_args_list] == ["@/README.md", "@/src/a.py"]
         cell = collected_output.cells[-1]
         assert isinstance(cell, DependenciesCell)
-
         assert cell.result.dependencies == (
-            Dependency(relation=RelationId("docs"), dependency=ArtifactId("@/README.md")),
+            Dependency(relation=RelationId("docs"), artifact=ArtifactId("@/README.md"), state=FileState.present),
+            Dependency(relation=RelationId("docs_for"), artifact=ArtifactId("@/src/a.py"), state=FileState.present),
         )
 
     @pytest.mark.parametrize("artifacts", [[], [ArtifactId("@/unmatched")]])
@@ -101,93 +242,152 @@ class TestDependencies:
         self,
         collected_output: CollectingEmitter,
         project: PathInput,
-        workspace: Workspace,
         artifacts: list[ArtifactId],
     ) -> None:
-        commands.dependencies(artifacts, [], workspace=workspace, cwd=project).unwrap()
+        commands.dependencies(artifacts, [], cwd=project).unwrap()
         cell = collected_output.cells[-1]
         assert isinstance(cell, DependenciesCell)
 
         assert cell.result.dependencies == ()
         assert cell.render(Protocol.automation) == []
 
-    def test_emits_warnings_during_query_and_results_afterwards(
-        self, collected_output: CollectingEmitter, project: PathInput, workspace: Workspace
-    ) -> None:
-        with (project / "depmesh.toml").open("a", encoding="utf-8") as config:
-            config.write(
-                '\n[[rules]]\nrelation = "tests"\n'
-                'input = { type = "glob", pattern = "@/src/*.py" }\n'
-                'output = { type = "files", pattern = "@/../outside" }\n'
-            )
-        output.get().emit([WarningCell(message="earlier warning")]).unwrap()
-        workspace = construct_workspace(load_config(project / "depmesh.toml", Config).unwrap())
-        commands.dependencies([ArtifactId("@/src/a.py")], [], workspace=workspace, cwd=project).unwrap()
-        assert warning_messages()[0] == "earlier warning"
-        assert "outside" in warning_messages()[1]
-        assert len(collected_output.cells) == 3
-        assert isinstance(collected_output.cells[-1], DependenciesCell)
-
-    def test_unknown_relation_precedes_input_validation(
-        self, collected_output: CollectingEmitter, project: PathInput, workspace: Workspace
-    ) -> None:
-        assert commands.dependencies(
-            [ArtifactId("@/../outside")], [RelationId("unknown")], workspace=workspace, cwd=project
-        ).unwrap_err() == [UnknownRelationFilter(relation=RelationId("unknown"))]
-
-    def test_invalid_input_becomes_argument_error(
-        self, collected_output: CollectingEmitter, project: PathInput, workspace: Workspace
-    ) -> None:
+    def test_unknown_relation_precedes_input_validation(self, project: PathInput) -> None:
         failures = commands.dependencies(
-            [ArtifactId("@/../outside")], [], workspace=workspace, cwd=project
+            [ArtifactId("@/../outside")], [RelationId("unknown")], cwd=project
         ).unwrap_err()
 
-        assert len(failures) == 1
-        assert isinstance(failures[0], InvalidArguments)
+        assert failures == [UnknownRelationFilter(relation=RelationId("unknown"))]
 
-    def test_resolution_failure_is_preserved(
-        self, collected_output: CollectingEmitter, project: PathInput, workspace: Workspace, mocker: MockerFixture
+    def test_invalid_input_becomes_argument_error_with_original_spelling(self, project: PathInput) -> None:
+        artifact = ArtifactId("@/src//./../../outside")
+        failures = commands.dependencies([artifact], [], cwd=project).unwrap_err()
+
+        assert failures == [InvalidArguments(reason=InvalidProjectPath(path=artifact).format_message())]
+
+    def test_root_failure_precedes_unknown_filter_and_invalid_path(
+        self, project: PathInput, mocker: MockerFixture
     ) -> None:
         error = PathResolutionFailed(path=str(project), reason="denied")
         mocker.patch.object(commands, "resolve_project_root", return_value=Err([error]))
 
-        assert commands.dependencies([ArtifactId("@/a")], [], workspace=workspace, cwd=project).unwrap_err() == [error]
+        assert commands.dependencies([ArtifactId("@/../outside")], ["unknown"], cwd=project).unwrap_err() == [error]
 
-    def test_input_resolution_failure_is_preserved(
-        self, collected_output: CollectingEmitter, project: PathInput, workspace: Workspace, mocker: MockerFixture
-    ) -> None:
+    def test_input_resolution_failure_is_preserved(self, project: PathInput, mocker: MockerFixture) -> None:
         error = PathResolutionFailed(path="~/a.py", reason="home unavailable")
-        mocker.patch.object(commands, "normalize_input_artifacts", return_value=Err([error]))
+        mocker.patch.object(commands, "normalize_path", return_value=Err([error]))
 
-        assert commands.dependencies([ArtifactId("~/a.py")], [], workspace=workspace, cwd=project).unwrap_err() == [
-            error
-        ]
+        assert commands.dependencies([ArtifactId("~/a.py")], [], cwd=project).unwrap_err() == [error]
 
-    def test_query_failure_is_not_an_argument_error(
-        self, collected_output: CollectingEmitter, project: PathInput, workspace: Workspace, mocker: MockerFixture
-    ) -> None:
-        error = InvalidProjectPath(path="@/../dependency")
-        mocker.patch.object(commands, "query_dependencies", return_value=Err([error]))
+    def test_query_failure_is_not_an_argument_error(self, project: PathInput) -> None:
+        linked = project / "tests/shared.py"
+        linked.symlink_to(project / "tests/a.py")
 
-        assert commands.dependencies(
-            [ArtifactId("@/src/a.py")], [], workspace=workspace, cwd=project
-        ).unwrap_err() == [error]
+        (error,) = commands.dependencies([ArtifactId("@/src/a.py")], [], cwd=project).unwrap_err()
+
+        assert isinstance(error, InvalidProjectPath)
+        assert error.path == str(linked)
 
 
 class TestRelations:
+    @pytest.mark.usefixtures("workspace_scope")
     def test_returns_ordered_cells(
-        self, collected_output: CollectingEmitter, workspace: Workspace, capsys: pytest.CaptureFixture[str]
+        self, collected_output: CollectingEmitter, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        commands.relations(workspace=workspace).unwrap()
+        commands.relations().unwrap()
         cells = collected_output.cells
 
         assert [cell.model_dump()["meta"] for cell in cells] == [
             {"type": "relation", "relation": "docs"},
+            {"type": "relation", "relation": "docs_for"},
+            {"type": "relation", "relation": "tested_by"},
             {"type": "relation", "relation": "tests"},
         ]
-        assert [cell.model_dump()["content"] for cell in cells] == [None, "Related tests."]
+        assert [cell.model_dump()["content"] for cell in cells] == [None, None, "Tested modules.", "Related tests."]
         assert capsys.readouterr() == ("", "")
 
     def test_empty_configuration(self, collected_output: CollectingEmitter) -> None:
-        commands.relations(workspace=Workspace()).unwrap()
+        with workspace.scope(construct_workspace(Config(version=2))):
+            commands.relations().unwrap()
+
+        assert collected_output.cells == []
+
+
+class TestListFilesets:
+    @pytest.mark.usefixtures("workspace_scope")
+    def test_catalog_lists_ordered_definitions(self, collected_output: CollectingEmitter) -> None:
+        commands.list_filesets().unwrap()
+
+        definitions = []
+        for cell in collected_output.cells:
+            assert isinstance(cell, FilesetCell)
+            definitions.append((cell.fileset, cell.properties))
+        assert definitions == [
+            ("code", {"module": PropertyTemplate("{module}")}),
+            ("named_tests", {"module": PropertyTemplate("{module}")}),
+            ("readme", {}),
+            ("shared_test", {}),
+        ]
+
+    def test_empty_catalog(self, collected_output: CollectingEmitter) -> None:
+        with workspace.scope(construct_workspace(Config(version=2))):
+            commands.list_filesets().unwrap()
+
+        assert collected_output.cells == []
+
+
+@pytest.mark.usefixtures("workspace_scope")
+class TestInspectFilesetMemberships:
+    def test_shares_matches_only_within_one_inspection(
+        self, collected_output: CollectingEmitter, project: PathInput, mocker: MockerFixture
+    ) -> None:
+        evaluate = mocker.spy(FilesetDefinition, "match_steps")
+        for path in ("@/a.py", "@/b.py"):
+            config = Config.model_validate({"version": 2, "filesets": {"base": path, "alias": "base"}})
+            validate_declarations(config).unwrap()
+            with workspace.scope(construct_workspace(config)):
+                commands.inspect_fileset_memberships([ArtifactId("@/a.py")], cwd=project).unwrap()
+
+            assert evaluate.call_count == 2
+            evaluate.reset_mock()
+            assert len(collected_output.cells) == 1
+
+    def test_memberships_use_sorted_distinct_paths(
+        self, collected_output: CollectingEmitter, project: PathInput
+    ) -> None:
+        artifacts = [
+            ArtifactId("@/tests/shared.py"),
+            ArtifactId("src/b.py"),
+            ArtifactId("@/src/./b.py"),
+            ArtifactId(str(project / "src/b.py")),
+            ArtifactId("@/src/a.py"),
+            ArtifactId("@/unmatched.txt"),
+        ]
+        (project / "src").mkdir()
+        (project / "src/b.py").touch()
+
+        commands.inspect_fileset_memberships(artifacts, cwd=project).unwrap()
+
+        results = []
+        for cell in collected_output.cells:
+            assert isinstance(cell, FilesetMembershipsCell)
+            results.append((cell.artifact, cell.state, cell.memberships))
+        assert results == [
+            ("@/src/a.py", FileState.missing, {"code": {"module": "a"}}),
+            ("@/src/b.py", FileState.present, {"code": {"module": "b"}}),
+            ("@/tests/shared.py", FileState.missing, {"named_tests": {"module": "shared"}, "shared_test": {}}),
+        ]
+
+    def test_directory_has_no_memberships(self, collected_output: CollectingEmitter, project: PathInput) -> None:
+        (project / "src/folder.py").mkdir(parents=True)
+
+        commands.inspect_fileset_memberships([ArtifactId("@/src/folder.py")], cwd=project).unwrap()
+
+        assert collected_output.cells == []
+
+    def test_invalid_input_becomes_argument_error(
+        self, collected_output: CollectingEmitter, project: PathInput
+    ) -> None:
+        failures = commands.inspect_fileset_memberships([ArtifactId("@/../outside")], cwd=project).unwrap_err()
+
+        assert failures == [InvalidArguments(reason=InvalidProjectPath(path="@/../outside").format_message())]
         assert collected_output.cells == []

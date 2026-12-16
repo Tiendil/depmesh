@@ -1,20 +1,12 @@
-#### Depmesh validation
+### Introducing changes
 
-During implementation, you MAY run focused checks through permitted mise tasks.
+You MUST distinguish implementation from final validation.
 
-During implementation, you MUST NOT run linters, formatters, full test suites, or Polish workflows unless the developer or an active workflow explicitly requires them at that stage.
+- **Implementation:** the planned changes are still in progress. Use focused checks permitted by the project to guide the work.
+- **Final validation:** the planned changes are complete and ready for review. Perform the final validation required by the project before reporting completion.
 
-When the planned changes are ready for final validation, assess the Polish workflow.
-If the changes can affect the workflow itself, the application code, tests, or checks that the workflow covers, you MUST run it to successful completion against the final repository state:
+Final validation may require corrections. Make those corrections and repeat the validation required by the project or active workflow for the resulting state.
 
-`donna -p llm run @/workflows/polish.donna.md`
+Task permissions do not override the project's rules about when to run a task.
 
-The Polish workflow runs the formatters before checking the resulting state.
-When the Polish workflow applies, you MUST use its Donna command for final validation in place of separate runs of its linters, formatters, or full test suite, unless the developer or an active workflow explicitly requires separate execution at that stage.
-
-Perform these additional validations for the affected artifacts:
-
-- Agent instructions or their generation: run `mise run harness:agents.md:generate` and inspect the generated `AGENTS.md`.
-- Donna workflow definitions: run `donna -p llm validate @/path/to/workflow.donna.md` for each changed workflow and inspect its rendered instructions.
-- Prose-only documentation or specifications: review the changed content, examples, references, and consistency with affected artifacts.
-- Harness inputs: verify installed copies and generated artifacts, then run `mise run harness:lock:check` against the authorized source lock.
+You MUST NOT report work as complete while required validation has failed or remains incomplete. Report any validation that could not be completed.

@@ -22,55 +22,79 @@ Built-in skill documentation MUST be included in the installed distribution and 
 ## Fixture set
 
 Every document offered by the skill command MUST have packaged Markdown content.
-Required document names MUST follow `specs/behavior/cli.md`; their content requirements follow below.
-Each fixture MUST start with one h1 identifying Depmesh and the document's subject.
+Required document names MUST follow the [Skill Command](./cli.md#skill-command) contract.
+All Depmesh fixtures MUST follow [Writing Skill Fixtures](../documentation/skill_fixtures.md).
+Agent-facing commands SHOULD use `depmesh -p llm ...`.
+
+Usage and configuration MUST distinguish configuration versions from Depmesh releases.
+Both MUST explain when an incompatible change requires a new configuration version and a migration step under the [compatibility rules](./config.md#compatibility-rules).
+Usage, configuration, and initialization MUST direct agents upgrading an existing configuration to `depmesh -p llm skill migrations`.
 
 ## Usage fixture
 
 Usage MUST describe:
 
 - command invocation/output and protocols.
+- canonical and reverse relation queries.
+- listing filesets and inspecting artifact memberships.
+- missing dependency markers in text output and file state in automation records.
 - root discovery and `--config`.
 - root-anchored project artifact ids.
 - access to other skills.
 
-It MUST NOT describe configuration syntax beyond documentation commands or tell agents when/why to use Depmesh; that decision belongs to the user/workflow.
-
 ## Configuration fixture
 
-Configuration MUST describe `depmesh.toml` and its project-root meaning, using schema-compatible examples.
-It SHOULD illustrate:
+Configuration MUST describe `depmesh.toml`, the configuration root, and the version 2 syntax using schema-compatible TOML examples.
+It MUST explain the following.
 
-- minimal and generated starter configurations.
-- relations.
-- rules.
-- predicates.
-- sources.
-- captures/templates.
-- directional reverse relations.
+- Paired relation IDs and rules with shared variables.
+- The selection expression language, fileset composition, and the forms permitted in fileset definitions and rule endpoints.
+- Unambiguous matching for overlapping selections.
+- Member properties scoped to a fileset and the built-in identity selector.
+- Constant and derived property definitions, including glob captures and required and optional template references.
+- Optional bindings and the distinct meanings of missing properties, empty strings, and unbound names.
 
-It SHOULD explain command-based validation of configuration changes.
+The fixture SHOULD show how a minimal configuration builds on the generated starter and how to validate configuration changes using CLI commands.
 
 ## Initialization fixture
 
 Initialization MUST explain:
 
-- `depmesh init`.
+- creation of `depmesh.toml` with `depmesh -p llm init`.
 - no overwrite.
 - `--config` target/root selection.
 - configuration-only creation.
+- the version 2 starter configuration.
+- choosing semantic filesets before writing relation rules.
 
-It SHOULD guide starter review/filling and validation using current commands.
-It SHOULD provide rule-writing heuristics and descriptions focused on returned artifacts and the queried source's role.
-`artifact` SHOULD be the default source term unless returned dependencies are called artifacts, requiring a more specific source role.
-Examples SHOULD include governance, static Python imports, and predictable test mapping.
+It SHOULD help agents identify project-specific relations beyond the starter's `governs` relation.
+It SHOULD show how to choose which files a rule connects and check a representative pair in both query directions.
+Guidance on relation descriptions SHOULD focus on the returned files and the queried artifact's role.
+`artifact` SHOULD be the default term for the queried file.
+Use a more specific role for that file when the description calls the returned files artifacts.
+Examples SHOULD include governance and predictable test mapping.
 
-## Style
+## Migration index
 
-Fixtures MUST be self-contained tool documentation, without requiring source/spec inspection for usage.
-They SHOULD use concise Markdown, prefer implemented stable behavior, and use `depmesh -p llm ...` for agent-facing commands.
-Examples SHOULD cover:
+The `migrations` fixture MUST explain when to migrate.
+It MUST direct agents to `depmesh -p llm skill configuration` for the supported configuration version and MUST NOT state that version itself.
+If `version` is missing or invalid, the fixture MUST tell agents to confirm the starting version before choosing a step.
+It MUST list every [migration step](#migration-steps) in ascending order with its source version, target version, and command.
+It MUST leave version-specific syntax and conversion details to the individual steps.
+It MUST require agents to apply all intervening steps in order, even when the installed Depmesh cannot validate intermediate versions.
+It MUST direct agents to stop if a step is unavailable and to upgrade Depmesh if the file uses a newer version.
 
-- commands.
-- TOML.
-- output.
+Migration succeeds when the project retains its intended dependency relationships.
+The index MUST require agents to preserve a recoverable original and record expected results before editing.
+It MUST require checking the final configuration, including relation IDs and descriptions, representative queries in both directions, and expected exclusions.
+It MUST require agents to report intentional changes and unresolved differences.
+
+## Migration steps
+
+Each step MUST explain the transformation between its two configuration versions independently of later configuration syntax.
+Updates to historical steps MUST preserve the meaning of that transition.
+Steps MUST identify cases requiring a developer decision and respect the [configuration authoring rules](./config.md#configuration-authoring).
+
+The version 1 to 2 step MUST show complete before-and-after examples for specification governance and module-to-test mapping.
+It MUST explain how to convert directional rules to paired relations over named filesets and how to replace capture-based output templates with properties and shared variables.
+It MUST address asymmetric directions, overlapping predicates, missing dependencies, and the lack of general equivalents for regular expressions and command sources.

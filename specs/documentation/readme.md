@@ -35,6 +35,9 @@ Existing prose MUST NOT override conflicting specs or metadata.
 ## Structure
 
 The README MUST start with one project-name h1, followed by introductory paragraphs that SHOULD explain its value plainly.
+The introduction SHOULD explain a problem a first-time reader can recognize.
+It SHOULD compare the reader's existing workflow with what Depmesh lets them do when that comparison explains why the tool is useful.
+
 These h2 sections MUST follow in order:
 
 1. `Example`
