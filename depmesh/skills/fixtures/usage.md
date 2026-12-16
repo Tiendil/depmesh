@@ -65,7 +65,7 @@ depmesh -p llm dependencies -r governed_by -r tested_by @/src/app.py @/src/servi
 
 Results merge across inputs and deduplicate within each relation. Query paths separately to see which input produced each result.
 
-You can query a path before the file exists. Exact paths can return missing dependencies. Globs discover existing files.
+You can query a file before it exists, even if only a glob matches its path. The reverse query can return that missing file only if the configuration selects it by exact path.
 
 ## Inspect Filesets
 
