@@ -81,6 +81,7 @@ application_specs = '''
 "spec.behavior.skill_fixtures" = "@/specs/behavior/skill_fixtures.md"
 "spec.documentation.changelog" = "@/specs/documentation/changelog.md"
 "spec.documentation.readme" = "@/specs/documentation/readme.md"
+"spec.documentation.skill_fixtures" = "@/specs/documentation/skill_fixtures.md"
 "spec.programming.code" = "@/specs/programming/code.md"
 "spec.programming.content" = "@/specs/programming/content.md"
 "spec.programming.dto" = "@/specs/programming/dto.md"
@@ -136,4 +137,5 @@ rules = [
   "spec.architecture.modules_roles => module_layout_metadata",
   "spec.documentation.readme => readme",
   "spec.documentation.changelog => changelog",
+  "spec.documentation.skill_fixtures => skill_fixtures",
 ]

@@ -263,6 +263,7 @@ This index lists the available specifications and their goals.
 - `specs/dictionary.md` — project-specific terminology shared by multiple specifications.
 - `specs/documentation/changelog.md` — requirements for changelog documentation.
 - `specs/documentation/readme.md` — the root README's content, structure, and tone.
+- `specs/documentation/skill_fixtures.md` — how to select, organize, and illustrate information in skill fixtures for coding agents.
 - `specs/meta/content.md` — general requirements for the content and abstraction level of specification contracts.
 - `specs/meta/dictionary.md` — conventions for project-level dictionaries and shared project terminology.
 - `specs/meta/directories.md` — conventions for organizing specification files into subject areas.
@@ -377,16 +378,12 @@ Format Depmesh's Python code, check formatting, module boundaries, code conventi
 
 Agents MUST use `depmesh` to discover dependency types supported by its configuration.
 
-The `governed_by` relation identifies the specifications that govern an artifact.
-Agents MUST read each returned specification in full before making decisions about the artifact, reviewing it, or changing it.
-Agents MUST follow the applicable requirements in those specifications.
+Agents MUST run `mise run depmesh:cli -- -p llm dependencies @/path/to/artifact` before making decisions about the artifact, reviewing it, or changing it.
+`@/path/to/artifact` is a project root-relative path to the artifact being queried.
+Agents MUST follow the applicable requirements in returned relations.
 
 Depmesh uses its own working-tree CLI for harness queries.
-Agents MUST run depmesh through the Docker-backed mise task, not an installed host release:
-
-```bash
-mise run depmesh:cli -- -p llm dependencies --relation governed_by @/path/to/artifact
-```
+Agents MUST run depmesh through the Docker-backed mise task, not an installed host release.
 
 At the start of each work session, read the `depmesh` usage instructions:
 
