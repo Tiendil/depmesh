@@ -26,6 +26,10 @@ Required document names MUST follow the [Skill Command](./cli.md#skill-command) 
 All Depmesh fixtures MUST follow [Writing Skill Fixtures](../documentation/skill_fixtures.md).
 Agent-facing commands SHOULD use `depmesh -p llm ...`.
 
+Usage and configuration MUST distinguish configuration versions from Depmesh releases.
+Both MUST explain when an incompatible change requires a new configuration version and a migration step under the [compatibility rules](./config.md#compatibility-rules).
+Usage, configuration, and initialization MUST direct agents upgrading an existing configuration to `depmesh -p llm skill migrations`.
+
 ## Usage fixture
 
 Usage MUST describe:
@@ -69,3 +73,28 @@ Guidance on relation descriptions SHOULD focus on the returned files and the que
 `artifact` SHOULD be the default term for the queried file.
 Use a more specific role for that file when the description calls the returned files artifacts.
 Examples SHOULD include governance and predictable test mapping.
+
+## Migration index
+
+The `migrations` fixture MUST explain when to migrate.
+It MUST direct agents to `depmesh -p llm skill configuration` for the supported configuration version and MUST NOT state that version itself.
+If `version` is missing or invalid, the fixture MUST tell agents to confirm the starting version before choosing a step.
+It MUST list every [migration step](#migration-steps) in ascending order with its source version, target version, and command.
+It MUST leave version-specific syntax and conversion details to the individual steps.
+It MUST require agents to apply all intervening steps in order, even when the installed Depmesh cannot validate intermediate versions.
+It MUST direct agents to stop if a step is unavailable and to upgrade Depmesh if the file uses a newer version.
+
+Migration succeeds when the project retains its intended dependency relationships.
+The index MUST require agents to preserve a recoverable original and record expected results before editing.
+It MUST require checking the final configuration, including relation IDs and descriptions, representative queries in both directions, and expected exclusions.
+It MUST require agents to report intentional changes and unresolved differences.
+
+## Migration steps
+
+Each step MUST explain the transformation between its two configuration versions independently of later configuration syntax.
+Updates to historical steps MUST preserve the meaning of that transition.
+Steps MUST identify cases requiring a developer decision and respect the [configuration authoring rules](./config.md#configuration-authoring).
+
+The version 1 to 2 step MUST show complete before-and-after examples for specification governance and module-to-test mapping.
+It MUST explain how to convert directional rules to paired relations over named filesets and how to replace capture-based output templates with properties and shared variables.
+It MUST address asymmetric directions, overlapping predicates, missing dependencies, and the lack of general equivalents for regular expressions and command sources.

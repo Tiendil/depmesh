@@ -309,3 +309,11 @@ Agents MUST obtain human developer approval before introducing a new property na
 ## Compatibility rules
 
 Breaking changes to the configuration contract MUST be specified before implementation.
+Configuration versions MUST be consecutive positive integers starting at 1.
+The configuration version MUST increase by one when a change requires editing a previously valid configuration or changes its meaning incompatibly.
+This includes changes to which artifacts a rule connects, even if the configuration still loads.
+All such changes in one release MUST share a single version increment.
+Compatible additions and changes confined to the CLI or output protocols MUST NOT trigger an increment.
+
+Each increment MUST include the corresponding [migration step](./skill_fixtures.md#migration-steps) and an updated migration index.
+The release's [changelog migration section](../documentation/changelog.md#version-record-structure) MUST direct users to that step.

@@ -251,7 +251,10 @@ Each entry in `memberships` MUST be that fileset's resolved property map, includ
 
 ## Skill Command
 
-The command MUST follow the Skill command contract in `specs/behavior/cli.md` in `llm-tool-cli` and offer the documents `usage`, `configuration`, and `initialization`.
+The command MUST follow the Skill command contract in `specs/behavior/cli.md` in `llm-tool-cli`.
+It MUST offer `usage`, `configuration`, `initialization`, and `migrations`.
+It MUST also offer one document named `migration-N-to-M` for every consecutive pair of [configuration versions](./config.md#compatibility-rules) from 1 through the current version.
+`N` is the source version and `M` is the next version, as in `migration-1-to-2`.
 Document content MUST follow [Skill Fixtures](./skill_fixtures.md).
 
 ## Init Command

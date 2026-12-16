@@ -8,3 +8,5 @@ class TestSkillDocument:
         assert SkillDocument.usage.value == "usage"
         assert SkillDocument.configuration.value == "configuration"
         assert SkillDocument.initialization.value == "initialization"
+        assert SkillDocument.migrations.value == "migrations"
+        assert SkillDocument.migration_1_to_2.value == "migration-1-to-2"

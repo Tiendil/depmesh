@@ -1,5 +1,7 @@
 # `depmesh` Initialization
 
+To upgrade an existing configuration, run `depmesh -p llm skill migrations`. The `init` command only creates new files.
+
 ## Create the Starter
 
 Run this command in the project root to create `depmesh.toml`.

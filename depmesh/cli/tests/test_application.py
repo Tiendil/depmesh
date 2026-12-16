@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import tomllib
 from importlib import metadata, resources
 from pathlib import Path
 
@@ -29,6 +30,7 @@ from depmesh.core import errors as core_errors
 from depmesh.discovery import errors as discovery_errors
 from depmesh.domain.entities import RelationId
 from depmesh.runtime import commands
+from depmesh.skills.entities import SkillDocument
 from depmesh.workspace import Config, construct_workspace, workspace
 
 
@@ -42,6 +44,11 @@ def normalize_cell_ids(text: str) -> str:
 
 def json_lines(text: str) -> list[dict[str, object]]:
     return [json.loads(line) for line in text.splitlines()]
+
+
+def read_skill_fixture(document: SkillDocument) -> str:
+    fixture = resources.files("depmesh.skills").joinpath("fixtures", f"{document}.md")
+    return fixture.read_text(encoding="utf-8")
 
 
 def touch(path: Path) -> None:
@@ -1216,9 +1223,6 @@ target = 'glob("~/tests/*.py")'
     @pytest.mark.parametrize(
         ("text", "reason"),
         [
-            ("version = 1\n", "Unsupported configuration version 1; supported version: 2"),
-            ("version = true\n", "version must be an integer"),
-            ("version = 2.0\n", "version must be an integer"),
             ('version = 2\n[filesets]\na = "source | )"\n', "line 1, column 10"),
             (
                 'version = 2\n[relations."tested_by "]\nreverse_id = "tests"\n',
@@ -1250,6 +1254,7 @@ target = 'glob("~/tests/*.py")'
         assert record["path"] == str(config_path)
         assert isinstance(record["reason"], str)
         assert reason in record["reason"]
+        assert "skill migrations" not in record["reason"]
         assert "validation" not in record
         assert result.stderr == ""
 
@@ -1292,15 +1297,18 @@ target = 'glob("~/tests/*.py")'
         assert content.count(remedy) == 1
 
     @pytest.mark.parametrize(
-        ("version_header", "expected_reason"),
+        ("version_header", "expected_reason", "migration_hint"),
         [
-            ("version = 1\n", "Unsupported configuration version 1; supported version: 2."),
-            ("", "Configuration version is required."),
+            ("version = 1\n", "Unsupported configuration version 1; supported version: 2.", True),
+            ("version = 3\n", "Unsupported configuration version 3; supported version: 2.", True),
+            ("", "Configuration version is required.", True),
+            ("version = true\n", "version must be an integer", False),
+            ("version = 2.0\n", "version must be an integer", False),
         ],
-        ids=["unsupported", "missing"],
+        ids=["older", "newer", "missing", "boolean", "float"],
     )
-    def test_automation_legacy_configuration_reports_only_the_version_error(
-        self, tmp_path: Path, version_header: str, expected_reason: str
+    def test_automation_version_error_precedes_other_schema_errors(
+        self, tmp_path: Path, version_header: str, expected_reason: str, migration_hint: bool
     ) -> None:
         config_path = tmp_path / "legacy.toml"
         config_path.write_text(
@@ -1325,11 +1333,19 @@ output = { type = "files", pattern = "@/tests/test_{module}.py" }
         assert record["type"] == "error"
         assert record["code"] == "config_validation_failed"
         assert record["path"] == str(config_path)
+        assert "validation" not in record
         reason = record["reason"]
         assert isinstance(reason, str)
         assert reason.startswith("1 validation error")
         assert expected_reason in reason
-        assert record["content"] == f"{config_path}: {reason}"
+        assert "skill migrations" not in reason
+        content = record["content"]
+        assert isinstance(content, str)
+        assert content.startswith(f"{config_path}: {reason}\n")
+        if migration_hint:
+            assert content.count("depmesh skill migrations") == 1
+        else:
+            assert "skill migrations" not in content
 
 
 class TestRelations:
@@ -1919,26 +1935,14 @@ class TestSkill:
         assert "type=skill\n" in result.output
         assert "# `depmesh` Usage\n" in result.output
 
-    def test_skill_usage_document(self) -> None:
-        result = CliRunner().invoke(app, ["skill", "usage"])
+    @pytest.mark.parametrize("document", ["usage", "configuration", "initialization"])
+    def test_skill_documents_refer_to_migrations(self, document: str) -> None:
+        result = CliRunner().invoke(app, ["skill", document])
 
         assert result.exit_code == 0
         assert result.output.startswith("--DEPMESH-CELL ")
-        assert "# `depmesh` Usage\n" in result.output
-
-    def test_skill_configuration_document(self) -> None:
-        result = CliRunner().invoke(app, ["skill", "configuration"])
-
-        assert result.exit_code == 0
-        assert result.output.startswith("--DEPMESH-CELL ")
-        assert "# `depmesh` Configuration\n" in result.output
-
-    def test_skill_initialization_document(self) -> None:
-        result = CliRunner().invoke(app, ["skill", "initialization"])
-
-        assert result.exit_code == 0
-        assert result.output.startswith("--DEPMESH-CELL ")
-        assert "# `depmesh` Initialization\n" in result.output
+        assert f"# `depmesh` {document.title()}\n" in result.output
+        assert "depmesh -p llm skill migrations" in result.output
 
     def test_skill_rejects_unknown_document(self) -> None:
         result = CliRunner().invoke(app, ["skill", "missing"])
@@ -1954,9 +1958,14 @@ class TestSkill:
         assert result.exit_code == 0
         assert json.loads(result.output)["type"] == "skill"
 
-    @pytest.mark.parametrize("document", ["usage", "configuration", "initialization"])
-    def test_skill_automation_protocol_includes_selected_document(self, document: str) -> None:
-        result = CliRunner().invoke(app, ["--protocol", "automation", "skill", document])
+    @pytest.mark.parametrize("document", list(SkillDocument))
+    def test_skill_automation_protocol_includes_selected_document(
+        self, tmp_path: Path, document: SkillDocument
+    ) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text("version = 1\n", encoding="utf-8")
+
+        result = CliRunner().invoke(app, ["--config", str(config_path), "-p", "automation", "skill", document])
 
         assert result.exit_code == 0
         assert result.stderr == ""
@@ -1964,10 +1973,57 @@ class TestSkill:
         assert len(records) == 1
         assert records[0]["type"] == "skill"
         assert records[0]["document"] == document
-        fixture = resources.files("depmesh.skills").joinpath("fixtures", f"{document}.md")
-        expected = fixture.read_text(encoding="utf-8")
-        assert expected.startswith(f"# `depmesh` {document.title()}\n")
+        expected = read_skill_fixture(document)
+        assert expected.startswith("# `depmesh` ")
         assert records[0]["content"] == expected
+
+    def test_migrations_lists_every_step_to_the_supported_version(self) -> None:
+        starter = resources.files("depmesh.workspace").joinpath("fixtures", "base_config.toml")
+        version = Config.model_validate(tomllib.loads(starter.read_text(encoding="utf-8"))).version
+        steps = [f"migration-{source}-to-{source + 1}" for source in range(1, version)]
+
+        index = read_skill_fixture(SkillDocument.migrations)
+
+        assert re.findall(r"depmesh -p llm skill (migration-[\w-]+)", index) == steps
+        assert {doc.value for doc in SkillDocument if doc.startswith("migration-")} == set(steps)
+
+    @pytest.mark.parametrize(
+        ("relation", "reverse", "endpoints", "other_files"),
+        [
+            ("governs", "governed_by", ("@/specs/python.md", "@/src/app.py"), []),
+            (
+                "tested_by",
+                "tests",
+                ("@/src/app.py", "@/src/tests/test_app.py"),
+                ["@/src/other.py", "@/src/tests/test_other.py"],
+            ),
+        ],
+    )
+    def test_migration_1_to_2_examples_preserve_dependency_pairs(
+        self, tmp_path: Path, relation: str, reverse: str, endpoints: tuple[str, str], other_files: list[str]
+    ) -> None:
+        guide = read_skill_fixture(SkillDocument.migration_1_to_2)
+        examples = re.findall(r"```toml\n(.*?)\n```", guide, re.DOTALL)
+        pairs = zip(examples[::2], examples[1::2], strict=True)
+        ((before, after),) = [(old, new) for old, new in pairs if f"[relations.{relation}]" in new]
+        original = tomllib.loads(before)
+        assert original["version"] == 1
+        assert {entry["id"] for entry in original["relations"]} == {relation, reverse}
+
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text(after, encoding="utf-8")
+        source, target = endpoints
+        for artifact in (source, target, "@/README.md", *other_files):
+            touch(tmp_path / artifact.removeprefix("@/"))
+
+        queries = {source: [(relation, target)], target: [(reverse, source)], "@/README.md": []}
+        for artifact, expected in queries.items():
+            result = CliRunner().invoke(
+                app, ["--config", str(config_path), "-p", "automation", "dependencies", artifact]
+            )
+
+            assert result.exit_code == 0, result.stdout
+            assert [(cell["relation"], cell["dependency"]) for cell in json_lines(result.stdout)] == expected
 
     def test_global_config_option_is_accepted(self, tmp_path: Path) -> None:
         result = CliRunner().invoke(app, ["--config", str(tmp_path / "missing.toml"), "skill"])

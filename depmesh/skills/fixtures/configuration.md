@@ -8,6 +8,8 @@
 - `filesets` defines named groups of files and optional properties for their members.
 - `relations` names both query directions for each relationship. Each relation's `rules` determine which pairs of files it connects.
 
+This release of Depmesh accepts `version = 2`. The number identifies the configuration format, independently of the package version. A release that requires edits to valid configurations or changes their meaning incompatibly increments this number once and provides a migration step. For an existing file in an older format, run `depmesh -p llm skill migrations`.
+
 This example adapts the version 2 starter from `depmesh -p llm init`.
 
 ```toml

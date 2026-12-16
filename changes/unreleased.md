@@ -1,7 +1,7 @@
 
 ### Migration
 
-- Convert `depmesh.toml` to version 2. Define exact paths and glob patterns in named filesets. Declare each relation in a table named by its canonical ID. The starter uses `[relations.governs]` with `reverse_id = "governed_by"`. Write rules from specification to artifact, for example `rules = ["python_spec => python_files"]`. See `depmesh skill configuration` for examples.
+- Convert `depmesh.toml` to version 2. Start with `depmesh skill migrations` and follow `depmesh skill migration-1-to-2`. Define exact paths and glob patterns in named filesets. Declare each relation in a table named by its canonical ID. The starter uses `[relations.governs]` with `reverse_id = "governed_by"`. Write rules from specification to artifact, for example `rules = ["python_spec => python_files"]`.
 - Write configured glob patterns relative to the project root, with an optional `@/` prefix.
 - When several filesets use the same exact path or glob matcher, declare the selector in one fileset and reference that fileset from the others. Expose capture-derived values as properties for consumers that need to bind them with scoped selectors.
 - Remove duplicate operands from each union.
@@ -12,7 +12,8 @@
 
 ### Changes
 
-- Update `llm-tool-cli` to 0.3.9.
+- Add built-in migration guides for upgrading existing Depmesh configurations. Errors for missing or unsupported configuration versions now point to `depmesh skill migrations`.
+- Update `llm-tool-cli` to 0.3.10.
 - Report each declaration error with its own context and corrective guidance during project loading and `init`.
 - Reject duplicate exact paths and equivalent glob matchers across filesets when loading configuration.
 - Reject duplicate normalized operands within a union when loading configuration.

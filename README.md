@@ -114,6 +114,7 @@ Other built-in docs:
 ```bash
 depmesh skill configuration
 depmesh skill initialization
+depmesh skill migrations
 ```
 
 See the option and output contracts in the [CLI specification](./specs/behavior/cli.md).

@@ -6,6 +6,9 @@ An artifact is identified by its normalized project path, such as `@/src/app.py`
 
 - `depmesh -p llm skill configuration` explains configuration syntax and how to define relationships.
 - `depmesh -p llm skill initialization` explains how to create and fill a starter configuration.
+- `depmesh -p llm skill migrations` lists the steps for upgrading an existing configuration.
+
+Configuration versions are independent of Depmesh releases. When a release requires edits to valid configurations or changes their meaning incompatibly, it advances the configuration version by one and provides a migration step.
 
 ## Project Paths
 

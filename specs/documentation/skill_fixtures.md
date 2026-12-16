@@ -26,7 +26,8 @@ If `*` matches within a directory and `**` crosses directory boundaries, the dis
 ## Examples and instructions
 
 Fixtures SHOULD use short, working examples to show how an action produces a result.
-Examples MUST agree with the tool's supported syntax and behavior.
+Examples MUST agree with the syntax and behavior of the version they illustrate.
+Examples for a historical version MUST identify that version explicitly.
 Related examples SHOULD use consistent names and paths so agents can follow the same case across fixtures.
 
 Headings SHOULD name the concept a reference section explains or the action a procedure performs.
@@ -69,3 +70,14 @@ It SHOULD explain built-in concepts separately when they differ from user-define
 
 For an expression language, the fixture SHOULD include a compact grammar.
 It MUST accompany formal notation with a plain-language explanation and concrete examples showing where expressions are allowed and what they mean.
+
+### Migrations
+
+The migration index SHOULD keep instructions common to all steps in one place.
+It MUST show agents how to select the applicable steps and verify the outcome.
+It SHOULD explain how to protect project-specific choices and recover the original configuration.
+
+Each migration step MUST identify its source and target versions and explain the changes to the configuration model.
+It MUST give ordered instructions with before-and-after examples and the results agents should check.
+It MUST distinguish equivalent transformations from changes in behavior that require a decision.
+Historical steps MUST remain usable when the configuration fixture describes a later version.
