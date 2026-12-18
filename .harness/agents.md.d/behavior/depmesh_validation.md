@@ -14,7 +14,7 @@ When the Polish workflow applies, you MUST use its Donna command for final valid
 
 Perform these additional validations for the affected artifacts:
 
-- Agent instructions or their generation: run `mise run harness:agents.md:generate` and inspect the generated `AGENTS.md`.
 - Donna workflow definitions: run `donna -p llm validate @/path/to/workflow.donna.md` for each changed workflow and inspect its rendered instructions.
 - Prose-only documentation or specifications: review the changed content, examples, references, and consistency with affected artifacts.
-- Harness inputs: verify installed copies and generated artifacts, then run `mise run harness:lock:check` against the authorized source lock.
+- After changing agent instructions or other harness inputs, run `mise run harness:generate` and inspect `AGENTS.md` and the generated Codex files.
+  Run `mise run harness:lock:check` to verify installed copies and the recorded source hashes.

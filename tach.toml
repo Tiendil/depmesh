@@ -15,6 +15,7 @@ exclude = [
 ]
 
 layers = [
+    "meta-tests",
     "cli",
     "runtime",
     "protocol",
@@ -28,6 +29,14 @@ layers = [
 path = "depmesh"
 depends_on = []
 visibility = []
+
+[[modules]]
+path = "depmesh.**.tests"
+depends_on = [
+    "depmesh.**",
+    "depmesh.**.tests",
+]
+layer = "meta-tests"
 
 [[modules]]
 path = "depmesh.__main__"

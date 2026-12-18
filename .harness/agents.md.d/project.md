@@ -5,7 +5,7 @@
 Project behavior and architecture are specified in `./specs/`, indexed below.
 Agents MUST read the relevant specifications before making changes.
 Agents MUST NOT create, delete, or significantly change specifications without explicit developer instructions.
-When adding, deleting, or significantly changing a specification, regenerate `AGENTS.md` with `mise run harness:agents.md:generate`.
+After adding, deleting, or significantly changing a specification, run `mise run harness:generate` to refresh the index in `AGENTS.md`.
 
 The corresponding specifications in `llm-tool-cli` own the generic contracts for:
 

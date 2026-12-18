@@ -9,8 +9,10 @@ project_python = "application_python | utility_python"
 
 readme = "@/README.md"
 changelog = "@/CHANGELOG.md | @/changes/*.md"
+agent_instructions = "@/AGENTS.md"
+donna_workflows = "@/workflows/**/*.donna.md | @/.session/donna/**/*.donna.md"
 depmesh_config = "@/depmesh.toml"
-module_layout_metadata = "depmesh_config | @/tach.toml"
+module_layout_metadata = "depmesh_config | @/tach.toml | @/.harness/workflows/polish/python/tach.md"
 starter_config = "@/depmesh/workspace/fixtures/*.toml"
 skill_fixtures = "@/depmesh/skills/fixtures/*.md"
 runtime_python = "@/depmesh/runtime/**/*.py"
@@ -138,4 +140,12 @@ rules = [
   "spec.documentation.readme => readme",
   "spec.documentation.changelog => changelog",
   "spec.documentation.skill_fixtures => skill_fixtures",
+]
+
+[relations.generates]
+reverse_id = "generated_from"
+description = "Files generated from this artifact. Regenerate them after changing it."
+reverse_description = "Source files used to generate this artifact. Regenerate it after changing any of them."
+rules = [
+  "donna_workflows => agent_instructions",
 ]

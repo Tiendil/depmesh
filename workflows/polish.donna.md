@@ -5,7 +5,7 @@ kind = "donna.lib.workflow"
 start_operation_id = "intro"
 ```
 
-Format Depmesh's Python code, check formatting, module boundaries, code conventions, types, and spelling, and run the tests.
+Format Depmesh’s Python code, check formatting, module boundaries, spelling, code conventions and types, then run the tests.
 
 ## Introduction
 
@@ -17,8 +17,6 @@ next_operation_id = "run_autoflake_script"
 ```
 
 {{ donna.lib.include("@/.harness/workflows/polish/conventions.md") }}
-
-If a reported failure cannot be repaired within the authorized scope, ask the developer and wait for resolution before completing the action request.
 
 ## Run Autoflake
 
@@ -47,9 +45,7 @@ kind = "donna.lib.request_action"
 {{ donna.lib.task_variable("autoflake_output") }}
 ```
 
-1. Fix the Autoflake issues based on the output above within the authorized repair scope.
-2. Ensure your changes are saved.
-3. `{{ donna.lib.goto("run_autoflake_script") }}`
+{{ donna.lib.goto("run_autoflake_script") }}
 
 ## Run isort
 
@@ -78,9 +74,7 @@ kind = "donna.lib.request_action"
 {{ donna.lib.task_variable("isort_output") }}
 ```
 
-1. Fix the isort issues based on the output above within the authorized repair scope.
-2. Ensure your changes are saved.
-3. `{{ donna.lib.goto("run_autoflake_script") }}`
+{{ donna.lib.goto("run_autoflake_script") }}
 
 ## Run Black
 
@@ -109,9 +103,7 @@ kind = "donna.lib.request_action"
 {{ donna.lib.task_variable("black_output") }}
 ```
 
-1. Fix the Black issues based on the output above within the authorized repair scope.
-2. Ensure your changes are saved.
-3. `{{ donna.lib.goto("run_autoflake_script") }}`
+{{ donna.lib.goto("run_autoflake_script") }}
 
 ## Check formatting
 
@@ -140,9 +132,7 @@ kind = "donna.lib.request_action"
 {{ donna.lib.task_variable("format_output") }}
 ```
 
-1. Fix the formatting issues based on the output above within the authorized repair scope.
-2. Ensure your changes are saved.
-3. `{{ donna.lib.goto("run_autoflake_script") }}`
+{{ donna.lib.goto("run_autoflake_script") }}
 
 ## Run Tach
 
@@ -171,10 +161,8 @@ kind = "donna.lib.request_action"
 {{ donna.lib.task_variable("tach_output") }}
 ```
 
-Fix module-boundary findings according to `./specs/architecture/modules_and_roles.md`, using permitted module dependencies and existing public interfaces.
-Ask the developer if the correct dependency direction is unclear.
+{{ donna.lib.include("@/.harness/workflows/polish/python/tach.md") }}
 
-Ensure your changes are saved.
 {{ donna.lib.goto("run_autoflake_script") }}
 
 ## Check unused imports and variables with Autoflake
@@ -220,11 +208,8 @@ kind = "donna.lib.request_action"
 {{ donna.lib.task_variable("codespell_output") }}
 ```
 
-Fix clear spelling errors.
-Preserve compatibility-sensitive names, serialized values, fixture data, command output expectations, URLs, and compatibility strings unless their contracts permit the correction.
-Use the configured spelling allowlist for intentional terminology when available.
+{{ donna.lib.include("@/.harness/workflows/polish/codespell.md") }}
 
-Ensure your changes are saved.
 {{ donna.lib.goto("run_autoflake_script") }}
 
 ## Run Flake8
@@ -256,7 +241,6 @@ kind = "donna.lib.request_action"
 
 {{ donna.lib.include("@/.harness/workflows/polish/python/flake8.md") }}
 
-Fix the reported issues within the authorized repair scope, save your changes, and rerun the workflow from the first formatter.
 {{ donna.lib.goto("run_autoflake_script") }}
 
 ## Run Mypy
@@ -288,7 +272,6 @@ kind = "donna.lib.request_action"
 
 {{ donna.lib.include("@/.harness/workflows/polish/python/mypy.md") }}
 
-Fix the reported issues within the authorized repair scope, save your changes, and rerun the workflow from the first formatter.
 {{ donna.lib.goto("run_autoflake_script") }}
 
 ## Run Tests
@@ -318,9 +301,7 @@ kind = "donna.lib.request_action"
 {{ donna.lib.task_variable("tests_output") }}
 ```
 
-1. Fix the test failures based on the output above within the authorized repair scope.
-2. Ensure your changes are saved.
-3. `{{ donna.lib.goto("run_autoflake_script") }}`
+{{ donna.lib.goto("run_autoflake_script") }}
 
 ## Finish
 

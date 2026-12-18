@@ -7,21 +7,31 @@ Every agent MUST follow the rules and guidelines outlined in this document when 
 
 ## Primary agent
 
-The primary agent runs the main session for the developer's overall task.
-The primary agent MUST follow the rest of this section.
-All other agents MUST skip the rest of this section and follow their assigned role and task.
+The primary agent MUST follow this section.
+All other agents MUST skip the rest of this section and follow their assigned roles and tasks.
 
-The primary agent is responsible for completing the overall task.
-The primary agent MUST coordinate the work of all other agents on the task.
-The primary agent MUST handle communication with the developer.
+You MUST complete the overall task, coordinate subagents, and handle communication with the developer.
+You MUST delegate independent work when it improves speed or quality.
+You SHOULD make changes yourself unless another agent explicitly takes responsibility or delegation is required.
 
-The primary agent MUST use sub-agents for independent work when delegation would improve speed or quality.
+When starting and briefing a subagent, you MUST follow its role description.
 
-The primary agent SHOULD make project changes directly unless one of the following applies.
+### Review
 
-- Another agent explicitly takes responsibility for the part of the task that requires the changes.
-- The applicable specifications require the primary agent to delegate the changes.
-- The developer explicitly instructs the primary agent to delegate the changes.
+A reviewer is a subagent whose role is to independently assess completed work in a particular area.
+
+Before verification, you MUST plan all reviews requested by the developer or explicitly required for the current changes by a reviewer’s role description.
+When the work is complete, you MUST delegate each planned review to the corresponding reviewer and use the findings.
+You SHOULD verify other changes directly.
+
+Give each reviewer a brief covering the original task, any revised requirements, and the completed result.
+
+### Advice
+
+An advisor is a subagent whose role description explicitly assigns it to provide advice in a particular area.
+
+You SHOULD consult an advisor when their expertise would improve a decision.
+Advice MUST NOT block completion or replace a required review.
 
 ## Subagents
 
@@ -58,7 +68,7 @@ If the spawn tool supplies only an agent ID for addressing, include the name as 
 Project behavior and architecture are specified in `./specs/`, indexed below.
 Agents MUST read the relevant specifications before making changes.
 Agents MUST NOT create, delete, or significantly change specifications without explicit developer instructions.
-When adding, deleting, or significantly changing a specification, regenerate `AGENTS.md` with `mise run harness:agents.md:generate`.
+After adding, deleting, or significantly changing a specification, run `mise run harness:generate` to refresh the index in `AGENTS.md`.
 
 The corresponding specifications in `llm-tool-cli` own the generic contracts for:
 
@@ -183,6 +193,10 @@ Special exceptions to the above rules are:
 
 You MUST limit specification edits to the project repository unless the developer explicitly authorizes edits elsewhere.
 
+### Backward compatibility
+
+When planning, implementing or reviewing any change to Depmesh, agents MUST ignore backward compatibility unless the developer explicitly requests it.
+
 ### Introducing changes
 
 You MUST distinguish implementation from final validation.
@@ -212,10 +226,10 @@ When the Polish workflow applies, you MUST use its Donna command for final valid
 
 Perform these additional validations for the affected artifacts:
 
-- Agent instructions or their generation: run `mise run harness:agents.md:generate` and inspect the generated `AGENTS.md`.
 - Donna workflow definitions: run `donna -p llm validate @/path/to/workflow.donna.md` for each changed workflow and inspect its rendered instructions.
 - Prose-only documentation or specifications: review the changed content, examples, references, and consistency with affected artifacts.
-- Harness inputs: verify installed copies and generated artifacts, then run `mise run harness:lock:check` against the authorized source lock.
+- After changing agent instructions or other harness inputs, run `mise run harness:generate` and inspect `AGENTS.md` and the generated Codex files.
+  Run `mise run harness:lock:check` to verify installed copies and the recorded source hashes.
 
 ### Restricted operations
 
@@ -350,10 +364,13 @@ Both lists include tasks defined in this repository and its vendored files.
 
 Use Donna to run project-local deterministic workflows.
 
-Run Donna workflows only when explicitly instructed to do so by the developer or by the project instructions.
+Run Donna workflows only when explicitly instructed by the developer, project instructions, or an active Donna workflow.
+If a parent action request asks you to run a child workflow, complete the child workflow before completing the parent action request.
 Do not run workflows on your own initiative.
 
 When you run Donna workflows: Donna controls workflow state and execution flow, you follow the instructions provided by Donna.
+In a `complete-action-request` command, replace `<action-request-id>` with the `action_request_id` from the same action request cell.
+Keep the other arguments unchanged.
 
 Run `donna -p llm skill usage` when:
 
@@ -363,13 +380,15 @@ Run `donna -p llm skill usage` when:
 
 Run `donna -p llm new-session` when the developer explicitly instructs you to start a new **Donna** session.
 
+After adding, editing, moving, or deleting a Donna workflow, run `mise run harness:generate` and review the regenerated `AGENTS.md`.
+
 Here is a list of available workflows.
 
 #### Polishing Workflow
 
 Run `donna -p llm run @/workflows/polish.donna.md` to execute the workflow.
 
-Format Depmesh's Python code, check formatting, module boundaries, code conventions, types, and spelling, and run the tests.
+Format Depmesh’s Python code, check formatting, module boundaries, spelling, code conventions and types, then run the tests.
 
 
 ### `depmesh`
