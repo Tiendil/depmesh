@@ -72,7 +72,7 @@
     ".harness/workflows/polish/python/flake8.md": "e5732ad5282b6211eca4fe663918dbbc04e056ab9f7bbe740ebad45d2440eb4b",
     ".harness/workflows/polish/python/mypy.md": "9360d2ffad4ba53878681c588b6ed840110aa9f832ea0ee37fca830e342122d5",
     ".harness/workflows/polish/python/tach.md": "a6f4cc86d2be67d9d649d455ba8994f7d3f6cf8bd5639328090d5b2a55aa9a14",
-    ".mise/tasks/checks.toml": "d3c7d23f637dd2bc7ecf0b4e4f940b551268df89059e2d471039596fc3d5d596",
+    ".mise/tasks/checks.toml": "8eb6fcdf9402f0ca0eae367fcdf6d14eb94bd1fba478999aa26b1bb1c0d198c9",
     ".mise/tasks/depmesh.toml": "4df7402487083716adf00ccad30edc0b959e051d4af91bace914ad6956d3befe",
     ".mise/tasks/docker.toml": "9332c681b10da848035f90d16d04662103470d3a3d319f2b63811778f7b826eb",
     ".mise/tasks/journal.toml": "76679ae18c609da8c5b8395893441d52e6a3735f9ad3db0f9e14acd201b5e25b",

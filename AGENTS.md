@@ -331,6 +331,7 @@ Both lists include tasks defined in this repository and its vendored files.
 
 #### Tasks tagged `agent`
 
+- `mise run check:consistency` — Manage the specification consistency queue
 - `mise run check:depmesh:autoflake` — Check for unused Python imports and variables
 - `mise run check:depmesh:black` — Check Python code formatting
 - `mise run check:depmesh:flake8` — Check Python code conventions
@@ -383,6 +384,14 @@ Run `donna -p llm new-session` when the developer explicitly instructs you to st
 After adding, editing, moving, or deleting a Donna workflow, run `mise run harness:generate` and review the regenerated `AGENTS.md`.
 
 Here is a list of available workflows.
+
+#### Inconsistency Check Workflow
+
+Run `donna -p llm run @/workflows/inconsistency-check.donna.md` to execute the workflow.
+
+Check changed artifacts against their governing specifications using Depmesh from the working tree.
+The workflow runs up to 20 concurrent Codex checks by default and repeats after each fix or dismissal.
+Preview eligible files with `mise run check:consistency -- frontier` without starting Codex.
 
 #### Polishing Workflow
 
