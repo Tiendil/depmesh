@@ -922,8 +922,8 @@ The following modules are its direct children.
 - `depmesh.protocol` owns dependency, relation, and fileset cells and their application-specific projections.
 - `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.
   It coordinates fileset listing and inspection.
-  For one check, it combines relation discovery from `depmesh.discovery` with pair matching from `depmesh.checks` using the check's resolved file selection.
-  When it enumerates relation paths and discovers pairs for the same selection, it MUST reuse the same fileset discovery cache.
+  For each participating check, it combines relation discovery from `depmesh.discovery` with pair matching from `depmesh.checks` using the check's resolved file selection.
+  It MUST share one fileset discovery cache across path and pair discovery for all checks in a single selection.
   It MUST NOT parse CLI arguments, select the output protocol, or write output.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.
 - `depmesh.cli` owns argument parsing, runtime invocation, and integration with shared output and error handling.

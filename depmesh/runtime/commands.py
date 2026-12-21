@@ -11,7 +11,7 @@ from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, normal
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
 
-from depmesh.checks.entities import CheckFileSelection
+from depmesh.checks.entities import CheckFileSelection, CheckName
 from depmesh.discovery.entities import DependencyMatches, Relation, RelationPair
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.discovery.query import (
@@ -25,6 +25,8 @@ from depmesh.filesets import FilesetDiscovery, FilesetMatcher, file_state
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
 from depmesh.protocol.cells import DependenciesCell, FilesetCell, FilesetMembershipsCell, relation_cells
 from depmesh.workspace import Workspace, workspace
+
+type PairsByCheck = dict[CheckName, frozenset[RelationPair]]
 
 
 @unwrap_to_error
@@ -52,7 +54,27 @@ def dependencies(
 
 
 @unwrap_to_error
-def discover_check_pairs(
+def discover_pairs_by_checks(
+    selections: Mapping[CheckName, CheckFileSelection],
+) -> Result[PairsByCheck]:
+    """Discover pairs in selection order for checks from the active workspace."""
+    compiled_workspace = workspace.get()
+    relations_by_id = {
+        relation_id: relation
+        for relation in compiled_workspace.relations
+        for relation_id in (relation.id, relation.reverse_id)
+    }
+
+    discovery = FilesetDiscovery()
+    pairs_by_check: PairsByCheck = {}
+    for name, selection in selections.items():
+        relation = relations_by_id[compiled_workspace.checks[name].relation]
+        pairs_by_check[name] = discover_pairs_by_check(discovery, relation, selection).unwrap()
+    return Ok(pairs_by_check)
+
+
+@unwrap_to_error
+def discover_pairs_by_check(
     discovery: FilesetDiscovery, relation: Relation, selection: CheckFileSelection
 ) -> Result[frozenset[RelationPair]]:
     """Discover canonical pairs for one check using its original file selection."""

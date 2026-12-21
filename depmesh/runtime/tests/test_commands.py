@@ -12,7 +12,7 @@ from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
 from pytest_mock import MockerFixture
 
-from depmesh.checks.entities import CheckFileSelection, PairSelectionPolicy
+from depmesh.checks.entities import CheckFileSelection, CheckName, PairSelectionPolicy
 from depmesh.discovery import query
 from depmesh.discovery.entities import RelationPair
 from depmesh.discovery.errors import UnknownRelationFilter
@@ -39,6 +39,15 @@ rules = [
 [relations.docs]
 reverse_id = "docs_for"
 rules = ["code => readme"]
+
+[checks.documentation]
+relation = "docs"
+
+[checks.review]
+relation = "docs_for"
+
+[checks.coverage]
+relation = "tests"
 
 [filesets]
 readme = "@/README.md"
@@ -142,7 +151,7 @@ class TestSelectedRelationIds:
 
 
 @pytest.mark.usefixtures("workspace_scope")
-class TestDiscoverCheckPairs:
+class TestDiscoverPairsByCheck:
     @pytest.mark.parametrize(
         ("policy", "expected"),
         [
@@ -167,7 +176,7 @@ class TestDiscoverCheckPairs:
 
         with workspace.scope(construct_workspace(config)):
             (relation,) = workspace.get().relations
-            pairs = commands.discover_check_pairs(FilesetDiscovery(), relation, selection).unwrap()
+            pairs = commands.discover_pairs_by_check(FilesetDiscovery(), relation, selection).unwrap()
 
         assert pairs == {
             RelationPair(source=ProjectPathId(source), target=ProjectPathId(target)) for source, target in expected
@@ -196,7 +205,7 @@ class TestDiscoverCheckPairs:
         selection = CheckFileSelection(paths=paths, policy=PairSelectionPolicy.either)
         discover = mocker.spy(GlobSelection, "discover_matches")
 
-        pairs = commands.discover_check_pairs(FilesetDiscovery(), docs, selection).unwrap()
+        pairs = commands.discover_pairs_by_check(FilesetDiscovery(), docs, selection).unwrap()
 
         assert pairs == {
             RelationPair(source=ProjectPathId(source), target=ProjectPathId("@/README.md"))
@@ -215,10 +224,72 @@ class TestDiscoverCheckPairs:
         _, docs = workspace.get().relations
         selection = CheckFileSelection(paths=paths, policy=PairSelectionPolicy.either)
 
-        (error,) = commands.discover_check_pairs(FilesetDiscovery(), docs, selection).unwrap_err()
+        (error,) = commands.discover_pairs_by_check(FilesetDiscovery(), docs, selection).unwrap_err()
 
         assert isinstance(error, InvalidProjectPath)
         assert error.scope == ("rule `code => readme` (`docs`)", "source", "rule selection", "fileset `code`")
+
+
+@pytest.mark.usefixtures("workspace_scope")
+class TestDiscoverPairsByChecks:
+    def test_empty_selection(self) -> None:
+        assert commands.discover_pairs_by_checks({}).unwrap() == {}
+
+    def test_keeps_canonical_pairs_and_empty_results_in_selection_order(
+        self, collected_output: CollectingEmitter
+    ) -> None:
+        module = ProjectPathId("@/src/a.py")
+        paths = frozenset({module})
+        selections = {
+            CheckName("review"): CheckFileSelection(paths=paths, policy=PairSelectionPolicy.source),
+            CheckName("coverage"): CheckFileSelection(paths=paths, policy=PairSelectionPolicy.either),
+            CheckName("documentation"): CheckFileSelection(paths=paths, policy=PairSelectionPolicy.target),
+        }
+
+        pairs = commands.discover_pairs_by_checks(selections).unwrap()
+
+        assert list(pairs) == list(selections)
+        assert pairs == {
+            "review": {RelationPair(module, ProjectPathId("@/README.md"))},
+            "coverage": {
+                RelationPair(module, ProjectPathId("@/tests/a.py")),
+                RelationPair(module, ProjectPathId("@/tests/shared.py")),
+            },
+            "documentation": set(),
+        }
+        assert collected_output.cells == []
+
+    def test_shares_fileset_discovery_only_within_one_call(self, project: PathInput, mocker: MockerFixture) -> None:
+        selection = CheckFileSelection(paths=None, policy=PairSelectionPolicy.either)
+        selections = {CheckName("documentation"): selection, CheckName("review"): selection}
+        discover = mocker.spy(GlobSelection, "discover_matches")
+
+        assert commands.discover_pairs_by_checks(selections).unwrap() == {"documentation": set(), "review": set()}
+        assert discover.call_count == 1
+
+        (project / "src").mkdir()
+        (project / "src/a.py").touch()
+        pairs = commands.discover_pairs_by_checks(selections).unwrap()
+
+        pair = RelationPair(ProjectPathId("@/src/a.py"), ProjectPathId("@/README.md"))
+        assert pairs == {"documentation": {pair}, "review": {pair}}
+        assert discover.call_count == 2
+
+    def test_stops_at_first_discovery_failure(self, project: PathInput, mocker: MockerFixture) -> None:
+        (project / "src").symlink_to(project / "tests")
+        unrestricted = CheckFileSelection(paths=None, policy=PairSelectionPolicy.either)
+        selections = {
+            CheckName("review"): CheckFileSelection(paths=frozenset(), policy=PairSelectionPolicy.either),
+            CheckName("documentation"): unrestricted,
+            CheckName("coverage"): unrestricted,
+        }
+        discover = mocker.spy(commands, "discover_pairs_by_check")
+
+        (error,) = commands.discover_pairs_by_checks(selections).unwrap_err()
+
+        assert isinstance(error, InvalidProjectPath)
+        assert error.scope == ("rule `code => readme` (`docs`)", "source", "rule selection", "fileset `code`")
+        assert discover.call_count == 2
 
 
 @pytest.mark.usefixtures("workspace_scope")

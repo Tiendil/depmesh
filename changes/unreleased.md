@@ -21,4 +21,5 @@
 - Added discovery of canonical relation pairs from supplied paths, returning each pair once even when both endpoints were supplied or several rules matched.
 - Added discovery of all paths selected by a relation's rules, including paths without a matching counterpart.
 - Combined relation discovery with a check's pair selection policy for both unrestricted and selected paths.
+- Added pair discovery across checks, keeping separate results for each check even when several checks assess the same relation.
 - Upgraded `llm-tool-cli` to 0.3.12 and reused parsed glob patterns during file discovery.

@@ -269,6 +269,16 @@ Given one relation and a check's [resolved file selection](#resolving-file-selec
 Depmesh MUST return the set of discovered pairs that [match the original file selection](#matching-a-pair-against-a-file-selection).
 If path or pair discovery fails, Depmesh MUST propagate the failure without returning partial results.
 
+### Discovering pairs across checks
+
+Given [resolved file selections](#resolving-file-selections) for configured checks, Depmesh MUST [discover pairs for each check](#discovering-pairs-for-a-check) in the supplied order.
+Each check MUST use its own pair selection policy and the canonical endpoints of its declared relation, whichever relation ID it uses.
+Depmesh MUST return one set of pairs per supplied check in that order, including empty sets.
+A pair that matches several checks MUST appear once under each matching check.
+With no participating checks, Depmesh MUST return an empty result.
+
+Depmesh MUST stop at the first discovery failure and return its diagnostics unchanged without returning partial results.
+
 ## Filesets
 
 Depmesh MUST support project-defined filesets and properties across programming languages and project layouts.

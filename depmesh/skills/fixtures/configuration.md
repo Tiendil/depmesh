@@ -300,6 +300,8 @@ Only participating checks request file selections. Checks that use the same sele
 
 With `files = "all"`, pair discovery starts from all paths discovered on either side of the relation's rules. Every pair it finds matches, even under `both`.
 
+Depmesh keeps matching pairs separate by check. For example, if `@/src/app.py` exists, the implicit `default` mode includes `(@/specs/python.md, @/src/app.py)` once under each consistency check. Both checks keep the specification as the source even though they use opposite relation IDs.
+
 Depmesh requests selectors in check declaration order. The first selector failure stops the request and Depmesh returns no partial selections.
 
 Depmesh validates these definitions when it loads the configuration. Loading does not run selectors, apply mode policies, or run checks. Dependency queries return the same results with or without check definitions.
