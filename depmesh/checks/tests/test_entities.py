@@ -3,9 +3,11 @@ from __future__ import annotations
 import pydantic
 import pytest
 from llm_tool_cli.core.entities import BaseEntity
+from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.checks.entities import (
     CheckDefinition,
+    CheckFileSelection,
     CheckMode,
     CheckName,
     FileSelectorDefinitions,
@@ -126,6 +128,39 @@ class TestCheckMode:
     def test_model_validate__rejects_invalid_mode_declarations(self, data: object) -> None:
         with pytest.raises(pydantic.ValidationError):
             CheckMode.model_validate(data)
+
+
+class TestCheckFileSelection:
+    @pytest.mark.parametrize("policy", tuple(PairSelectionPolicy))
+    @pytest.mark.parametrize(("paths", "expected"), [(None, True), (frozenset(), False)])
+    def test_matches_pair__distinguishes_unrestricted_and_empty_selections(
+        self, policy: PairSelectionPolicy, paths: frozenset[ProjectPathId] | None, expected: bool
+    ) -> None:
+        selection = CheckFileSelection(paths=paths, policy=policy)
+
+        assert selection.matches_pair(source=ProjectPathId("@/a"), target=ProjectPathId("@/b")) == expected
+
+    @pytest.mark.parametrize(
+        ("policy", "source", "target", "expected"),
+        [
+            (PairSelectionPolicy.source, "@/a", "@/other", True),
+            (PairSelectionPolicy.source, "@/other", "@/a", False),
+            (PairSelectionPolicy.target, "@/other", "@/b", True),
+            (PairSelectionPolicy.target, "@/b", "@/other", False),
+            (PairSelectionPolicy.both, "@/a", "@/other", False),
+            (PairSelectionPolicy.both, "@/a", "@/b", True),
+            (PairSelectionPolicy.either, "@/other", "@/a", True),
+            (PairSelectionPolicy.both, "@/a", "@/a", True),
+            (PairSelectionPolicy.either, "@/other", "@/other", False),
+        ],
+    )
+    def test_matches_pair__uses_canonical_endpoint_membership(
+        self, policy: PairSelectionPolicy, source: str, target: str, expected: bool
+    ) -> None:
+        paths = frozenset({ProjectPathId("@/a"), ProjectPathId("@/b")})
+        selection = CheckFileSelection(paths=paths, policy=policy)
+
+        assert selection.matches_pair(source=ProjectPathId(source), target=ProjectPathId(target)) == expected
 
 
 class TestCheckName:

@@ -91,6 +91,12 @@ class CheckFileSelection(BaseEntity):
     paths: frozenset[ProjectPathId] | None
     policy: PairSelectionPolicy
 
+    def matches_pair(self, *, source: ProjectPathId, target: ProjectPathId) -> bool:
+        """Return whether the selection includes this pair in canonical rule order."""
+        if self.paths is None:
+            return True
+        return self.policy.matches(source_selected=source in self.paths, target_selected=target in self.paths)
+
 
 class CheckName(Identifier):
     __slots__ = ()

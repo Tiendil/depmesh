@@ -251,6 +251,14 @@ Resolving file selections MUST leave relation discovery and pair matching to sep
 Depmesh MUST resolve selectors in the order of the participating checks and stop at the first failure.
 It MUST return the selector's diagnostics unchanged without returning partial selections.
 
+### Matching a pair against a file selection
+
+Depmesh MUST match the supplied source and target paths in [canonical rule order](#rules), even when the check uses the reverse relation ID.
+An unrestricted selection MUST match every supplied pair.
+For a set of selected paths, Depmesh MUST apply the [pair selection policy](#check-modes) to each endpoint's membership in that set.
+An empty set MUST match no pairs.
+When both endpoints have the same path, selecting that path MUST count as selecting both endpoints.
+
 ## Filesets
 
 Depmesh MUST support project-defined filesets and properties across programming languages and project layouts.

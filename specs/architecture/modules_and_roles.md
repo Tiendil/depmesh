@@ -34,7 +34,8 @@ The following modules are its direct children.
   It resolves file selections for the supplied check modes.
   Checks using the same selector MUST share the cached immutable path set.
   Resolving an unrestricted selection MUST work without an active selector cache.
-  It evaluates pair selection policies.
+  It applies the pair selection policy to the canonical source and target paths.
+  Pair matching MUST depend only on the resolved file selection and the two supplied paths.
 - `depmesh.expressions` owns the syntax of selection and rule expressions and parses them into typed selections from `depmesh.filesets`.
   It MUST remain independent of rule declarations, workspace loading, and filesystem access.
 - `depmesh.filesets` owns named filesets, selection expressions, bindings, property definitions and resolution, membership, and member discovery.
