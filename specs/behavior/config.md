@@ -93,6 +93,11 @@ Declaring a file selector MUST leave dependency query results unchanged.
 
 ### File selector execution
 
+Depmesh MUST run a named file selector only on the first request for that name in an invocation.
+Every later request for the same name in that invocation MUST reuse the selected paths or the failure, even across checks.
+Different names MUST resolve independently even when their commands are identical.
+Depmesh MUST NOT run unused selectors or reuse results across invocations.
+
 Depmesh MUST run the configured executable directly without a shell.
 The working directory MUST be the configuration root.
 The command MUST receive end of file on standard input without consuming Depmesh's input.

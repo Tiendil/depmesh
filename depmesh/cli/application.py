@@ -17,6 +17,7 @@ from llm_tool_cli.core.entities import ToolName
 from llm_tool_cli.core.result import Result
 from llm_tool_cli.paths import PathInput
 
+from depmesh.checks import FileSelectorCache, file_selector_cache
 from depmesh.cli.entities import ArtifactsArgument, RelationOption
 from depmesh.protocol import SkillDocument
 from depmesh.runtime import commands
@@ -55,6 +56,7 @@ def _workspace_command_context(context: typer.Context) -> Iterator[PathInput]:
         cwd = PathInput(Path.cwd())
         config = context.with_resource(load_project(Config, cwd=cwd, path=command.config_input)).unwrap()
         context.with_resource(workspace.scope(construct_workspace(config)))
+        context.with_resource(file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)))
         yield cwd
 
 

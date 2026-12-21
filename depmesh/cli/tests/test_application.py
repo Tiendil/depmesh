@@ -25,6 +25,8 @@ from llm_tool_cli.protocol.tests.helpers import assert_error_cells, cell_payload
 from pytest_mock import MockerFixture
 from typer.testing import CliRunner
 
+from depmesh.checks import FileSelectorCache, file_selector_cache
+from depmesh.checks.entities import FileSelectorName
 from depmesh.cli.application import _validate_config, app, initialize_settings, main
 from depmesh.core import errors as core_errors
 from depmesh.discovery import errors as discovery_errors
@@ -165,6 +167,7 @@ class TestCommandContext:
             assert runtime_config.get().protocol == Protocol.automation
             assert runtime_config.get().cache_dir == cache_dir
             observed.append(project_config.get() if project_config.is_set() else None)
+            assert file_selector_cache.is_set() == uses_workspace
             if uses_workspace:
                 assert tuple(sorted(workspace.get().catalog.definitions)) == ("sources", "tests")
             else:
@@ -183,7 +186,36 @@ class TestCommandContext:
         assert observed == [expected]
         assert not project_config.is_set()
         assert not workspace.is_set()
+        assert not file_selector_cache.is_set()
         assert not cache_dir.exists()
+
+    def test_file_selector_cache_is_fresh_and_restored_after_each_command(
+        self, tmp_path: Path, mocker: MockerFixture
+    ) -> None:
+        config = tmp_path / "depmesh.toml"
+        script = tmp_path / "changed.py"
+        command = [sys.executable, script.name]
+        config.write_text(f"version = 3\n[file_selectors]\nchanges = {json.dumps(command)}\n", encoding="utf-8")
+        observed: list[FileSelectorCache] = []
+
+        def select_files() -> Result[None]:
+            cache = file_selector_cache.get()
+            observed.append(cache)
+            return cache.select(FileSelectorName("changes")).map(lambda _: None)
+
+        mocker.patch.object(commands, "relations", side_effect=select_files)
+        runner = CliRunner()
+        previous = FileSelectorCache({})
+        with file_selector_cache.scope(previous):
+            for path, exit_code in [("../invalid", 3), ("fixed.py", 0)]:
+                script.write_text(f"print({path!r})", encoding="utf-8")
+                result = runner.invoke(app, ["--config", str(config), "relations"])
+
+                assert result.exit_code == exit_code, result.exception
+                assert file_selector_cache.get() is previous
+
+        first, second = observed
+        assert first is not second
 
     def test_config_failure_precedes_query_validation(self, tmp_path: Path) -> None:
         result = CliRunner().invoke(

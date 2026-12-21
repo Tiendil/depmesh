@@ -900,7 +900,7 @@ The following modules are its direct children.
 - `depmesh.discovery` owns relations, their rules, and dependency queries.
 - `depmesh.checks` owns file selector definitions, check definitions, and check mode resolution.
   It validates each check's references to relations, other checks, and file selectors.
-  It runs configured file selectors.
+  It runs configured file selectors and owns the cache of their results.
   It parses lists of selected paths using `llm_tool_cli.paths` for normalization.
   It evaluates pair selection policies.
 - `depmesh.expressions` owns the syntax of selection and rule expressions and parses them into typed selections from `depmesh.filesets`.
@@ -1039,6 +1039,9 @@ Each configuration-dependent command MUST bind one compiled workspace through a 
 The workspace binding MUST remain active through command execution and output finalization.
 Runtime access to the compiled workspace and its catalog definitions MUST go through the active binding.
 Runtime query operations MUST read the active project root from shared project settings.
+
+Each configuration-dependent command MUST bind a fresh file selector cache through a shared context value for the lifetime of the active workspace.
+The cache MUST use the workspace's selector definitions and keep results separate from the compiled workspace.
 
 The filesets module MUST use `llm_tool_cli.paths` for path processing, glob matching, and file enumeration.
 It MUST use shared capture validation during schema loading.

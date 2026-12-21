@@ -204,6 +204,8 @@ Put the nonempty executable name or path first. Give each argument its own strin
 
 Depmesh runs the command from the configuration root without a shell. Arguments such as `*.py` reach the command literally. The command receives no standard input.
 
+Checks that request the same selector name in one invocation share its first result, including a failure. Unused selectors never run. Two names for the same command run independently.
+
 Have the command write one UTF-8 path per line to standard output. Use paths relative to the configuration root or starting with `@/`. For example, `src/app.py` and `@/src/./app.py` select the same path once, even if the file is missing.
 
 Write paths without quoting or escaping. Spaces, including leading and trailing spaces, are part of the path. Use LF or CRLF line endings. The last line can omit its line ending. To select no files, write nothing. Depmesh rejects the whole selection if any line is empty or invalid.
