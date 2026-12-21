@@ -8,6 +8,7 @@ This document describes Depmesh configuration and the rules that establish relat
 
 This specification applies to the configuration file and its validation.
 It covers the observable behavior of check selection, file selectors, and filesystem-backed dependency discovery.
+It also covers file digests for project paths.
 
 ## Configuration file discovery
 
@@ -439,6 +440,21 @@ Discovery MUST reflect file creation, renaming, and deletion without manual sync
 Discovery MUST leave project files intact.
 Results MUST be independent of which artifacts were queried previously.
 Discovery MUST operate without requiring a separate indexing or refresh command or a running service.
+
+## File digests
+
+Given normalized project paths, Depmesh MUST return a mapping for the paths eligible under [File existence](#file-existence).
+Each regular file, including an empty file, MUST map to the 32-byte SHA-256 digest of its current contents.
+Depmesh MUST hash the file bytes without decoding text or converting line endings.
+Each missing path MUST map to `None`.
+Depmesh MUST omit directories and other nonregular entries.
+An empty input MUST yield an empty mapping.
+
+Depmesh MUST process each distinct path once per request in lexicographic order.
+It MUST stop at the first failure without returning partial results.
+Depmesh MUST resolve paths under the Filesystem containment contract in `specs/behavior/paths.md` in `llm-tool-cli`, which rejects symbolic links below the configuration root.
+It MUST preserve path resolution and inspection diagnostics.
+If Depmesh cannot open or read a file it identified as regular, it MUST report an environment error with the project path and reason.
 
 ## Validation and errors
 

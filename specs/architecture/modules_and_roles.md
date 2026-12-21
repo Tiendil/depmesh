@@ -42,6 +42,8 @@ The following modules are its direct children.
 - `depmesh.expressions` owns the syntax of selection and rule expressions and parses them into typed selections from `depmesh.filesets`.
   It MUST remain independent of rule declarations, workspace loading, and filesystem access.
 - `depmesh.filesets` owns named filesets, selection expressions, bindings, property definitions and resolution, membership, and member discovery.
+  It computes file digests for supplied project paths using the same eligibility rules as file state checks.
+  It MUST check file state without reading file contents.
   It MUST remain independent of relation rules, workspace loading, and CLI and rendering concerns.
 - `depmesh.workspace` owns the configuration schema, workspace compilation, and the starter configuration under `depmesh/workspace/fixtures/`.
   It filters checks by name and relation using only the compiled workspace's relation and check definitions.

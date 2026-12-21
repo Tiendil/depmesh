@@ -42,6 +42,15 @@ class EnvironmentError(core_errors.EnvironmentError):
     code: str = "fileset_error"
 
 
+class FileReadFailed(EnvironmentError):
+    cli_exit_code: ClassVar[ExitCode] = ExitCode.environment_error
+    code: str = "file_read_failed"
+    message: str = "could not read file `{error.path}` ({error.reason})"
+    ways_to_fix: list[str] = ["Check that the file still exists and that you have permission to read it."]
+    path: ProjectPathId
+    reason: str
+
+
 class UnknownFileset(EnvironmentError):
     code: str = "unknown_fileset"
     message: str = "unknown fileset `{error.fileset}`"

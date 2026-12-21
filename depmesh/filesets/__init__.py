@@ -2,7 +2,7 @@
 
 from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
 from depmesh.filesets.catalog import FilesetCatalog, FilesetDefinition
-from depmesh.filesets.context import file_state
+from depmesh.filesets.context import file_state, read_file_digests
 from depmesh.filesets.discovery import FilesetDiscovery, discover_selection
 from depmesh.filesets.matching import FilesetMatcher
 from depmesh.filesets.properties import PropertyDefinitions, PropertyTemplate
@@ -47,6 +47,7 @@ __all__ = [
     "UnionSelection",
     "discover_selection",
     "file_state",
+    "read_file_digests",
     "validate_catalog",
     "validate_fixed_groups",
     "validate_physical_selectors",

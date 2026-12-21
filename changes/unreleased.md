@@ -23,4 +23,5 @@
 - Added discovery of all paths selected by a relation's rules, including paths without a matching counterpart.
 - Combined relation discovery with a check's pair selection policy for both unrestricted and selected paths.
 - Added pair discovery across checks, keeping separate results for each check even when several checks assess the same relation.
+- Added SHA-256 digests for regular files and kept missing paths distinct from empty files. Digest requests rejected symbolic links below the project root and skipped other nonregular entries.
 - Upgraded `llm-tool-cli` to 0.3.12 and reused parsed glob patterns during file discovery.

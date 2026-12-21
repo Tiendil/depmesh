@@ -235,6 +235,10 @@ class VariableConstraint(Constraint):
 PropertyConstraint = LiteralConstraint | VariableConstraint
 
 
+FileDigest = NewType("FileDigest", bytes)
+type FileDigests = dict[ProjectPathId, FileDigest | None]
+
+
 class FileStates(Mapping[ProjectPathId, FileState]):
     """Project paths and their observed file states."""
 

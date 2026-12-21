@@ -63,6 +63,23 @@ class TestGlobEnumerationMismatch:
         assert "does not match glob '@/src/{*module}.py'" in str(error)
 
 
+class TestFileReadFailed:
+    def test_as_record__reports_path_and_reason_without_private_cause(self) -> None:
+        error = errors.FileReadFailed(path=ProjectPathId("@/file"), reason="permission denied").with_cause(
+            PermissionError("private cause")
+        )
+
+        record = error.as_record()
+
+        assert error.cli_exit_code == ExitCode.environment_error
+        assert record["code"] == "file_read_failed"
+        assert record["path"] == "@/file"
+        assert record["reason"] == "permission denied"
+        assert "cause" not in record
+        assert "@/file" in error.format_message()
+        assert "permission denied" in error.format_message()
+
+
 class TestDuplicatePhysicalSelector:
     def test_from_occurrences__renders_fileset_and_nested_operand_locations(self) -> None:
         path = ProjectPathId("@/README.md")
