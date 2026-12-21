@@ -8,3 +8,4 @@
 
 - Allowed uppercase ASCII letters in relation IDs, check names, and property names, and dots and hyphens after the first character.
 - Added optional named checks for either direction of a relation, with validation during configuration loading.
+- Added an optional ordered `statuses` array to each check and reserved `pending` for assessments without a result.

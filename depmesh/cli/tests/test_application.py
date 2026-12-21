@@ -1235,6 +1235,11 @@ target = 'glob("~/tests/*.py")'
                 "Invalid check name '2_audit'",
             ),
             (
+                'version = 3\n[relations.governs]\nreverse_id = "governed_by"\n'
+                '[checks.audit]\nrelation = "governs"\nstatuses = ["passed", "failed"]\n',
+                "checks.audit.statuses",
+            ),
+            (
                 'version = 3\n[filesets.docs]\nfiles = "@/README.md"\nproperties = { 2_kind = "docs" }\n',
                 "Invalid property name '2_kind'",
             ),

@@ -34,9 +34,63 @@ class TestCheckDescription:
             CheckDefinition.model_validate({"relation": "governs", "description": description})
 
 
+class TestCheckStatus:
+    def test_model_validate__preserves_case_and_whitespace(self) -> None:
+        check = CheckDefinition.model_validate(
+            {"relation": "governs", "statuses": ["pending", "Pending", " pending ", " "]}
+        )
+
+        assert check.statuses == ("pending", "Pending", " pending ", " ")
+
+    @pytest.mark.parametrize("status", ["", 42, b"passed"])
+    def test_model_validate__requires_nonempty_strings(self, status: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({"relation": "governs", "statuses": ["pending", status]})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("statuses", 1)
+
+
 class TestCheckDefinition:
     def test_model_validate__allows_omitted_description(self) -> None:
         assert CheckDefinition.model_validate({"relation": "governs"}).description is None
+
+    def test_model_validate__uses_default_status_order(self) -> None:
+        check = CheckDefinition.model_validate({"relation": "governs"})
+
+        assert check.statuses == ("passed", "failed", "pending")
+
+    @pytest.mark.parametrize("statuses", ["pending", {"pending": "passed"}, {"pending", "passed"}, None])
+    def test_validate_status_array__rejects_non_arrays(self, statuses: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({"relation": "governs", "statuses": statuses})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("statuses",)
+        assert "array of strings" in error["msg"]
+
+    @pytest.mark.parametrize(
+        "statuses", [("pending", "done"), ("inconsistent", "pending", "consistent"), ("done", "pending")]
+    )
+    def test_validate_statuses__replaces_defaults_in_declared_order(self, statuses: tuple[str, ...]) -> None:
+        check = CheckDefinition.model_validate({"relation": "governs", "statuses": list(statuses)})
+
+        assert check.statuses == statuses
+
+    @pytest.mark.parametrize(
+        "statuses",
+        [
+            [],
+            ["pending"],
+            ["passed", "failed"],
+            ["Pending", "done"],
+            ["pending", "done", "pending"],
+            ["done", "pending", "done"],
+        ],
+    )
+    def test_validate_statuses__rejects_invalid_status_lists(self, statuses: list[str]) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            CheckDefinition.model_validate({"relation": "governs", "statuses": statuses})
 
     @pytest.mark.parametrize("definition", [{}, {"relation": ""}, {"relation": "2_links"}, {"relation": ["governs"]}])
     def test_model_validate__requires_one_relation_id(self, definition: object) -> None:

@@ -195,6 +195,7 @@ A check definition names one assessment of a relation. Several checks can use th
 [checks.incremental_consistency]
 relation = "governed_by"
 description = "Check for inconsistencies introduced by the current changes."
+statuses = ["inconsistent", "pending", "consistent"]
 
 [checks.strict_consistency]
 relation = "governed_by"
@@ -202,6 +203,10 @@ description = "Check for all inconsistencies between an artifact and its specifi
 ```
 
 Set `relation` to the canonical ID (`governs`) or the reverse ID (`governed_by`) to select the direction. If you include `description`, supply a nonempty string explaining what the check assesses.
+
+`strict_consistency` uses the default statuses `["passed", "failed", "pending"]`. The `statuses` array replaces that list for `incremental_consistency` alone. Its possible results are `inconsistent` and `consistent`.
+
+Use distinct, nonempty strings. Depmesh preserves their order, case, and whitespace. Include at least one result status and exactly one `pending` in any position. The reserved status `pending` means an assessment has no result yet.
 
 Depmesh validates these definitions when it loads the configuration. Declaring a check does not run it or change dependency results.
 

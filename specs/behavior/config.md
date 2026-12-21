@@ -47,6 +47,7 @@ rules = [
 [checks.conformance]
 relation = "governed_by"
 description = "Check that each Python file follows its specification."
+statuses = ["inconsistent", "pending", "consistent"]
 ```
 
 ## Identifier syntax
@@ -82,6 +83,18 @@ Several checks MAY assess the same relation independently.
 Each definition MUST specify `relation` using the canonical or reverse ID of a declared relation.
 The ID selects the direction for the check.
 An optional `description` MUST be a nonempty string describing what the check assesses.
+
+Each check MAY declare its allowed statuses in the `statuses` array.
+If omitted, the array MUST default to `["passed", "failed", "pending"]`.
+An explicit array MUST replace the entire default for that check.
+Depmesh MUST preserve the order of the statuses.
+
+The array MUST contain distinct, nonempty strings.
+Depmesh MUST compare them exactly, including case and surrounding whitespace.
+The reserved status `pending` means an assessment has no result yet.
+It MUST occur exactly once and MAY occupy any position.
+Every other status represents a completed assessment.
+The array MUST include at least one such result status.
 
 Depmesh MUST validate check definitions when loading the configuration without running the checks.
 For each unknown relation reference, the diagnostic MUST identify the check name and the supplied relation ID.

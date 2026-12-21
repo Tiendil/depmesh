@@ -242,6 +242,30 @@ reverse_id = "Docs.links"
             CheckName("review.docs-2"): CheckDefinition(relation=RelationId("docs.links")),
         }
 
+    def test_preserves_statuses_per_check_on_the_same_relation(self, tmp_path: Path) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text(
+            """version = 3
+[relations.governs]
+reverse_id = "governed_by"
+
+[checks.incremental]
+relation = "governed_by"
+statuses = ["inconsistent", "pending", "consistent"]
+
+[checks.strict]
+relation = "governed_by"
+""",
+            encoding="utf-8",
+        )
+
+        config = load_config(config_path, Config).unwrap()
+        validate_declarations(config).unwrap()
+        checks = construct_workspace(config).checks
+
+        assert checks[CheckName("incremental")].statuses == ("inconsistent", "pending", "consistent")
+        assert checks[CheckName("strict")].statuses == ("passed", "failed", "pending")
+
     @pytest.mark.usefixtures("project_settings")
     @pytest.mark.parametrize(
         ("query", "relation", "expected"),
