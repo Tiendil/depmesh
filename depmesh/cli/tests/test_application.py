@@ -554,13 +554,21 @@ class TestApp:
 
 
 class TestDependencies:
-    def test_discovers_dependencies_without_running_file_selectors(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "check",
+        [
+            "",
+            '[checks.coverage]\nrelation = "tested_by"\nmodes.default = { files = "probe", policy = "either" }\n',
+        ],
+        ids=["unused", "default_mode"],
+    )
+    def test_discovers_dependencies_without_running_file_selectors(self, tmp_path: Path, check: str) -> None:
         write_project(tmp_path)
         config_path = tmp_path / "depmesh.toml"
         marker = tmp_path / "selector-ran"
         command = [sys.executable, "-c", f"from pathlib import Path\nPath({str(marker)!r}).touch()"]
         with config_path.open("a", encoding="utf-8") as config:
-            config.write(f"\n[file_selectors]\nprobe = {json.dumps(command)}\n")
+            config.write(f"\n[file_selectors]\nprobe = {json.dumps(command)}\n{check}")
 
         result = CliRunner().invoke(
             app, ["--config", str(config_path), "-p", "automation", "dependencies", "@/src/a.py"]
@@ -1267,6 +1275,10 @@ target = 'glob("~/tests/*.py")'
                 "nonempty executable name or path",
             ),
             (
+                'version = 3\n[checks.audit]\nrelation = "governs"\nmodes.default = { files = "all" }\n',
+                "checks.audit.modes.default.policy",
+            ),
+            (
                 'version = 3\n[relations.governs]\nreverse_id = "governed_by"\n'
                 '[checks.audit]\nrelation = "governs"\nstatuses = ["passed", "failed"]\n',
                 "checks.audit.statuses",
@@ -1328,6 +1340,14 @@ target = 'glob("~/tests/*.py")'
                 {"code": "check_self_prerequisite"},
                 "check `coverage`",
                 "Remove the check's own name",
+            ),
+            (
+                'version = 3\n[relations.tests]\nreverse_id = "tested_by"\n'
+                '[checks.coverage]\nrelation = "tested_by"\n'
+                '[checks.coverage.modes.feature]\nfiles = "changed"\npolicy = "source"\n',
+                {"code": "unknown_file_selector", "selector": "changed"},
+                "check `coverage` > mode `feature`",
+                "Set files to `all` or the name of a declared file selector.",
             ),
             (
                 'version = 3\n[relations.tests]\nreverse_id = "tested_by"\nrules = ["a => a | @/b.py"]\n'

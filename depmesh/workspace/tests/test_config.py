@@ -9,7 +9,15 @@ from llm_tool_cli.config.errors import ValidationFailed
 from llm_tool_cli.core.errors import EnvironmentError
 
 from depmesh.checks import errors as check_errors
-from depmesh.checks.entities import CheckDefinition, CheckDescription, CheckName, FileSelectorName
+from depmesh.checks.entities import (
+    CheckDefinition,
+    CheckDescription,
+    CheckMode,
+    CheckName,
+    FileSelectorName,
+    ModeName,
+    PairSelectionPolicy,
+)
 from depmesh.discovery import errors as discovery_errors
 from depmesh.discovery.entities import Rule, RuleExpressionText
 from depmesh.discovery.query import query_fileset_dependencies
@@ -229,6 +237,38 @@ class TestConstructWorkspace:
         assert construct_workspace(config).file_selectors == {
             FileSelectorName("Branch.changes-2"): (" ./no such tool ", "--base", "", " main "),
             FileSelectorName("branch.changes-2"): ("./missing",),
+        }
+
+    def test_preserves_check_local_modes_with_a_selector_declared_later(self, tmp_path: Path) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text(
+            """version = 3
+[relations.governs]
+reverse_id = "governed_by"
+
+[checks.incremental]
+relation = "governs"
+modes.feature = { files = "changed", policy = "target" }
+
+[checks.strict]
+relation = "governed_by"
+modes.feature = { files = "all", policy = "both" }
+
+[file_selectors]
+changed = ["./missing"]
+""",
+            encoding="utf-8",
+        )
+
+        config = load_config(config_path, Config).unwrap()
+        validate_declarations(config).unwrap()
+        checks = construct_workspace(config).checks
+
+        assert checks[CheckName("incremental")].modes == {
+            ModeName("feature"): CheckMode(files=FileSelectorName("changed"), policy=PairSelectionPolicy.target)
+        }
+        assert checks[CheckName("strict")].modes == {
+            ModeName("feature"): CheckMode(files=FileSelectorName("all"), policy=PairSelectionPolicy.both)
         }
 
     def test_preserves_named_checks_and_their_relation_directions(self, tmp_path: Path) -> None:

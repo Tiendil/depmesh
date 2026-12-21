@@ -36,7 +36,7 @@ The `production` fileset selects Python files under `src/` outside `tests/` dire
 
 ### Identifiers
 
-Relation IDs, file selector names, check names, and property names are case-sensitive. Start each with an ASCII letter or underscore. Later characters can also be ASCII digits, dots, or hyphens. For example, `docs.Links` and `docs.links` are distinct IDs. Use the same spelling in declarations, references, and CLI filters.
+Relation IDs, file selector names, check names, mode names, and property names are case-sensitive. Start each with an ASCII letter or underscore. Later characters can also be ASCII digits, dots, or hyphens. For example, `docs.Links` and `docs.links` are distinct IDs. Use the same spelling in declarations, references, and CLI filters.
 
 Quote dotted TOML keys, as in `[relations."docs.Links"]`, `[checks."review.All"]`, and `properties = { "doc.kind" = "guide" }`. In a property selector, write the property name without quotes, as in `documents[doc.kind=$K]`. Variables and glob captures use ASCII letters, digits, and underscores and start with a letter or underscore.
 
@@ -239,7 +239,32 @@ For `@/src/app.py`, checking the module against `@/specs/python.md` takes preced
 
 List each prerequisite once by its case-sensitive check name. Omitting `prerequisites` means the check has none. You can refer to checks declared later. Neither declaration order nor array order sets priority. Distinct checks can name each other, but a check cannot name itself.
 
-Depmesh validates these definitions when it loads the configuration. It does not schedule or run checks. Dependency queries return the same results with or without check definitions.
+### Define Check Modes
+
+A mode describes which files and pairs to select for one check. These modes use the `branch_changes` selector declared above.
+
+```toml
+[checks.incremental_consistency.modes.feature]
+files = "branch_changes"
+policy = "target"
+
+[checks.incremental_consistency.modes.grooming]
+files = "branch_changes"
+policy = "either"
+```
+
+Set `files` to a file selector name or `"all"` for all files. Set `policy` to specify which endpoints must be among those files.
+
+- `source` requires the source.
+- `target` requires the target.
+- `both` requires both endpoints.
+- `either` requires at least one endpoint.
+
+The rule `python_spec => production` makes the specification the source and the Python module the target, even though `incremental_consistency` uses `governed_by`. If `branch_changes` lists only the specification, the pair qualifies for `grooming` but not `feature`.
+
+Each check has its own modes. The implicit `default` uses `files = "all"` and `policy = "either"`. To override it for this check, declare `[checks.incremental_consistency.modes.default]` with both fields.
+
+Depmesh validates these definitions when it loads the configuration. Loading does not run selectors, apply mode policies, or run checks. Dependency queries return the same results with or without check definitions.
 
 ## Check the Configuration
 

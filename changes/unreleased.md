@@ -11,3 +11,4 @@
 - Added an optional ordered `statuses` array to each check and reserved `pending` for assessments without a result.
 - Added optional `prerequisites` to check definitions and validated references to other checks during configuration loading.
 - Added the optional `file_selectors` table for declaring named commands without running them during configuration loading.
+- Added per-check modes with a file selector or `all`, a pair selection policy, and an overridable `default` mode.

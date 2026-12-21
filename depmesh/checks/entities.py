@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from enum import StrEnum
 from typing import Annotated, NewType
 
 import pydantic
@@ -23,8 +24,11 @@ class FileSelectorName(Identifier):
     label = "file selector name"
 
 
+ALL_FILES = FileSelectorName("all")
+
+
 def _validate_declared_file_selector_name(name: FileSelectorName) -> FileSelectorName:
-    if name == "all":
+    if name == ALL_FILES:
         raise ValueError("`all` is reserved for the built-in file selection")
     return name
 
@@ -45,6 +49,28 @@ FileSelectorDefinition = Annotated[
 FileSelectorDefinitions = Mapping[DeclaredFileSelectorName, FileSelectorDefinition]
 
 
+class ModeName(Identifier):
+    __slots__ = ()
+    label = "mode name"
+
+
+DEFAULT_MODE_NAME = ModeName("default")
+
+
+class PairSelectionPolicy(StrEnum):
+    """Which canonical endpoints must belong to the selected files."""
+
+    source = "source"
+    target = "target"
+    both = "both"
+    either = "either"
+
+
+class CheckMode(BaseEntity):
+    files: FileSelectorName
+    policy: PairSelectionPolicy
+
+
 class CheckName(Identifier):
     __slots__ = ()
     label = "check name"
@@ -57,6 +83,7 @@ class CheckDefinition(BaseEntity):
     description: CheckDescription | None = None
     statuses: tuple[CheckStatus, ...] = (CheckStatus("passed"), CheckStatus("failed"), PENDING)
     prerequisites: tuple[CheckName, ...] = ()
+    modes: Mapping[ModeName, CheckMode] = pydantic.Field(default_factory=dict)
 
     @pydantic.field_validator("statuses", "prerequisites", mode="before")
     @classmethod
@@ -82,6 +109,13 @@ class CheckDefinition(BaseEntity):
         if PENDING not in statuses or len(statuses) < 2:
             raise ValueError(f"check statuses must include {PENDING!r} and at least one result status")
         return statuses
+
+    def resolve_mode(self, name: ModeName) -> CheckMode | None:
+        """Resolve a declared mode or the implicit default, returning None for unknown names."""
+        mode = self.modes.get(name)
+        if mode is None and name == DEFAULT_MODE_NAME:
+            return CheckMode(files=ALL_FILES, policy=PairSelectionPolicy.either)
+        return mode
 
 
 CheckDefinitions = Mapping[CheckName, CheckDefinition]

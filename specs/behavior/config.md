@@ -125,6 +125,33 @@ For each unknown relation reference, the diagnostic MUST identify the check name
 For each unknown prerequisite or self-reference, the diagnostic MUST identify the declaring check and the offending name.
 Declaring a check MUST leave relation rules and dependency query results unchanged.
 
+### Check modes
+
+A mode specifies a file selection and a policy for selecting pairs connected by the check's relation.
+Each check MAY declare a `modes` table keyed by mode name.
+Mode names MUST follow the same case-sensitive [identifier syntax](#identifier-syntax) as check names.
+Each mode belongs to one check.
+Different checks MAY define the same mode name independently.
+
+Each declared mode MUST specify both `files` and `policy`.
+The `files` value MUST be `"all"` for all files or the name of a declared [file selector](#file-selectors).
+The selector MAY appear later in the configuration.
+For each unknown selector, the diagnostic MUST identify the check, mode, and supplied selector name.
+
+The `policy` value MUST be one of the following strings.
+Source and target MUST follow the [canonical rule](#rules) even when the check uses the reverse relation ID.
+
+| Policy | Endpoints required in the file selection |
+|---|---|
+| `source` | The source, whether or not the target is selected |
+| `target` | The target, whether or not the source is selected |
+| `both` | Both endpoints |
+| `either` | At least one endpoint |
+
+Every check MUST resolve `default` to its own declaration of that mode if present.
+Otherwise, `default` MUST resolve to `files = "all"` and `policy = "either"`, even when the check omits `modes`.
+For any other undeclared name, mode lookup MUST return no mode.
+
 ## Filesets
 
 Depmesh MUST support project-defined filesets and properties across programming languages and project layouts.
@@ -272,7 +299,7 @@ Configuration loading MUST enforce the declaration constraints in the following 
 - [Identifier syntax](#identifier-syntax).
 - [Relations](#relations), including distinct IDs in both directions.
 - [File selectors](#file-selectors), including selector names and command arrays.
-- [Check definitions](#check-definitions), including references to declared relations and prerequisite checks.
+- [Check definitions](#check-definitions), including [check modes](#check-modes) and references to relations, prerequisite checks, and file selectors.
 - [Filesets](#filesets), including declared names and acyclic references.
 - [Selection and rule expressions](./expressions.md), including context restrictions and binding availability.
 - [Property definitions and values](#property-definitions-and-values), including template references to available bindings.

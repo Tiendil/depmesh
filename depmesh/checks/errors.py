@@ -4,7 +4,7 @@ from typing import ClassVar
 
 from llm_tool_cli.core.entities import ExitCode
 
-from depmesh.checks.entities import CheckName
+from depmesh.checks.entities import CheckName, FileSelectorName
 from depmesh.core import errors as core_errors
 from depmesh.domain.entities import RelationId
 
@@ -32,3 +32,10 @@ class SelfPrerequisite(EnvironmentError):
     code: str = "check_self_prerequisite"
     message: str = "a check cannot list itself as a prerequisite"
     ways_to_fix: list[str] = ["Remove the check's own name from prerequisites."]
+
+
+class UnknownFileSelector(EnvironmentError):
+    code: str = "unknown_file_selector"
+    message: str = "unknown file selector `{error.selector}`"
+    ways_to_fix: list[str] = ["Set files to `all` or the name of a declared file selector."]
+    selector: FileSelectorName

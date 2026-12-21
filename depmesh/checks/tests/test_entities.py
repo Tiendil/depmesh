@@ -4,7 +4,16 @@ import pydantic
 import pytest
 from llm_tool_cli.core.entities import BaseEntity
 
-from depmesh.checks.entities import CheckDefinition, CheckName, FileSelectorDefinitions, FileSelectorName
+from depmesh.checks.entities import (
+    CheckDefinition,
+    CheckMode,
+    CheckName,
+    FileSelectorDefinitions,
+    FileSelectorName,
+    ModeName,
+    PairSelectionPolicy,
+)
+from depmesh.domain.entities import RelationId
 
 
 class SelectorTable(BaseEntity):
@@ -59,6 +68,43 @@ class TestValidateFileSelectorCommand:
 
         (error,) = caught.value.errors()
         assert error["loc"] == ("file_selectors", "changed", position)
+
+
+class TestModeName:
+    @pytest.mark.parametrize("name", ["", "2_feature", "feature ", "a/b"])
+    def test_model_validate__rejects_invalid_mode_names(self, name: str) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate(
+                {"relation": "governs", "modes": {name: {"files": "all", "policy": "either"}}}
+            )
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("modes", name, "[key]")
+
+
+class TestCheckMode:
+    @pytest.mark.parametrize("policy", ["source", "target", "both", "either"])
+    def test_model_validate__accepts_supported_policies(self, policy: str) -> None:
+        mode = CheckMode.model_validate({"files": "Branch.changes-2", "policy": policy})
+
+        assert mode.files == "Branch.changes-2"
+        assert mode.policy.value == policy
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            {"files": "all"},
+            {"policy": "either"},
+            {"files": "2_bad", "policy": "target"},
+            {"files": ["changed"], "policy": "source"},
+            {"files": "all", "policy": "Both"},
+            {"files": "all", "policy": "any"},
+            {"files": "all", "policy": "either", "extra": True},
+        ],
+    )
+    def test_model_validate__rejects_invalid_mode_declarations(self, data: object) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            CheckMode.model_validate(data)
 
 
 class TestCheckName:
@@ -186,3 +232,31 @@ class TestCheckDefinition:
         (error,) = caught.value.errors()
         assert error["loc"] == (field,)
         assert values[-1] in error["msg"]
+
+    @pytest.mark.parametrize("modes", [[], "feature", {"feature": "changed"}])
+    def test_model_validate__requires_named_mode_tables(self, modes: object) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            CheckDefinition.model_validate({"relation": "governs", "modes": modes})
+
+    def test_resolve_mode__supplies_default_without_adding_a_declaration(self) -> None:
+        check = CheckDefinition(relation=RelationId("governs"))
+
+        assert check.resolve_mode(ModeName("default")) == CheckMode(
+            files=FileSelectorName("all"), policy=PairSelectionPolicy.either
+        )
+        assert check.modes == {}
+
+    @pytest.mark.parametrize("name", ["default", "Feature.changed-2"])
+    def test_resolve_mode__uses_explicit_definition(self, name: str) -> None:
+        check = CheckDefinition.model_validate(
+            {"relation": "governs", "modes": {name: {"files": "branch", "policy": "target"}}}
+        )
+
+        assert check.resolve_mode(ModeName(name)) == CheckMode(
+            files=FileSelectorName("branch"), policy=PairSelectionPolicy.target
+        )
+
+    def test_resolve_mode__returns_none_for_undeclared_name(self) -> None:
+        check = CheckDefinition(relation=RelationId("governs"))
+
+        assert check.resolve_mode(ModeName("Default")) is None

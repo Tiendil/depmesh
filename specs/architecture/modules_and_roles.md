@@ -25,8 +25,8 @@ The following modules are its direct children.
   It MUST NOT contain narrower subsystem concepts merely because multiple modules use them.
   It MUST remain independent of subsystem rules, configuration and workspace specifics, and CLI and rendering concerns.
 - `depmesh.discovery` owns relations, their rules, and dependency queries.
-- `depmesh.checks` owns file selector and check definitions.
-  It validates each check's references to relations and other checks.
+- `depmesh.checks` owns file selector definitions, check definitions, and check mode resolution.
+  It validates each check's references to relations, other checks, and file selectors.
 - `depmesh.expressions` owns the syntax of selection and rule expressions and parses them into typed selections from `depmesh.filesets`.
   It MUST remain independent of rule declarations, workspace loading, and filesystem access.
 - `depmesh.filesets` owns named filesets, selection expressions, bindings, property definitions and resolution, membership, and member discovery.
@@ -158,6 +158,7 @@ It MUST compile the validated configuration yielded by the shared project scope.
 Compiled workspaces MUST contain relations with their compiled rules, independent of the input file shape and without copies of the active project path or root.
 Compiled workspaces MUST retain each file selector's command by selector name.
 Compiled workspaces MUST retain each check definition by name, including the relation ID as declared.
+Each check definition MUST store only its explicitly declared modes.
 Each configuration-dependent command MUST bind one compiled workspace through a shared context value.
 The workspace binding MUST remain active through command execution and output finalization.
 Runtime access to the compiled workspace and its catalog definitions MUST go through the active binding.
