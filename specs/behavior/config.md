@@ -166,17 +166,23 @@ For each unknown relation reference, the diagnostic MUST identify the check name
 For each unknown prerequisite or self-reference, the diagnostic MUST identify the declaring check and the offending name.
 Declaring a check MUST leave relation rules and dependency query results unchanged.
 
-### Filtering checks by relation
+### Filtering checks by name and relation
 
-Without a relation filter, Depmesh MUST select all configured checks.
-With one or more relation IDs, Depmesh MUST select every check whose relation matches any requested relation.
+Depmesh MUST accept check names and relation IDs as independent filters on configured checks.
+An omitted or empty filter MUST impose no restriction.
+With neither filter, Depmesh MUST select all configured checks.
+Otherwise, a check MUST match at least one value in each nonempty filter to be selected.
 The canonical and reverse IDs MUST match the same checks, regardless of which ID each check declares.
+
 Depmesh MUST return each matching check once in declaration order and preserve its declared relation ID.
 A declared relation with no checks MUST contribute no matches.
+When no check satisfies all supplied filters, Depmesh MUST return an empty selection if the filters are valid.
 
-Depmesh MUST report each distinct unknown relation ID once in order of first occurrence.
-Any unknown ID MUST fail the entire selection as an argument error without returning partial results.
-Filtering checks by relation MUST NOT resolve modes or run file selectors.
+Depmesh MUST validate each filter against the full configuration, independently of the other filter.
+Depmesh MUST report unknown check names first, followed by unknown relation IDs.
+Within each filter, Depmesh MUST report each distinct unknown value once in order of first occurrence.
+Any unknown value MUST fail the entire selection as an argument error without returning partial results.
+Filtering checks MUST NOT resolve modes or run file selectors.
 
 ### Check modes
 

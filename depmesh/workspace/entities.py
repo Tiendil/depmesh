@@ -11,8 +11,8 @@ from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.core.errors import EnvironmentErrors
 from llm_tool_cli.core.result import Err, Ok, Result
 
-from depmesh.checks.entities import CheckDefinitions, FileSelectorDefinitions
-from depmesh.checks.errors import UnknownRelationFilter
+from depmesh.checks.entities import CheckDefinitions, CheckName, FileSelectorDefinitions
+from depmesh.checks.errors import UnknownCheck, UnknownRelationFilter
 from depmesh.discovery.entities import Relation, Rule, RuleExpressionText
 from depmesh.domain.entities import RelationDescription, RelationDirection, RelationId
 from depmesh.expressions import RuleExpressionInput, SelectionInput
@@ -118,20 +118,35 @@ class Workspace(BaseEntity):
             )
         }
 
-    def select_checks_by_relation(self, relation_filters: Sequence[RelationId] = ()) -> Result[CheckDefinitions]:
-        """Select checks by either relation ID, preserving their declared directions."""
-        if not relation_filters:
+    def select_checks(
+        self, *, check_names: Sequence[CheckName] = (), relation_filters: Sequence[RelationId] = ()
+    ) -> Result[CheckDefinitions]:
+        """Select checks matching both filters, in declaration order. An empty filter imposes no restriction."""
+        if not check_names and not relation_filters:
             return Ok(self.checks)
 
-        requested = dict.fromkeys(relation_filters)
-        matched_ids: set[RelationId] = set()
-        for relation in self.relations:
-            if relation.id in requested or relation.reverse_id in requested:
-                matched_ids.update((relation.id, relation.reverse_id))
+        names = dict.fromkeys(check_names)
+        problems: EnvironmentErrors = [UnknownCheck(check=name) for name in names if name not in self.checks]
 
-        problems: EnvironmentErrors = [
-            UnknownRelationFilter(relation=name) for name in requested if name not in matched_ids
-        ]
+        matched_ids: set[RelationId] = set()
+        if relation_filters:
+            requested = dict.fromkeys(relation_filters)
+            for relation in self.relations:
+                if relation.id in requested or relation.reverse_id in requested:
+                    matched_ids.update((relation.id, relation.reverse_id))
+
+            problems.extend(
+                UnknownRelationFilter(relation=relation_id)
+                for relation_id in requested
+                if relation_id not in matched_ids
+            )
+
         if problems:
             return Err(problems)
-        return Ok({name: check for name, check in self.checks.items() if check.relation in matched_ids})
+        return Ok(
+            {
+                name: check
+                for name, check in self.checks.items()
+                if (not names or name in names) and (not relation_filters or check.relation in matched_ids)
+            }
+        )

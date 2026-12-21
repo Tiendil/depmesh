@@ -406,44 +406,61 @@ class TestWorkspace:
             },
         )
 
-    def test_select_checks_by_relation__omitted_filters_select_all_checks(self, compiled: Workspace) -> None:
-        assert list(compiled.select_checks_by_relation().unwrap().items()) == list(compiled.checks.items())
+    def test_select_checks__omitted_filters_select_all_checks(self, compiled: Workspace) -> None:
+        assert list(compiled.select_checks().unwrap().items()) == list(compiled.checks.items())
 
     @pytest.mark.parametrize(
-        ("filters", "expected"),
+        ("names", "relations", "expected"),
         [
-            ([], ["review", "coverage", "audit", "links", "strict"]),
-            (["governs"], ["review", "audit", "strict"]),
-            (["governed_by"], ["review", "audit", "strict"]),
-            (["tests", "governs", "governed_by", "tests"], ["review", "coverage", "audit", "strict"]),
-            (["owned_by"], []),
+            ([], [], ["review", "coverage", "audit", "links", "strict"]),
+            (["strict", "review", "strict"], [], ["review", "strict"]),
+            ([], ["governs"], ["review", "audit", "strict"]),
+            ([], ["governed_by"], ["review", "audit", "strict"]),
+            ([], ["tests", "governs", "governed_by", "tests"], ["review", "coverage", "audit", "strict"]),
+            ([], ["owned_by"], []),
+            (["strict", "links", "coverage", "review"], ["tests", "governs"], ["review", "coverage", "strict"]),
+            (["coverage"], ["governs"], []),
         ],
     )
-    def test_select_checks_by_relation__matches_either_id_in_check_declaration_order(
-        self, compiled: Workspace, filters: list[str], expected: list[str]
+    def test_select_checks__intersects_names_and_relations_in_check_declaration_order(
+        self, compiled: Workspace, names: list[str], relations: list[str], expected: list[str]
     ) -> None:
         expected_checks = [(CheckName(name), compiled.checks[CheckName(name)]) for name in expected]
 
-        selected = compiled.select_checks_by_relation([RelationId(value) for value in filters]).unwrap()
+        selected = compiled.select_checks(
+            check_names=[CheckName(name) for name in names],
+            relation_filters=[RelationId(value) for value in relations],
+        ).unwrap()
 
         assert list(selected.items()) == expected_checks
 
-    def test_select_checks_by_relation__reports_each_unknown_id_once_in_request_order(
+    def test_select_checks__rejects_unknown_names_without_relation_filters(self, compiled: Workspace) -> None:
+        missing = CheckName("missing")
+
+        assert compiled.select_checks(check_names=[missing]).unwrap_err() == [check_errors.UnknownCheck(check=missing)]
+
+    def test_select_checks__reports_distinct_unknown_names_then_relations_in_request_order(
         self, compiled: Workspace
     ) -> None:
-        unknown, wrong_case = RelationId("unknown"), RelationId("Governs")
+        missing, wrong_name = CheckName("missing"), CheckName("Review")
+        unknown, wrong_id = RelationId("unknown"), RelationId("Governs")
 
-        result = compiled.select_checks_by_relation([unknown, RelationId("tests"), wrong_case, unknown])
+        result = compiled.select_checks(
+            check_names=[missing, CheckName("coverage"), wrong_name, missing],
+            relation_filters=[unknown, RelationId("tests"), wrong_id, unknown],
+        )
 
         assert result.unwrap_err() == [
+            check_errors.UnknownCheck(check=missing),
+            check_errors.UnknownCheck(check=wrong_name),
             check_errors.UnknownRelationFilter(relation=unknown),
-            check_errors.UnknownRelationFilter(relation=wrong_case),
+            check_errors.UnknownRelationFilter(relation=wrong_id),
         ]
 
-    def test_select_checks_by_relation__rejects_unknown_ids_even_without_checks(self) -> None:
+    def test_select_checks__rejects_unknown_relation_ids_even_without_checks(self) -> None:
         compiled = Workspace(catalog=make_catalog(), relations=())
         unknown = RelationId("unknown")
 
-        assert compiled.select_checks_by_relation([unknown]).unwrap_err() == [
+        assert compiled.select_checks(relation_filters=[unknown]).unwrap_err() == [
             check_errors.UnknownRelationFilter(relation=unknown)
         ]

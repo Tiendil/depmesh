@@ -231,8 +231,6 @@ description = "Check for all inconsistencies between an artifact and its specifi
 
 Set `relation` to the canonical ID or the reverse ID to specify processing order within the check. For a chain `a → b → c`, `governs` gives `(a, b)` precedence over `(b, c)`. With `governed_by`, `(b, c)` takes precedence. The source and target of each pair stay the same.
 
-Filtering checks by either `governs` or `governed_by` selects both consistency checks. For `dependencies`, each ID selects a single query direction. The CLI currently validates check definitions without offering check selection.
-
 If you include `description`, supply a nonempty string explaining what the check assesses.
 
 `strict_consistency` uses the default statuses `["passed", "failed", "pending"]`. The `statuses` array replaces that list for `incremental_consistency` alone. Its possible results are `inconsistent` and `consistent`.
@@ -252,6 +250,16 @@ prerequisites = ["strict_consistency"]
 For `@/src/app.py`, checking the module against `@/specs/python.md` takes precedence over checking its coverage in `@/src/tests/test_app.py`. A consistency check for `@/src/worker.py` shares no file with that coverage check.
 
 List each prerequisite once by its case-sensitive check name. Omitting `prerequisites` means the check has none. You can refer to checks declared later. Neither declaration order nor array order sets priority. Distinct checks can name each other, but a check cannot name itself.
+
+### Filter Checks by Name and Relation
+
+The CLI currently validates check definitions without offering check selection. Filtering checks by either `governs` or `governed_by` selects both consistency checks. For `dependencies`, each ID selects a single query direction.
+
+An omitted or empty filter imposes no restriction. With no filters, all configured checks match. Filtering checks leaves mode resolution and file selection to separate steps.
+
+Values within one filter are alternatives. When you supply both check names and relation IDs, each check must match both filters. For example, requesting `strict_consistency` and `test_coverage` with `governed_by` selects only `strict_consistency`.
+
+Requesting only `test_coverage` with `governed_by` selects no checks because `test_coverage` assesses `tested_by`. An unknown check name or relation ID fails the whole request.
 
 ### Define Check Modes
 
