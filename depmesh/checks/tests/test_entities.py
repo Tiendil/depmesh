@@ -4,7 +4,61 @@ import pydantic
 import pytest
 from llm_tool_cli.core.entities import BaseEntity
 
-from depmesh.checks.entities import CheckDefinition, CheckName
+from depmesh.checks.entities import CheckDefinition, CheckName, FileSelectorDefinitions, FileSelectorName
+
+
+class SelectorTable(BaseEntity):
+    file_selectors: FileSelectorDefinitions
+
+
+class TestFileSelectorName:
+    @pytest.mark.parametrize("name", ["", "2_branch", "-branch", "branch ", "ñ", 42])
+    def test_model_validate__rejects_invalid_selector_names(self, name: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            SelectorTable.model_validate({"file_selectors": {name: ["tool"]}})
+
+        (error,) = caught.value.errors()
+        assert "file selector name" in error["msg"]
+
+
+class TestValidateDeclaredFileSelectorName:
+    def test_rejects_reserved_name(self) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            SelectorTable.model_validate({"file_selectors": {"all": ["tool"]}})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("file_selectors", "all", "[key]")
+        assert "reserved" in error["msg"]
+
+    @pytest.mark.parametrize("name", ["All", "ALL", "_", "all.changed-2"])
+    def test_accepts_other_valid_names(self, name: str) -> None:
+        table = SelectorTable.model_validate({"file_selectors": {name: ["tool"]}})
+
+        assert table.file_selectors == {FileSelectorName(name): ("tool",)}
+
+
+class TestValidateFileSelectorCommand:
+    @pytest.mark.parametrize("command", [["tool"], [" ", "", " --arg ", "--arg", "--arg"]])
+    def test_preserves_each_command_item(self, command: list[str]) -> None:
+        table = SelectorTable.model_validate({"file_selectors": {"changed": command}})
+
+        assert table.file_selectors[FileSelectorName("changed")] == tuple(command)
+
+    @pytest.mark.parametrize("command", ["tool --arg", {"command": "tool"}, {"tool"}, None, [], ["", "arg"]])
+    def test_requires_an_array_with_an_executable(self, command: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            SelectorTable.model_validate({"file_selectors": {"changed": command}})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("file_selectors", "changed")
+
+    @pytest.mark.parametrize(("command", "position"), [([42], 0), (["tool", False], 1), (["tool", b"raw"], 1)])
+    def test_requires_string_items(self, command: list[object], position: int) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            SelectorTable.model_validate({"file_selectors": {"changed": command}})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("file_selectors", "changed", position)
 
 
 class TestCheckName:

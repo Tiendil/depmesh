@@ -10,3 +10,4 @@
 - Added optional named checks for either direction of a relation, with validation during configuration loading.
 - Added an optional ordered `statuses` array to each check and reserved `pending` for assessments without a result.
 - Added optional `prerequisites` to check definitions and validated references to other checks during configuration loading.
+- Added the optional `file_selectors` table for declaring named commands without running them during configuration loading.

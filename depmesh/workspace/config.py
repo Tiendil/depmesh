@@ -24,4 +24,9 @@ def validate_declarations(config: Config) -> Result[None]:
 
 def construct_workspace(config: Config) -> Workspace:
     """Compile the configuration accepted by project validation."""
-    return Workspace(catalog=config.catalog, relations=config.declared_relations, checks=config.checks)
+    return Workspace(
+        catalog=config.catalog,
+        relations=config.declared_relations,
+        file_selectors=config.file_selectors,
+        checks=config.checks,
+    )

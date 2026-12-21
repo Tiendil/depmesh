@@ -23,6 +23,7 @@ The configuration MUST accept these top-level fields.
 - `version` — the required integer `3`, validated under the Version contract in `specs/behavior/config.md` in `llm-tool-cli`.
 - `filesets` — a table of named fileset definitions, defaulting to an empty table.
 - `relations` — a table of relation declarations keyed by canonical ID, defaulting to an empty table.
+- `file_selectors` — a table of [file selectors](#file-selectors) keyed by name, defaulting to an empty table.
 - `checks` — a table of [check definitions](#check-definitions) keyed by name, defaulting to an empty table.
 
 Validation MUST reject unknown schema fields.
@@ -74,6 +75,20 @@ Use `artifact` for a generic input and a specific role for the input when the de
 Depmesh MUST apply the same rule semantics to every relation ID.
 Depmesh MUST return only direct relations established by configured rules.
 A rule MAY establish a relation from an artifact to itself.
+
+## File selectors
+
+A file selector names a command that supplies project paths for checks.
+Selector names MUST follow the same case-sensitive [identifier syntax](#identifier-syntax) as check names.
+The `file_selectors` table MUST reject the name `all`, which is reserved for the built-in selection of all files.
+
+Each command MUST be a nonempty array of strings.
+The first string MUST be a nonempty executable name or path.
+Each subsequent string supplies one argument and MAY be empty.
+Depmesh MUST preserve the order and exact text of all strings, including surrounding whitespace.
+
+Configuration loading MUST validate each declaration without checking executable availability or running the command.
+Declaring a file selector MUST leave dependency query results unchanged.
 
 ## Check definitions
 
@@ -256,6 +271,7 @@ Configuration loading MUST enforce the declaration constraints in the following 
 - [TOML structure](#toml-structure), including the schema version and supported fields.
 - [Identifier syntax](#identifier-syntax).
 - [Relations](#relations), including distinct IDs in both directions.
+- [File selectors](#file-selectors), including selector names and command arrays.
 - [Check definitions](#check-definitions), including references to declared relations and prerequisite checks.
 - [Filesets](#filesets), including declared names and acyclic references.
 - [Selection and rule expressions](./expressions.md), including context restrictions and binding availability.

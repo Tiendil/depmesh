@@ -554,6 +554,30 @@ class TestApp:
 
 
 class TestDependencies:
+    def test_discovers_dependencies_without_running_file_selectors(self, tmp_path: Path) -> None:
+        write_project(tmp_path)
+        config_path = tmp_path / "depmesh.toml"
+        marker = tmp_path / "selector-ran"
+        command = [sys.executable, "-c", f"from pathlib import Path\nPath({str(marker)!r}).touch()"]
+        with config_path.open("a", encoding="utf-8") as config:
+            config.write(f"\n[file_selectors]\nprobe = {json.dumps(command)}\n")
+
+        result = CliRunner().invoke(
+            app, ["--config", str(config_path), "-p", "automation", "dependencies", "@/src/a.py"]
+        )
+
+        assert result.exit_code == 0, result.stdout
+        assert not marker.exists()
+        assert cell_payloads(json_lines(result.stdout)) == [
+            {
+                "type": "dependency",
+                "relation": "tests",
+                "dependency": "@/tests/test_a.py",
+                "state": "present",
+                "content": None,
+            }
+        ]
+
     @pytest.mark.parametrize(
         ("relation", "artifact", "dependency", "state"),
         [
@@ -1233,6 +1257,14 @@ target = 'glob("~/tests/*.py")'
             (
                 'version = 3\n[checks.2_audit]\nrelation = "governs"\n',
                 "Invalid check name '2_audit'",
+            ),
+            (
+                'version = 3\n[file_selectors]\nall = ["tool"]\n',
+                "`all` is reserved",
+            ),
+            (
+                'version = 3\n[file_selectors]\nchanged = ["", "branch"]\n',
+                "nonempty executable name or path",
             ),
             (
                 'version = 3\n[relations.governs]\nreverse_id = "governed_by"\n'

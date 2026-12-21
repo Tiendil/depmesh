@@ -9,7 +9,7 @@ from llm_tool_cli.config.errors import ValidationFailed
 from llm_tool_cli.core.errors import EnvironmentError
 
 from depmesh.checks import errors as check_errors
-from depmesh.checks.entities import CheckDefinition, CheckDescription, CheckName
+from depmesh.checks.entities import CheckDefinition, CheckDescription, CheckName, FileSelectorName
 from depmesh.discovery import errors as discovery_errors
 from depmesh.discovery.entities import Rule, RuleExpressionText
 from depmesh.discovery.query import query_fileset_dependencies
@@ -209,7 +209,27 @@ class TestConstructWorkspace:
 
         assert not compiled_workspace.relations
         assert not compiled_workspace.catalog.definitions
+        assert compiled_workspace.file_selectors == {}
         assert compiled_workspace.checks == {}
+
+    def test_preserves_named_file_selector_commands_without_executable_lookup(self, tmp_path: Path) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text(
+            """version = 3
+[file_selectors]
+"Branch.changes-2" = [" ./no such tool ", "--base", "", " main "]
+"branch.changes-2" = ["./missing"]
+""",
+            encoding="utf-8",
+        )
+
+        config = load_config(config_path, Config).unwrap()
+        validate_declarations(config).unwrap()
+
+        assert construct_workspace(config).file_selectors == {
+            FileSelectorName("Branch.changes-2"): (" ./no such tool ", "--base", "", " main "),
+            FileSelectorName("branch.changes-2"): ("./missing",),
+        }
 
     def test_preserves_named_checks_and_their_relation_directions(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"

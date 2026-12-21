@@ -18,6 +18,33 @@ CheckStatus = Annotated[_CheckStatus, pydantic.StringConstraints(strict=True, mi
 PENDING = CheckStatus("pending")
 
 
+class FileSelectorName(Identifier):
+    __slots__ = ()
+    label = "file selector name"
+
+
+def _validate_declared_file_selector_name(name: FileSelectorName) -> FileSelectorName:
+    if name == "all":
+        raise ValueError("`all` is reserved for the built-in file selection")
+    return name
+
+
+def _validate_file_selector_command(value: object) -> object:
+    if not isinstance(value, (list, tuple)) or not value:
+        raise ValueError("a file selector command must be a nonempty array of strings")
+    if value[0] == "":
+        raise ValueError("a file selector command must start with a nonempty executable name or path")
+    return value
+
+
+DeclaredFileSelectorName = Annotated[FileSelectorName, pydantic.AfterValidator(_validate_declared_file_selector_name)]
+FileSelectorDefinition = Annotated[
+    tuple[pydantic.StrictStr, ...],
+    pydantic.BeforeValidator(_validate_file_selector_command),
+]
+FileSelectorDefinitions = Mapping[DeclaredFileSelectorName, FileSelectorDefinition]
+
+
 class CheckName(Identifier):
     __slots__ = ()
     label = "check name"

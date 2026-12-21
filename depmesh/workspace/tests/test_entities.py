@@ -4,7 +4,7 @@ import pydantic
 import pytest
 from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.checks.entities import CheckName
+from depmesh.checks.entities import CheckName, FileSelectorName
 from depmesh.discovery.entities import Relation, Rule, RuleExpressionText
 from depmesh.domain.entities import RelationDescription, RelationId
 from depmesh.filesets import ExactPathSelection, PropertySelection
@@ -96,15 +96,18 @@ class TestConfig:
                 "version": 3,
                 "filesets": {"docs": {"files": "@/README.md", "properties": {"Doc.kind": "docs"}}},
                 "relations": {"Doc.links": {"reverse_id": "linked-by"}},
+                "file_selectors": {"Doc.changes": ["changed-files"]},
                 "checks": {"Doc.audit": {"relation": "linked-by"}},
             }
         )
 
         (relation,) = config.relations
+        (selector,) = config.file_selectors
         (check,) = config.checks
         (prop,) = config.filesets[FilesetName("docs")].properties
         assert isinstance(relation, RelationId)
         assert isinstance(config.relations[relation].reverse_id, RelationId)
+        assert isinstance(selector, FileSelectorName)
         assert isinstance(check, CheckName)
         assert isinstance(config.checks[check].relation, RelationId)
         assert isinstance(prop, PropertyName)
@@ -210,6 +213,14 @@ class TestConfig:
     def test_model_validate__rejects_invalid_relations(self, relations: object) -> None:
         with pytest.raises(pydantic.ValidationError):
             Config.model_validate({"version": 3, "relations": relations})
+
+    @pytest.mark.parametrize("selectors", [[], "tool", [["tool"]]])
+    def test_model_validate__requires_file_selectors_table(self, selectors: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            Config.model_validate({"version": 3, "file_selectors": selectors})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("file_selectors",)
 
     @pytest.mark.parametrize(
         "checks",

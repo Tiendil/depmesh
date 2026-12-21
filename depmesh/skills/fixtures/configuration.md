@@ -7,6 +7,7 @@
 - `version` selects the configuration format.
 - `filesets` defines named groups of files and optional properties for their members.
 - `relations` names both query directions for each relationship. Each relation's `rules` determine which pairs of files it connects.
+- `file_selectors` names commands that supply project paths for checks.
 - `checks` names the assessments defined for those relations.
 
 This release of Depmesh accepts `version = 3`. The number identifies the configuration format, independently of the package version. A release that requires edits to valid configurations or changes their meaning incompatibly increments this number once and provides a migration step. For an existing file in an older format, run `depmesh -p llm skill migrations`.
@@ -35,9 +36,9 @@ The `production` fileset selects Python files under `src/` outside `tests/` dire
 
 ### Identifiers
 
-Relation IDs, check names, and property names are case-sensitive. For example, `docs.Links` and `docs.links` are distinct IDs. Use the same spelling in declarations, references, and CLI filters.
+Relation IDs, file selector names, check names, and property names are case-sensitive. Start each with an ASCII letter or underscore. Later characters can also be ASCII digits, dots, or hyphens. For example, `docs.Links` and `docs.links` are distinct IDs. Use the same spelling in declarations, references, and CLI filters.
 
-Quote dotted TOML keys, as in `[relations."docs.Links"]`, `[checks."review.All"]`, and `properties = { "doc.kind" = "guide" }`. In a selector, write the property name without quotes, as in `documents[doc.kind=$K]`. Dots and hyphens are valid inside property names. Variables and glob captures use ASCII letters, digits, and underscores and start with a letter or underscore.
+Quote dotted TOML keys, as in `[relations."docs.Links"]`, `[checks."review.All"]`, and `properties = { "doc.kind" = "guide" }`. In a property selector, write the property name without quotes, as in `documents[doc.kind=$K]`. Variables and glob captures use ASCII letters, digits, and underscores and start with a letter or underscore.
 
 ## Select Files
 
@@ -187,6 +188,22 @@ Suppose `@/src/tests/test_app.py` exists and `@/src/app.py` is missing.
 
 With `python_files = "@/src/**/*.py | @/src/app.py"`, the exact path lets the second query return `@/src/app.py (missing)`.
 
+## Declare File Selectors
+
+Use the optional `file_selectors` table to name commands that supply project paths for checks. In this example, the project provides the `changed-files` script.
+
+```toml
+[file_selectors]
+branch_changes = ["./bin/changed-files", "branch"]
+uncommitted_changes = ["./bin/changed-files", "uncommitted"]
+```
+
+Use the same naming rules as for checks. Depmesh reserves `all` for selecting all files.
+
+Put the nonempty executable name or path first. Give each argument its own string. Depmesh preserves spaces and empty arguments, so `["./bin/changed-files", "src/my app", ""]` supplies two arguments.
+
+Depmesh validates and stores the declarations without checking whether the executable exists or running it. Declaring a selector leaves dependency queries unchanged.
+
 ## Define Checks
 
 A check definition names one assessment of a relation. Several checks can use the same relation. For example, add these definitions to the opening configuration to distinguish newly introduced inconsistencies from a full review.
@@ -226,7 +243,9 @@ Depmesh validates these definitions when it loads the configuration. It does not
 
 ## Check the Configuration
 
-Run `relations` to validate the configuration, including any check definitions. On success it lists the relation IDs. Use `filesets inspect` to see which filesets match each path and how their properties resolve.
+Run `relations` to validate the configuration, including file selectors and checks. On success it lists the relation IDs. If you have declared no relations, the command exits with status `0` and prints nothing.
+
+Use `filesets inspect` to see which filesets match each path and how their properties resolve.
 
 ```bash
 depmesh -p llm relations

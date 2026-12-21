@@ -48,6 +48,7 @@ Configuration MUST describe `depmesh.toml`, the configuration root, and the [cur
 It MUST explain the following.
 
 - Paired relation IDs and rules with shared variables.
+- How to declare file selector commands, the reserved name `all`, and what Depmesh validates without running them.
 - Named check definitions and their choice of relation direction.
 - The default check statuses, how to replace them for one check, and the meaning of `pending`.
 - How to name prerequisite checks and when a prerequisite declares precedence between assessments.
