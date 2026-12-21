@@ -11,7 +11,7 @@ from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.paths import ProjectPathId, is_project_path_id
 
 from depmesh.domain import Identifier
-from depmesh.domain.entities import FileState
+from depmesh.domain.entities import FileDigest, FileState
 
 if TYPE_CHECKING:
     from depmesh.filesets.properties import PropertyTemplate
@@ -235,7 +235,6 @@ class VariableConstraint(Constraint):
 PropertyConstraint = LiteralConstraint | VariableConstraint
 
 
-FileDigest = NewType("FileDigest", bytes)
 type FileDigests = dict[ProjectPathId, FileDigest | None]
 
 

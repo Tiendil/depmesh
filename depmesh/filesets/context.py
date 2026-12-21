@@ -12,8 +12,8 @@ from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId, ResolvedProjectPath, resolve_project_path
 from llm_tool_cli.paths.errors import PathResolutionFailed
 
-from depmesh.domain.entities import FileState
-from depmesh.filesets.entities import FileDigest, FileDigests
+from depmesh.domain.entities import FileDigest, FileState
+from depmesh.filesets.entities import FileDigests
 from depmesh.filesets.errors import FileReadFailed
 
 

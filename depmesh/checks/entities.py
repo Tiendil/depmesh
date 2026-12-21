@@ -9,7 +9,7 @@ from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.domain import Identifier
-from depmesh.domain.entities import RelationId
+from depmesh.domain.entities import FileDigest, RelationId
 
 _CheckDescription = NewType("_CheckDescription", str)
 _CheckStatus = NewType("_CheckStatus", str)
@@ -101,6 +101,21 @@ class CheckFileSelection(BaseEntity):
 class CheckName(Identifier):
     __slots__ = ()
     label = "check name"
+
+
+RecordId = NewType("RecordId", int)
+
+
+class RecordIdentity(BaseEntity):
+    """Inputs that identify an assessment, with endpoints in canonical rule order."""
+
+    model_config = pydantic.ConfigDict(ser_json_bytes="hex", val_json_bytes="hex")
+
+    check: CheckName
+    source: ProjectPathId
+    source_digest: FileDigest | None
+    target: ProjectPathId
+    target_digest: FileDigest | None
 
 
 class CheckDefinition(BaseEntity):

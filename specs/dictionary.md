@@ -31,6 +31,9 @@ The following topics are out of scope:
 - `relation id` — the identifier used to query one direction of a configured relation.
 - `relation description` — optional text that describes the results of one query direction.
 - `check definition` — a named assessment of one relation, declared as a `check` in configuration.
+- `check record` — one named check applied to a canonical source and target with their observed file digests.
+- `record identity` — the combination of check name, ordered paths, and file digests used to match a check record.
+- `record ID` — the integer a database assigns to a stored check record.
 - `rule` — a declaration that establishes a relation between artifacts selected by its source and target expressions.
 - `protocol` — a CLI output contract selected by `--protocol`.
 - `human protocol` — output protocol optimized for terminal users.

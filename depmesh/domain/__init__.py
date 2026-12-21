@@ -1,6 +1,7 @@
 from depmesh.domain.entities import (
     ArtifactId,
     Dependency,
+    FileDigest,
     FileState,
     RelationDescription,
     RelationDirection,
@@ -11,6 +12,7 @@ from depmesh.domain.ids import Identifier
 __all__ = [
     "ArtifactId",
     "Dependency",
+    "FileDigest",
     "FileState",
     "Identifier",
     "RelationDescription",

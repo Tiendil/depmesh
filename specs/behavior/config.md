@@ -8,7 +8,7 @@ This document describes Depmesh configuration and the rules that establish relat
 
 This specification applies to the configuration file and its validation.
 It covers the observable behavior of check selection, file selectors, and filesystem-backed dependency discovery.
-It also covers file digests for project paths.
+It also covers file digests for project paths and the identity of check records.
 
 ## Configuration file discovery
 
@@ -284,6 +284,27 @@ A pair that matches several checks MUST appear once under each matching check.
 With no participating checks, Depmesh MUST return an empty result.
 
 Depmesh MUST stop at the first discovery failure and return its diagnostics unchanged without returning partial results.
+
+### Check record identity
+
+Two assessments MUST have the same record identity exactly when all of the following match.
+
+- The check name.
+- The canonical source path and its [file digest](#file-digests).
+- The canonical target path and its [file digest](#file-digests).
+
+Both paths MUST be normalized and follow [canonical rule order](#rules), whichever relation ID the check declares.
+Each endpoint MUST supply its digest or an explicit `None` for a missing file.
+Two missing values at the same endpoint MUST compare equal.
+A missing value MUST differ from every file digest, including the digest of an empty file.
+
+The record identity MUST depend only on those inputs, regardless of the check's mode or other settings.
+Restoring the same file contents at the same paths MUST restore the previous identity for that check.
+
+The database MUST assign each new check record a unique integer record ID.
+The database MUST allow at most one stored record per identity, including identities with missing files.
+A retained record MUST keep its ID.
+The database MUST NOT reassign a deleted record's ID, even when the same identity is stored again.
 
 ## Filesets
 

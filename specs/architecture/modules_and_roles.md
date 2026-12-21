@@ -22,6 +22,7 @@ The following modules are its direct children.
 
 - `depmesh.core` owns project error bases and domain-independent utilities.
 - `depmesh.domain` owns universal Depmesh concepts and pure shared logic.
+  It owns the shared file state and file digest types.
   It MUST NOT contain narrower subsystem concepts merely because multiple modules use them.
   It MUST remain independent of subsystem rules, configuration and workspace specifics, and CLI and rendering concerns.
 - `depmesh.discovery` owns relations, their rules, and dependency queries.
@@ -29,6 +30,7 @@ The following modules are its direct children.
   Both operations MUST remain independent of checks and their pair selection policies.
   Callers MUST be able to share the fileset discovery cache between these operations within a single selection.
 - `depmesh.checks` owns file selector definitions, check definitions, and check mode resolution.
+  It MUST represent the immutable record identity and the integer record ID as distinct types.
   It validates each check's references to relations, other checks, and file selectors.
   It resolves a requested mode across the supplied checks.
   Mode resolution MUST remain independent of the active workspace and file selector cache.

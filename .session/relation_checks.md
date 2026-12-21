@@ -20,7 +20,9 @@ Check composition, managing child agents, concurrent edits during a check and da
 
 - `relation pair` — one configured relation connecting a particular source and target in the order established by its rule.
 - `check definition` — a named assessment of one relation, called a `check` in configuration.
-- `check record` — one named check applied to specific versions of a relation pair's source and target files.
+- `check record` — one named check applied to a canonical source and target with their observed file digests.
+- `record identity` — the combination of check name, ordered paths, and file digests used to match a check record.
+- `record ID` — the integer a database assigns to a stored check record.
 - `check result` — a completed assessment consisting of a result status and an optional report.
 - `status` — `pending` for a record without a result, or the result status for a completed assessment.
 - `file selector` — a named command that supplies project paths.
@@ -64,18 +66,18 @@ Use [`delete --unconfigured`](#deleting-records-of-unconfigured-checks) to remov
 
 A coordinator MUST be able to manage the check queue and submit results using only the Depmesh CLI.
 It can scan once and then request successive batches of pending records.
-Depmesh handles SQLite access, relation discovery and identifier generation.
+Depmesh handles SQLite access, relation discovery and record lookup.
 
 ```sh
 depmesh checks scan --mode feature
 depmesh checks summary
 depmesh -p automation checks query --status pending --limit 10
-depmesh checks mark passed --record r17
-depmesh checks mark failed --record r18 --report "The timeout is 30 seconds. The specification requires 60."
+depmesh checks mark passed --record 17
+depmesh checks mark failed --record 18 --report "The timeout is 30 seconds. The specification requires 60."
 depmesh checks query --status failed
 ```
 
-Here `r17` and `r18` stand for record IDs returned by the pending query, which can include records from earlier scans.
+Here `17` and `18` are record IDs returned by the pending query, which can include records from earlier scans.
 This query uses queue order. Add [`--frontier`](#frontier) to respect dependencies between records before taking a batch.
 
 ## Configuration
@@ -255,27 +257,25 @@ depmesh checks scan --mode grooming
 If `branch_changes` returns `rules.md` and `app.py`, feature mode selects the pair for `app.py`.
 Grooming also includes `worker.py` because the specification changed.
 If only `rules.md` changes, feature mode selects neither pair.
-Observing its changed checksum still [invalidates records referencing the old version](#changes-to-file-versions), but this scan queues no replacements.
+Observing its changed digest still [invalidates records referencing the old version](#changes-to-file-versions), but this scan queues no replacements.
 
 ## Record identity and reuse
 
 The canonical relation ID and the normalized source and target paths uniquely identify a relation pair.
 File edits and reverse lookups preserve this identity.
 
-Depmesh MUST identify each check record in the selected cache solely by the ordered tuple `(check, source, target)`.
-
-- `check` is the configured check name.
-  Its declaration identifies the relation, whose rule determines the canonical order of the files.
-- `source` and `target` each identify a file by its normalized project path and the checksum of its contents at scan time.
-
-Every record MUST retain the paths and file versions for both endpoints.
+Depmesh MUST match records by [check record identity](../specs/behavior/config.md#check-record-identity).
+Every record MUST retain the check name, both normalized paths in canonical rule order and both [file digests](../specs/behavior/config.md#file-digests) at scan time.
 The [file existence rules](../specs/behavior/config.md#file-existence) determine eligibility.
 Depmesh MUST accept any pair established by discovery, including eligible missing paths.
-For a missing file, Depmesh MUST use a distinct missing value in place of a checksum so that creating an empty file changes the record ID.
+Creating an empty file at a missing path changes the record identity.
 
-Each tuple MUST have a unique, opaque `record_id`.
-When a scan encounters the same tuple again, it MUST use the same `record_id` and reuse any retained result, including after a file revert.
-The caller MUST be able to select this record with `--record RECORD_ID`.
+The database MUST assign each new record a unique integer ID.
+When a scan matches a retained record, it MUST reuse that record's ID and any result, including after a file revert.
+If the record was deleted, a new record for the same identity MUST receive a fresh ID.
+Record IDs are local to the selected database.
+The caller MUST be able to select an [eligible record](#record-filters) by its ID with `--record RECORD_ID`.
+`mark` accepts only visible current records.
 
 Changing only the check description, selection policy, mode or direction of discovery MUST preserve record IDs and cached results.
 Changing `prerequisites` or switching between the two IDs of the same relation MUST also preserve record IDs and results.
@@ -295,7 +295,7 @@ For a file subset, Depmesh MUST also check selected paths already referenced by 
 
 When a scan observes a file version, Depmesh MUST compare it with the version stored for that path in every visible current record.
 This comparison applies across checks and to either endpoint, including records outside the scan scope.
-A change between a checksum and the [missing value](#record-identity-and-reuse) also counts as a version change.
+A change between a digest and the [missing value](../specs/behavior/config.md#file-digests) also counts as a version change.
 
 For each record referencing a different version of the observed file, Depmesh MUST do the following.
 
@@ -425,7 +425,7 @@ The policy MAY be omitted for `--all`.
 Depmesh MUST reject conflicting selections, unknown selectors or policies, and `--match` alone.
 It MUST reject any use of `--mode` together with a direct selection or `--match`.
 Only an explicit selector or named mode can invoke a selector script when filtering stored records.
-Filtering MUST NOT trigger relation discovery or recompute file checksums.
+Filtering MUST NOT trigger relation discovery or recompute file digests.
 An empty selection MUST leave the records and queue order unchanged.
 
 Each `mark` or `delete` invocation MUST select its matches before changing any record and apply all changes in one transaction.
@@ -557,7 +557,7 @@ Records in a cycle can reach one another and MUST NOT block one another.
 A matching record belongs to the frontier exactly when no matching record in another group precedes it, directly or transitively.
 Paths through nonmatching visible current records MUST preserve precedence.
 Obsolete records, records of unconfigured checks and pairs without a current record MUST NOT contribute paths.
-Depmesh MUST NOT discover relations or compute checksums to fill gaps during a query.
+Depmesh MUST NOT discover relations or compute file digests to fill gaps during a query.
 
 For example, consider the three `governs` records in the order above.
 
@@ -733,16 +733,20 @@ Depmesh MUST use the following tables for relation checks.
 | `artifacts` | `id`, `path` | Primary key `id`, unique normalized project path |
 | `check_names` | `id`, `name` | Primary key `id`, unique check name |
 | `statuses` | `id`, `name` | Primary key `id`, unique status name |
-| `check_records` | `id`, `record_id`, `check_id`, `source_id`, `source_checksum`, `target_id`, `target_checksum`, `status_id`, `created_at`, `updated_at` | Primary key `id`, unique `record_id` |
-| `current_records` | `check_id`, `source_id`, `target_id`, `record_ref` | Primary key `(check_id, source_id, target_id)`, unique `record_ref` |
-| `check_reports` | `record_ref`, `report` | Primary key `record_ref` |
+| `check_records` | `id`, `check_id`, `source_id`, `source_digest`, `target_id`, `target_digest`, `status_id`, `created_at`, `updated_at` | Primary key `id`, unique record identity |
+| `current_records` | `check_id`, `source_id`, `target_id`, `record_id` | Primary key `(check_id, source_id, target_id)`, unique `record_id` |
+| `check_reports` | `record_id`, `report` | Primary key `record_id` |
 
-Each `id` is an internal integer key.
-`record_ref` in both `current_records` and `check_reports` MUST reference `check_records.id`.
-The CLI uses the deterministic [`record_id`](#record-identity-and-reuse), which MUST be independent of internal keys.
+Each `id` is a database-assigned integer key.
+The CLI MUST expose `check_records.id` as `record_id`.
+The database MUST NOT reuse a deleted `check_records.id`.
+`record_id` in both `current_records` and `check_reports` MUST reference `check_records.id`.
+
+The database MUST enforce uniqueness of `(check_id, source_id, source_digest, target_id, target_digest)` across all stored records.
+For this constraint, two missing values in the same digest column MUST compare equal.
 
 `source_id` and `target_id` reference `artifacts.id`.
-Each record MUST retain its own endpoint checksums, including the distinct missing value for an absent file.
+Each record MUST retain its own endpoint digests, including the distinct missing value for an absent file.
 `check_id` references `check_names.id` and `status_id` references `statuses.id`.
 Depmesh MUST cache the check name and status dictionaries in memory for the duration of database use.
 The dictionaries preserve names used by stored records.
@@ -788,7 +792,7 @@ For a single-record update, pass `record_id` to `mark` through `--record`.
 The [query](#query) with `--fields record_id,target` can return this JSON Lines record for a pending implementation.
 
 ```jsonl
-{"content":null,"id":"cell1","record_id":"r17","target":"@/app.py","type":"check_record"}
+{"content":null,"id":"cell1","record_id":17,"target":"@/app.py","type":"check_record"}
 ```
 
 A successful command MUST exit with zero even when it reports failed checks.

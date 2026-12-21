@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+
 import pydantic
 import pytest
 from llm_tool_cli.core.entities import BaseEntity
@@ -14,8 +16,11 @@ from depmesh.checks.entities import (
     FileSelectorName,
     ModeName,
     PairSelectionPolicy,
+    RecordIdentity,
 )
 from depmesh.domain.entities import RelationId
+
+EMPTY_FILE_DIGEST = hashlib.sha256(b"").digest()
 
 
 class SelectorTable(BaseEntity):
@@ -175,6 +180,52 @@ class TestCheckName:
     def test_model_validate__rejects_invalid_names(self, value: object) -> None:
         with pytest.raises(pydantic.ValidationError):
             self.Model.model_validate({"value": value})
+
+
+class TestRecordIdentity:
+    @pytest.fixture
+    def record_data(self) -> dict[str, object]:
+        return {
+            "check": "audit",
+            "source": "@/z",
+            "source_digest": EMPTY_FILE_DIGEST,
+            "target": "@/a",
+            "target_digest": None,
+        }
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"check": "review"},
+            {"source": "@/other"},
+            {"source_digest": hashlib.sha256(b"changed").digest()},
+            {"source_digest": None},
+            {"target": "@/other"},
+            {"target_digest": EMPTY_FILE_DIGEST},
+            {"source": "@/a", "source_digest": None, "target": "@/z", "target_digest": EMPTY_FILE_DIGEST},
+        ],
+    )
+    def test_eq__distinguishes_each_identity_component(
+        self, record_data: dict[str, object], change: dict[str, object]
+    ) -> None:
+        assert RecordIdentity.model_validate(record_data) != RecordIdentity.model_validate(record_data | change)
+
+    def test_model_validate_json__preserves_binary_digest_and_canonical_endpoint_order(
+        self, record_data: dict[str, object]
+    ) -> None:
+        identity = RecordIdentity.model_validate(record_data)
+
+        restored = RecordIdentity.model_validate_json(identity.model_dump_json())
+
+        assert restored.model_dump() == record_data
+        assert {identity, restored} == {identity}
+
+    @pytest.mark.parametrize("digests", [{}, {"source_digest": b"", "target_digest": b""}])
+    def test_model_validate__requires_explicit_digests_or_none(self, digests: dict[str, bytes]) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            RecordIdentity.model_validate({"check": "audit", "source": "@/z", "target": "@/a", **digests})
+
+        assert {error["loc"] for error in caught.value.errors()} == {("source_digest",), ("target_digest",)}
 
 
 class TestCheckDescription:
