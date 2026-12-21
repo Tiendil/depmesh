@@ -11,9 +11,15 @@ from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, normal
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
 
-from depmesh.discovery.entities import DependencyMatches
+from depmesh.checks.entities import CheckFileSelection
+from depmesh.discovery.entities import DependencyMatches, Relation, RelationPair
 from depmesh.discovery.errors import UnknownRelationFilter
-from depmesh.discovery.query import collect_dependency_matches, resolve_dependency_matches
+from depmesh.discovery.query import (
+    collect_dependency_matches,
+    discover_relation_pairs,
+    discover_relation_paths,
+    resolve_dependency_matches,
+)
 from depmesh.domain.entities import ArtifactId, RelationDirection, RelationId
 from depmesh.filesets import FilesetDiscovery, FilesetMatcher, file_state
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
@@ -43,6 +49,19 @@ def dependencies(
     return output.get().emit(
         [DependenciesCell(result=result, directions=tuple(compiled_workspace.directions_by_id.values()))]
     )
+
+
+@unwrap_to_error
+def discover_check_pairs(
+    discovery: FilesetDiscovery, relation: Relation, selection: CheckFileSelection
+) -> Result[frozenset[RelationPair]]:
+    """Discover canonical pairs for one check using its original file selection."""
+    paths = selection.paths
+    if paths is None:
+        paths = discover_relation_paths(discovery, relation).unwrap()
+
+    pairs = discover_relation_pairs(discovery, relation, paths).unwrap()
+    return Ok(frozenset(pair for pair in pairs if selection.matches_pair(source=pair.source, target=pair.target)))
 
 
 def relations() -> Result[None]:

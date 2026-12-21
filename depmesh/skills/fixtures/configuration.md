@@ -296,7 +296,9 @@ Depmesh resolves the mode before applying a relation filter. Only `incremental_c
 
 If you name checks explicitly, each must exist and support the requested mode. Requesting `feature` for `strict_consistency` fails because that check has no `feature` mode, even if the `tests` filter would exclude it.
 
-Only participating checks request file selections. With `files = "all"`, every related pair matches, even under `both`. If `branch_changes` writes no paths, neither `feature` nor `grooming` matches any pair. Checks that use the same selector share its paths and keep their own pair selection policies.
+Only participating checks request file selections. Checks that use the same selector share its paths and keep their own pair selection policies. If `branch_changes` writes no paths, neither `feature` nor `grooming` matches any pair.
+
+With `files = "all"`, pair discovery starts from all paths discovered on either side of the relation's rules. Every pair it finds matches, even under `both`.
 
 Depmesh requests selectors in check declaration order. The first selector failure stops the request and Depmesh returns no partial selections.
 

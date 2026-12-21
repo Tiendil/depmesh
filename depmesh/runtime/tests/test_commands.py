@@ -12,10 +12,12 @@ from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
 from pytest_mock import MockerFixture
 
+from depmesh.checks.entities import CheckFileSelection, PairSelectionPolicy
 from depmesh.discovery import query
+from depmesh.discovery.entities import RelationPair
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
-from depmesh.filesets import FilesetDefinition, GlobSelection, PropertyTemplate
+from depmesh.filesets import FilesetDefinition, FilesetDiscovery, GlobSelection, PropertyTemplate
 from depmesh.protocol.cells import DependenciesCell, FilesetCell, FilesetMembershipsCell
 from depmesh.runtime import commands
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
@@ -137,6 +139,86 @@ class TestSelectedRelationIds:
         )
 
         assert result.unwrap_err() == [UnknownRelationFilter(relation=RelationId("zeta"))]
+
+
+@pytest.mark.usefixtures("workspace_scope")
+class TestDiscoverCheckPairs:
+    @pytest.mark.parametrize(
+        ("policy", "expected"),
+        [
+            (PairSelectionPolicy.source, {("@/b", "@/c")}),
+            (PairSelectionPolicy.target, {("@/a", "@/b")}),
+            (PairSelectionPolicy.both, set()),
+            (PairSelectionPolicy.either, {("@/a", "@/b"), ("@/b", "@/c")}),
+        ],
+    )
+    def test_applies_policy_to_canonical_pairs_using_only_the_selected_middle_path(
+        self, policy: PairSelectionPolicy, expected: set[tuple[str, str]]
+    ) -> None:
+        config = Config.model_validate(
+            {
+                "version": 3,
+                "filesets": {"a": "@/a", "b": "@/b", "c": "@/c"},
+                "relations": {"links": {"reverse_id": "linked_by", "rules": ["a => b", "b => c"]}},
+            }
+        )
+        validate_declarations(config).unwrap()
+        selection = CheckFileSelection(paths=frozenset({ProjectPathId("@/b")}), policy=policy)
+
+        with workspace.scope(construct_workspace(config)):
+            (relation,) = workspace.get().relations
+            pairs = commands.discover_check_pairs(FilesetDiscovery(), relation, selection).unwrap()
+
+        assert pairs == {
+            RelationPair(source=ProjectPathId(source), target=ProjectPathId(target)) for source, target in expected
+        }
+
+    @pytest.mark.parametrize(
+        ("paths", "expected_sources"),
+        [
+            (None, {"@/src/a.py"}),
+            (frozenset({ProjectPathId("@/src/b.py")}), {"@/src/b.py"}),
+            (frozenset(), set()),
+        ],
+        ids=["unrestricted", "explicit-missing-path", "empty"],
+    )
+    def test_scans_source_glob_once_for_unrestricted_selection_and_skips_it_for_explicit_paths(
+        self,
+        project: PathInput,
+        mocker: MockerFixture,
+        collected_output: CollectingEmitter,
+        paths: frozenset[ProjectPathId] | None,
+        expected_sources: set[str],
+    ) -> None:
+        (project / "src").mkdir()
+        (project / "src/a.py").touch()
+        _, docs = workspace.get().relations
+        selection = CheckFileSelection(paths=paths, policy=PairSelectionPolicy.either)
+        discover = mocker.spy(GlobSelection, "discover_matches")
+
+        pairs = commands.discover_check_pairs(FilesetDiscovery(), docs, selection).unwrap()
+
+        assert pairs == {
+            RelationPair(source=ProjectPathId(source), target=ProjectPathId("@/README.md"))
+            for source in expected_sources
+        }
+        assert discover.call_count == (1 if paths is None else 0)
+        assert collected_output.cells == []
+
+    @pytest.mark.parametrize(
+        "paths", [None, frozenset({ProjectPathId("@/README.md")})], ids=["path-discovery", "pair-discovery"]
+    )
+    def test_preserves_discovery_failure_and_rule_scope(
+        self, project: PathInput, paths: frozenset[ProjectPathId] | None
+    ) -> None:
+        (project / "src").symlink_to(project / "tests")
+        _, docs = workspace.get().relations
+        selection = CheckFileSelection(paths=paths, policy=PairSelectionPolicy.either)
+
+        (error,) = commands.discover_check_pairs(FilesetDiscovery(), docs, selection).unwrap_err()
+
+        assert isinstance(error, InvalidProjectPath)
+        assert error.scope == ("rule `code => readme` (`docs`)", "source", "rule selection", "fileset `code`")
 
 
 @pytest.mark.usefixtures("workspace_scope")

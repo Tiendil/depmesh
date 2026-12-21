@@ -60,6 +60,7 @@ layer = "cli"
 [[modules]]
 path = "depmesh.runtime"
 depends_on = [
+    "depmesh.checks",
     "depmesh.core",
     "depmesh.discovery",
     "depmesh.domain",

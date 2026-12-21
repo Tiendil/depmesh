@@ -259,6 +259,16 @@ For a set of selected paths, Depmesh MUST apply the [pair selection policy](#che
 An empty set MUST match no pairs.
 When both endpoints have the same path, selecting that path MUST count as selecting both endpoints.
 
+### Discovering pairs for a check
+
+Given one relation and a check's [resolved file selection](#resolving-file-selections), Depmesh MUST choose the inputs to [pair discovery](#discovering-relation-pairs-from-supplied-paths) as follows.
+
+- For an unrestricted selection, use all [paths discovered for the relation](#discovering-relation-paths).
+- For a set of selected paths, use exactly that set, even when it is empty.
+
+Depmesh MUST return the set of discovered pairs that [match the original file selection](#matching-a-pair-against-a-file-selection).
+If path or pair discovery fails, Depmesh MUST propagate the failure without returning partial results.
+
 ## Filesets
 
 Depmesh MUST support project-defined filesets and properties across programming languages and project layouts.
