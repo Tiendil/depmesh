@@ -10,6 +10,7 @@ from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutput
 from llm_tool_cli.protocol.output_cells.base import OutputCell, RenderContext
 from llm_tool_cli.protocol.tests.helpers import cell_payloads
 
+from depmesh.checks.entities import CheckName
 from depmesh.discovery.entities import QueryResult
 from depmesh.domain.entities import (
     ArtifactId,
@@ -21,7 +22,14 @@ from depmesh.domain.entities import (
 )
 from depmesh.filesets import PropertyTemplate
 from depmesh.filesets.entities import DeclaredPropertyName, FilesetName, PropertyValue
-from depmesh.protocol.cells import DependenciesCell, FilesetCell, FilesetMembershipsCell, _display_name, relation_cells
+from depmesh.protocol.cells import (
+    CheckScanCell,
+    DependenciesCell,
+    FilesetCell,
+    FilesetMembershipsCell,
+    _display_name,
+    relation_cells,
+)
 
 
 def dependency(relation: str, artifact: str, state: FileState = FileState.present) -> Dependency:
@@ -197,6 +205,52 @@ class TestDependenciesCell:
 
         assert len(outputs) == 1
         assert all(isinstance(output, cell_type) for output in outputs)
+
+
+class TestCheckScanCell:
+    @pytest.fixture
+    def cell(self) -> CheckScanCell:
+        return CheckScanCell(pairs_by_check={CheckName("review"): 3, CheckName("audit"): 0}, files_examined=4)
+
+    def test_model_validate__rejects_journal_delivery(self, cell: CheckScanCell) -> None:
+        assert not cell.is_journal
+        with pytest.raises(pydantic.ValidationError, match="is_journal"):
+            CheckScanCell.model_validate({**cell.model_dump(), "is_journal": True})
+
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__shows_all_counts_in_declaration_order(self, protocol: Protocol, cell: CheckScanCell) -> None:
+        (output,) = cell.render(protocol)
+
+        assert output.kind == "check_scan"
+        assert output.media_type == "text/markdown"
+        assert output.content is not None
+        assert [line.split() for line in output.content.splitlines() if line.strip()] == [
+            ["Check", "Pairs"],
+            ["review", "3"],
+            ["audit", "0"],
+            ["Total", "3"],
+            ["Files", "examined", "4"],
+        ]
+
+    def test_render__automation_has_structured_counts(self, cell: CheckScanCell) -> None:
+        assert cell_payloads([json.loads(render_one(cell, Protocol.automation))]) == [
+            {
+                "type": "check_scan",
+                "checks": [{"check": "review", "pairs": 3}, {"check": "audit", "pairs": 0}],
+                "pairs": 3,
+                "files_examined": 4,
+                "content": None,
+            }
+        ]
+
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__zero_totals_without_participating_checks(self, protocol: Protocol) -> None:
+        (output,) = CheckScanCell(pairs_by_check={}, files_examined=0).render(protocol)
+
+        assert output.content is not None
+        lines = [line.split() for line in output.content.splitlines()]
+        assert ["Total", "0"] in lines
+        assert ["Files", "examined", "0"] in lines
 
 
 class TestRelationCells:

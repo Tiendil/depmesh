@@ -79,6 +79,30 @@ depmesh -p llm filesets inspect @/src/app.py
 
 `list` shows fileset names and property templates. `inspect` shows each matching artifact's file state, fileset memberships, and resolved properties per fileset.
 
+## Scan Check Pairs
+
+`checks scan` counts the pairs selected for each check and reads both endpoints to identify their file versions. It runs any file selector commands needed by the selected modes. It does not run checkers or store records or results.
+
+```bash
+depmesh -p llm checks scan
+depmesh -p llm checks scan --check strict_consistency --relation governs
+depmesh -p llm checks scan --mode feature
+```
+
+Omitting `--mode` selects `default`. To use another mode such as `feature`, the project must define it on at least one check. Without `--check`, the scan considers all checks that support the requested mode. Each explicitly named check must support the requested mode, even if a relation filter excludes it.
+
+Repeat `--check` or `--relation` to allow several values. Each check must match both filters when you supply both. Either ID of a relation selects the same checks.
+
+The total counts a pair once for each check that selects it. The file count includes each distinct endpoint path once across all checks, including missing files.
+
+A check listed with zero pairs participated in the scan but matched no pairs. If no checks participate, the scan succeeds with zero totals and no check rows.
+
+Suppose `strict_consistency` selects one pair connecting `@/specs/python.md` and `@/src/app.py`. Running the second command with `-p automation` gives this summary.
+
+```jsonl
+{"checks":[{"check":"strict_consistency","pairs":1}],"content":null,"files_examined":2,"id":"<id>","pairs":1,"type":"check_scan"}
+```
+
 ## Output
 
 Select a protocol with `-p` or `--protocol`.

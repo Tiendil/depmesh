@@ -66,9 +66,21 @@ depends_on = [
     "depmesh.domain",
     "depmesh.filesets",
     "depmesh.protocol",
+    "depmesh.scanning",
     "depmesh.workspace",
 ]
 layer = "runtime"
+
+[[modules]]
+path = "depmesh.scanning"
+depends_on = [
+    "depmesh.checks",
+    "depmesh.discovery",
+    "depmesh.domain",
+    "depmesh.filesets",
+    "depmesh.workspace",
+]
+layer = "project"
 
 [[modules]]
 path = "depmesh.checks"
@@ -107,6 +119,7 @@ layer = "project"
 [[modules]]
 path = "depmesh.protocol"
 depends_on = [
+    "depmesh.checks",
     "depmesh.discovery",
     "depmesh.domain",
     "depmesh.filesets",

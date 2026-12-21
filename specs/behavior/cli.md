@@ -37,6 +37,7 @@ Each command MUST have a single accepted name.
 - `relations` — List both directions of each configured relation.
 - `filesets list` — List fileset names and their property definitions.
 - `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
+- `checks scan [--mode NAME] [--check NAME]... [--relation ID]...` — Count selected pairs and examine their files.
 - `skill [DOCUMENT]` — Read built-in documentation.
 - `init` — Create a starter configuration.
 - `version` — Show the installed version.
@@ -63,7 +64,7 @@ Callers that need to attribute results to an input SHOULD query each input separ
 Ordinary output MUST appear only after successful command completion.
 Fatal failures MUST suppress pending ordinary results.
 Collected non-fatal problems SHOULD use warning cells.
-Dependency and fileset cells MUST be delivered only as ordinary output.
+Dependency, fileset, and check scan cells MUST be delivered only as ordinary output.
 
 ### File state
 
@@ -247,6 +248,39 @@ Each entry in `memberships` MUST be that fileset's resolved property map, includ
 
 ```jsonl
 {"artifact":"@/src/library/operations.py","content":null,"id":"<id-1>","memberships":{"backend_modules":{"kind":"module_artifacts","module":"library"},"backend_python":{}},"state":"present","type":"fileset_memberships"}
+```
+
+## Checks Command
+
+### Scan check pairs
+
+`checks scan` MUST use the selected project and default to `--mode default`.
+It MUST accept repeatable `--check NAME` and `--relation ID` filters, with `-r` as an alias for `--relation`.
+It MUST reject positional arguments, direct file selections, `--all`, and pair policy overrides.
+
+The command MUST [resolve file selections](./config.md#resolving-file-selections) for the requested mode and filters.
+Each explicitly named check MUST support the mode even if the relation filter excludes it.
+Either ID of a relation MUST select the same checks.
+The command MUST [discover pairs across the participating checks](./config.md#discovering-pairs-across-checks) and [observe their endpoints](./config.md#observing-check-pairs).
+It MUST NOT run checkers or access cache storage.
+It MUST NOT assign statuses or store check records or results.
+
+On success, the command MUST emit one `check_scan` cell with the following statistics.
+
+- Pairs per check — the number of record identities for each participating check in declaration order, including zero counts.
+- Total pairs — the sum of the per-check counts.
+- Files examined — the number of distinct normalized endpoint paths across all participating checks, including eligible missing paths.
+
+When no checks participate, the command MUST succeed with no per-check entries and both totals equal to zero.
+Human and LLM output MUST show a Markdown cell with the check names and pair counts followed by both totals.
+Automation MUST emit one record with `type = check_scan`, null `content`, and the generated `id`.
+Its `checks` array MUST contain one object with `check` and `pairs` per participating check.
+The top-level `pairs` and `files_examined` fields MUST hold the totals.
+
+For example, two checks that select the same single pair of distinct paths produce the following automation record.
+
+```jsonl
+{"checks":[{"check":"review","pairs":1},{"check":"audit","pairs":1}],"content":null,"files_examined":2,"id":"<id-1>","pairs":2,"type":"check_scan"}
 ```
 
 ## Skill Command

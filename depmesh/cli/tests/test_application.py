@@ -26,7 +26,8 @@ from pytest_mock import MockerFixture
 from typer.testing import CliRunner
 
 from depmesh.checks import FileSelectorCache, file_selector_cache
-from depmesh.checks.entities import FileSelectorName
+from depmesh.checks.entities import CheckName, FileSelectorName, ModeName
+from depmesh.checks.errors import FileSelectorFailed, MissingCheckMode, UnknownCheck, UnknownRelationFilter
 from depmesh.cli.application import _validate_config, app, initialize_settings, main
 from depmesh.core import errors as core_errors
 from depmesh.discovery import errors as discovery_errors
@@ -145,6 +146,7 @@ class TestCommandContext:
             ["relations"],
             ["filesets", "list"],
             ["filesets", "inspect", "@/src/a.py"],
+            ["checks", "scan"],
             ["init"],
             ["skill"],
             ["version"],
@@ -156,7 +158,7 @@ class TestCommandContext:
         path = tmp_path / "depmesh.toml"
         cache_dir = tmp_path / "cache"
         command = arguments[0]
-        uses_workspace = command in ("dependencies", "relations", "filesets")
+        uses_workspace = command in ("dependencies", "relations", "filesets", "checks")
         if uses_workspace:
             write_project(tmp_path)
         observed: list[ProjectConfig | None] = []
@@ -2000,6 +2002,166 @@ properties = { package = "{package}" }
         assert "Scope: fileset query > fileset `packages` > file `@/src/api.py` > property `package`" in content
 
 
+class TestScanChecks:
+    def test_group_help_lists_scan(self) -> None:
+        result = CliRunner().invoke(app, ["checks", "--help"])
+
+        assert result.exit_code == 0
+        assert "scan" in result.stdout.partition("Commands")[2].split()
+
+    @pytest.mark.parametrize("option", ["--mode", "--check", "--relation"])
+    def test_rejects_malformed_identifiers(self, option: str) -> None:
+        result = CliRunner().invoke(app, ["-p", "automation", "checks", "scan", option, "2_bad"])
+
+        assert result.exit_code == 2
+        assert not result.stdout
+        assert option in result.stderr
+        assert "2_bad" in result.stderr
+
+    @pytest.mark.parametrize(
+        "arguments", [["--all"], ["--selector", "changes"], ["--match", "both"], ["--policy", "both"], ["@/src/a.py"]]
+    )
+    def test_rejects_direct_selections_and_policy_overrides(self, arguments: list[str]) -> None:
+        result = CliRunner().invoke(app, ["checks", "scan", *arguments])
+
+        assert result.exit_code == 2
+        assert not result.stdout
+        assert arguments[0] in result.stderr
+
+    @pytest.mark.parametrize("protocol", ["human", "llm"])
+    def test_default_scan_reports_shared_pairs_per_check_without_creating_cache(
+        self, tmp_path: Path, protocol: str
+    ) -> None:
+        write_project(tmp_path)
+        path = tmp_path / "depmesh.toml"
+        with path.open("a", encoding="utf-8") as config:
+            config.write('\n[checks.review]\nrelation = "tested_by"\n[checks.audit]\nrelation = "tests"\n')
+        cache = tmp_path / "cache"
+
+        result = CliRunner().invoke(
+            app, ["--config", str(path), "--cache-dir", str(cache), "-p", protocol, "checks", "scan"]
+        )
+
+        assert result.exit_code == 0, result.stdout
+        assert not result.stderr
+        assert not cache.exists()
+        lines = [line.split() for line in result.stdout.splitlines()]
+        assert ["review", "2"] in lines
+        assert ["audit", "2"] in lines
+        assert ["Total", "4"] in lines
+        assert ["Files", "examined", "4"] in lines
+        if protocol == "llm":
+            assert "type=check_scan" in result.stdout.splitlines()
+
+    def test_applies_named_mode_and_repeated_filters_before_executing_selectors(self, tmp_path: Path) -> None:
+        write_project(tmp_path)
+        path = tmp_path / "depmesh.toml"
+        script = tmp_path / "changed.py"
+        script.write_text("from pathlib import Path\nPath('ran').touch(exist_ok=False)\nprint('src/a.py')")
+        with path.open("a", encoding="utf-8") as config:
+            config.write(f"""
+[file_selectors]
+changes = {json.dumps([sys.executable, script.name])}
+unused = ["./unused"]
+[relations.links]
+reverse_id = "linked_by"
+rules = ["sources => tests"]
+[relations.other]
+reverse_id = "other_reverse"
+[checks.zero]
+relation = "tested_by"
+modes.feature = {{files = "changes", policy = "target"}}
+[checks.coverage]
+relation = "tests"
+modes.feature = {{files = "changes", policy = "source"}}
+[checks.links]
+relation = "links"
+modes.feature = {{files = "changes", policy = "either"}}
+[checks.excluded]
+relation = "other"
+modes.feature = {{files = "unused", policy = "either"}}
+[checks.unnamed]
+relation = "tests"
+modes.feature = {{files = "unused", policy = "either"}}
+""")
+        options = ["--config", str(path), "-p", "automation"]
+        checks = ["--check", "links", "--check", "coverage", "--check", "zero", "--check", "excluded"]
+
+        result = CliRunner().invoke(
+            app, [*options, "checks", "scan", "--mode", "feature", *checks, "--relation", "tested_by", "-r", "links"]
+        )
+
+        assert result.exit_code == 0, result.stdout
+        assert not result.stderr
+        assert cell_payloads(json_lines(result.stdout)) == [
+            {
+                "type": "check_scan",
+                "checks": [
+                    {"check": "zero", "pairs": 0},
+                    {"check": "coverage", "pairs": 1},
+                    {"check": "links", "pairs": 2},
+                ],
+                "pairs": 3,
+                "files_examined": 3,
+                "content": None,
+            }
+        ]
+
+    def test_empty_default_scan_reports_zero_totals(self, tmp_path: Path) -> None:
+        path = tmp_path / "depmesh.toml"
+        path.write_text("version = 3\n")
+
+        result = CliRunner().invoke(app, ["--config", str(path), "-p", "automation", "checks", "scan"])
+
+        assert result.exit_code == 0, result.stdout
+        assert cell_payloads(json_lines(result.stdout)) == [
+            {"type": "check_scan", "checks": [], "pairs": 0, "files_examined": 0, "content": None}
+        ]
+
+    def test_reports_check_and_mode_errors_before_relation_errors(self, tmp_path: Path) -> None:
+        path = tmp_path / "depmesh.toml"
+        path.write_text(
+            'version = 3\n[relations.tests]\nreverse_id = "tested_by"\n[checks.audit]\nrelation = "tests"\n'
+        )
+        filters = ["--check", "unknown", "--check", "audit", "--relation", "missing"]
+
+        result = CliRunner().invoke(
+            app, ["--config", str(path), "-p", "automation", "checks", "scan", "--mode", "feature", *filters]
+        )
+
+        assert result.exit_code == 1
+        assert not result.stderr
+        errors: EnvironmentErrors = [
+            UnknownCheck(check=CheckName("unknown")),
+            MissingCheckMode(check=CheckName("audit"), mode=ModeName("feature")),
+            UnknownRelationFilter(relation=RelationId("missing")),
+        ]
+        records = cell_payloads(json_lines(result.stdout))
+        for record, error in zip(records, errors, strict=True):
+            assert record["type"] == "error"
+            assert record["code"] == error.code
+            assert error.format_message() in str(record["content"])
+
+    def test_selector_failure_suppresses_summary(self, tmp_path: Path) -> None:
+        path = tmp_path / "depmesh.toml"
+        command = [sys.executable, "-c", "raise SystemExit(7)"]
+        path.write_text(
+            f"version = 3\n[file_selectors]\nchanges = {json.dumps(command)}\n"
+            '[relations.tests]\nreverse_id = "tested_by"\n[checks.audit]\nrelation = "tests"\n'
+            'modes.default = {files = "changes", policy = "either"}\n'
+        )
+
+        result = CliRunner().invoke(app, ["--config", str(path), "-p", "automation", "checks", "scan"])
+
+        assert result.exit_code == 3
+        assert not result.stderr
+        (record,) = cell_payloads(json_lines(result.stdout))
+        assert record["type"] == "error"
+        assert record["code"] == FileSelectorFailed(returncode=7, stderr="").code
+        assert record["returncode"] == 7
+        assert "Scope: file selector `changes`" in str(record["content"])
+
+
 class TestSkill:
     def test_human_protocol(self) -> None:
         result = CliRunner().invoke(app, ["-p", "human", "skill"])
@@ -2089,6 +2251,27 @@ class TestSkill:
         expected = read_skill_fixture(document)
         assert expected.startswith("# `depmesh` ")
         assert records[0]["content"] == expected
+
+    def test_usage_scan_example_matches_the_configuration_fixture(self, tmp_path: Path) -> None:
+        configuration = read_skill_fixture(SkillDocument.configuration)
+        examples = re.findall(r"```toml\n(.*?)\n```", configuration, re.DOTALL)
+        checks = next(example for example in examples if "[checks.strict_consistency]" in example)
+        path = tmp_path / "depmesh.toml"
+        path.write_text(f"{examples[0]}\n{checks}\n", encoding="utf-8")
+        touch(tmp_path / "src/app.py")
+        touch(tmp_path / "specs/python.md")
+        usage = read_skill_fixture(SkillDocument.usage)
+        blocks = re.findall(r"```jsonl\n(.*?)\n```", usage, re.DOTALL)
+        records = [json.loads(line) for block in blocks for line in block.splitlines()]
+        (expected,) = [record for record in records if record["type"] == "check_scan"]
+        del expected["id"]
+
+        result = CliRunner().invoke(
+            app, ["--config", str(path), "-p", "automation", "checks", "scan", "--check", "strict_consistency"]
+        )
+
+        assert result.exit_code == 0, result.stdout
+        assert cell_payloads(json_lines(result.stdout)) == [expected]
 
     def test_migrations_lists_every_step_to_the_supported_version(self) -> None:
         starter = resources.files("depmesh.workspace").joinpath("fixtures", "base_config.toml")

@@ -11,23 +11,16 @@ from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, normal
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
 
-from depmesh.checks import resolve_file_selections
-from depmesh.checks.entities import CheckFileSelection, CheckName, ModeName
-from depmesh.discovery.entities import DependencyMatches, Relation, RelationPair
+from depmesh.checks.entities import CheckName, ModeName
+from depmesh.discovery.entities import DependencyMatches
 from depmesh.discovery.errors import UnknownRelationFilter
-from depmesh.discovery.query import (
-    collect_dependency_matches,
-    discover_relation_pairs,
-    discover_relation_paths,
-    resolve_dependency_matches,
-)
+from depmesh.discovery.query import collect_dependency_matches, resolve_dependency_matches
 from depmesh.domain.entities import ArtifactId, RelationDirection, RelationId
 from depmesh.filesets import FilesetDiscovery, FilesetMatcher, file_state
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
-from depmesh.protocol.cells import DependenciesCell, FilesetCell, FilesetMembershipsCell, relation_cells
+from depmesh.protocol.cells import CheckScanCell, DependenciesCell, FilesetCell, FilesetMembershipsCell, relation_cells
+from depmesh.scanning.query import scan
 from depmesh.workspace import Workspace, workspace
-
-type PairsByCheck = dict[CheckName, frozenset[RelationPair]]
 
 
 @unwrap_to_error
@@ -55,50 +48,19 @@ def dependencies(
 
 
 @unwrap_to_error
-def resolve_check_selections(
+def scan_checks(
     mode: ModeName,
     *,
     check_names: Sequence[CheckName] = (),
     relation_filters: Sequence[RelationId] = (),
-) -> Result[dict[CheckName, CheckFileSelection]]:
-    """Resolve file selections for the requested mode and filters without discovering pairs."""
-    modes = (
-        workspace.get().select_check_modes(mode, check_names=check_names, relation_filters=relation_filters).unwrap()
+) -> Result[None]:
+    """Report the number of pairs per check and the distinct files examined."""
+    result = scan(mode, check_names=check_names, relation_filters=relation_filters).unwrap()
+    summary = CheckScanCell(
+        pairs_by_check={name: len(identities) for name, identities in result.identities_by_check.items()},
+        files_examined=result.files_examined,
     )
-    return resolve_file_selections(modes)
-
-
-@unwrap_to_error
-def discover_pairs_by_checks(
-    selections: Mapping[CheckName, CheckFileSelection],
-) -> Result[PairsByCheck]:
-    """Discover pairs in selection order for checks from the active workspace."""
-    compiled_workspace = workspace.get()
-    relations_by_id = {
-        relation_id: relation
-        for relation in compiled_workspace.relations
-        for relation_id in (relation.id, relation.reverse_id)
-    }
-
-    discovery = FilesetDiscovery()
-    pairs_by_check: PairsByCheck = {}
-    for name, selection in selections.items():
-        relation = relations_by_id[compiled_workspace.checks[name].relation]
-        pairs_by_check[name] = discover_pairs_by_check(discovery, relation, selection).unwrap()
-    return Ok(pairs_by_check)
-
-
-@unwrap_to_error
-def discover_pairs_by_check(
-    discovery: FilesetDiscovery, relation: Relation, selection: CheckFileSelection
-) -> Result[frozenset[RelationPair]]:
-    """Discover canonical pairs for one check using its original file selection."""
-    paths = selection.paths
-    if paths is None:
-        paths = discover_relation_paths(discovery, relation).unwrap()
-
-    pairs = discover_relation_pairs(discovery, relation, paths).unwrap()
-    return Ok(frozenset(pair for pair in pairs if selection.matches_pair(source=pair.source, target=pair.target)))
+    return output.get().emit([summary])
 
 
 def relations() -> Result[None]:

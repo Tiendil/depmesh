@@ -285,6 +285,19 @@ With no participating checks, Depmesh MUST return an empty result.
 
 Depmesh MUST stop at the first discovery failure and return its diagnostics unchanged without returning partial results.
 
+### Observing check pairs
+
+Given the [pairs discovered across checks](#discovering-pairs-across-checks), Depmesh MUST produce one [record identity](#check-record-identity) per pair for each participating check.
+It MUST preserve the order of the checks and include checks with no pairs.
+
+Depmesh MUST obtain [file digests](#file-digests) for both endpoints of every pair, including counterparts outside the original file selection.
+It MUST determine the file digest or missing value for each distinct endpoint path once across all checks and use that observation wherever the path occurs.
+It MUST NOT read the contents of selected files that occur in no matching pair.
+
+Depmesh MUST propagate digest failures unchanged without returning partial observations.
+If an endpoint has become a directory or another nonregular entry since discovery, Depmesh MUST fail the observation with an environment error identifying the first such path in lexicographic order.
+An eligible missing path MUST still contribute a record identity.
+
 ### Check record identity
 
 Two assessments MUST have the same record identity exactly when all of the following match.

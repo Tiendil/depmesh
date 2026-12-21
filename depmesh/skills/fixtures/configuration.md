@@ -214,7 +214,7 @@ Write paths without quoting or escaping. Spaces, including leading and trailing 
 
 Send diagnostics to standard error. Depmesh ignores standard error on success. If the command exits with a nonzero code, Depmesh discards the paths and reports the selector name, return code and standard error. If the command cannot start, Depmesh reports the selector name and reason.
 
-The CLI currently validates selector declarations without checking whether the executable exists or running it. Declaring a selector leaves dependency queries unchanged. To try the example script in a POSIX shell, run `./bin/changed-files branch </dev/null` from the configuration root.
+Loading the configuration validates selector declarations without checking whether the executable exists or running it. A scan runs only the selectors needed by participating checks. Declaring a selector leaves dependency queries unchanged.
 
 ## Define Checks
 
@@ -255,9 +255,9 @@ List each prerequisite once by its case-sensitive check name. Omitting `prerequi
 
 ### Filter Checks by Name and Relation
 
-The CLI currently validates check definitions without offering check selection. Filtering checks by either `governs` or `governed_by` selects both consistency checks. For `dependencies`, each ID selects a single query direction.
+Use `depmesh -p llm checks scan --relation governs` to scan both consistency checks in the example above. Filtering checks by `governed_by` selects the same checks. For `dependencies`, each ID selects a single query direction.
 
-An omitted or empty filter imposes no restriction. With no filters, all configured checks match. Filtering checks leaves mode resolution and file selection to separate steps.
+Omit `--check` or `--relation` to leave that filter unrestricted. With neither filter, the scan includes every check that supports the requested mode.
 
 Values within one filter are alternatives. When you supply both check names and relation IDs, each check must match both filters. For example, requesting `strict_consistency` and `test_coverage` with `governed_by` selects only `strict_consistency`.
 
@@ -285,6 +285,13 @@ Set `files` to a file selector name or `"all"` for all files. Set `policy` to sp
 - `either` requires at least one endpoint.
 
 The rule `python_spec => production` makes the specification the source and the Python module the target, even though `incremental_consistency` uses `governed_by`. If `branch_changes` lists only the specification, the pair qualifies for `grooming` but not `feature`.
+
+With the project's `./bin/changed-files` script in place, compare the pair counts for the two modes.
+
+```bash
+depmesh -p llm checks scan --check incremental_consistency --mode feature
+depmesh -p llm checks scan --check incremental_consistency --mode grooming
+```
 
 Depmesh looks for pairs in both directions from each path the selector lists. If `branch_changes` lists only `@/src/app.py`, finding `@/specs/python.md` does not bring in other modules governed by that specification. If the selector lists both paths, the pair `(@/specs/python.md, @/src/app.py)` appears only once.
 

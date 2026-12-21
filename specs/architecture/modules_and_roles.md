@@ -50,12 +50,17 @@ The following modules are its direct children.
 - `depmesh.workspace` owns the configuration schema, workspace compilation, and the starter configuration under `depmesh/workspace/fixtures/`.
   It filters checks by name and relation using only the compiled workspace's relation and check definitions.
   It combines mode resolution from `depmesh.checks` with relation filtering.
-- `depmesh.protocol` owns dependency, relation, and fileset cells and their application-specific projections.
-- `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.
-  It coordinates fileset listing and inspection.
+- `depmesh.scanning` owns check scans in the active workspace.
   It combines check mode selection from `depmesh.workspace` with file selection from `depmesh.checks` independently of pair discovery.
   For each participating check, it combines relation discovery from `depmesh.discovery` with pair matching from `depmesh.checks` using the check's resolved file selection.
   It MUST share one fileset discovery cache across path and pair discovery for all checks in a single selection.
+  It coordinates file digest reads across checks and constructs record identities from canonical pairs.
+  It MUST return a typed scan result with record identities grouped by participating check and the number of distinct endpoint paths examined.
+  It MUST remain independent of command invocation, output, and persistence.
+- `depmesh.protocol` owns dependency, relation, fileset, and check scan cells and their application-specific projections.
+- `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.
+  It coordinates fileset listing and inspection.
+  It invokes `depmesh.scanning` and prepares the scan summary from the result.
   It MUST NOT parse CLI arguments, select the output protocol, or write output.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.
 - `depmesh.cli` owns argument parsing, runtime invocation, and integration with shared output and error handling.
@@ -81,7 +86,7 @@ Introducing a rich domain entity or converting a DTO into one MUST have explicit
 
 Every declared module MAY contain files with the Public, Private, and Tests roles.
 
-- `checks`, `cli`, `domain`, `discovery`, `filesets`, `workspace`, and `skills` MAY also use Entities.
+- `checks`, `cli`, `domain`, `discovery`, `filesets`, `scanning`, `workspace`, and `skills` MAY also use Entities.
 - `checks`, `core`, `discovery`, `domain`, and `filesets` MAY also use Errors.
 
 ## Dependencies and public interfaces
@@ -128,7 +133,7 @@ The following kinds are ordered from the highest to the lowest dependency layer.
 - Edge — `depmesh.cli`.
 - Coordination — `depmesh.runtime`.
 - Projection — `depmesh.protocol`.
-- Domain-level — `depmesh.workspace`, `depmesh.discovery`, `depmesh.checks`, `depmesh.expressions`, and `depmesh.filesets`.
+- Domain-level — `depmesh.workspace`, `depmesh.scanning`, `depmesh.discovery`, `depmesh.checks`, `depmesh.expressions`, and `depmesh.filesets`.
 - Foundational — `depmesh.domain`, `depmesh.skills`, and `depmesh.core`.
 
 The root startup module `depmesh` is outside the declared kinds and follows the explicit startup dependency rule below.
@@ -162,12 +167,12 @@ The skill, version, and initialization commands MUST use the corresponding share
 Depmesh supplies the identity, document definitions, schema, and template defined by its own specifications.
 
 Command-facing runtime operations MUST submit complete logic cells directly to shared output and return `Result[None]` when no other value is useful.
-Internal discovery and workspace APIs MAY return typed data.
+Internal discovery, scanning, and workspace APIs MAY return typed data.
 CLI code MUST NOT query rules, aggregate results, inspect cell payloads or warning storage, or assemble domain payloads.
 
 Logic cells MUST carry projection data without runtime-state reads or output writes.
 Prepared content with identical payloads across protocols, including relation cells, MUST use shared content cells that prohibit journaling.
-Dependency-result cells MUST prohibit journal delivery in their types and construction and MUST NOT implement journal record conversion.
+Dependency-result and check scan cells MUST prohibit journal delivery in their types and construction and MUST NOT implement journal record conversion.
 Only `depmesh.protocol` and `depmesh.cli` MAY depend on protocol-specific formatter implementations; constructing typed logic cells is not such formatting.
 
 Tests of output-producing domain code MUST use a fresh function-scoped collecting emitter and restore the previous emitter scope.

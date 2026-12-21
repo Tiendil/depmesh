@@ -18,14 +18,17 @@ from llm_tool_cli.core.result import Result
 from llm_tool_cli.paths import PathInput
 
 from depmesh.checks import FileSelectorCache, file_selector_cache
-from depmesh.cli.entities import ArtifactsArgument, RelationOption
+from depmesh.checks.entities import DEFAULT_MODE_NAME
+from depmesh.cli.entities import ArtifactsArgument, CheckOption, ModeOption, RelationOption
 from depmesh.protocol import SkillDocument
 from depmesh.runtime import commands
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
-app = create_app(help="Inspect configured relations, dependencies, and filesets.")
+app = create_app(help="Inspect configured relations, dependencies, filesets, and checks.")
 filesets_app = typer.Typer(help="List filesets and inspect artifact memberships.", no_args_is_help=True)
 app.add_typer(filesets_app, name="filesets")
+checks_app = typer.Typer(help="Count file pairs selected for configured checks.", no_args_is_help=True)
+app.add_typer(checks_app, name="checks")
 register_skill_command(app, package="depmesh.skills", documents=SkillDocument)
 register_version_command(app, distribution="depmesh")
 register_init_command(app, config_class=Config, package="depmesh.workspace", template="base_config.toml")
@@ -88,3 +91,19 @@ def inspect_filesets(context: typer.Context, artifacts: ArtifactsArgument) -> No
 def relations(context: typer.Context) -> None:
     with _workspace_command_context(context):
         commands.relations().unwrap()
+
+
+@checks_app.command("scan")
+def scan_checks(
+    context: typer.Context,
+    mode: ModeOption = DEFAULT_MODE_NAME,
+    check: CheckOption = None,
+    relation: RelationOption = None,
+) -> None:
+    """Count selected pairs and examine both files without running checks or storing results.
+
+    Scan runs the file selector commands required by the selected checks.
+    By default, include all checks that support the requested mode. Either relation ID selects the same checks.
+    """
+    with _workspace_command_context(context):
+        commands.scan_checks(mode, check_names=check or (), relation_filters=relation or ()).unwrap()

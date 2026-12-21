@@ -3,7 +3,9 @@ from __future__ import annotations
 import pytest
 import typer
 
-from depmesh.cli.entities import _parse_artifact, _parse_relation_id
+from depmesh.checks.entities import CheckName, ModeName
+from depmesh.cli.entities import _parse_artifact, _parse_identifier
+from depmesh.domain import Identifier
 from depmesh.domain.entities import ArtifactId, RelationId
 
 
@@ -12,17 +14,18 @@ class TestParseArtifact:
         assert _parse_artifact("./src/a.py") == ArtifactId("./src/a.py")
 
 
-class TestParseRelationId:
-    def test_returns_valid_relation_id(self) -> None:
-        relation = _parse_relation_id("Tests.By-2")
+@pytest.mark.parametrize("kind", [RelationId, CheckName, ModeName])
+class TestParseIdentifier:
+    def test_returns_the_requested_identifier(self, kind: type[Identifier]) -> None:
+        value = _parse_identifier(kind, "Tests.By-2")
 
-        assert isinstance(relation, RelationId)
-        assert relation == "Tests.By-2"
+        assert isinstance(value, kind)
+        assert value == "Tests.By-2"
 
     @pytest.mark.parametrize("value", ["2_tests", " \ttested_by\n "])
-    def test_reports_validation_message_for_malformed_id(self, value: str) -> None:
+    def test_reports_validation_message_for_malformed_id(self, kind: type[Identifier], value: str) -> None:
         with pytest.raises(typer.BadParameter) as failure:
-            _parse_relation_id(value)
+            _parse_identifier(kind, value)
 
-        assert f"Invalid relation ID {value!r}" in failure.value.message
+        assert f"Invalid {kind.label} {value!r}" in failure.value.message
         assert "Start with an ASCII letter or underscore" in failure.value.message

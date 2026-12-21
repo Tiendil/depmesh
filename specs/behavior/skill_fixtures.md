@@ -37,6 +37,8 @@ Usage MUST describe:
 - command invocation/output and protocols.
 - canonical and reverse relation queries.
 - listing filesets and inspecting artifact memberships.
+- scanning check pairs by mode, check name, and relation, including how to interpret the per-check counts and totals.
+- when a scan runs file selectors and how it differs from running checks or storing results.
 - missing dependency markers in text output and file state in automation records.
 - root discovery and `--config`.
 - root-anchored project artifact ids.
@@ -55,6 +57,7 @@ It MUST explain the following.
 - How to define modes for a check, select files, and declare a `default` mode.
 - When a check provides an implicit `default` mode.
 - How each mode policy refers to the canonical rule endpoints in either relation direction.
+- How to try a configured mode with [`checks scan`](./cli.md#scan-check-pairs).
 - Case-sensitive identifiers and how to write dotted names in TOML keys and property selectors.
 - The selection expression language, fileset composition, and the forms permitted in fileset definitions and rule endpoints.
 - Unambiguous matching for overlapping selections.

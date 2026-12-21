@@ -11,6 +11,7 @@ from llm_tool_cli.protocol.logic_cells.base import LogicCell
 from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutputCell, LLMOutputCell
 from llm_tool_cli.protocol.output_cells.base import OutputCell
 
+from depmesh.checks.entities import CheckName
 from depmesh.discovery.entities import QueryResult
 from depmesh.domain.entities import FileState, RelationDirection
 from depmesh.filesets import PropertyDefinitions
@@ -131,6 +132,52 @@ class FilesetMembershipsCell(LogicCell):
                 media_type=None,
                 content=None,
                 record={"type": self._kind, **self.model_dump(mode="json")},
+            )
+        ]
+
+
+class CheckScanCell(LogicCell):
+    _kind: ClassVar[str] = "check_scan"
+
+    is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
+    pairs_by_check: Mapping[CheckName, int]
+    files_examined: int
+
+    @property
+    def total_pairs(self) -> int:
+        return sum(self.pairs_by_check.values())
+
+    def render_human(self) -> list[OutputCell]:
+        return self._render_text(HumanOutputCell)
+
+    def render_llm(self) -> list[OutputCell]:
+        return self._render_text(LLMOutputCell)
+
+    def _render_text(self, cell_type: type[OutputCell]) -> list[OutputCell]:
+        rows = [
+            ("Check", "Pairs"),
+            *self.pairs_by_check.items(),
+            ("", ""),
+            ("Total", self.total_pairs),
+            ("Files examined", self.files_examined),
+        ]
+        name_width = max(len(name) for name, _ in rows)
+        count_width = max(len(str(count)) for _, count in rows)
+        lines = [f"{name:<{name_width}}  {count:>{count_width}}" if name else "" for name, count in rows]
+        return [cell_type.build_markdown(kind=self._kind, type=self._kind, content="\n".join(lines))]
+
+    def render_automation(self) -> list[OutputCell]:
+        return [
+            AutomationOutputCell(
+                kind=self._kind,
+                media_type=None,
+                content=None,
+                record={
+                    "type": self._kind,
+                    "checks": [{"check": name, "pairs": count} for name, count in self.pairs_by_check.items()],
+                    "pairs": self.total_pairs,
+                    "files_examined": self.files_examined,
+                },
             )
         ]
 

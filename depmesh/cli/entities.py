@@ -4,6 +4,8 @@ from typing import Annotated
 
 import typer
 
+from depmesh.checks.entities import CheckName, ModeName
+from depmesh.domain import Identifier
 from depmesh.domain.entities import ArtifactId, RelationId
 
 
@@ -11,8 +13,8 @@ def _parse_artifact(value: str) -> ArtifactId:
     return ArtifactId(value)
 
 
-def _parse_relation_id(value: str) -> RelationId:
-    result = RelationId.parse(value)
+def _parse_identifier[T: Identifier](kind: type[T], value: str) -> T:
+    result = kind.parse(value)
     if result.is_err():
         (error,) = result.unwrap_err()
         raise typer.BadParameter(error.format_message())
@@ -33,7 +35,27 @@ RelationOption = Annotated[
         "-r",
         "--relation",
         metavar="RELATION_ID",
-        parser=_parse_relation_id,
-        help="Query a relation ID in either direction. Repeat to select multiple IDs.",
+        parser=lambda value: _parse_identifier(RelationId, value),
+        help="Select a relation by its canonical or reverse ID. Repeat to select multiple IDs.",
+    ),
+]
+
+CheckOption = Annotated[
+    list[CheckName] | None,
+    typer.Option(
+        "--check",
+        metavar="NAME",
+        parser=lambda value: _parse_identifier(CheckName, value),
+        help="Include a named check. Repeat to include multiple checks. Each must support the requested mode.",
+    ),
+]
+
+ModeOption = Annotated[
+    ModeName,
+    typer.Option(
+        "--mode",
+        metavar="NAME",
+        parser=lambda value: _parse_identifier(ModeName, value),
+        help="Use each participating check's file selection and pair policy for this mode.",
     ),
 ]
