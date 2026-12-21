@@ -56,3 +56,28 @@ class TestUnknownFileSelector:
         assert record["scope"] == ["check `coverage`", "mode `feature`"]
         assert record["selector"] == "changed"
         assert "`changed`" in error.format_message()
+
+
+class TestInvalidPathEncoding:
+    def test_as_record__identifies_the_line_with_invalid_utf8(self) -> None:
+        error = errors.InvalidPathEncoding(line=3)
+
+        assert error.cli_exit_code == ExitCode.environment_error
+        record = error.as_record()
+        assert record["code"] == "invalid_path_encoding"
+        assert record["line"] == 3
+        assert "UTF-8" in error.format_message()
+        assert error.ways_to_fix
+
+
+class TestInvalidSelectedPath:
+    def test_as_record__identifies_the_line_and_original_path(self) -> None:
+        error = errors.InvalidSelectedPath(line=2, path="../file")
+
+        assert error.cli_exit_code == ExitCode.environment_error
+        record = error.as_record()
+        assert record["code"] == "invalid_selected_path"
+        assert record["line"] == 2
+        assert record["path"] == "../file"
+        assert "../file" in error.format_message()
+        assert error.ways_to_fix

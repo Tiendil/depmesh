@@ -90,6 +90,24 @@ Depmesh MUST preserve the order and exact text of all strings, including surroun
 Configuration loading MUST validate each declaration without checking executable availability or running the command.
 Declaring a file selector MUST leave dependency query results unchanged.
 
+### File selector output
+
+A file selector MUST write one UTF-8 path per line to standard output.
+Depmesh MUST accept LF and CRLF line endings.
+The last line MAY omit its line ending.
+An empty stream selects no files.
+Each path MUST be nonempty and MUST NOT contain a NUL byte or a carriage return.
+Depmesh MUST preserve whitespace, including leading and trailing spaces, and treat quotes and backslashes literally.
+
+Each path MUST be relative to the configuration root or start with `@/`.
+Depmesh MUST reject absolute filesystem paths.
+Depmesh MUST normalize both forms under the Identifiers and Normalization contracts in `specs/behavior/paths.md` in `llm-tool-cli`, treating relative paths as if prefixed with `@/`.
+Parsing MUST accept missing paths and deduplicate paths by normalized identity.
+
+If a line contains invalid UTF-8 or an invalid path, Depmesh MUST reject the entire selection.
+The diagnostic MUST identify the first invalid line, counting from one, and distinguish invalid encoding from an invalid path.
+For an invalid path, the diagnostic MUST include its original spelling.
+
 ## Check definitions
 
 Each entry in `checks` MUST name one check definition.

@@ -202,6 +202,10 @@ Use the same naming rules as for checks. Depmesh reserves `all` for selecting al
 
 Put the nonempty executable name or path first. Give each argument its own string. Depmesh preserves spaces and empty arguments, so `["./bin/changed-files", "src/my app", ""]` supplies two arguments.
 
+Have the command write one UTF-8 path per line to standard output. Use paths relative to the configuration root or starting with `@/`. For example, `src/app.py` and `@/src/./app.py` select the same path once, even if the file is missing.
+
+Write paths without quoting or escaping. Spaces, including leading and trailing spaces, are part of the path. Use LF or CRLF line endings. The last line can omit its line ending. To select no files, write nothing. Depmesh rejects the whole selection if any line is empty or invalid.
+
 Depmesh validates and stores the declarations without checking whether the executable exists or running it. Declaring a selector leaves dependency queries unchanged.
 
 ## Define Checks

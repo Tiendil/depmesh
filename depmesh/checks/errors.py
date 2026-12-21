@@ -39,3 +39,24 @@ class UnknownFileSelector(EnvironmentError):
     message: str = "unknown file selector `{error.selector}`"
     ways_to_fix: list[str] = ["Set files to `all` or the name of a declared file selector."]
     selector: FileSelectorName
+
+
+class InvalidPathEncoding(EnvironmentError):
+    cli_exit_code: ClassVar[ExitCode] = ExitCode.environment_error
+    code: str = "invalid_path_encoding"
+    message: str = "path on line {error.line} is not valid UTF-8"
+    ways_to_fix: list[str] = ["Encode the path list as UTF-8."]
+    line: int
+
+
+class InvalidSelectedPath(EnvironmentError):
+    cli_exit_code: ClassVar[ExitCode] = ExitCode.environment_error
+    code: str = "invalid_selected_path"
+    message: str = "invalid project path {error.path!r} on line {error.line}"
+    ways_to_fix: list[str] = [
+        "Supply one nonempty path per line, relative to the configuration root or starting with `@/`.",
+        "Keep paths inside the configuration root. Omit a trailing `/` except for `@/`.",
+        "Use LF or CRLF line endings and omit NUL bytes.",
+    ]
+    line: int
+    path: str
