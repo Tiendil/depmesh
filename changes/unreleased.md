@@ -17,6 +17,7 @@
 - Added filtering of check definitions by name, either ID of a relation, or both, while preserving each check's declared direction.
 - Combined mode resolution with relation filtering so a known mode can select no checks.
 - Added file selection for participating checks and preserved each check's pair selection policy when reusing selector results.
+- Added file selection by mode, check name and relation ID without discovering pairs.
 - Added matching of canonical relation pairs against each check's resolved file selection.
 - Added discovery of canonical relation pairs from supplied paths, returning each pair once even when both endpoints were supplied or several rules matched.
 - Added discovery of all paths selected by a relation's rules, including paths without a matching counterpart.

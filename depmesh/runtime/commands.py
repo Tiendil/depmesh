@@ -11,7 +11,8 @@ from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, normal
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
 
-from depmesh.checks.entities import CheckFileSelection, CheckName
+from depmesh.checks import resolve_file_selections
+from depmesh.checks.entities import CheckFileSelection, CheckName, ModeName
 from depmesh.discovery.entities import DependencyMatches, Relation, RelationPair
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.discovery.query import (
@@ -51,6 +52,20 @@ def dependencies(
     return output.get().emit(
         [DependenciesCell(result=result, directions=tuple(compiled_workspace.directions_by_id.values()))]
     )
+
+
+@unwrap_to_error
+def resolve_check_selections(
+    mode: ModeName,
+    *,
+    check_names: Sequence[CheckName] = (),
+    relation_filters: Sequence[RelationId] = (),
+) -> Result[dict[CheckName, CheckFileSelection]]:
+    """Resolve file selections for the requested mode and filters without discovering pairs."""
+    modes = (
+        workspace.get().select_check_modes(mode, check_names=check_names, relation_filters=relation_filters).unwrap()
+    )
+    return resolve_file_selections(modes)
 
 
 @unwrap_to_error

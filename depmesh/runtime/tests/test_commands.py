@@ -1,3 +1,4 @@
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -12,7 +13,9 @@ from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
 from pytest_mock import MockerFixture
 
-from depmesh.checks.entities import CheckFileSelection, CheckName, PairSelectionPolicy
+from depmesh.checks import FileSelectorCache, file_selector_cache
+from depmesh.checks.entities import CheckFileSelection, CheckName, ModeName, PairSelectionPolicy
+from depmesh.checks.errors import FileSelectorFailed, MissingCheckMode
 from depmesh.discovery import query
 from depmesh.discovery.entities import RelationPair
 from depmesh.discovery.errors import UnknownRelationFilter
@@ -45,9 +48,12 @@ relation = "docs"
 
 [checks.review]
 relation = "docs_for"
+modes.default = { files = "changes", policy = "target" }
 
 [checks.coverage]
 relation = "tests"
+modes.default = { files = "changes", policy = "source" }
+modes.feature = { files = "changes", policy = "both" }
 
 [filesets]
 readme = "@/README.md"
@@ -60,7 +66,9 @@ properties = { module = "{module}" }
 [filesets.named_tests]
 files = "@/tests/{*module}.py"
 properties = { module = "{module}" }
-""",
+
+[file_selectors]
+""" f'changes = ["{sys.executable}", "changes.py"]\n',
         encoding="utf-8",
     )
     (tmp_path / "tests").mkdir()
@@ -148,6 +156,48 @@ class TestSelectedRelationIds:
         )
 
         assert result.unwrap_err() == [UnknownRelationFilter(relation=RelationId("zeta"))]
+
+
+@pytest.mark.usefixtures("workspace_scope")
+class TestResolveCheckSelections:
+    def test_applies_both_filters_before_resolving_paths_without_discovery(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        (project / "changes.py").write_text("print('README.md')")
+        (project / "src").symlink_to(project / "tests")
+        review = CheckName("review")
+
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            selections = commands.resolve_check_selections(
+                ModeName("default"),
+                check_names=[review, CheckName("coverage")],
+                relation_filters=[RelationId("docs")],
+            ).unwrap()
+
+        paths = frozenset({ProjectPathId("@/README.md")})
+        assert selections == {review: CheckFileSelection(paths=paths, policy=PairSelectionPolicy.target)}
+        assert collected_output.cells == []
+
+    def test_empty_intersection_needs_no_selector_cache(self) -> None:
+        result = commands.resolve_check_selections(ModeName("feature"), relation_filters=[RelationId("docs")])
+
+        assert result.unwrap() == {}
+
+    def test_reports_mode_errors_before_requesting_selectors(self) -> None:
+        feature = ModeName("feature")
+        review = CheckName("review")
+
+        result = commands.resolve_check_selections(feature, check_names=[CheckName("coverage"), review])
+
+        assert result.unwrap_err() == [MissingCheckMode(check=review, mode=feature)]
+
+    def test_propagates_selector_failure_after_mode_selection(self, project: PathInput) -> None:
+        (project / "changes.py").write_text("raise SystemExit(7)")
+
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            result = commands.resolve_check_selections(ModeName("default"))
+
+        assert result.unwrap_err() == [FileSelectorFailed(scope=("file selector `changes`",), returncode=7, stderr="")]
 
 
 @pytest.mark.usefixtures("workspace_scope")

@@ -241,7 +241,10 @@ If the relation filter excludes every check that supports a known mode, Depmesh 
 
 ### Resolving file selections
 
-Given the [selected check modes](#selecting-check-modes-with-filters), Depmesh MUST return one file selection per participating check in the supplied order.
+Given a mode name and optional check and relation filters, Depmesh MUST [select the participating check modes](#selecting-check-modes-with-filters) before resolving their file selections.
+If mode selection fails, Depmesh MUST return its diagnostics unchanged without running any file selectors.
+
+Given the selected check modes, Depmesh MUST return one file selection per participating check in the supplied order.
 Each selection MUST retain the mode's pair selection policy, even when several checks use the same selector.
 With no participating checks, Depmesh MUST return an empty result without running any selectors.
 
