@@ -294,13 +294,21 @@ class TestCheckDefinition:
         with pytest.raises(pydantic.ValidationError):
             CheckDefinition.model_validate({"relation": "governs", "modes": modes})
 
-    def test_resolve_mode__supplies_default_without_adding_a_declaration(self) -> None:
-        check = CheckDefinition(relation=RelationId("governs"))
+    @pytest.mark.parametrize("data", [{"relation": "governs"}, {"relation": "governs", "modes": {}}])
+    def test_resolve_mode__supplies_default_without_adding_a_declaration(self, data: object) -> None:
+        check = CheckDefinition.model_validate(data)
 
         assert check.resolve_mode(ModeName("default")) == CheckMode(
             files=FileSelectorName("all"), policy=PairSelectionPolicy.either
         )
         assert check.modes == {}
+
+    def test_resolve_mode__does_not_add_default_to_declared_modes(self) -> None:
+        check = CheckDefinition.model_validate(
+            {"relation": "governs", "modes": {"feature": {"files": "branch", "policy": "target"}}}
+        )
+
+        assert check.resolve_mode(ModeName("default")) is None
 
     @pytest.mark.parametrize("name", ["default", "Feature.changed-2"])
     def test_resolve_mode__uses_explicit_definition(self, name: str) -> None:

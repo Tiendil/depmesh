@@ -486,13 +486,13 @@ class TestWorkspace:
     def test_select_check_modes__filters_defaults_in_declaration_order(self, compiled: Workspace) -> None:
         selected = compiled.select_check_modes(
             ModeName("default"),
-            check_names=[CheckName("audit"), CheckName("coverage"), CheckName("review")],
+            check_names=[CheckName("strict"), CheckName("coverage"), CheckName("audit")],
             relation_filters=[RelationId("governed_by")],
         ).unwrap()
 
         assert list(selected.items()) == [
-            (CheckName("review"), CheckMode(files=FileSelectorName("all"), policy=PairSelectionPolicy.either)),
             (CheckName("audit"), CheckMode(files=FileSelectorName("changes"), policy=PairSelectionPolicy.source)),
+            (CheckName("strict"), CheckMode(files=FileSelectorName("all"), policy=PairSelectionPolicy.either)),
         ]
 
     def test_select_check_modes__uses_the_mode_declared_by_each_check(self, compiled: Workspace) -> None:
@@ -508,15 +508,21 @@ class TestWorkspace:
 
         assert result.unwrap() == {}
 
-    def test_select_check_modes__requires_mode_on_named_checks_excluded_by_relation(self, compiled: Workspace) -> None:
-        feature = ModeName("feature")
-        coverage = CheckName("coverage")
+    @pytest.mark.parametrize(
+        ("mode", "relation", "unsupported"), [("feature", "governs", "coverage"), ("default", "tests", "review")]
+    )
+    def test_select_check_modes__requires_mode_on_named_checks_excluded_by_relation(
+        self, compiled: Workspace, mode: str, relation: str, unsupported: str
+    ) -> None:
+        requested = ModeName(mode)
 
         result = compiled.select_check_modes(
-            feature, check_names=[CheckName("review"), coverage], relation_filters=[RelationId("governs")]
+            requested,
+            check_names=[CheckName("review"), CheckName("coverage")],
+            relation_filters=[RelationId(relation)],
         )
 
-        assert result.unwrap_err() == [check_errors.MissingCheckMode(check=coverage, mode=feature)]
+        assert result.unwrap_err() == [check_errors.MissingCheckMode(check=CheckName(unsupported), mode=requested)]
 
     def test_select_check_modes__rejects_globally_unknown_mode_without_named_checks(self, compiled: Workspace) -> None:
         mode = ModeName("missing")

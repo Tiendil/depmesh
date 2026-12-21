@@ -11,7 +11,7 @@
 - Added an optional ordered `statuses` array to each check and reserved `pending` for assessments without a result.
 - Added optional `prerequisites` to check definitions and validated references to other checks during configuration loading.
 - Added the optional `file_selectors` table for declaring named commands without running them during configuration loading.
-- Added per-check modes with a file selector or `all`, a pair selection policy, and an overridable `default` mode.
+- Added per-check modes with a file selector or `all` and a pair selection policy. Only checks without declared modes received an implicit `default`.
 - Added lazy file selector execution and reused each selector's paths or failure for the rest of the invocation.
 - Added mode resolution across checks and reported unknown checks and missing modes before running selectors.
 - Added filtering of check definitions by name, either ID of a relation, or both, while preserving each check's declared direction.

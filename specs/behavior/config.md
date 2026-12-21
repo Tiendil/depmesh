@@ -208,9 +208,11 @@ Discovering a related file MUST NOT add it to that selection.
 | `both` | Both endpoints |
 | `either` | At least one endpoint |
 
-Every check MUST resolve `default` to its own declaration of that mode if present.
-Otherwise, `default` MUST resolve to `files = "all"` and `policy = "either"`, even when the check omits `modes`.
-For any other undeclared name, mode lookup MUST return no mode.
+A check with no declared modes MUST support only an implicit `default` with `files = "all"` and `policy = "either"`.
+This applies whether the `modes` table is absent or empty.
+A check that declares one or more modes MUST support only those modes.
+Such a check participates in `default` only if it declares `default` explicitly.
+Mode lookup MUST return no mode for any unsupported name.
 
 ### Resolving a mode across checks
 

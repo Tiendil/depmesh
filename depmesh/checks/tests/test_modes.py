@@ -19,17 +19,24 @@ class TestResolveCheckModes:
     def test_default_accepts_empty_checks(self) -> None:
         assert resolve_check_modes({}, ModeName("default")).unwrap() == {}
 
-    def test_default_includes_implicit_and_overridden_modes(self) -> None:
+    def test_default_returns_empty_when_no_check_supports_it(self) -> None:
+        mode = CheckMode(files=FileSelectorName("changes"), policy=PairSelectionPolicy.target)
+        check = CheckDefinition(relation=RelationId("governs"), modes={ModeName("feature"): mode})
+
+        assert resolve_check_modes({CheckName("review"): check}, ModeName("default")).unwrap() == {}
+
+    def test_default_selects_only_checks_with_implicit_or_explicit_defaults(self) -> None:
         default = ModeName("default")
-        override = CheckMode(files=FileSelectorName("changes"), policy=PairSelectionPolicy.target)
+        changes = CheckMode(files=FileSelectorName("changes"), policy=PairSelectionPolicy.target)
         checks = {
             CheckName("review"): CheckDefinition(relation=RelationId("governs")),
-            CheckName("audit"): CheckDefinition(relation=RelationId("governed_by"), modes={default: override}),
+            CheckName("coverage"): CheckDefinition(relation=RelationId("tests"), modes={ModeName("feature"): changes}),
+            CheckName("audit"): CheckDefinition(relation=RelationId("governed_by"), modes={default: changes}),
         }
 
         assert resolve_check_modes(checks, default).unwrap() == {
             CheckName("review"): CheckMode(files=FileSelectorName("all"), policy=PairSelectionPolicy.either),
-            CheckName("audit"): override,
+            CheckName("audit"): changes,
         }
 
     def test_empty_filter_selects_each_declaration_of_the_requested_mode(self) -> None:

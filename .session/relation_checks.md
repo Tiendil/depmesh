@@ -24,7 +24,7 @@ Check composition, managing child agents, concurrent edits during a check and da
 - `check result` — a completed assessment consisting of a result status and an optional report.
 - `status` — `pending` for a record without a result, or the result status for a completed assessment.
 - `file selector` — a named command that supplies project paths.
-- `mode` — a named file selection and pair selection policy declared for a check.
+- `mode` — a named file selection and pair selection policy supported by a check.
 - `queue` — the pending records of configured checks in the selected cache, in processing order.
 - `frontier` — the matching records that can be processed first according to the dependencies between records.
 
@@ -42,7 +42,7 @@ The script continues to coordinate external agents and Donna manages the loop fo
 ## CLI
 
 ```text
-depmesh checks scan [SELECTION] [FILTERS]
+depmesh checks scan [--mode NAME] [--check NAME]... [--relation ID]...
 depmesh checks summary [FILTERS]
 depmesh checks query [FILTERS] [--frontier] [PROJECTION] [ORDERING] [LIMIT]
 depmesh checks mark STATUS FILTERS [--report TEXT]
@@ -55,8 +55,10 @@ The [general CLI contract](../specs/behavior/cli.md) applies to global options, 
 The `checks` commands MUST use the selected project.
 `cache clean` operates on the selected cache independently of project configuration.
 
-For `scan`, `SELECTION` determines which pairs Depmesh examines.
+For `scan`, each participating check's [mode](#scan-modes-and-filters) determines which pairs Depmesh examines.
 The other `checks` commands apply [filters to stored records](#record-filters) of configured checks.
+For all `checks` commands, repeated values within one filter are alternatives.
+Different filters MUST all match.
 `mark` and filtered `delete` each require at least one filter or an explicit `--all`.
 Use [`delete --unconfigured`](#deleting-records-of-unconfigured-checks) to remove records of checks missing from the configuration.
 
@@ -82,7 +84,7 @@ The optional `file_selectors` and `checks` tables extend the [Depmesh configurat
 Each entry in `checks` MUST name one check definition using a nonempty name with the same permitted characters as [relation IDs](../specs/behavior/config.md#relations).
 
 ```toml
-version = 2
+version = 3
 
 [filesets]
 specification = "@/rules.md"
@@ -163,7 +165,7 @@ Depmesh MUST reject new assignments of the removed status for that check.
 A record is visible only while the selected configuration defines its check name.
 Removing a check definition MUST leave its pending records and completed results in the cache.
 Depmesh MUST exclude those records from scans, the queue, summaries, queries, frontier calculation, marking and ordinary deletion.
-This includes `scan --all`, `query --outdated` and `delete --all`.
+This includes `query --outdated` and `delete --all`.
 Selecting another mode or filtering out a check does not remove its definition.
 
 Restoring the definition makes the records visible again.
@@ -184,7 +186,7 @@ The project supplies the example `./bin/changed-files` script.
 The script determines the Git comparison base, which changes to include and how to handle untracked files, deletions and renames.
 Depmesh applies its configured relation rules and pair selection policies to the paths the script returns.
 
-Selector standard output and `--files-from -` MUST use the same path format.
+Selector standard output and the [record filter](#record-filters) `--files-from -` MUST use the same path format.
 
 - The stream MUST contain one UTF-8 path per line, without quoting or escaping.
 - Paths MUST be relative to the configuration root or start with `@/`.
@@ -220,57 +222,40 @@ No policy selects a pair when neither endpoint is selected.
 Discovering a counterpart MUST NOT expand the original selection.
 Multiple matching rules or discovery from both endpoints MUST contribute only one record per check for the same pair and file versions.
 
-### Named modes and direct selection
+### Scan modes and filters
 
-The caller MAY supply `--mode NAME` to use each participating check's definition of that mode.
-Alternatively, the caller MAY supply one file selection directly and choose the policy with `--match POLICY`.
+`scan` MUST use `--mode default` when the caller omits `--mode`.
+Only the selected [check mode](../specs/behavior/config.md#check-modes) determines the files and pair selection policy for each check.
+`scan` MUST reject `--all`, direct file selections and policy overrides.
 
-| Direct selection | Meaning |
-|---|---|
-| `--all` | All discoverable files, as in `files = "all"` |
-| `--selector NAME` | Paths returned by the configured [file selector](#file-selectors) |
-| `ARTIFACT...` | Explicit paths under the [artifact argument rules](../specs/behavior/cli.md#dependencies-command) |
-| `--directory PATH` | Files recursively under the given project directory |
-| `--files-from -` | Paths read from standard input in the [selector output format](#file-selectors) |
+A check with no declared modes has an implicit `default` with `files = "all"` and `policy = "either"`.
+A check that declares any modes supports only those modes.
+To include that check in a default scan, declare its `default` mode explicitly.
 
-A direct subset MUST include `--match`.
-The policy MAY be omitted for `--all`.
-Depmesh MUST reject conflicting selections, unknown selectors or policies, and `--match` alone.
-It MUST reject any use of `--mode` together with a direct selection or `--match`.
-This includes `--mode default` and combinations that would produce identical selections.
+Depmesh MUST [resolve the requested mode](../specs/behavior/config.md#selecting-check-modes-with-filters) before applying the relation filter.
 
-The following pairs of commands select the same records in the example project.
-
-```sh
-depmesh checks scan --mode feature
-depmesh checks scan --check conformance --selector branch_changes --match target
-
-depmesh checks scan --mode grooming
-depmesh checks scan --check conformance --selector branch_changes --match either
-```
-
-If the selector returns `rules.md` and `app.py`, feature mode selects the pair for `app.py`.
-Grooming also includes `worker.py` because the specification changed.
-If only `rules.md` changes, feature mode selects neither pair.
-Observing its changed checksum still [invalidates records referencing the old version](#changes-to-file-versions), but this scan queues no replacements.
-The direct selections specify `--check conformance` because only that check defines these modes.
-An unfiltered `scan --all` also covers `test_coverage`.
-
-### Defaults and filters
-
-`scan` without a selection MUST use `--mode default`.
-Each check MUST have an implicit `default` mode with `files = "all"` and `policy = "either"` unless the project overrides it.
-An explicit mode selects checks defining that name.
-An unknown mode or a mode missing from an explicitly requested check is an argument error.
+- Without `--check`, Depmesh MUST skip checks that lack the mode.
+  If no check supports the mode, `default` succeeds with an empty selection and any other mode is an argument error.
+- With `--check`, Depmesh MUST report an argument error if any named check is unknown or lacks the mode, even if `--relation` would exclude it.
 
 `--check NAME` and `--relation ID` restrict the participating checks.
 Either relation ID identifies the same relation for filtering.
 Changing the filter MUST NOT swap the endpoints.
-Repeated values within one filter are alternatives.
-Different filters MUST all match.
 
-With no filters, `summary` and `query` MUST start with all visible current records in the selected cache.
-Neither command implicitly applies the default scan mode or the most recent scan's selection.
+In the [example configuration](#configuration), a default scan covers only `test_coverage`.
+The other two scans cover only `conformance`.
+
+```sh
+depmesh checks scan
+depmesh checks scan --mode feature
+depmesh checks scan --mode grooming
+```
+
+`depmesh checks scan --check conformance` fails because `conformance` has no `default` mode.
+If `branch_changes` returns `rules.md` and `app.py`, feature mode selects the pair for `app.py`.
+Grooming also includes `worker.py` because the specification changed.
+If only `rules.md` changes, feature mode selects neither pair.
+Observing its changed checksum still [invalidates records referencing the old version](#changes-to-file-versions), but this scan queues no replacements.
 
 ## Record identity and reuse
 
@@ -302,7 +287,7 @@ The coordinator can request reassessment of one record with `depmesh checks mark
 ## Incremental scanning
 
 `scan` MUST discover pairs and create or reactivate records only for checks and pairs that match the requested scope.
-The scope depends on the check filters, file selection and pair selection policy.
+The scope depends on the check and relation filters and each participating check's resolved mode.
 For every pair in scope, Depmesh MUST check both file versions, even when only one file was selected.
 For a file subset, Depmesh MUST also check selected paths already referenced by visible current records, even if the policy selects no pair for those paths.
 
@@ -335,7 +320,7 @@ For each discovered pair in scope, Depmesh MUST match the check name and both en
 
 A scan MUST distinguish loss of a relation from omission by the selection.
 For each participating check that selects all files, Depmesh MUST cover every stored pair of that check as well as newly discovered pairs.
-This applies to `--all` and to modes with `files = "all"`, including the implicit default.
+This applies to modes with `files = "all"`, including the implicit default.
 To establish whether a stored pair still exists, Depmesh MUST consider its paths as explicit inputs.
 A missing path can still match a glob when supplied explicitly even if enumeration omits it.
 If the rules no longer connect the endpoints of a pair in scope, Depmesh MUST delete its pending record and retain any completed records as obsolete.
@@ -350,10 +335,11 @@ Running the checker and choosing when to process the queue belong to the coordin
 ### A shared file changes
 
 Suppose `rules.md` governs three implementations under the `conformance` check.
-After `rules.md` changes from version 1 to version 2, the coordinator selects only `app.py`.
+After `rules.md` changes from version 1 to version 2, suppose `branch_changes` lists only `app.py`.
+The coordinator scans in feature mode.
 
 ```sh
-depmesh checks scan --check conformance --match target @/app.py
+depmesh checks scan --check conformance --mode feature
 ```
 
 | Target | Record for version 1 before the scan | Effect of the scan |
@@ -422,8 +408,22 @@ The command determines which records are eligible before the filters apply.
 The filter `--status pending` matches records without a result across all checks, regardless of their configured result statuses.
 `--outdated` selects retained obsolete records for `query` and `delete` and counts as an explicit filter.
 
-The [file selection and policy rules](#selecting-pairs) also apply as filters on stored endpoints.
-`--all` explicitly includes every eligible record, subject to any other filters.
+Stored records MUST NOT inherit the default scan mode or the most recent scan's selection.
+The caller MAY supply `--mode NAME` to apply the [mode and filter rules](#scan-modes-and-filters) to stored endpoints.
+Alternatively, the caller MAY supply one direct file selection and choose the [pair selection policy](#selecting-pairs) with `--match POLICY`.
+
+| Direct selection | Meaning for stored records |
+|---|---|
+| `--all` | Every eligible record, subject to the other filters |
+| `--selector NAME` | Paths returned by the configured [file selector](#file-selectors) |
+| `ARTIFACT...` | Explicit paths under the [artifact argument rules](../specs/behavior/cli.md#dependencies-command) |
+| `--directory PATH` | Files recursively under the given project directory |
+| `--files-from -` | Paths read from standard input in the [selector output format](#file-selectors) |
+
+A direct subset MUST include `--match`.
+The policy MAY be omitted for `--all`.
+Depmesh MUST reject conflicting selections, unknown selectors or policies, and `--match` alone.
+It MUST reject any use of `--mode` together with a direct selection or `--match`.
 Only an explicit selector or named mode can invoke a selector script when filtering stored records.
 Filtering MUST NOT trigger relation discovery or recompute file checksums.
 An empty selection MUST leave the records and queue order unchanged.

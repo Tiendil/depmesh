@@ -138,11 +138,10 @@ class CheckDefinition(BaseEntity):
         return statuses
 
     def resolve_mode(self, name: ModeName) -> CheckMode | None:
-        """Resolve a declared mode or the implicit default, returning None for unknown names."""
-        mode = self.modes.get(name)
-        if mode is None and name == DEFAULT_MODE_NAME:
+        """Only checks without declared modes have an implicit default."""
+        if not self.modes and name == DEFAULT_MODE_NAME:
             return CheckMode(files=ALL_FILES, policy=PairSelectionPolicy.either)
-        return mode
+        return self.modes.get(name)
 
 
 CheckDefinitions = Mapping[CheckName, CheckDefinition]

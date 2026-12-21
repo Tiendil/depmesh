@@ -288,19 +288,27 @@ The rule `python_spec => production` makes the specification the source and the 
 
 Depmesh looks for pairs in both directions from each path the selector lists. If `branch_changes` lists only `@/src/app.py`, finding `@/specs/python.md` does not bring in other modules governed by that specification. If the selector lists both paths, the pair `(@/specs/python.md, @/src/app.py)` appears only once.
 
-Each check has its own modes. The implicit `default` uses `files = "all"` and `policy = "either"`. To override it for this check, declare `[checks.incremental_consistency.modes.default]` with both fields.
+If a check omits `modes` or leaves it empty, its only mode is an implicit `default` with `files = "all"` and `policy = "either"`. Once you declare any modes, the check supports only the names you declare.
 
-With no filters, `default` selects every check, including `test_coverage` if you added it. Other modes select only the checks that declare them. An unknown mode fails the request.
+Here, `default` selects `strict_consistency` and, if you added it, `test_coverage`. It skips `incremental_consistency` because that check declares only `feature` and `grooming`. With no checks named, a request for `default` can succeed with no matches. Any other mode must be declared by at least one check.
 
 Depmesh resolves the mode before applying a relation filter. Only `incremental_consistency` defines `feature`, and it uses `governed_by`. If you added the `tested_by` relation above, requesting `feature` with its reverse ID `tests` succeeds with no matches.
 
-If you name checks explicitly, each must exist and support the requested mode. Requesting `feature` for `strict_consistency` fails because that check has no `feature` mode, even if the `tests` filter would exclude it.
+If you name checks explicitly, each must exist and support the requested mode. Requesting `default` for `incremental_consistency` fails, even if the `tests` filter would exclude it.
 
 Only participating checks request file selections. Checks that use the same selector share its paths and keep their own pair selection policies. If `branch_changes` writes no paths, neither `feature` nor `grooming` matches any pair.
 
 With `files = "all"`, pair discovery starts from all paths discovered on either side of the relation's rules. Every pair it finds matches, even under `both`.
 
-Depmesh keeps matching pairs separate by check. For example, if `@/src/app.py` exists, the implicit `default` mode includes `(@/specs/python.md, @/src/app.py)` once under each consistency check. Both checks keep the specification as the source even though they use opposite relation IDs.
+To include `incremental_consistency` in `default` while limiting it to changed modules, add this mode.
+
+```toml
+[checks.incremental_consistency.modes.default]
+files = "branch_changes"
+policy = "target"
+```
+
+If `@/src/app.py` exists and `branch_changes` lists it, `default` now includes `(@/specs/python.md, @/src/app.py)` once under each consistency check. Both checks keep the specification as the source even though they use opposite relation IDs.
 
 Depmesh requests selectors in check declaration order. The first selector failure stops the request and Depmesh returns no partial selections.
 
