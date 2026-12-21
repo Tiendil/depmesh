@@ -175,6 +175,8 @@ rules = ["production[identity=$P] => named_tests[named_for=$P]"]
 
 The rule connects `@/src/app.py` to `@/src/tests/test_app.py` because the module's `identity` and the test's `named_for` both equal `@/src/app.py`.
 
+When collecting paths for a relation, Depmesh considers each side of every rule independently. Suppose `production` discovers `@/src/worker.py` and no test has that path as its `named_for` value. Depmesh includes the module's path for `tested_by`, but the rule produces no pair for it.
+
 ### Missing Files
 
 When you pass a missing path to `dependencies` or `filesets inspect`, Depmesh still checks fileset membership and resolves properties. A glob can match the supplied path.

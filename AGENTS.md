@@ -898,8 +898,9 @@ The following modules are its direct children.
   It MUST NOT contain narrower subsystem concepts merely because multiple modules use them.
   It MUST remain independent of subsystem rules, configuration and workspace specifics, and CLI and rendering concerns.
 - `depmesh.discovery` owns relations, their rules, and dependency queries.
-  It discovers canonical source and target pairs for one relation from supplied paths.
-  Pair discovery MUST remain independent of checks and their pair selection policies.
+  For one relation, it enumerates paths from rule endpoints and separately discovers canonical source and target pairs from supplied paths.
+  Both operations MUST remain independent of checks and their pair selection policies.
+  Callers MUST be able to share the fileset discovery cache between these operations within a single selection.
 - `depmesh.checks` owns file selector definitions, check definitions, and check mode resolution.
   It validates each check's references to relations, other checks, and file selectors.
   It resolves a requested mode across the supplied checks.

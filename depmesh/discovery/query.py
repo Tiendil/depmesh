@@ -11,16 +11,32 @@ from depmesh.discovery import errors
 from depmesh.discovery.entities import DependencyMatches, QueryResult, Relation, RelationPair
 from depmesh.discovery.rules import evaluate_rule
 from depmesh.domain.entities import ArtifactId, Dependency, RelationId
-from depmesh.filesets import FilesetDiscovery, file_state
+from depmesh.filesets import FilesetDiscovery, discover_selection, file_state
 
 
 @unwrap_to_error
-def discover_relation_pairs(relation: Relation, paths: Set[ProjectPathId]) -> Result[frozenset[RelationPair]]:
+def discover_relation_paths(discovery: FilesetDiscovery, relation: Relation) -> Result[frozenset[ProjectPathId]]:
+    """Collect paths from every rule endpoint, including paths without a matching counterpart."""
+    paths: set[ProjectPathId] = set()
+    for rule in relation.rules:
+        with error_scope(rule.diagnostic_label(relation.id), environment=True):
+            for name, selection in (("source", rule.source), ("target", rule.target)):
+                with error_scope(name, environment=True):
+                    matches = discover_selection(discovery, selection).unwrap()
+                for partition in matches.partitions:
+                    paths.update(partition.files.filenames)
+    return Ok(frozenset(paths))
+
+
+@unwrap_to_error
+def discover_relation_pairs(
+    discovery: FilesetDiscovery, relation: Relation, paths: Set[ProjectPathId]
+) -> Result[frozenset[RelationPair]]:
     """Return the direct pairs of one relation found from either endpoint in the supplied paths.
 
     Only the original paths are queried. Each pair follows canonical rule order.
+    When using paths from discover_relation_paths, reuse its discovery instance.
     """
-    discovery = FilesetDiscovery()
     relation_ids = {relation.id, relation.reverse_id}
     pairs: set[RelationPair] = set()
     for path in sorted(paths):

@@ -334,6 +334,17 @@ Depmesh MUST establish the unambiguous match at each endpoint independently of t
 All applicable rules MUST contribute their results.
 Repeated discoveries of the same pair under the same relation MUST contribute one result.
 
+### Discovering relation paths
+
+Given one relation, Depmesh MUST return the set of normalized paths discovered by the source and target selections of all its rules under the [file existence rules](#file-existence).
+Each endpoint MUST contribute its paths even when the opposite endpoint has no match for their bindings.
+A path that appears at several endpoints MUST occur only once in the result.
+A relation with no rules MUST yield an empty set.
+
+If discovery fails, Depmesh MUST report the first failure in rule declaration order, considering the source before the target of each rule.
+The diagnostic MUST identify the rule and the failing endpoint.
+Depmesh MUST NOT return partial results.
+
 ### Discovering relation pairs from supplied paths
 
 Given one relation and a set of normalized project paths, Depmesh MUST return the set of direct pairs found by querying each supplied path in both directions of that relation.

@@ -12,6 +12,7 @@ from depmesh.discovery.entities import QueryResult, RelationPair
 from depmesh.discovery.query import (
     collect_dependency_matches,
     discover_relation_pairs,
+    discover_relation_paths,
     query_fileset_dependencies,
     query_identity_dependencies,
     resolve_dependency_matches,
@@ -123,6 +124,79 @@ class TestQueryIdentityDependencies:
 
 
 @pytest.mark.usefixtures("project_settings")
+class TestDiscoverRelationPaths:
+    def test_no_rules_yields_no_paths(self) -> None:
+        with workspace_scope():
+            paths = discover_relation_paths(FilesetDiscovery(), make_relation()).unwrap()
+
+        assert paths == frozenset()
+
+    def test_unions_eligible_paths_from_all_rule_endpoints_and_skips_unrelated_filesets(self, tmp_path: Path) -> None:
+        make_files(tmp_path, "src/app.py", "src/cli.py")
+        (tmp_path / "linked").symlink_to(tmp_path)
+        catalog = make_valid_catalog(
+            source=define(glob("@/src/*.py")),
+            target=define(union(exact("@/future.md"), exact("@/src"))),
+            report=define(exact("@/report.md")),
+            unrelated=define(glob("@/linked/*.py")),
+        )
+        first = make_rule(reference("source"), reference("target"))
+        second = make_rule(reference("target"), reference("report"))
+        relation = make_relation(rules=(first, second))
+        validate_relations(catalog, (relation,)).unwrap()
+
+        with workspace_scope(catalog):
+            paths = discover_relation_paths(FilesetDiscovery(), relation).unwrap()
+
+        assert paths == {"@/src/app.py", "@/src/cli.py", "@/future.md", "@/report.md"}
+
+    def test_keeps_unmatched_paths_and_reuses_fileset_discovery_for_pairs(
+        self, tmp_path: Path, mocker: MockerFixture
+    ) -> None:
+        make_files(tmp_path, "src/app.py", "src/cli.py", "test_app.py", "test_other.py")
+        catalog = make_valid_catalog(
+            source=define(glob("@/src/{*module}.py"), module="{module}"),
+            target=define(glob("@/test_{*module}.py"), module="{module}"),
+        )
+        rule = make_rule(select("source", module=variable("M")), select("target", module=variable("M")))
+        relation = make_relation(rules=(rule,))
+        validate_relations(catalog, (relation,)).unwrap()
+        discover = mocker.spy(FilesetDefinition, "discovery_steps")
+
+        with workspace_scope(catalog):
+            discovery = FilesetDiscovery()
+            paths = discover_relation_paths(discovery, relation).unwrap()
+            pairs = discover_relation_pairs(discovery, relation, paths).unwrap()
+
+        assert paths == {"@/src/app.py", "@/src/cli.py", "@/test_app.py", "@/test_other.py"}
+        assert pairs == {RelationPair(source=ProjectPathId("@/src/app.py"), target=ProjectPathId("@/test_app.py"))}
+        assert discover.call_count == 2
+
+    @pytest.mark.parametrize(("source", "endpoint"), [("broken", "source"), ("empty", "target")])
+    def test_propagates_the_first_failure_in_rule_then_endpoint_order(
+        self, tmp_path: Path, source: str, endpoint: str
+    ) -> None:
+        (tmp_path / "linked").symlink_to(tmp_path)
+        catalog = make_valid_catalog(empty=define(union()), broken=define(glob("@/linked/*.py")))
+        first = make_rule(reference(source), reference("broken"), expression=f"{source} => broken")
+        second = make_rule(reference("broken"), reference("empty"), expression="broken => empty")
+        relation = make_relation(rules=(first, second))
+        validate_relations(catalog, (relation,)).unwrap()
+
+        with workspace_scope(catalog):
+            result = discover_relation_paths(FilesetDiscovery(), relation)
+
+        (failure,) = result.unwrap_err()
+        assert isinstance(failure, InvalidProjectPath)
+        assert failure.scope == (
+            f"rule `{source} => broken` (`tested_by`)",
+            endpoint,
+            "rule selection",
+            "fileset `broken`",
+        )
+
+
+@pytest.mark.usefixtures("project_settings")
 class TestDiscoverRelationPairs:
     @pytest.mark.parametrize(
         ("paths", "expected"),
@@ -149,7 +223,9 @@ class TestDiscoverRelationPairs:
         validate_relations(catalog, (relation,)).unwrap()
 
         with workspace_scope(catalog):
-            pairs = discover_relation_pairs(relation, {ProjectPathId(path) for path in paths}).unwrap()
+            pairs = discover_relation_pairs(
+                FilesetDiscovery(), relation, {ProjectPathId(path) for path in paths}
+            ).unwrap()
 
         assert pairs == {
             RelationPair(source=ProjectPathId(source), target=ProjectPathId(target)) for source, target in expected
@@ -167,7 +243,7 @@ class TestDiscoverRelationPairs:
         target = ProjectPathId("@/target")
 
         with workspace_scope(catalog):
-            pairs = discover_relation_pairs(relation, {source, target}).unwrap()
+            pairs = discover_relation_pairs(FilesetDiscovery(), relation, {source, target}).unwrap()
 
         assert pairs == {RelationPair(source=source, target=source), RelationPair(source=source, target=target)}
 
@@ -184,7 +260,7 @@ class TestDiscoverRelationPairs:
         cli = ProjectPathId("@/src/cli.py")
 
         with workspace_scope(catalog):
-            pairs = discover_relation_pairs(relation, frozenset({app, cli})).unwrap()
+            pairs = discover_relation_pairs(FilesetDiscovery(), relation, frozenset({app, cli})).unwrap()
 
         assert pairs == {
             RelationPair(source=app, target=ProjectPathId("@/test_app.py")),
@@ -204,7 +280,7 @@ class TestDiscoverRelationPairs:
         paths = dict.fromkeys(ProjectPathId(path) for path in ("@/z.py", "@/c.py", "@/a.md")).keys()
 
         with workspace_scope(catalog):
-            result = discover_relation_pairs(relation, paths)
+            result = discover_relation_pairs(FilesetDiscovery(), relation, paths)
 
         (failure,) = result.unwrap_err()
         assert isinstance(failure, fileset_errors.AmbiguousSelection)
