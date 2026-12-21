@@ -90,7 +90,7 @@ class CheckName(Identifier):
 
 
 class CheckDefinition(BaseEntity):
-    """An assessment of one relation in the declared direction."""
+    """An assessment whose declared relation ID sets the processing order within the check."""
 
     relation: RelationId
     description: CheckDescription | None = None

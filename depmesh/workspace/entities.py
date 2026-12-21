@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from enum import StrEnum
 from functools import cached_property
 from typing import Annotated, Literal
@@ -8,8 +8,11 @@ from typing import Annotated, Literal
 import pydantic
 from llm_tool_cli.config import BaseConfig
 from llm_tool_cli.core.entities import BaseEntity
+from llm_tool_cli.core.errors import EnvironmentErrors
+from llm_tool_cli.core.result import Err, Ok, Result
 
 from depmesh.checks.entities import CheckDefinitions, FileSelectorDefinitions
+from depmesh.checks.errors import UnknownRelationFilter
 from depmesh.discovery.entities import Relation, Rule, RuleExpressionText
 from depmesh.domain.entities import RelationDescription, RelationDirection, RelationId
 from depmesh.expressions import RuleExpressionInput, SelectionInput
@@ -114,3 +117,21 @@ class Workspace(BaseEntity):
                 (relation.reverse_id, relation.reverse_description),
             )
         }
+
+    def select_checks_by_relation(self, relation_filters: Sequence[RelationId] = ()) -> Result[CheckDefinitions]:
+        """Select checks by either relation ID, preserving their declared directions."""
+        if not relation_filters:
+            return Ok(self.checks)
+
+        requested = dict.fromkeys(relation_filters)
+        matched_ids: set[RelationId] = set()
+        for relation in self.relations:
+            if relation.id in requested or relation.reverse_id in requested:
+                matched_ids.update((relation.id, relation.reverse_id))
+
+        problems: EnvironmentErrors = [
+            UnknownRelationFilter(relation=name) for name in requested if name not in matched_ids
+        ]
+        if problems:
+            return Err(problems)
+        return Ok({name: check for name, check in self.checks.items() if check.relation in matched_ids})

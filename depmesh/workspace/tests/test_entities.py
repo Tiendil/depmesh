@@ -4,8 +4,10 @@ import pydantic
 import pytest
 from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.checks.entities import CheckName, FileSelectorName
+from depmesh.checks import errors as check_errors
+from depmesh.checks.entities import CheckDefinition, CheckName, FileSelectorName
 from depmesh.discovery.entities import Relation, Rule, RuleExpressionText
+from depmesh.discovery.tests.make import make_relation
 from depmesh.domain.entities import RelationDescription, RelationId
 from depmesh.filesets import ExactPathSelection, PropertySelection
 from depmesh.filesets.entities import (
@@ -22,7 +24,7 @@ from depmesh.filesets.entities import (
     fileset_owner,
 )
 from depmesh.filesets.tests.make import define, exact, make_catalog, reference
-from depmesh.workspace.entities import Config, RelationInput
+from depmesh.workspace.entities import Config, RelationInput, Workspace
 
 
 class TestRelationInput:
@@ -381,4 +383,67 @@ class TestConfig:
             (reference("both"), SelectionLocation(SelectionOwner("rule `z => both` (`links`) > target"))),
             (reference("a"), SelectionLocation(SelectionOwner("rule `a => z` (`docs`) > source"))),
             (reference("z"), SelectionLocation(SelectionOwner("rule `a => z` (`docs`) > target"))),
+        ]
+
+
+class TestWorkspace:
+    @pytest.fixture
+    def compiled(self) -> Workspace:
+        return Workspace(
+            catalog=make_catalog(),
+            relations=(
+                make_relation("governs", "governed_by"),
+                make_relation("tested_by", "tests"),
+                make_relation("links", "linked_by"),
+                make_relation("owns", "owned_by"),
+            ),
+            checks={
+                CheckName("review"): CheckDefinition(relation=RelationId("governed_by")),
+                CheckName("coverage"): CheckDefinition(relation=RelationId("tested_by")),
+                CheckName("audit"): CheckDefinition(relation=RelationId("governs")),
+                CheckName("links"): CheckDefinition(relation=RelationId("links")),
+                CheckName("strict"): CheckDefinition(relation=RelationId("governed_by")),
+            },
+        )
+
+    def test_select_checks_by_relation__omitted_filters_select_all_checks(self, compiled: Workspace) -> None:
+        assert list(compiled.select_checks_by_relation().unwrap().items()) == list(compiled.checks.items())
+
+    @pytest.mark.parametrize(
+        ("filters", "expected"),
+        [
+            ([], ["review", "coverage", "audit", "links", "strict"]),
+            (["governs"], ["review", "audit", "strict"]),
+            (["governed_by"], ["review", "audit", "strict"]),
+            (["tests", "governs", "governed_by", "tests"], ["review", "coverage", "audit", "strict"]),
+            (["owned_by"], []),
+        ],
+    )
+    def test_select_checks_by_relation__matches_either_id_in_check_declaration_order(
+        self, compiled: Workspace, filters: list[str], expected: list[str]
+    ) -> None:
+        expected_checks = [(CheckName(name), compiled.checks[CheckName(name)]) for name in expected]
+
+        selected = compiled.select_checks_by_relation([RelationId(value) for value in filters]).unwrap()
+
+        assert list(selected.items()) == expected_checks
+
+    def test_select_checks_by_relation__reports_each_unknown_id_once_in_request_order(
+        self, compiled: Workspace
+    ) -> None:
+        unknown, wrong_case = RelationId("unknown"), RelationId("Governs")
+
+        result = compiled.select_checks_by_relation([unknown, RelationId("tests"), wrong_case, unknown])
+
+        assert result.unwrap_err() == [
+            check_errors.UnknownRelationFilter(relation=unknown),
+            check_errors.UnknownRelationFilter(relation=wrong_case),
+        ]
+
+    def test_select_checks_by_relation__rejects_unknown_ids_even_without_checks(self) -> None:
+        compiled = Workspace(catalog=make_catalog(), relations=())
+        unknown = RelationId("unknown")
+
+        assert compiled.select_checks_by_relation([unknown]).unwrap_err() == [
+            check_errors.UnknownRelationFilter(relation=unknown)
         ]

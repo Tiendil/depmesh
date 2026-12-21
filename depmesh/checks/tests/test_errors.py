@@ -70,6 +70,18 @@ class TestUnknownCheck:
         assert error.ways_to_fix
 
 
+class TestUnknownRelationFilter:
+    def test_as_record__identifies_the_requested_relation(self) -> None:
+        error = errors.UnknownRelationFilter(relation=RelationId("missing"))
+
+        assert error.cli_exit_code == ExitCode.invalid_arguments
+        record = error.as_record()
+        assert record["code"] == "unknown_check_relation_filter"
+        assert record["relation"] == "missing"
+        assert "`missing`" in error.format_message()
+        assert any("depmesh relations" in hint for hint in error.ways_to_fix)
+
+
 class TestUnknownMode:
     def test_as_record__identifies_the_requested_mode(self) -> None:
         error = errors.UnknownMode(mode=ModeName("feature"))

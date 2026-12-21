@@ -49,6 +49,14 @@ class UnknownCheck(EnvironmentError):
     check: CheckName
 
 
+class UnknownRelationFilter(EnvironmentError):
+    cli_exit_code: ClassVar[ExitCode] = ExitCode.invalid_arguments
+    code: str = "unknown_check_relation_filter"
+    message: str = "unknown relation `{error.relation}` in check filter"
+    ways_to_fix: list[str] = ["Choose either ID of a relation listed by `depmesh relations`."]
+    relation: RelationId
+
+
 class UnknownMode(EnvironmentError):
     cli_exit_code: ClassVar[ExitCode] = ExitCode.invalid_arguments
     code: str = "unknown_mode"

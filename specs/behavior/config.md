@@ -7,7 +7,7 @@ This document describes Depmesh configuration and the rules that establish relat
 ## Scope
 
 This specification applies to the configuration file and its validation.
-It covers the observable behavior of file selectors and filesystem-backed dependency discovery.
+It covers the observable behavior of check selection, file selectors, and filesystem-backed dependency discovery.
 
 ## Configuration file discovery
 
@@ -135,7 +135,9 @@ Each entry in `checks` MUST name one check definition.
 Several checks MAY assess the same relation independently.
 
 Each definition MUST specify `relation` using the canonical or reverse ID of a declared relation.
-The ID selects the direction for the check.
+The declared ID sets the processing order within the check.
+For a chain `a → b → c`, the canonical ID gives `(a, b)` precedence over `(b, c)` and the reverse ID gives `(b, c)` precedence over `(a, b)`.
+The source and target of each pair MUST follow the [canonical rule](#rules) in both directions.
 An optional `description` MUST be a nonempty string describing what the check assesses.
 
 Each check MAY declare its allowed statuses in the `statuses` array.
@@ -164,6 +166,18 @@ For each unknown relation reference, the diagnostic MUST identify the check name
 For each unknown prerequisite or self-reference, the diagnostic MUST identify the declaring check and the offending name.
 Declaring a check MUST leave relation rules and dependency query results unchanged.
 
+### Filtering checks by relation
+
+Without a relation filter, Depmesh MUST select all configured checks.
+With one or more relation IDs, Depmesh MUST select every check whose relation matches any requested relation.
+The canonical and reverse IDs MUST match the same checks, regardless of which ID each check declares.
+Depmesh MUST return each matching check once in declaration order and preserve its declared relation ID.
+A declared relation with no checks MUST contribute no matches.
+
+Depmesh MUST report each distinct unknown relation ID once in order of first occurrence.
+Any unknown ID MUST fail the entire selection as an argument error without returning partial results.
+Filtering checks by relation MUST NOT resolve modes or run file selectors.
+
 ### Check modes
 
 A mode specifies a file selection and a policy for selecting pairs connected by the check's relation.
@@ -178,7 +192,6 @@ The selector MAY appear later in the configuration.
 For each unknown selector, the diagnostic MUST identify the check, mode, and supplied selector name.
 
 The `policy` value MUST be one of the following strings.
-Source and target MUST follow the [canonical rule](#rules) even when the check uses the reverse relation ID.
 Depmesh MUST evaluate the policy against the mode's original file selection.
 Discovering a related file MUST NOT add it to that selection.
 

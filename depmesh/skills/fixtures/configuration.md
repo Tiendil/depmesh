@@ -225,11 +225,15 @@ description = "Check for inconsistencies introduced by the current changes."
 statuses = ["inconsistent", "pending", "consistent"]
 
 [checks.strict_consistency]
-relation = "governed_by"
+relation = "governs"
 description = "Check for all inconsistencies between an artifact and its specification."
 ```
 
-Set `relation` to the canonical ID (`governs`) or the reverse ID (`governed_by`) to select the direction. If you include `description`, supply a nonempty string explaining what the check assesses.
+Set `relation` to the canonical ID or the reverse ID to specify processing order within the check. For a chain `a → b → c`, `governs` gives `(a, b)` precedence over `(b, c)`. With `governed_by`, `(b, c)` takes precedence. The source and target of each pair stay the same.
+
+Filtering checks by either `governs` or `governed_by` selects both consistency checks. For `dependencies`, each ID selects a single query direction. The CLI currently validates check definitions without offering check selection.
+
+If you include `description`, supply a nonempty string explaining what the check assesses.
 
 `strict_consistency` uses the default statuses `["passed", "failed", "pending"]`. The `statuses` array replaces that list for `incremental_consistency` alone. Its possible results are `inconsistent` and `consistent`.
 
