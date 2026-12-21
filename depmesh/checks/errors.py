@@ -41,6 +41,23 @@ class UnknownFileSelector(EnvironmentError):
     selector: FileSelectorName
 
 
+class FileSelectorStartFailed(EnvironmentError):
+    cli_exit_code: ClassVar[ExitCode] = ExitCode.environment_error
+    code: str = "file_selector_start_failed"
+    message: str = "could not start the command ({error.reason})"
+    ways_to_fix: list[str] = ["Check the executable path, permissions and arguments from the configuration root."]
+    reason: str
+
+
+class FileSelectorFailed(EnvironmentError):
+    cli_exit_code: ClassVar[ExitCode] = ExitCode.environment_error
+    code: str = "file_selector_failed"
+    message: str = "command failed with exit code {error.returncode} (stderr {error.stderr!r})"
+    ways_to_fix: list[str] = ["Run the command from the configuration root and fix the reported failure."]
+    returncode: int
+    stderr: str
+
+
 class InvalidPathEncoding(EnvironmentError):
     cli_exit_code: ClassVar[ExitCode] = ExitCode.environment_error
     code: str = "invalid_path_encoding"

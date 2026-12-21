@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Annotated, Self
 import pydantic
 from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
-from llm_tool_cli.paths import ProjectGlobPattern, ProjectPathId, enumerate_files
+from llm_tool_cli.paths import ProjectGlobPattern, ProjectPathId, enumerate_project_files
 
 from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
@@ -59,7 +59,7 @@ class GlobSelection(Selection):
     def discover_matches(
         self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]
     ) -> Result[SelectionMatches]:
-        filenames = enumerate_files(project_config.get().project_dir, self.pattern).unwrap()
+        filenames = enumerate_project_files(project_config.get().project_dir, self._parsed_pattern).unwrap()
         if not filenames:
             return Ok(SelectionMatches())
         if not relevant.intersection(self._parsed_pattern.capture_names):

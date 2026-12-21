@@ -6,7 +6,8 @@ This document describes Depmesh configuration and the rules that establish relat
 
 ## Scope
 
-This specification applies to the configuration file, its validation, and the observable semantics of filesystem-backed dependency discovery.
+This specification applies to the configuration file and its validation.
+It covers the observable behavior of file selectors and filesystem-backed dependency discovery.
 
 ## Configuration file discovery
 
@@ -89,6 +90,21 @@ Depmesh MUST preserve the order and exact text of all strings, including surroun
 
 Configuration loading MUST validate each declaration without checking executable availability or running the command.
 Declaring a file selector MUST leave dependency query results unchanged.
+
+### File selector execution
+
+Depmesh MUST run the configured executable directly without a shell.
+The working directory MUST be the configuration root.
+The command MUST receive end of file on standard input without consuming Depmesh's input.
+Depmesh MUST capture standard output and standard error separately.
+
+On exit code zero, Depmesh MUST parse only [standard output](#file-selector-output) and ignore standard error.
+If the command exits unsuccessfully, Depmesh MUST discard standard output and report the return code and standard error.
+When reporting standard error, Depmesh MUST decode it as UTF-8, replacing invalid sequences with `U+FFFD`.
+If the command cannot start, Depmesh MUST report the reason.
+
+Failure to start, unsuccessful execution, and invalid output MUST each fail the selection with an environment error.
+The diagnostic scope MUST identify the selector by name.
 
 ### File selector output
 

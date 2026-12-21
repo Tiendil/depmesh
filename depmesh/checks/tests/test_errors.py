@@ -81,3 +81,29 @@ class TestInvalidSelectedPath:
         assert record["path"] == "../file"
         assert "../file" in error.format_message()
         assert error.ways_to_fix
+
+
+class TestFileSelectorStartFailed:
+    def test_as_record__identifies_the_selector_and_reason(self) -> None:
+        error = errors.FileSelectorStartFailed(scope=("file selector `changes`",), reason="access denied")
+
+        assert error.cli_exit_code == ExitCode.environment_error
+        record = error.as_record()
+        assert record["code"] == "file_selector_start_failed"
+        assert record["scope"] == ["file selector `changes`"]
+        assert record["reason"] == "access denied"
+        assert "access denied" in error.format_message()
+
+
+class TestFileSelectorFailed:
+    def test_as_record__includes_exit_code_and_stderr(self) -> None:
+        error = errors.FileSelectorFailed(scope=("file selector `changes`",), returncode=3, stderr="reason\n")
+
+        assert error.cli_exit_code == ExitCode.environment_error
+        record = error.as_record()
+        assert record["code"] == "file_selector_failed"
+        assert record["scope"] == ["file selector `changes`"]
+        assert record["returncode"] == 3
+        assert record["stderr"] == "reason\n"
+        assert "exit code 3" in error.format_message()
+        assert "reason" in error.format_message()

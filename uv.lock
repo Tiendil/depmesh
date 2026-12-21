@@ -230,7 +230,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "llm-tool-cli", specifier = "==0.3.10" }]
+requires-dist = [{ name = "llm-tool-cli", specifier = "==0.3.12" }]
 
 [package.metadata.requires-dev]
 dev = [
@@ -583,7 +583,7 @@ wheels = [
 
 [[package]]
 name = "llm-tool-cli"
-version = "0.3.10"
+version = "0.3.12"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "filelock" },
@@ -593,9 +593,9 @@ dependencies = [
     { name = "tomli-w" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f1/94/3b5fa39ecef5509040fe39b1a08568a79cd822ded441daa175515efa70ca/llm_tool_cli-0.3.10.tar.gz", hash = "sha256:6e7d8a73008cb4f88e53922e0836478730aca65da9a596e48f8413d033406ee6", size = 105312, upload-time = "2026-12-16T14:03:01.585Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/84/69/459ad309b38c480e06bb1ede71ec8312aeedab9b82d23d5feddcdf5d340f/llm_tool_cli-0.3.12.tar.gz", hash = "sha256:160dd1a77c655f38009cbc1a57c1e53c32474fccd675cde35cdfe0cff6215760", size = 106945, upload-time = "2026-12-19T15:08:12.824Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d9/4c/1a13eb051f3fbe8c99e5c14c6876814ff1e2a9f37713af05568c10033c0c/llm_tool_cli-0.3.10-py3-none-any.whl", hash = "sha256:198cecd5b2e45a40d0798166f950f2140e2e2ac62fff88f46d9ea4ecdf46931c", size = 160657, upload-time = "2026-12-16T14:03:00.368Z" },
+    { url = "https://files.pythonhosted.org/packages/2c/fa/32ab10457bfd934372fbf3bfdb6c63650c4459a60003ba05ccd044d84d6a/llm_tool_cli-0.3.12-py3-none-any.whl", hash = "sha256:68d667f7e96f86f80d6587ecd3ac10f8bbd9ef785dfdcd0dfcf442a545d9f02a", size = 162552, upload-time = "2026-12-19T15:08:11.499Z" },
 ]
 
 [[package]]

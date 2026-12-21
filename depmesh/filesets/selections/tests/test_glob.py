@@ -81,7 +81,7 @@ class TestGlobSelection:
     def test_discover_matches__raises_for_enumerated_file_outside_pattern(self, mocker: MockerFixture) -> None:
         selection = glob("src/./{*module}.py")
         identity = ProjectPathId("@/src/api.md")
-        mocker.patch("depmesh.filesets.selections.glob.enumerate_files", return_value=Ok([identity]))
+        mocker.patch("depmesh.filesets.selections.glob.enumerate_project_files", return_value=Ok([identity]))
 
         with pytest.raises(errors.GlobEnumerationMismatch) as failure:
             selection.discover_matches(FilesetDiscovery(), frozenset({BindingName("module")}))
@@ -205,8 +205,7 @@ class TestGlobSelection:
         module = BindingName("module")
         relevant = frozenset({module})
         location = SelectionLocation(fileset_owner(FilesetName("source")))
-        # Exclude parsing done by shared file enumeration.
-        enumeration = mocker.patch("depmesh.filesets.selections.glob.enumerate_files", return_value=Ok([identity]))
+        make_files(tmp_path, "src/api.py")
         selection = glob("src/./{*module}.py")
         parse_spy = mocker.spy(ProjectGlobPattern, "parse")
 
@@ -220,7 +219,6 @@ class TestGlobSelection:
                 make_selection_partition(identity, module="api"),
             )
 
-        assert enumeration.call_args_list == [mocker.call(tmp_path, "@/src/{*module}.py")] * 2
         parse_spy.assert_not_called()
 
     @pytest.mark.parametrize(
