@@ -4,7 +4,7 @@ from typing import ClassVar
 
 from llm_tool_cli.core.entities import ExitCode
 
-from depmesh.checks.entities import CheckName, FileSelectorName
+from depmesh.checks.entities import CheckName, FileSelectorName, ModeName
 from depmesh.core import errors as core_errors
 from depmesh.domain.entities import RelationId
 
@@ -39,6 +39,31 @@ class UnknownFileSelector(EnvironmentError):
     message: str = "unknown file selector `{error.selector}`"
     ways_to_fix: list[str] = ["Set files to `all` or the name of a declared file selector."]
     selector: FileSelectorName
+
+
+class UnknownCheck(EnvironmentError):
+    cli_exit_code: ClassVar[ExitCode] = ExitCode.invalid_arguments
+    code: str = "unknown_check"
+    message: str = "unknown check `{error.check}`"
+    ways_to_fix: list[str] = ["Choose a check declared in the `checks` table."]
+    check: CheckName
+
+
+class UnknownMode(EnvironmentError):
+    cli_exit_code: ClassVar[ExitCode] = ExitCode.invalid_arguments
+    code: str = "unknown_mode"
+    message: str = "no check defines mode `{error.mode}`"
+    ways_to_fix: list[str] = ["Use `default` or a mode declared by at least one check."]
+    mode: ModeName
+
+
+class MissingCheckMode(EnvironmentError):
+    cli_exit_code: ClassVar[ExitCode] = ExitCode.invalid_arguments
+    code: str = "missing_check_mode"
+    message: str = "check `{error.check}` has no mode `{error.mode}`"
+    ways_to_fix: list[str] = ["Choose a mode that all requested checks support, such as `default`."]
+    check: CheckName
+    mode: ModeName
 
 
 class FileSelectorStartFailed(EnvironmentError):

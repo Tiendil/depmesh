@@ -193,6 +193,21 @@ Every check MUST resolve `default` to its own declaration of that mode if presen
 Otherwise, `default` MUST resolve to `files = "all"` and `policy = "either"`, even when the check omits `modes`.
 For any other undeclared name, mode lookup MUST return no mode.
 
+### Resolving a mode across checks
+
+When no check names are requested, Depmesh MUST include every check that resolves the requested mode.
+If this selects no checks, Depmesh MUST return an empty selection for `default` and report any other mode as unknown by name.
+
+When the request names checks explicitly, Depmesh MUST consider only those checks and require each one to resolve the requested mode.
+Depmesh MUST report each unknown check by name.
+For each known check that lacks the requested mode, Depmesh MUST identify both the check and the mode.
+Repeated check names MUST count once.
+Diagnostics MUST follow the order of first occurrence.
+
+On success, Depmesh MUST return each participating check's name and its resolved mode.
+Any selection error MUST fail the entire request as an argument error without returning a partial selection.
+Mode resolution MUST NOT run file selectors.
+
 ## Filesets
 
 Depmesh MUST support project-defined filesets and properties across programming languages and project layouts.

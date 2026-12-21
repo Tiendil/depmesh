@@ -13,4 +13,5 @@
 - Added the optional `file_selectors` table for declaring named commands without running them during configuration loading.
 - Added per-check modes with a file selector or `all`, a pair selection policy, and an overridable `default` mode.
 - Added lazy file selector execution and reused each selector's paths or failure for the rest of the invocation.
+- Added mode resolution across checks and reported unknown checks and missing modes before running selectors.
 - Upgraded `llm-tool-cli` to 0.3.12 and reused parsed glob patterns during file discovery.

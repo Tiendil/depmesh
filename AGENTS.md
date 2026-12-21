@@ -900,6 +900,8 @@ The following modules are its direct children.
 - `depmesh.discovery` owns relations, their rules, and dependency queries.
 - `depmesh.checks` owns file selector definitions, check definitions, and check mode resolution.
   It validates each check's references to relations, other checks, and file selectors.
+  It resolves a requested mode across the supplied checks.
+  Mode resolution MUST remain independent of the active workspace and file selector cache.
   It runs configured file selectors and owns the cache of their results.
   It parses lists of selected paths using `llm_tool_cli.paths` for normalization.
   It evaluates pair selection policies.

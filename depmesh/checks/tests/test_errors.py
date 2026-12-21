@@ -3,7 +3,7 @@ from __future__ import annotations
 from llm_tool_cli.core.entities import ExitCode
 
 from depmesh.checks import errors
-from depmesh.checks.entities import CheckName, FileSelectorName
+from depmesh.checks.entities import CheckName, FileSelectorName, ModeName
 from depmesh.domain.entities import RelationId
 
 
@@ -56,6 +56,44 @@ class TestUnknownFileSelector:
         assert record["scope"] == ["check `coverage`", "mode `feature`"]
         assert record["selector"] == "changed"
         assert "`changed`" in error.format_message()
+
+
+class TestUnknownCheck:
+    def test_as_record__identifies_the_requested_check(self) -> None:
+        error = errors.UnknownCheck(check=CheckName("review"))
+
+        assert error.cli_exit_code == ExitCode.invalid_arguments
+        record = error.as_record()
+        assert record["code"] == "unknown_check"
+        assert record["check"] == "review"
+        assert "`review`" in error.format_message()
+        assert error.ways_to_fix
+
+
+class TestUnknownMode:
+    def test_as_record__identifies_the_requested_mode(self) -> None:
+        error = errors.UnknownMode(mode=ModeName("feature"))
+
+        assert error.cli_exit_code == ExitCode.invalid_arguments
+        record = error.as_record()
+        assert record["code"] == "unknown_mode"
+        assert record["mode"] == "feature"
+        assert "`feature`" in error.format_message()
+        assert error.ways_to_fix
+
+
+class TestMissingCheckMode:
+    def test_as_record__identifies_the_check_and_missing_mode(self) -> None:
+        error = errors.MissingCheckMode(check=CheckName("audit"), mode=ModeName("feature"))
+
+        assert error.cli_exit_code == ExitCode.invalid_arguments
+        record = error.as_record()
+        assert record["code"] == "missing_check_mode"
+        assert record["check"] == "audit"
+        assert record["mode"] == "feature"
+        assert "`audit`" in error.format_message()
+        assert "`feature`" in error.format_message()
+        assert error.ways_to_fix
 
 
 class TestInvalidPathEncoding:

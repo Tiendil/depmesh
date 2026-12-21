@@ -274,6 +274,10 @@ The rule `python_spec => production` makes the specification the source and the 
 
 Each check has its own modes. The implicit `default` uses `files = "all"` and `policy = "either"`. To override it for this check, declare `[checks.incremental_consistency.modes.default]` with both fields.
 
+Without explicit check names, `default` selects every check, including `test_coverage` if you added it. Other modes select only the checks that declare them. In this example, `feature` selects only `incremental_consistency`.
+
+If you name checks explicitly, each must exist and support the requested mode. Requesting both consistency checks in `feature` mode fails the whole request because `strict_consistency` has no `feature` mode.
+
 Depmesh validates these definitions when it loads the configuration. Loading does not run selectors, apply mode policies, or run checks. Dependency queries return the same results with or without check definitions.
 
 ## Check the Configuration
