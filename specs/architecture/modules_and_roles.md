@@ -38,6 +38,7 @@ The following modules are its direct children.
   It MUST remain independent of relation rules, workspace loading, and CLI and rendering concerns.
 - `depmesh.workspace` owns the configuration schema, workspace compilation, and the starter configuration under `depmesh/workspace/fixtures/`.
   It filters checks by name and relation using only the compiled workspace's relation and check definitions.
+  It combines mode resolution from `depmesh.checks` with relation filtering.
 - `depmesh.protocol` owns dependency, relation, and fileset cells and their application-specific projections.
 - `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.
   It coordinates fileset listing and inspection.

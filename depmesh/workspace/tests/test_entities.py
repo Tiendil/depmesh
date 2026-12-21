@@ -5,7 +5,14 @@ import pytest
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.checks import errors as check_errors
-from depmesh.checks.entities import CheckDefinition, CheckName, FileSelectorName
+from depmesh.checks.entities import (
+    CheckDefinition,
+    CheckMode,
+    CheckName,
+    FileSelectorName,
+    ModeName,
+    PairSelectionPolicy,
+)
 from depmesh.discovery.entities import Relation, Rule, RuleExpressionText
 from depmesh.discovery.tests.make import make_relation
 from depmesh.domain.entities import RelationDescription, RelationId
@@ -389,6 +396,8 @@ class TestConfig:
 class TestWorkspace:
     @pytest.fixture
     def compiled(self) -> Workspace:
+        changes = FileSelectorName("changes")
+        source = CheckMode(files=changes, policy=PairSelectionPolicy.source)
         return Workspace(
             catalog=make_catalog(),
             relations=(
@@ -397,10 +406,19 @@ class TestWorkspace:
                 make_relation("links", "linked_by"),
                 make_relation("owns", "owned_by"),
             ),
+            file_selectors={changes: ("tool",)},
             checks={
-                CheckName("review"): CheckDefinition(relation=RelationId("governed_by")),
+                CheckName("review"): CheckDefinition(
+                    relation=RelationId("governed_by"), modes={ModeName("feature"): source}
+                ),
                 CheckName("coverage"): CheckDefinition(relation=RelationId("tested_by")),
-                CheckName("audit"): CheckDefinition(relation=RelationId("governs")),
+                CheckName("audit"): CheckDefinition(
+                    relation=RelationId("governs"),
+                    modes={
+                        ModeName("default"): source,
+                        ModeName("feature"): CheckMode(files=changes, policy=PairSelectionPolicy.target),
+                    },
+                ),
                 CheckName("links"): CheckDefinition(relation=RelationId("links")),
                 CheckName("strict"): CheckDefinition(relation=RelationId("governed_by")),
             },
@@ -463,4 +481,72 @@ class TestWorkspace:
 
         assert compiled.select_checks(relation_filters=[unknown]).unwrap_err() == [
             check_errors.UnknownRelationFilter(relation=unknown)
+        ]
+
+    def test_select_check_modes__filters_defaults_in_declaration_order(self, compiled: Workspace) -> None:
+        selected = compiled.select_check_modes(
+            ModeName("default"),
+            check_names=[CheckName("audit"), CheckName("coverage"), CheckName("review")],
+            relation_filters=[RelationId("governed_by")],
+        ).unwrap()
+
+        assert list(selected.items()) == [
+            (CheckName("review"), CheckMode(files=FileSelectorName("all"), policy=PairSelectionPolicy.either)),
+            (CheckName("audit"), CheckMode(files=FileSelectorName("changes"), policy=PairSelectionPolicy.source)),
+        ]
+
+    def test_select_check_modes__uses_the_mode_declared_by_each_check(self, compiled: Workspace) -> None:
+        selected = compiled.select_check_modes(ModeName("feature")).unwrap()
+
+        assert selected == {
+            CheckName("review"): CheckMode(files=FileSelectorName("changes"), policy=PairSelectionPolicy.source),
+            CheckName("audit"): CheckMode(files=FileSelectorName("changes"), policy=PairSelectionPolicy.target),
+        }
+
+    def test_select_check_modes__known_mode_can_have_no_matches_in_relation(self, compiled: Workspace) -> None:
+        result = compiled.select_check_modes(ModeName("feature"), relation_filters=[RelationId("tests")])
+
+        assert result.unwrap() == {}
+
+    def test_select_check_modes__requires_mode_on_named_checks_excluded_by_relation(self, compiled: Workspace) -> None:
+        feature = ModeName("feature")
+        coverage = CheckName("coverage")
+
+        result = compiled.select_check_modes(
+            feature, check_names=[CheckName("review"), coverage], relation_filters=[RelationId("governs")]
+        )
+
+        assert result.unwrap_err() == [check_errors.MissingCheckMode(check=coverage, mode=feature)]
+
+    def test_select_check_modes__rejects_globally_unknown_mode_without_named_checks(self, compiled: Workspace) -> None:
+        mode = ModeName("missing")
+
+        result = compiled.select_check_modes(mode, relation_filters=[RelationId("tests")])
+
+        assert result.unwrap_err() == [check_errors.UnknownMode(mode=mode)]
+
+    def test_select_check_modes__rejects_unknown_relation_for_a_known_mode(self, compiled: Workspace) -> None:
+        unknown = RelationId("unknown")
+
+        result = compiled.select_check_modes(ModeName("feature"), relation_filters=[RelationId("governs"), unknown])
+
+        assert result.unwrap_err() == [check_errors.UnknownRelationFilter(relation=unknown)]
+
+    def test_select_check_modes__reports_check_and_mode_errors_before_relation_errors(
+        self, compiled: Workspace
+    ) -> None:
+        feature = ModeName("feature")
+        coverage, missing = CheckName("coverage"), CheckName("missing")
+        unknown = RelationId("unknown")
+
+        result = compiled.select_check_modes(
+            feature,
+            check_names=[coverage, missing, CheckName("review"), coverage],
+            relation_filters=[RelationId("governs"), unknown, unknown],
+        )
+
+        assert result.unwrap_err() == [
+            check_errors.MissingCheckMode(check=coverage, mode=feature),
+            check_errors.UnknownCheck(check=missing),
+            check_errors.UnknownRelationFilter(relation=unknown),
         ]

@@ -11,7 +11,8 @@ from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.core.errors import EnvironmentErrors
 from llm_tool_cli.core.result import Err, Ok, Result
 
-from depmesh.checks.entities import CheckDefinitions, CheckName, FileSelectorDefinitions
+from depmesh.checks import resolve_check_modes
+from depmesh.checks.entities import CheckDefinitions, CheckMode, CheckName, FileSelectorDefinitions, ModeName
 from depmesh.checks.errors import UnknownCheck, UnknownRelationFilter
 from depmesh.discovery.entities import Relation, Rule, RuleExpressionText
 from depmesh.domain.entities import RelationDescription, RelationDirection, RelationId
@@ -150,3 +151,19 @@ class Workspace(BaseEntity):
                 if (not names or name in names) and (not relation_filters or check.relation in matched_ids)
             }
         )
+
+    def select_check_modes(
+        self,
+        mode: ModeName,
+        *,
+        check_names: Sequence[CheckName] = (),
+        relation_filters: Sequence[RelationId] = (),
+    ) -> Result[dict[CheckName, CheckMode]]:
+        """Resolve the mode before restricting the matching checks by relation."""
+        resolved = resolve_check_modes(self.checks, mode, check_names)
+        selected = self.select_checks(relation_filters=relation_filters)
+        if resolved.is_err() or selected.is_err():
+            return Err((resolved.err() or []) + (selected.err() or []))
+
+        modes = resolved.unwrap()
+        return Ok({name: modes[name] for name in selected.unwrap() if name in modes})

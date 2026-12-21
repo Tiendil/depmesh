@@ -227,6 +227,16 @@ On success, Depmesh MUST return each participating check's name and its resolved
 Any selection error MUST fail the entire request as an argument error without returning a partial selection.
 Mode resolution MUST NOT run file selectors.
 
+### Selecting check modes with filters
+
+Depmesh MUST [resolve the mode](#resolving-a-mode-across-checks) across the full configuration using any explicitly requested check names before applying the [relation filter](#filtering-checks-by-name-and-relation).
+An explicitly requested check MUST support the mode even if the relation filter excludes that check.
+Depmesh MUST report unknown relation IDs after any check and mode diagnostics.
+Any error MUST fail the entire selection without returning partial results.
+
+On success, Depmesh MUST return the matching check names and their resolved modes in check declaration order.
+If the relation filter excludes every check that supports a known mode, Depmesh MUST return an empty selection.
+
 ## Filesets
 
 Depmesh MUST support project-defined filesets and properties across programming languages and project layouts.
