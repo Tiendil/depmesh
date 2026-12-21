@@ -140,6 +140,8 @@ For each unknown selector, the diagnostic MUST identify the check, mode, and sup
 
 The `policy` value MUST be one of the following strings.
 Source and target MUST follow the [canonical rule](#rules) even when the check uses the reverse relation ID.
+Depmesh MUST evaluate the policy against the mode's original file selection.
+Discovering a related file MUST NOT add it to that selection.
 
 | Policy | Endpoints required in the file selection |
 |---|---|

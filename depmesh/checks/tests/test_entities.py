@@ -82,6 +82,27 @@ class TestModeName:
         assert error["loc"] == ("modes", name, "[key]")
 
 
+class TestPairSelectionPolicy:
+    @pytest.mark.parametrize("policy", tuple(PairSelectionPolicy))
+    @pytest.mark.parametrize(
+        ("source_selected", "target_selected", "matching"),
+        [
+            (False, False, ()),
+            (True, False, (PairSelectionPolicy.source, PairSelectionPolicy.either)),
+            (False, True, (PairSelectionPolicy.target, PairSelectionPolicy.either)),
+            (True, True, tuple(PairSelectionPolicy)),
+        ],
+    )
+    def test_matches__selected_endpoints(
+        self,
+        policy: PairSelectionPolicy,
+        source_selected: bool,
+        target_selected: bool,
+        matching: tuple[PairSelectionPolicy, ...],
+    ) -> None:
+        assert policy.matches(source_selected=source_selected, target_selected=target_selected) == (policy in matching)
+
+
 class TestCheckMode:
     @pytest.mark.parametrize("policy", ["source", "target", "both", "either"])
     def test_model_validate__accepts_supported_policies(self, policy: str) -> None:

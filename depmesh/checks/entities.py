@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from enum import StrEnum
-from typing import Annotated, NewType
+from typing import Annotated, NewType, assert_never
 
 import pydantic
 from llm_tool_cli.core.entities import BaseEntity
@@ -64,6 +64,19 @@ class PairSelectionPolicy(StrEnum):
     target = "target"
     both = "both"
     either = "either"
+
+    def matches(self, *, source_selected: bool, target_selected: bool) -> bool:
+        """Return whether the original file selection includes the required canonical endpoints."""
+        match self:
+            case PairSelectionPolicy.source:
+                return source_selected
+            case PairSelectionPolicy.target:
+                return target_selected
+            case PairSelectionPolicy.both:
+                return source_selected and target_selected
+            case PairSelectionPolicy.either:
+                return source_selected or target_selected
+        assert_never(self)
 
 
 class CheckMode(BaseEntity):
