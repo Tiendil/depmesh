@@ -334,6 +334,19 @@ Depmesh MUST establish the unambiguous match at each endpoint independently of t
 All applicable rules MUST contribute their results.
 Repeated discoveries of the same pair under the same relation MUST contribute one result.
 
+### Discovering relation pairs from supplied paths
+
+Given one relation and a set of normalized project paths, Depmesh MUST return the set of direct pairs found by querying each supplied path in both directions of that relation.
+Each pair MUST retain the rule's source and target order, even when discovered from the target.
+An empty set of paths MUST yield no pairs.
+
+Discovering a counterpart MUST NOT add it to the supplied paths.
+In a chain `a → b → c → d`, supplying `b` finds only `(a, b)` and `(b, c)`.
+Supplying both `b` and `c` also finds `(c, d)` and still returns `(b, c)` only once.
+
+The [file existence rules](#file-existence) apply separately to the supplied path and the counterpart discovered by each query.
+If any query fails, Depmesh MUST propagate the first failure in lexicographic order of the supplied paths without returning partial results.
+
 ### Sibling Python tests
 
 When a package puts its tests in a `tests` subdirectory, the test path can identify the module it verifies.

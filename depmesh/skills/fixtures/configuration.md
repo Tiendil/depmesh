@@ -284,6 +284,8 @@ Set `files` to a file selector name or `"all"` for all files. Set `policy` to sp
 
 The rule `python_spec => production` makes the specification the source and the Python module the target, even though `incremental_consistency` uses `governed_by`. If `branch_changes` lists only the specification, the pair qualifies for `grooming` but not `feature`.
 
+Depmesh looks for pairs in both directions from each path the selector lists. If `branch_changes` lists only `@/src/app.py`, finding `@/specs/python.md` does not bring in other modules governed by that specification. If the selector lists both paths, the pair `(@/specs/python.md, @/src/app.py)` appears only once.
+
 Each check has its own modes. The implicit `default` uses `files = "all"` and `policy = "either"`. To override it for this check, declare `[checks.incremental_consistency.modes.default]` with both fields.
 
 With no filters, `default` selects every check, including `test_coverage` if you added it. Other modes select only the checks that declare them. An unknown mode fails the request.

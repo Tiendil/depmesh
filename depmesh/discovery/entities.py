@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from itertools import groupby
-from typing import Annotated, NewType
+from typing import Annotated, NamedTuple, NewType
 
 import pydantic
 from llm_tool_cli.core.entities import BaseEntity
@@ -35,6 +35,13 @@ class Relation(BaseEntity):
     description: RelationDescription | None = None
     reverse_description: RelationDescription | None = None
     rules: tuple[Rule, ...] = ()
+
+
+class RelationPair(NamedTuple):
+    """The canonical endpoints of a pair within one relation."""
+
+    source: ProjectPathId
+    target: ProjectPathId
 
 
 class QueryResult(BaseEntity):

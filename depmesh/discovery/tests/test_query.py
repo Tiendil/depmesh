@@ -8,9 +8,10 @@ from llm_tool_cli.paths.errors import InvalidProjectPath
 from pytest_mock import MockerFixture
 
 from depmesh.discovery import errors, validate_relations
-from depmesh.discovery.entities import QueryResult
+from depmesh.discovery.entities import QueryResult, RelationPair
 from depmesh.discovery.query import (
     collect_dependency_matches,
+    discover_relation_pairs,
     query_fileset_dependencies,
     query_identity_dependencies,
     resolve_dependency_matches,
@@ -119,6 +120,98 @@ class TestQueryIdentityDependencies:
             ).unwrap()
 
         assert grouped_paths(result) == expected
+
+
+@pytest.mark.usefixtures("project_settings")
+class TestDiscoverRelationPairs:
+    @pytest.mark.parametrize(
+        ("paths", "expected"),
+        [
+            (set(), set()),
+            ({"@/unrelated"}, set()),
+            ({"@/spec"}, {("@/spec", "@/code")}),
+            ({"@/code"}, {("@/spec", "@/code"), ("@/code", "@/test")}),
+            ({"@/test"}, {("@/code", "@/test")}),
+        ],
+        ids=["empty", "unrelated", "source", "middle", "target"],
+    )
+    def test_returns_only_direct_pairs_touching_the_inputs_in_rule_order(
+        self, paths: set[str], expected: set[tuple[str, str]]
+    ) -> None:
+        catalog = make_valid_catalog(
+            spec=define(exact("@/spec")), code=define(exact("@/code")), test=define(exact("@/test"))
+        )
+        relation = make_relation(
+            "links",
+            "linked_by",
+            rules=(make_rule(reference("spec"), reference("code")), make_rule(reference("code"), reference("test"))),
+        )
+        validate_relations(catalog, (relation,)).unwrap()
+
+        with workspace_scope(catalog):
+            pairs = discover_relation_pairs(relation, {ProjectPathId(path) for path in paths}).unwrap()
+
+        assert pairs == {
+            RelationPair(source=ProjectPathId(source), target=ProjectPathId(target)) for source, target in expected
+        }
+
+    def test_deduplicates_repeated_rules_and_both_directions_including_self_pairs(self) -> None:
+        catalog = make_valid_catalog(
+            source=define(exact("@/source")),
+            target=define(union(reference("source"), exact("@/target"))),
+        )
+        rule = make_rule(reference("source"), reference("target"))
+        relation = make_relation(rules=(rule, rule))
+        validate_relations(catalog, (relation,)).unwrap()
+        source = ProjectPathId("@/source")
+        target = ProjectPathId("@/target")
+
+        with workspace_scope(catalog):
+            pairs = discover_relation_pairs(relation, {source, target}).unwrap()
+
+        assert pairs == {RelationPair(source=source, target=source), RelationPair(source=source, target=target)}
+
+    def test_matches_missing_glob_inputs_only_to_targets_with_equal_bindings(self, tmp_path: Path) -> None:
+        make_files(tmp_path, "test_app.py", "test_cli.py")
+        catalog = make_valid_catalog(
+            source=define(glob("@/src/{*module}.py"), module="{module}"),
+            target=define(glob("@/test_{*module}.py"), module="{module}"),
+        )
+        rule = make_rule(select("source", module=variable("M")), select("target", module=variable("M")))
+        relation = make_relation(rules=(rule,))
+        validate_relations(catalog, (relation,)).unwrap()
+        app = ProjectPathId("@/src/app.py")
+        cli = ProjectPathId("@/src/cli.py")
+
+        with workspace_scope(catalog):
+            pairs = discover_relation_pairs(relation, frozenset({app, cli})).unwrap()
+
+        assert pairs == {
+            RelationPair(source=app, target=ProjectPathId("@/test_app.py")),
+            RelationPair(source=cli, target=ProjectPathId("@/test_cli.py")),
+        }
+
+    def test_propagates_the_first_rule_failure_in_path_order_without_partial_results(self) -> None:
+        catalog = make_valid_catalog(
+            source=define(exact("@/a.md")),
+            target=define(exact("@/b.md")),
+            ambiguous=define(union(exact("@/z.py"), exact("@/c.py"), glob("@/{*module}.py")), module="{module?}"),
+        )
+        valid = make_rule(reference("source"), reference("target"))
+        invalid = make_rule(reference("target"), reference("ambiguous"), expression="target => ambiguous")
+        relation = make_relation(rules=(valid, invalid))
+        validate_relations(catalog, (relation,)).unwrap()
+        paths = dict.fromkeys(ProjectPathId(path) for path in ("@/z.py", "@/c.py", "@/a.md")).keys()
+
+        with workspace_scope(catalog):
+            result = discover_relation_pairs(relation, paths)
+
+        (failure,) = result.unwrap_err()
+        assert isinstance(failure, fileset_errors.AmbiguousSelection)
+        assert failure.identity == "@/c.py"
+        assert failure.scope[:2] == ("rule `target => ambiguous` (`tested_by`)", "target")
+        assert {} in (failure.first, failure.second)
+        assert {BindingName("module"): "c"} in (failure.first, failure.second)
 
 
 @pytest.mark.usefixtures("project_settings")

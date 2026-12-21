@@ -1,15 +1,37 @@
 from __future__ import annotations
 
+from collections.abc import Set
+
 from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import PathInput, ProjectPathId, normalize_path
 
 from depmesh.discovery import errors
-from depmesh.discovery.entities import DependencyMatches, QueryResult, Relation
+from depmesh.discovery.entities import DependencyMatches, QueryResult, Relation, RelationPair
 from depmesh.discovery.rules import evaluate_rule
 from depmesh.domain.entities import ArtifactId, Dependency, RelationId
 from depmesh.filesets import FilesetDiscovery, file_state
+
+
+@unwrap_to_error
+def discover_relation_pairs(relation: Relation, paths: Set[ProjectPathId]) -> Result[frozenset[RelationPair]]:
+    """Return the direct pairs of one relation found from either endpoint in the supplied paths.
+
+    Only the original paths are queried. Each pair follows canonical rule order.
+    """
+    discovery = FilesetDiscovery()
+    relation_ids = {relation.id, relation.reverse_id}
+    pairs: set[RelationPair] = set()
+    for path in sorted(paths):
+        result = query_identity_dependencies(discovery, (relation,), path, relation_ids=relation_ids).unwrap()
+        for dependency in result.dependencies:
+            related = ProjectPathId(dependency.artifact)
+            if dependency.relation == relation.id:
+                pairs.add(RelationPair(source=path, target=related))
+            else:
+                pairs.add(RelationPair(source=related, target=path))
+    return Ok(frozenset(pairs))
 
 
 @unwrap_to_error
