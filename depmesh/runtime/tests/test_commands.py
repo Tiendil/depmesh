@@ -24,7 +24,7 @@ from depmesh.workspace import Config, construct_workspace, validate_declarations
 @pytest.fixture
 def project(tmp_path: Path) -> PathInput:
     (tmp_path / "depmesh.toml").write_text(
-        """version = 2
+        """version = 3
 [relations.tests]
 reverse_id = "tested_by"
 description = "Related tests."
@@ -119,20 +119,24 @@ class TestNormalizeInputArtifacts:
 @pytest.mark.usefixtures("workspace_scope")
 class TestSelectedRelationIds:
     @pytest.mark.parametrize("filters", [None, []])
-    def test_omitted_filters_select_all_directions(self, filters: list[str] | None) -> None:
+    def test_omitted_filters_select_all_directions(self, filters: list[RelationId] | None) -> None:
         result = commands.selected_relation_ids(workspace.get().directions_by_id, filters)
 
         assert result.unwrap() == {"docs", "docs_for", "tests", "tested_by"}
 
     def test_repeated_filters_select_each_direction_once(self) -> None:
-        result = commands.selected_relation_ids(workspace.get().directions_by_id, ["docs_for", "docs", "docs_for"])
+        result = commands.selected_relation_ids(
+            workspace.get().directions_by_id, [RelationId("docs_for"), RelationId("docs"), RelationId("docs_for")]
+        )
 
         assert result.unwrap() == {"docs", "docs_for"}
 
     def test_reports_first_unknown_filter_in_argument_order(self) -> None:
-        result = commands.selected_relation_ids(workspace.get().directions_by_id, ["tests", "zeta", "absent"])
+        result = commands.selected_relation_ids(
+            workspace.get().directions_by_id, [RelationId("tests"), RelationId("zeta"), RelationId("absent")]
+        )
 
-        assert result.unwrap_err() == [UnknownRelationFilter(relation="zeta")]
+        assert result.unwrap_err() == [UnknownRelationFilter(relation=RelationId("zeta"))]
 
 
 @pytest.mark.usefixtures("workspace_scope")
@@ -197,7 +201,7 @@ class TestDependencies:
     ) -> None:
         config = Config.model_validate(
             {
-                "version": 2,
+                "version": 3,
                 "filesets": {"docs": "@/future.md | @/README.md"},
                 "relations": {"links": {"reverse_id": "linked_by", "rules": ["docs => docs", "docs => docs"]}},
             }
@@ -227,7 +231,9 @@ class TestDependencies:
         artifacts = [ArtifactId("a.py"), ArtifactId("@/README.md"), ArtifactId("@/src/./a.py")]
         collect = mocker.spy(commands, "collect_dependency_matches")
 
-        commands.dependencies(artifacts, ["docs", "docs_for", "docs"], cwd=cwd).unwrap()
+        commands.dependencies(
+            artifacts, [RelationId("docs"), RelationId("docs_for"), RelationId("docs")], cwd=cwd
+        ).unwrap()
 
         assert [call.args[2] for call in collect.call_args_list] == ["@/README.md", "@/src/a.py"]
         cell = collected_output.cells[-1]
@@ -270,7 +276,9 @@ class TestDependencies:
         error = PathResolutionFailed(path=str(project), reason="denied")
         mocker.patch.object(commands, "resolve_project_root", return_value=Err([error]))
 
-        assert commands.dependencies([ArtifactId("@/../outside")], ["unknown"], cwd=project).unwrap_err() == [error]
+        assert commands.dependencies(
+            [ArtifactId("@/../outside")], [RelationId("unknown")], cwd=project
+        ).unwrap_err() == [error]
 
     def test_input_resolution_failure_is_preserved(self, project: PathInput, mocker: MockerFixture) -> None:
         error = PathResolutionFailed(path="~/a.py", reason="home unavailable")
@@ -306,7 +314,7 @@ class TestRelations:
         assert capsys.readouterr() == ("", "")
 
     def test_empty_configuration(self, collected_output: CollectingEmitter) -> None:
-        with workspace.scope(construct_workspace(Config(version=2))):
+        with workspace.scope(construct_workspace(Config(version=3))):
             commands.relations().unwrap()
 
         assert collected_output.cells == []
@@ -329,7 +337,7 @@ class TestListFilesets:
         ]
 
     def test_empty_catalog(self, collected_output: CollectingEmitter) -> None:
-        with workspace.scope(construct_workspace(Config(version=2))):
+        with workspace.scope(construct_workspace(Config(version=3))):
             commands.list_filesets().unwrap()
 
         assert collected_output.cells == []
@@ -342,7 +350,7 @@ class TestInspectFilesetMemberships:
     ) -> None:
         evaluate = mocker.spy(FilesetDefinition, "match_steps")
         for path in ("@/a.py", "@/b.py"):
-            config = Config.model_validate({"version": 2, "filesets": {"base": path, "alias": "base"}})
+            config = Config.model_validate({"version": 3, "filesets": {"base": path, "alias": "base"}})
             validate_declarations(config).unwrap()
             with workspace.scope(construct_workspace(config)):
                 commands.inspect_fileset_memberships([ArtifactId("@/a.py")], cwd=project).unwrap()

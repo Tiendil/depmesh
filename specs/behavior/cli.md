@@ -266,9 +266,9 @@ Failed validation MUST leave the file and report the shared diagnostics without 
 
 The generated TOML MUST contain the following.
 
-- The required integer version `2`.
+- The [required configuration version](./config.md#toml-structure).
 - A single relation declaration with canonical ID `governs` and reverse ID `governed_by`.
-- Commented fileset and rule examples.
+- Commented examples of filesets, rules, and a [check definition](./config.md#check-definitions).
 
 Success MUST emit the shared creation acknowledgement with the created configuration path to stdout under the selected protocol.
 The command MUST accept no positional arguments or command-specific options.

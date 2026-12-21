@@ -9,6 +9,7 @@ import pydantic
 from llm_tool_cli.config import BaseConfig
 from llm_tool_cli.core.entities import BaseEntity
 
+from depmesh.checks.entities import CheckDefinitions
 from depmesh.discovery.entities import Relation, Rule, RuleExpressionText
 from depmesh.domain.entities import RelationDescription, RelationDirection, RelationId
 from depmesh.expressions import RuleExpressionInput, SelectionInput
@@ -72,9 +73,10 @@ class RelationInput(BaseEntity):
         )
 
 
-class Config(BaseConfig[Literal[2]]):
+class Config(BaseConfig[Literal[3]]):
     filesets: Mapping[FilesetName, FilesetInput] = pydantic.Field(default_factory=dict)
     relations: Mapping[RelationId, RelationInput] = pydantic.Field(default_factory=dict)
+    checks: CheckDefinitions = pydantic.Field(default_factory=dict)
 
     @cached_property
     def catalog(self) -> FilesetCatalog:
@@ -98,6 +100,7 @@ class Config(BaseConfig[Literal[2]]):
 class Workspace(BaseEntity):
     catalog: FilesetCatalog
     relations: tuple[Relation, ...]
+    checks: CheckDefinitions = pydantic.Field(default_factory=dict)
 
     @cached_property
     def directions_by_id(self) -> dict[RelationId, RelationDirection]:

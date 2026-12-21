@@ -1,10 +1,11 @@
-version = 2
+version = 3
 
 [filesets]
 application_python = "@/depmesh/**/*.py"
 application_tests = "@/depmesh/**/tests/**/*.py | @/depmesh/**/conftest.py"
 production_python = "application_python - application_tests"
-utility_python = "@/bin/**/*.py"
+# Keep the temporary checker out of all consistency runs until native relation checks replace it.
+utility_python = "@/bin/**/*.py - @/bin/inconsistency-check.py"
 project_python = "application_python | utility_python"
 
 readme = "@/README.md"
@@ -15,6 +16,7 @@ depmesh_config = "@/depmesh.toml"
 module_layout_metadata = "depmesh_config | @/tach.toml | @/.harness/workflows/polish/python/tach.md"
 starter_config = "@/depmesh/workspace/fixtures/*.toml"
 skill_fixtures = "@/depmesh/skills/fixtures/*.md"
+checks_python = "@/depmesh/checks/**/*.py"
 runtime_python = "@/depmesh/runtime/**/*.py"
 cli_artifacts = '''
   @/depmesh/cli/**/*.py
@@ -29,6 +31,7 @@ cli_artifacts = '''
 configuration_scope = '''
   depmesh_config
   | skill_fixtures
+  | @/depmesh/domain/**/*.py
   | @/depmesh/workspace/**/*.py
   | @/depmesh/filesets/**/*.py
   | runtime_python
@@ -134,7 +137,7 @@ rules = [
   "application_specs => application_python",
   "spec.behavior.cli => cli_artifacts",
   "spec.behavior.skill_fixtures => skill_fixtures",
-  "spec.behavior.config => configuration_scope",
+  "spec.behavior.config => configuration_scope | checks_python",
   "spec.behavior.expressions => expression_scope",
   "spec.architecture.modules_roles => module_layout_metadata",
   "spec.documentation.readme => readme",
@@ -149,3 +152,11 @@ reverse_description = "Source files used to generate this artifact. Regenerate i
 rules = [
   "donna_workflows => agent_instructions",
 ]
+
+[checks.incremental_consistency]
+relation = "governed_by"
+description = "Check for inconsistencies introduced by the current changes."
+
+[checks.strict_consistency]
+relation = "governed_by"
+description = "Check for all inconsistencies between an artifact and its specification."

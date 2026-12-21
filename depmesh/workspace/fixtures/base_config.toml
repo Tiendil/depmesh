@@ -1,6 +1,6 @@
-version = 2
+version = 3
 
-## Uncomment and adjust the filesets and rules you want to use.
+## Uncomment and adjust the examples you want to use.
 # [filesets]
 # readme = "@/README.md"
 # readme_spec = "@/specs/documentation/readme.md"
@@ -16,3 +16,7 @@ reverse_description = "Specifications that apply to the artifact."
 #   "readme_spec => readme",
 #   "python_spec => python_files",
 # ]
+
+# [checks.conformance]
+# relation = "governed_by"
+# description = "Check that each artifact follows its specification."

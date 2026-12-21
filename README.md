@@ -189,15 +189,18 @@ Use a global `--config PATH` to select a file explicitly:
 depmesh --config /path/to/project/depmesh.toml relations
 ```
 
-The configuration has two main tables.
+Depmesh uses configuration version 3. To upgrade an existing file, run `depmesh skill migrations`.
+
+The configuration supports three tables.
 
 - `filesets` names groups of project files and can define properties of their members.
 - `relations` defines relations and the rules that connect files. The arrow in `source => target` points in the direction named by the table key.
+- `checks` names optional assessments of a relation in a chosen direction. Depmesh validates these definitions when it loads the configuration.
 
 In this example, the README specification governs the README, and `@/specs/python.md` governs every `.py` file. The `@/**/*.py` glob matches files in the project root and its subdirectories.
 
 ```toml
-version = 2
+version = 3
 
 [filesets]
 readme = "@/README.md"

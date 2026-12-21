@@ -35,11 +35,11 @@ class TestRule:
 
 
 class TestRelation:
-    def test_model_validate__accepts_lowercase_ascii_ids(self) -> None:
-        relation = Relation(id=RelationId("tested_by_2"), reverse_id=RelationId("2_tests"))
+    def test_model_validate__preserves_distinct_case_in_direction_ids(self) -> None:
+        relation = Relation(id=RelationId("Tests.By-2"), reverse_id=RelationId("tests.By-2"))
 
-        assert relation.id == "tested_by_2"
-        assert relation.reverse_id == "2_tests"
+        assert relation.id == "Tests.By-2"
+        assert relation.reverse_id == "tests.By-2"
 
     @pytest.mark.parametrize("field", ["id", "reverse_id"])
     def test_model_validate__rejects_padded_direction_id(self, field: str) -> None:

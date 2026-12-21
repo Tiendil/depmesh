@@ -12,9 +12,9 @@ depmesh -p llm init
 
 Initialization creates only the configuration file and never overwrites an existing entry. To choose another target, use `depmesh -p llm --config ./backend/depmesh.toml init`. The target directory becomes the project root.
 
-The version 2 starter defines one relation with two directions, `governs` and `governed_by`. Its example filesets and rules are commented out.
+The version 3 starter defines one relation with two directions, `governs` and `governed_by`. The example filesets, rules, and `conformance` check are commented out.
 
-For fileset, property, and rule syntax with TOML examples, run `depmesh -p llm skill configuration`.
+For fileset, property, rule, and check syntax with TOML examples, run `depmesh -p llm skill configuration`.
 
 ## Find Relations in Your Project
 

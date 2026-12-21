@@ -2,18 +2,19 @@
 
 ## Configuration Structure
 
-`depmesh.toml` describes project files and their relationships using three top-level fields.
+`depmesh.toml` describes project files, their relationships, and optional checks.
 
 - `version` selects the configuration format.
 - `filesets` defines named groups of files and optional properties for their members.
 - `relations` names both query directions for each relationship. Each relation's `rules` determine which pairs of files it connects.
+- `checks` names the assessments defined for those relations.
 
-This release of Depmesh accepts `version = 2`. The number identifies the configuration format, independently of the package version. A release that requires edits to valid configurations or changes their meaning incompatibly increments this number once and provides a migration step. For an existing file in an older format, run `depmesh -p llm skill migrations`.
+This release of Depmesh accepts `version = 3`. The number identifies the configuration format, independently of the package version. A release that requires edits to valid configurations or changes their meaning incompatibly increments this number once and provides a migration step. For an existing file in an older format, run `depmesh -p llm skill migrations`.
 
-This example adapts the version 2 starter from `depmesh -p llm init`.
+This example adapts the starter from `depmesh -p llm init`.
 
 ```toml
-version = 2
+version = 3
 
 [filesets]
 python_spec = "@/specs/python.md"
@@ -31,6 +32,12 @@ rules = ["python_spec => production"]
 The directory containing `depmesh.toml` is the configuration root. Paths use `@/` for that root and `/` between segments.
 
 The `production` fileset selects Python files under `src/` outside `tests/` directories. The `governs` rule connects `@/specs/python.md` to every member of `production`.
+
+### Identifiers
+
+Relation IDs, check names, and property names are case-sensitive. For example, `docs.Links` and `docs.links` are distinct IDs. Use the same spelling in declarations, references, and CLI filters.
+
+Quote dotted TOML keys, as in `[relations."docs.Links"]`, `[checks."review.All"]`, and `properties = { "doc.kind" = "guide" }`. In a selector, write the property name without quotes, as in `documents[doc.kind=$K]`. Dots and hyphens are valid inside property names. Variables and glob captures use ASCII letters, digits, and underscores and start with a letter or underscore.
 
 ## Select Files
 
@@ -180,13 +187,36 @@ Suppose `@/src/tests/test_app.py` exists and `@/src/app.py` is missing.
 
 With `python_files = "@/src/**/*.py | @/src/app.py"`, the exact path lets the second query return `@/src/app.py (missing)`.
 
+## Define Checks
+
+A check definition names one assessment of a relation. Several checks can use the same relation. For example, add these definitions to the opening configuration to distinguish newly introduced inconsistencies from a full review.
+
+```toml
+[checks.incremental_consistency]
+relation = "governed_by"
+description = "Check for inconsistencies introduced by the current changes."
+
+[checks.strict_consistency]
+relation = "governed_by"
+description = "Check for all inconsistencies between an artifact and its specification."
+```
+
+Set `relation` to the canonical ID (`governs`) or the reverse ID (`governed_by`) to select the direction. If you include `description`, supply a nonempty string explaining what the check assesses.
+
+Depmesh validates these definitions when it loads the configuration. Declaring a check does not run it or change dependency results.
+
 ## Check the Configuration
 
-List the relation IDs, inspect the resolved properties, and query a representative pair in both directions.
+Run `relations` to validate the configuration, including any check definitions. On success it lists the relation IDs. Use `filesets inspect` to see which filesets match each path and how their properties resolve.
 
 ```bash
 depmesh -p llm relations
 depmesh -p llm filesets inspect @/src/app.py @/src/tests/test_app.py
+```
+
+If you also added the `named_tests` fileset and the `tested_by` relation, query a representative pair in both directions.
+
+```bash
 depmesh -p llm dependencies -r tested_by @/src/app.py
 depmesh -p llm dependencies -r tests @/src/tests/test_app.py
 ```

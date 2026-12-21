@@ -98,24 +98,32 @@ class TestPropertyName:
         value: PropertyName
 
     def test_model_validate__identity_is_allowed(self) -> None:
-        assert self.Model.model_validate({"value": "identity"}).value == "identity"
+        name = self.Model.model_validate({"value": "identity"}).value
+
+        assert isinstance(name, PropertyName)
+        assert name == "identity"
 
     def test_model_validate__invalid_name(self) -> None:
         with pytest.raises(pydantic.ValidationError):
-            self.Model.model_validate({"value": "Kind"})
+            self.Model.model_validate({"value": "2_kind"})
 
 
 class TestDeclaredPropertyName:
     class Model(BaseEntity):
         value: DeclaredPropertyName
 
-    def test_model_validate__valid_name(self) -> None:
-        assert self.Model.model_validate({"value": "module_1"}).value == "module_1"
+    @pytest.mark.parametrize("name", ["module_1", "Identity", "Doc.file-kind"])
+    def test_model_validate__valid_name(self, name: str) -> None:
+        assert self.Model.model_validate({"value": name}).value == name
 
-    @pytest.mark.parametrize("name", ["identity", "Kind"])
+    @pytest.mark.parametrize("name", ["identity", "2_kind"])
     def test_model_validate__invalid_or_reserved_name(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError):
             self.Model.model_validate({"value": name})
+
+    def test_model_validate__rejects_reserved_property_even_when_already_typed(self) -> None:
+        with pytest.raises(pydantic.ValidationError, match="reserved"):
+            self.Model.model_validate({"value": PropertyName("identity")})
 
 
 class TestBindingName:
@@ -184,7 +192,7 @@ class TestResolvedProperties:
         with pytest.raises(pydantic.ValidationError):
             self.Model.model_validate({"properties": {"path": value}})
 
-    @pytest.mark.parametrize("name", ["identity", "Module"])
+    @pytest.mark.parametrize("name", ["identity", "2_module"])
     def test_model_validate__invalid_resolved_property_name(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError):
             self.Model.model_validate({"properties": {name: "value"}})

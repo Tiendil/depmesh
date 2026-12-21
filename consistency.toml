@@ -22,7 +22,7 @@ discovery_jobs = 20
 # - `codex exec` runs Codex non-interactively for one validation or review.
 # - `--strict-config` rejects configuration keys unknown to the installed Codex version.
 # - `--model ...` pins each role's model instead of inheriting a user default.
-# - `-c model_reasoning_effort=...` sets role-specific depth: `high` for validation and `xhigh` for review.
+# - `-c model_reasoning_effort=...` uses `medium` for validation and `high` for review.
 # - `-c model_verbosity="low"` keeps the schema-constrained final JSON concise.
 # - `-c model_reasoning_summary="none"` suppresses reasoning summaries that this script does not consume.
 # - `-c personality="none"` removes conversational style from the machine-oriented checker response.
@@ -39,8 +39,8 @@ discovery_jobs = 20
 cmd = [
   "codex", "exec",
   "--strict-config",
-  "--model", "gpt-5.6-terra",
-  "-c", "model_reasoning_effort=\"high\"",
+  "--model", "gpt-6.2-sol",
+  "-c", "model_reasoning_effort=\"medium\"",
   "-c", "model_verbosity=\"low\"",
   "-c", "model_reasoning_summary=\"none\"",
   "-c", "personality=\"none\"",
@@ -99,8 +99,8 @@ type = "string"
 cmd = [
   "codex", "exec",
   "--strict-config",
-  "--model", "gpt-5.6-sol",
-  "-c", "model_reasoning_effort=\"xhigh\"",
+  "--model", "gpt-6.3-astra",
+  "-c", "model_reasoning_effort=\"high\"",
   "-c", "model_verbosity=\"low\"",
   "-c", "model_reasoning_summary=\"none\"",
   "-c", "personality=\"none\"",

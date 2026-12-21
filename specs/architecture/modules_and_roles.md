@@ -25,6 +25,7 @@ The following modules are its direct children.
   It MUST NOT contain narrower subsystem concepts merely because multiple modules use them.
   It MUST remain independent of subsystem rules, configuration and workspace specifics, and CLI and rendering concerns.
 - `depmesh.discovery` owns relations, their rules, and dependency queries.
+- `depmesh.checks` owns check definitions and validates their relation references.
 - `depmesh.expressions` owns the syntax of selection and rule expressions and parses them into typed selections from `depmesh.filesets`.
   It MUST remain independent of rule declarations, workspace loading, and filesystem access.
 - `depmesh.filesets` owns named filesets, selection expressions, bindings, property definitions and resolution, membership, and member discovery.
@@ -58,8 +59,8 @@ Introducing a rich domain entity or converting a DTO into one MUST have explicit
 
 Every declared module MAY contain files with the Public, Private, and Tests roles.
 
-- `cli`, `domain`, `discovery`, `filesets`, `workspace`, and `skills` MAY also use Entities.
-- `core`, `discovery`, and `filesets` MAY also use Errors.
+- `checks`, `cli`, `domain`, `discovery`, `filesets`, `workspace`, and `skills` MAY also use Entities.
+- `checks`, `core`, `discovery`, `domain`, and `filesets` MAY also use Errors.
 
 ## Dependencies and public interfaces
 
@@ -105,7 +106,7 @@ The following kinds are ordered from the highest to the lowest dependency layer.
 - Edge — `depmesh.cli`.
 - Coordination — `depmesh.runtime`.
 - Projection — `depmesh.protocol`.
-- Domain-level — `depmesh.workspace`, `depmesh.discovery`, `depmesh.expressions`, and `depmesh.filesets`.
+- Domain-level — `depmesh.workspace`, `depmesh.discovery`, `depmesh.checks`, `depmesh.expressions`, and `depmesh.filesets`.
 - Foundational — `depmesh.domain`, `depmesh.skills`, and `depmesh.core`.
 
 The root startup module `depmesh` is outside the declared kinds and follows the explicit startup dependency rule below.
@@ -154,6 +155,7 @@ Tests SHOULD reuse the automation payload and error assertion helpers provided b
 The workspace MUST use shared strict version validation.
 It MUST compile the validated configuration yielded by the shared project scope.
 Compiled workspaces MUST contain relations with their compiled rules, independent of the input file shape and without copies of the active project path or root.
+Compiled workspaces MUST retain each check definition by name, including the relation ID as declared.
 Each configuration-dependent command MUST bind one compiled workspace through a shared context value.
 The workspace binding MUST remain active through command execution and output finalization.
 Runtime access to the compiled workspace and its catalog definitions MUST go through the active binding.

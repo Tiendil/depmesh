@@ -109,6 +109,13 @@ class TestParseSelection:
     def test_catalog_selector(self) -> None:
         assert parse_selection("*[named_for=$P]") == make.select(None, named_for=make.variable("P"))
 
+    def test_property_names_preserve_case_and_punctuation(self) -> None:
+        assert parse_selection('docs[File.kind-2=$K, file.kind-2=$k, Identity="custom"]') == make.select(
+            "docs",
+            Identity=make.literal("custom"),
+            **{"File.kind-2": make.variable("K"), "file.kind-2": make.variable("k")},
+        )
+
     def test_absence_and_a_literal_named_missing(self) -> None:
         assert parse_selection('docs[module=missing, label="missing"]') == make.select(
             "docs", module=make.literal(MISSING), label=make.literal("missing")
@@ -153,13 +160,15 @@ class TestParseSelection:
             'exact("relative/path")',
             'unknown("@/a.py")',
             "@/src/{*bad-name}",
+            "@/src/{*bad.name}",
             "@/../outside",
             "*",
             "*[]",
             "docs[]",
             "docs[kind=$A, kind=$B]",
-            'docs[Kind="x"]',
             "docs[kind=$1]",
+            "docs[kind=$bad.name]",
+            "docs[kind=$bad-name]",
             "docs[kind=$]",
             "docs[kind=$ M]",
             "docs[kind=$M??]",
@@ -194,6 +203,15 @@ class TestParseSelection:
     def test_model_error_reports_start_of_invalid_selection(self, text: str, reason: str) -> None:
         with pytest.raises(pydantic.ValidationError, match=f"line 1, column 9: {reason}"):
             pydantic.TypeAdapter(SelectionInput).validate_python(text)
+
+    @pytest.mark.parametrize("name", ["2_kind", "file:kind"])
+    def test_invalid_property_reports_full_name_and_start_position(self, name: str) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            pydantic.TypeAdapter(SelectionInput).validate_python(f'docs[label="x",\n  {name}="y"]')
+
+        (error,) = caught.value.errors()
+        assert f"line 2, column 3: Invalid property name {name!r}" in error["msg"]
+        assert "Start with an ASCII letter or underscore" in error["msg"]
 
     def test_duplicated_property_reports_second_name_position(self) -> None:
         with pytest.raises(pydantic.ValidationError, match="line 1, column 16"):

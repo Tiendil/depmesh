@@ -10,13 +10,13 @@ import pydantic
 from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.paths import ProjectPathId, is_project_path_id
 
+from depmesh.domain import Identifier
 from depmesh.domain.entities import FileState
 
 if TYPE_CHECKING:
     from depmesh.filesets.properties import PropertyTemplate
 
 _FilesetName = NewType("_FilesetName", str)
-_PropertyName = NewType("_PropertyName", str)
 _PropertyValue = NewType("_PropertyValue", str)
 _BindingName = NewType("_BindingName", str)
 _BindingText = NewType("_BindingText", str)
@@ -28,7 +28,7 @@ def _validate_fileset_name(value: _FilesetName) -> _FilesetName:
     return value
 
 
-def _validate_declared_property_name(value: _PropertyName) -> _PropertyName:
+def _validate_declared_property_name(value: PropertyName) -> PropertyName:
     if value == IDENTITY_SELECTOR:
         raise ValueError("`identity` is reserved for member selection")
     return value
@@ -45,10 +45,13 @@ FilesetName = Annotated[
     pydantic.StringConstraints(strict=True, min_length=1),
     pydantic.AfterValidator(_validate_fileset_name),
 ]
-PropertyName = Annotated[
-    _PropertyName,
-    pydantic.StringConstraints(strict=True, pattern=r"^[a-z0-9_]+$"),
-]
+
+
+class PropertyName(Identifier):
+    __slots__ = ()
+    label = "property name"
+
+
 IDENTITY_SELECTOR = PropertyName("identity")
 DeclaredPropertyName = Annotated[PropertyName, pydantic.AfterValidator(_validate_declared_property_name)]
 PropertyValue = Annotated[

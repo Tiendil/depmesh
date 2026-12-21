@@ -9,3 +9,4 @@ class SkillDocument(StrEnum):
     initialization = "initialization"
     migrations = "migrations"
     migration_1_to_2 = "migration-1-to-2"
+    migration_2_to_3 = "migration-2-to-3"

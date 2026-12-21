@@ -69,6 +69,11 @@ depends_on = [
 layer = "runtime"
 
 [[modules]]
+path = "depmesh.checks"
+depends_on = ["depmesh.core", "depmesh.domain"]
+layer = "project"
+
+[[modules]]
 path = "depmesh.core"
 depends_on = []
 layer = "core"
@@ -84,7 +89,7 @@ layer = "project"
 
 [[modules]]
 path = "depmesh.domain"
-depends_on = []
+depends_on = ["depmesh.core"]
 layer = "domain"
 
 [[modules]]
@@ -116,6 +121,7 @@ layer = "support"
 [[modules]]
 path = "depmesh.workspace"
 depends_on = [
+    "depmesh.checks",
     "depmesh.core",
     "depmesh.discovery",
     "depmesh.domain",

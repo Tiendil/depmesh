@@ -126,6 +126,8 @@ Unused captures MAY differ or be absent across matching alternatives.
 ## Property selectors
 
 A property selector MUST enclose one or more comma-separated constraints in brackets after its scope.
+Property names in constraints MUST follow the [identifier syntax](./config.md#identifier-syntax) and appear without quotes.
+For example, `documents[doc.kind=$K]` binds the property `doc.kind` to the variable `K`.
 Each property name MUST occur at most once in a selector.
 The scope MUST be a fileset name in a fileset definition.
 In a rule it MAY be `*` to search all named filesets.

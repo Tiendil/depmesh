@@ -14,6 +14,7 @@ Compare the `version` field in your configuration file with the version shown by
 ## Available Steps
 
 - **1 → 2** — `depmesh -p llm skill migration-1-to-2`
+- **2 → 3** — `depmesh -p llm skill migration-2-to-3`
 
 ## Apply the Steps in Order
 

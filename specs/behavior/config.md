@@ -20,16 +20,17 @@ Configuration failures MUST preserve the diagnostic information specified by the
 
 The configuration MUST accept these top-level fields.
 
-- `version` — the required integer `2`, validated under the Version contract in `specs/behavior/config.md` in `llm-tool-cli`.
+- `version` — the required integer `3`, validated under the Version contract in `specs/behavior/config.md` in `llm-tool-cli`.
 - `filesets` — a table of named fileset definitions, defaulting to an empty table.
 - `relations` — a table of relation declarations keyed by canonical ID, defaulting to an empty table.
+- `checks` — a table of [check definitions](#check-definitions) keyed by name, defaulting to an empty table.
 
 Validation MUST reject unknown schema fields.
 
 In this configuration, `@/specs/python.md` governs every `.py` file under the configuration root.
 
 ```toml
-version = 2
+version = 3
 
 [filesets]
 python_files = "@/**/*.py"
@@ -42,14 +43,26 @@ reverse_description = "Specifications that apply to the artifact."
 rules = [
   "python_spec => python_files",
 ]
+
+[checks.conformance]
+relation = "governed_by"
+description = "Check that each Python file follows its specification."
 ```
+
+## Identifier syntax
+
+Relation IDs, check names, and property names MUST start with an ASCII letter or underscore.
+Each subsequent character MUST be an ASCII letter, an ASCII digit, an underscore, a dot, or a hyphen.
+Depmesh MUST compare these identifiers case-sensitively.
+
+Dots are literal characters in identifiers.
+Quote a TOML key containing a dot, as in `[relations."docs.Links"]`, `[checks."review.All"]`, or `properties = { "doc.kind" = "guide" }`.
 
 ## Relations
 
 Each relation MUST be declared once in the `relations` table.
 The key is the canonical ID, as in `[relations.governs]`.
 The declaration MUST include a `reverse_id`.
-Both IDs MUST contain one or more lowercase ASCII letters, ASCII digits, or underscores.
 Canonical and reverse IDs MUST be distinct across all declarations, including within a single declaration.
 
 A declaration MAY include `description` and `reverse_description`.
@@ -60,6 +73,19 @@ Use `artifact` for a generic input and a specific role for the input when the de
 Depmesh MUST apply the same rule semantics to every relation ID.
 Depmesh MUST return only direct relations established by configured rules.
 A rule MAY establish a relation from an artifact to itself.
+
+## Check definitions
+
+Each entry in `checks` MUST name one check definition.
+Several checks MAY assess the same relation independently.
+
+Each definition MUST specify `relation` using the canonical or reverse ID of a declared relation.
+The ID selects the direction for the check.
+An optional `description` MUST be a nonempty string describing what the check assesses.
+
+Depmesh MUST validate check definitions when loading the configuration without running the checks.
+For each unknown relation reference, the diagnostic MUST identify the check name and the supplied relation ID.
+Declaring a check MUST leave relation rules and dependency query results unchanged.
 
 ## Filesets
 
@@ -90,7 +116,6 @@ References MUST name declared filesets and MUST form an acyclic graph.
 
 Each fileset MUST have one property definition map.
 A property name describes what its value means for a member of that fileset.
-Names in the map MUST contain one or more lowercase ASCII letters, ASCII digits, or underscores.
 The map MUST reject the reserved name `identity`.
 
 A definition MUST be a string template, with leading and trailing whitespace preserved.
@@ -143,7 +168,7 @@ When a package puts its tests in a `tests` subdirectory, the test path can ident
 Use a test's `named_for` property to store that path and match it to the module's `identity`.
 
 ```toml
-version = 2
+version = 3
 
 [filesets]
 python_files = "@/src/**/*.py"
@@ -206,7 +231,9 @@ Depmesh MUST accept unused filesets and selections with no current matches when 
 Configuration loading MUST enforce the declaration constraints in the following contracts.
 
 - [TOML structure](#toml-structure), including the schema version and supported fields.
+- [Identifier syntax](#identifier-syntax).
 - [Relations](#relations), including distinct IDs in both directions.
+- [Check definitions](#check-definitions), including references to declared relations.
 - [Filesets](#filesets), including declared names and acyclic references.
 - [Selection and rule expressions](./expressions.md), including context restrictions and binding availability.
 - [Property definitions and values](#property-definitions-and-values), including template references to available bindings.
@@ -255,7 +282,7 @@ The following configuration violates this rule.
 `published_documents` repeats the entire union from `search_documents` inside a difference, with its operands in a different order.
 
 ```toml
-version = 2
+version = 3
 
 [filesets]
 docs = "@/docs/**/*.md"
@@ -301,7 +328,7 @@ A rule MAY rely on its filesets' names and declared properties so that projects 
 
 Use property selectors to pull in a specific binding when composing filesets.
 Scope selectors to a named fileset when different memberships give a property different meanings.
-When a local capture serves only to supply one property by direct copy, authors SHOULD use the property name for the capture to make the mapping clear.
+When a local capture serves only to supply one property by direct copy, authors SHOULD use the property name for the capture if it is a valid [binding name](./expressions.md#bindings).
 A template that derives a value may name the capture for its role in the path.
 For example, `module = "app.{command}"` uses a command name to derive a module.
 Agents MUST obtain human developer approval before introducing a new property name or changing the meaning of an existing one.

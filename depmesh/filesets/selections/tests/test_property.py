@@ -596,7 +596,7 @@ class TestPropertySelection:
         with pytest.raises(pydantic.ValidationError):
             PropertySelection.model_validate({"properties": {"identity": constraint}})
 
-    @pytest.mark.parametrize("name", ["", "Kind", "mod ule"])
+    @pytest.mark.parametrize("name", ["", "2_kind", "mod ule"])
     def test_model_validate__invalid_property_name(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError):
             PropertySelection.model_validate({"properties": {name: {"values": ["value"]}}})

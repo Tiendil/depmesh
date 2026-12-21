@@ -8,6 +8,8 @@ from llm_tool_cli.config import load_config
 from llm_tool_cli.config.errors import ValidationFailed
 from llm_tool_cli.core.errors import EnvironmentError
 
+from depmesh.checks import errors as check_errors
+from depmesh.checks.entities import CheckDefinition, CheckDescription, CheckName
 from depmesh.discovery import errors as discovery_errors
 from depmesh.discovery.entities import Rule, RuleExpressionText
 from depmesh.discovery.query import query_fileset_dependencies
@@ -30,7 +32,7 @@ class TestLoadConfig:
     @pytest.mark.parametrize("selection", ["a[identity=$N] | a[identity=$N?]", "a[identity=$N?] | a[identity=$N]"])
     def test_rejects_duplicate_identity_selectors_in_fileset(self, tmp_path: Path, selection: str) -> None:
         config_path = tmp_path / "depmesh.toml"
-        config_path.write_text(f'version = 2\n[filesets]\na = "@/a"\nselected = "{selection}"\n', encoding="utf-8")
+        config_path.write_text(f'version = 3\n[filesets]\na = "@/a"\nselected = "{selection}"\n', encoding="utf-8")
 
         (error,) = load_config(config_path, Config).unwrap_err()
 
@@ -54,7 +56,7 @@ class TestLoadConfig:
         rule = expression.format(scope=scope)
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
-            f"""version = 2
+            f"""version = 3
 [filesets]
 a = "@/a"
 [relations.links]
@@ -75,7 +77,7 @@ class TestValidateDeclarations:
     def test_accepts_valid_configuration(self) -> None:
         config = Config.model_validate(
             {
-                "version": 2,
+                "version": 3,
                 "filesets": {"docs": "@/docs/*.md", "guide": "docs"},
                 "relations": {"links": {"reverse_id": "linked_by", "rules": ["guide => docs"]}},
             }
@@ -86,7 +88,7 @@ class TestValidateDeclarations:
     def test_reports_all_catalog_errors_before_invalid_relations(self, tmp_path: Path) -> None:
         path = tmp_path / "depmesh.toml"
         path.write_text(
-            """version = 2
+            """version = 3
 [filesets]
 z = "unknown"
 a = { files = "@/a.md", properties = { label = "{unknown}" } }
@@ -117,7 +119,7 @@ reverse_id = "links"
         ],
     )
     def test_rejects_invalid_fileset_declarations(self, filesets: object, error_type: type[EnvironmentError]) -> None:
-        config = Config.model_validate({"version": 2, "filesets": filesets})
+        config = Config.model_validate({"version": 3, "filesets": filesets})
 
         assert validate_declarations(config).is_err(error_type)
 
@@ -130,7 +132,7 @@ reverse_id = "links"
     )
     def test_reports_duplicate_direction_before_duplicate_selectors(self, relations: object, duplicate: str) -> None:
         config = Config.model_validate(
-            {"version": 2, "relations": relations, "filesets": {"first": "@/a", "second": "@/a"}}
+            {"version": 3, "relations": relations, "filesets": {"first": "@/a", "second": "@/a"}}
         )
 
         assert validate_declarations(config).unwrap_err() == [
@@ -154,13 +156,33 @@ reverse_id = "links"
     def test_rejects_invalid_rules(self, rule: str, error_type: type[EnvironmentError]) -> None:
         config = Config.model_validate(
             {
-                "version": 2,
+                "version": 3,
                 "relations": {"tested_by": {"reverse_id": "tests", "rules": [rule]}},
                 "filesets": {"a": {"files": "@/a.md", "properties": {"module": "a"}}},
             }
         )
 
         assert validate_declarations(config).is_err(error_type)
+
+    def test_rejects_check_referencing_an_undeclared_relation(self) -> None:
+        config = Config.model_validate({"version": 3, "checks": {"audit": {"relation": "unknown"}}})
+
+        assert validate_declarations(config).unwrap_err() == [
+            check_errors.UnknownRelation(scope=("check `audit`",), relation=RelationId("unknown")),
+        ]
+
+    def test_validates_relations_before_check_references(self) -> None:
+        config = Config.model_validate(
+            {
+                "version": 3,
+                "relations": {"links": {"reverse_id": "links"}},
+                "checks": {"audit": {"relation": "unknown"}},
+            }
+        )
+
+        assert validate_declarations(config).unwrap_err() == [
+            discovery_errors.DuplicateRelationId(scope=("relation `links`",), relation=RelationId("links")),
+        ]
 
     @pytest.mark.parametrize(
         ("second", "error_type"),
@@ -170,7 +192,7 @@ reverse_id = "links"
         self, second: str, error_type: type[EnvironmentError]
     ) -> None:
         config = Config.model_validate(
-            {"version": 2, "filesets": {"a": "@/a", "b": second, "first": "a | b", "second": "b | a"}}
+            {"version": 3, "filesets": {"a": "@/a", "b": second, "first": "a | b", "second": "b | a"}}
         )
 
         assert validate_declarations(config).is_err(error_type)
@@ -179,7 +201,7 @@ reverse_id = "links"
 class TestConstructWorkspace:
     def test_loads_minimal_configuration(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
-        config_path.write_text("version = 2\n", encoding="utf-8")
+        config_path.write_text("version = 3\n", encoding="utf-8")
 
         config = load_config(config_path, Config).unwrap()
         validate_declarations(config).unwrap()
@@ -187,6 +209,38 @@ class TestConstructWorkspace:
 
         assert not compiled_workspace.relations
         assert not compiled_workspace.catalog.definitions
+        assert compiled_workspace.checks == {}
+
+    def test_preserves_named_checks_and_their_relation_directions(self, tmp_path: Path) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text(
+            """version = 3
+[checks."Review.docs-2"]
+relation = "Docs.links"
+description = "Check changed lines."
+
+[checks.strict]
+relation = "Docs.links"
+
+[checks."review.docs-2"]
+relation = "docs.links"
+
+[relations."docs.links"]
+reverse_id = "Docs.links"
+""",
+            encoding="utf-8",
+        )
+
+        config = load_config(config_path, Config).unwrap()
+        validate_declarations(config).unwrap()
+
+        assert construct_workspace(config).checks == {
+            CheckName("Review.docs-2"): CheckDefinition(
+                relation=RelationId("Docs.links"), description=CheckDescription("Check changed lines.")
+            ),
+            CheckName("strict"): CheckDefinition(relation=RelationId("Docs.links")),
+            CheckName("review.docs-2"): CheckDefinition(relation=RelationId("docs.links")),
+        }
 
     @pytest.mark.usefixtures("project_settings")
     @pytest.mark.parametrize(
@@ -201,7 +255,7 @@ class TestConstructWorkspace:
     ) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
-            """version = 2
+            """version = 3
 
 [relations.governs]
 reverse_id = "governed_by"
@@ -255,7 +309,7 @@ properties = { module = "{module}", ref = "@/specs/{module}.md ", state = "  ", 
     def test_includes_direction_descriptions(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
-            """version = 2
+            """version = 3
 [relations.governs]
 reverse_id = "governed_by"
 description = "Artifacts governed by the specification."
@@ -290,7 +344,7 @@ class TestBaseConfigFixture:
     def test_content(self) -> None:
         text = read_base_config_fixture()
 
-        assert text.startswith("version = 2\n")
+        assert text.startswith("version = 3\n")
         assert "[relations.governs]" in text
         assert 'reverse_id = "governed_by"' in text
 
@@ -305,6 +359,7 @@ class TestBaseConfigFixture:
 
         (relation,) = compiled_workspace.relations
         assert relation.id == "governs"
+        assert compiled_workspace.checks[CheckName("conformance")].relation == relation.reverse_id
         assert relation.rules == (
             Rule(
                 expression=RuleExpressionText("readme_spec => readme"),

@@ -37,7 +37,7 @@ _CLASS = r"\[!?+\]?+[^]/]*\]"
 _PATH = re.compile(r"@/(?:" + _CLASS + r'|[^\s()|&"])*')
 _GLOB = re.compile(r"[*?]|" + _CLASS)
 _NAME = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
-_PROPERTY = re.compile(r"[a-z0-9_]+")
+_PROPERTY_TOKEN = re.compile(r"[^\s=\[\],]+")
 _VARIABLE = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*\??")
 _JSON = json.JSONDecoder()
 # Leave room on the Python stack for recursive matching and discovery as well as parsing.
@@ -185,7 +185,10 @@ class _Parser:
         self.expect("[")
         properties: dict[PropertyName, PropertyConstraint] = {}
         while True:
-            name = PropertyName(self._read(_PROPERTY, "a property name"))
+            parsed_name = PropertyName.parse(self._read(_PROPERTY_TOKEN, "a property name"))
+            if parsed_name.is_err():
+                self.fail(parsed_name.unwrap_err()[0].format_message(), at=self.value_start)
+            name = parsed_name.unwrap()
             if name in properties:
                 self.fail(f"duplicate property {name!r}", at=self.value_start)
             properties[name] = self._constraint()

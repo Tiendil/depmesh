@@ -1,2 +1,10 @@
 
-No changes.
+### Migration
+
+- Run `depmesh skill migration-2-to-3` to upgrade a version 2 configuration. Rename any relation IDs, check names, or property names that start with a digit and update their references. Set `version = 3` even if no names changed.
+- For older files, run `depmesh skill migrations` and follow each step in order.
+
+### Changes
+
+- Allowed uppercase ASCII letters in relation IDs, check names, and property names, and dots and hyphens after the first character.
+- Added optional named checks for either direction of a relation, with validation during configuration loading.

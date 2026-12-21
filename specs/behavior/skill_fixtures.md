@@ -44,10 +44,12 @@ Usage MUST describe:
 
 ## Configuration fixture
 
-Configuration MUST describe `depmesh.toml`, the configuration root, and the version 2 syntax using schema-compatible TOML examples.
+Configuration MUST describe `depmesh.toml`, the configuration root, and the [current configuration syntax](./config.md#toml-structure) using schema-compatible TOML examples.
 It MUST explain the following.
 
 - Paired relation IDs and rules with shared variables.
+- Named check definitions and their choice of relation direction.
+- Case-sensitive identifiers and how to write dotted names in TOML keys and property selectors.
 - The selection expression language, fileset composition, and the forms permitted in fileset definitions and rule endpoints.
 - Unambiguous matching for overlapping selections.
 - Member properties scoped to a fileset and the built-in identity selector.
@@ -64,7 +66,7 @@ Initialization MUST explain:
 - no overwrite.
 - `--config` target/root selection.
 - configuration-only creation.
-- the version 2 starter configuration.
+- the [starter configuration](./cli.md#init-command).
 - choosing semantic filesets before writing relation rules.
 
 It SHOULD help agents identify project-specific relations beyond the starter's `governs` relation.
@@ -98,3 +100,6 @@ Steps MUST identify cases requiring a developer decision and respect the [config
 The version 1 to 2 step MUST show complete before-and-after examples for specification governance and module-to-test mapping.
 It MUST explain how to convert directional rules to paired relations over named filesets and how to replace capture-based output templates with properties and shared variables.
 It MUST address asymmetric directions, overlapping predicates, missing dependencies, and the lack of general equivalents for regular expressions and command sources.
+
+The version 2 to 3 step MUST explain which identifiers need renaming and when changing only the version is sufficient.
+It MUST show how to update declarations and references while preserving both query directions and property selection.

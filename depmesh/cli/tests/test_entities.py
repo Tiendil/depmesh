@@ -14,11 +14,15 @@ class TestParseArtifact:
 
 class TestParseRelationId:
     def test_returns_valid_relation_id(self) -> None:
-        assert _parse_relation_id("tested_by") == RelationId("tested_by")
+        relation = _parse_relation_id("Tests.By-2")
 
-    @pytest.mark.parametrize("value", ["invalid-id", " \ttested_by\n "])
+        assert isinstance(relation, RelationId)
+        assert relation == "Tests.By-2"
+
+    @pytest.mark.parametrize("value", ["2_tests", " \ttested_by\n "])
     def test_reports_validation_message_for_malformed_id(self, value: str) -> None:
         with pytest.raises(typer.BadParameter) as failure:
             _parse_relation_id(value)
 
-        assert failure.value.message == "String should match pattern '^[a-z0-9_]+$'"
+        assert f"Invalid relation ID {value!r}" in failure.value.message
+        assert "Start with an ASCII letter or underscore" in failure.value.message

@@ -4,6 +4,7 @@ import pydantic
 import pytest
 from llm_tool_cli.paths import ProjectPathId
 
+from depmesh.checks.entities import CheckName
 from depmesh.discovery.entities import Relation, Rule, RuleExpressionText
 from depmesh.domain.entities import RelationDescription, RelationId
 from depmesh.filesets import ExactPathSelection, PropertySelection
@@ -89,17 +90,36 @@ class TestRelationInput:
 
 
 class TestConfig:
+    def test_model_validate__constructs_typed_identifier_keys_and_references(self) -> None:
+        config = Config.model_validate(
+            {
+                "version": 3,
+                "filesets": {"docs": {"files": "@/README.md", "properties": {"Doc.kind": "docs"}}},
+                "relations": {"Doc.links": {"reverse_id": "linked-by"}},
+                "checks": {"Doc.audit": {"relation": "linked-by"}},
+            }
+        )
+
+        (relation,) = config.relations
+        (check,) = config.checks
+        (prop,) = config.filesets[FilesetName("docs")].properties
+        assert isinstance(relation, RelationId)
+        assert isinstance(config.relations[relation].reverse_id, RelationId)
+        assert isinstance(check, CheckName)
+        assert isinstance(config.checks[check].relation, RelationId)
+        assert isinstance(prop, PropertyName)
+
     def test_model_validate__requires_explicit_version(self) -> None:
         with pytest.raises(pydantic.ValidationError):
             Config.model_validate({})
 
-    @pytest.mark.parametrize("version", [True, 1, 2.0, "2", 3])
+    @pytest.mark.parametrize("version", [True, 1, 2, 3.0, "3", 4])
     def test_model_validate__rejects_other_versions(self, version: object) -> None:
         with pytest.raises(pydantic.ValidationError):
             Config.model_validate({"version": version})
 
     def test_model_validate__preserves_fileset_name_and_path_whitespace(self) -> None:
-        config = Config.model_validate({"version": 2, "filesets": {"a": "@/a.md", " a ": '"@//a.md "'}})
+        config = Config.model_validate({"version": 3, "filesets": {"a": "@/a.md", " a ": '"@//a.md "'}})
 
         assert config.filesets[FilesetName("a")].selection == ExactPathSelection(path=ProjectPathId("@/a.md"))
         assert config.filesets[FilesetName(" a ")].selection == ExactPathSelection(path=ProjectPathId("@/a.md "))
@@ -131,13 +151,13 @@ class TestConfig:
     )
     def test_model_validate__rejects_invalid_filesets(self, filesets: object) -> None:
         with pytest.raises(pydantic.ValidationError):
-            Config.model_validate({"version": 2, "filesets": filesets})
+            Config.model_validate({"version": 3, "filesets": filesets})
 
     def test_model_validate__locates_each_invalid_selection_once(self) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
             Config.model_validate(
                 {
-                    "version": 2,
+                    "version": 3,
                     "filesets": {"docs": {"files": "a | )"}},
                     "relations": {
                         "links": {
@@ -162,7 +182,7 @@ class TestConfig:
     def test_model_validate__reports_the_entire_malformed_rule(self) -> None:
         text = '  docs[label="' + "a" * 250 + '"] => )  '
         with pytest.raises(pydantic.ValidationError) as caught:
-            Config.model_validate({"version": 2, "relations": {"links": {"reverse_id": "linked_by", "rules": [text]}}})
+            Config.model_validate({"version": 3, "relations": {"links": {"reverse_id": "linked_by", "rules": [text]}}})
 
         (error,) = caught.value.errors()
         assert error["loc"] == ("relations", "links", "rules")
@@ -174,10 +194,10 @@ class TestConfig:
             [{"id": "test_for", "reverse_id": "tests"}],
             {"test_for": {}},
             {"": {"reverse_id": "tests"}},
-            {"TEST_FOR": {"reverse_id": "tests"}},
+            {"2_test_for": {"reverse_id": "tests"}},
             {" test_for ": {"reverse_id": "tests"}},
-            {"test-for": {"reverse_id": "tests"}},
-            {"test_for": {"reverse_id": "TESTS"}},
+            {"-test-for": {"reverse_id": "tests"}},
+            {"test_for": {"reverse_id": "2_tests"}},
             {"test_for": {"reverse_id": " tests "}},
             {"test_for": {"reverse_id": ""}},
             {"test_for": {"id": "test_for", "reverse_id": "tests"}},
@@ -189,7 +209,19 @@ class TestConfig:
     )
     def test_model_validate__rejects_invalid_relations(self, relations: object) -> None:
         with pytest.raises(pydantic.ValidationError):
-            Config.model_validate({"version": 2, "relations": relations})
+            Config.model_validate({"version": 3, "relations": relations})
+
+    @pytest.mark.parametrize(
+        "checks",
+        [
+            [{"relation": "governs"}],
+            {"2_audit": {"relation": "governs"}},
+            {"audit": "governs"},
+        ],
+    )
+    def test_model_validate__requires_named_check_tables(self, checks: object) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            Config.model_validate({"version": 3, "checks": checks})
 
     @pytest.mark.parametrize(
         ("selector", "expected"),
@@ -202,7 +234,7 @@ class TestConfig:
     def test_model_validate__classifies_property_constraint(self, selector: str, expected: PropertyConstraint) -> None:
         config = Config.model_validate(
             {
-                "version": 2,
+                "version": 3,
                 "relations": {"tested_by": {"reverse_id": "tests", "rules": [f"{selector} => {selector}"]}},
                 "filesets": {"a": {"files": "@/a.md", "properties": {"module": "a"}}},
             }
@@ -239,7 +271,7 @@ class TestConfig:
         with pytest.raises(pydantic.ValidationError):
             Config.model_validate(
                 {
-                    "version": 2,
+                    "version": 3,
                     "relations": {"tested_by": {"reverse_id": "tests", "rules": [rule]}},
                     "filesets": {"a": {"files": "@/a.md", "properties": {"module": "a"}}},
                 }
@@ -248,7 +280,7 @@ class TestConfig:
     @pytest.mark.parametrize("rules", [[], ["[] => []"], [{"relation": "links", "expression": "[] => []"}]])
     def test_model_validate__rejects_top_level_rules(self, rules: object) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
-            Config.model_validate({"version": 2, "relations": {"links": {"reverse_id": "linked_by"}}, "rules": rules})
+            Config.model_validate({"version": 3, "relations": {"links": {"reverse_id": "linked_by"}}, "rules": rules})
 
         (error,) = caught.value.errors()
         assert error["loc"] == ("rules",)
@@ -256,12 +288,12 @@ class TestConfig:
 
     def test_model_validate__rejects_unknown_top_level_fields(self) -> None:
         with pytest.raises(pydantic.ValidationError):
-            Config.model_validate({"version": 2, "unknown": True})
+            Config.model_validate({"version": 3, "unknown": True})
 
     def test_catalog__includes_shorthand_and_descriptor_definitions(self) -> None:
         config = Config.model_validate(
             {
-                "version": 2,
+                "version": 3,
                 "filesets": {"docs": "@/docs.md", "guide": {"files": "docs", "properties": {"kind": "guide"}}},
             }
         )
@@ -273,7 +305,7 @@ class TestConfig:
     def test_declared_relations__keeps_unused_relations_in_declaration_order(self) -> None:
         config = Config.model_validate(
             {
-                "version": 2,
+                "version": 3,
                 "relations": {
                     "tests": {"reverse_id": "tested_by"},
                     "docs": {"reverse_id": "docs_for", "rules": []},
@@ -289,7 +321,7 @@ class TestConfig:
     def test_declared_relations__groups_rules_in_declaration_order(self) -> None:
         config = Config.model_validate(
             {
-                "version": 2,
+                "version": 3,
                 "filesets": {"a": "@/a", "b": "@/b", "c": "@/c"},
                 "relations": {
                     "tests": {"reverse_id": "tested_by", "rules": ["b => a", "a => b"]},
@@ -319,7 +351,7 @@ class TestConfig:
     def test_selection_roots__locates_definitions_and_both_endpoints_in_declaration_order(self) -> None:
         config = Config.model_validate(
             {
-                "version": 2,
+                "version": 3,
                 "relations": {
                     "links": {"reverse_id": "linked_by", "rules": ["both => a", "z => both"]},
                     "docs": {"reverse_id": "docs_for", "rules": ["a => z"]},

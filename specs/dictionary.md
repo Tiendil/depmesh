@@ -30,6 +30,7 @@ The following topics are out of scope:
 - `relation` — a configured dependency category that connects artifacts and supports queries in two directions.
 - `relation id` — the identifier used to query one direction of a configured relation.
 - `relation description` — optional text that describes the results of one query direction.
+- `check definition` — a named assessment of one relation, declared as a `check` in configuration.
 - `rule` — a declaration that establishes a relation between artifacts selected by its source and target expressions.
 - `protocol` — a CLI output contract selected by `--protocol`.
 - `human protocol` — output protocol optimized for terminal users.

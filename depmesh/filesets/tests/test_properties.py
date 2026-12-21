@@ -119,7 +119,7 @@ class TestPropertyDefinitions:
         definitions: PropertyDefinitions
 
     def test_model_validate__empty_and_literal_templates(self) -> None:
-        definitions = {"kind": "", "module_1": "  ffun.{module?}  ", "2": "@/src/{name}.py"}
+        definitions = {"kind": "", "module_1": "  ffun.{module?}  ", "File.path-2": "@/src/{name}.py"}
 
         model = self.Model.model_validate({"definitions": definitions})
 
@@ -127,9 +127,7 @@ class TestPropertyDefinitions:
         assert model.definitions == expected
         assert model.model_dump(mode="json") == {"definitions": definitions}
 
-    @pytest.mark.parametrize(
-        "name", ["", "Kind", "kind-name", "kind.name", "kind name", "módulo", "kind\nname", "identity"]
-    )
+    @pytest.mark.parametrize("name", ["", "2_kind", "-kind", ".kind", "kind name", "módulo", "kind\nname", "identity"])
     def test_model_validate__invalid_declared_property_name(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError):
             self.Model.model_validate({"definitions": {name: "value"}})

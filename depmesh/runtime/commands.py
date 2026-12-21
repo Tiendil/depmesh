@@ -24,7 +24,7 @@ from depmesh.workspace import Workspace, workspace
 @unwrap_to_error
 def dependencies(
     artifacts: list[ArtifactId],
-    relation_filters: Sequence[str],
+    relation_filters: Sequence[RelationId],
     *,
     cwd: PathInput,
 ) -> Result[None]:
@@ -106,7 +106,7 @@ def normalize_input_artifacts(
 
 def selected_relation_ids(
     directions_by_id: Mapping[RelationId, RelationDirection],
-    relation_filters: Sequence[str] | None,
+    relation_filters: Sequence[RelationId] | None,
 ) -> Result[set[RelationId]]:
     """Select all directions when the command supplies no filters."""
     if not relation_filters:
@@ -114,7 +114,7 @@ def selected_relation_ids(
 
     selected: set[RelationId] = set()
     for relation_filter in relation_filters:
-        direction = directions_by_id.get(RelationId(relation_filter))
+        direction = directions_by_id.get(relation_filter)
         if direction is None:
             return Err([UnknownRelationFilter(relation=relation_filter)])
         selected.add(direction.id)
