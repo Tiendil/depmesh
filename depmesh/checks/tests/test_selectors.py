@@ -6,8 +6,16 @@ from pathlib import Path
 
 import pytest
 
-from depmesh.checks import FileSelectorCache, errors
-from depmesh.checks.entities import FileSelectorDefinition, FileSelectorName
+from depmesh.checks import FileSelectorCache, errors, file_selector_cache, resolve_file_selections
+from depmesh.checks.entities import (
+    ALL_FILES,
+    CheckFileSelection,
+    CheckMode,
+    CheckName,
+    FileSelectorDefinition,
+    FileSelectorName,
+    PairSelectionPolicy,
+)
 from depmesh.checks.selectors import _run_file_selector
 
 
@@ -38,6 +46,86 @@ class TestFileSelectorCache:
         script.write_text("print('fixed.py')")
         assert cache.select(name).unwrap_err() == failure
         assert FileSelectorCache(commands).select(name).unwrap() == {"@/fixed.py"}
+
+
+class TestResolveFileSelections:
+    def test_empty_input_needs_no_cache(self) -> None:
+        assert resolve_file_selections({}).unwrap() == {}
+
+    def test_all_files_need_no_cache(self) -> None:
+        check = CheckName("review")
+        mode = CheckMode(files=ALL_FILES, policy=PairSelectionPolicy.both)
+
+        assert resolve_file_selections({check: mode}).unwrap() == {
+            check: CheckFileSelection(paths=None, policy=PairSelectionPolicy.both)
+        }
+
+    @pytest.mark.usefixtures("project_settings")
+    def test_distinguishes_empty_selector_output_from_all_files(self) -> None:
+        empty = FileSelectorName("empty")
+        modes = {
+            CheckName("review"): CheckMode(files=empty, policy=PairSelectionPolicy.either),
+            CheckName("audit"): CheckMode(files=ALL_FILES, policy=PairSelectionPolicy.either),
+        }
+
+        with file_selector_cache.scope(FileSelectorCache({empty: (sys.executable, "-c", "pass")})):
+            selected = resolve_file_selections(modes).unwrap()
+
+        assert selected[CheckName("review")].paths == frozenset()
+        assert selected[CheckName("audit")].paths is None
+
+    @pytest.mark.usefixtures("project_settings")
+    def test_shares_cached_paths_across_checks_and_calls_preserving_order_and_policies(self) -> None:
+        changes = FileSelectorName("changes")
+        cache = FileSelectorCache({changes: (sys.executable, "-c", "print('src/file.py')")})
+        review, audit = CheckName("review"), CheckName("audit")
+        modes = {
+            review: CheckMode(files=changes, policy=PairSelectionPolicy.source),
+            audit: CheckMode(files=changes, policy=PairSelectionPolicy.target),
+        }
+
+        with file_selector_cache.scope(cache):
+            selected = resolve_file_selections(modes).unwrap()
+            repeated = resolve_file_selections({audit: modes[audit]}).unwrap()
+
+        paths = cache.select(changes).unwrap()
+        assert paths == {"@/src/file.py"}
+        assert list(selected.items()) == [
+            (review, CheckFileSelection(paths=paths, policy=PairSelectionPolicy.source)),
+            (audit, CheckFileSelection(paths=paths, policy=PairSelectionPolicy.target)),
+        ]
+        assert selected[review].paths is selected[audit].paths is repeated[audit].paths is paths
+
+    @pytest.mark.usefixtures("project_settings")
+    def test_runs_only_requested_selectors_in_order_until_first_failure(self, tmp_path: Path) -> None:
+        first, failed, later = FileSelectorName("first"), FileSelectorName("failed"), FileSelectorName("later")
+        script = (
+            "import sys\n"
+            "with open('runs', 'a') as log:\n    print(sys.argv[1], file=log)\n"
+            "sys.exit(int(sys.argv[2]))"
+        )
+        command = (sys.executable, "-c", script)
+        cache = FileSelectorCache(
+            {
+                FileSelectorName("unused"): (*command, "unused", "0"),
+                later: (*command, "later", "0"),
+                failed: (*command, "failed", "7"),
+                first: (*command, "first", "0"),
+            }
+        )
+        modes = {
+            CheckName("review"): CheckMode(files=first, policy=PairSelectionPolicy.source),
+            CheckName("audit"): CheckMode(files=failed, policy=PairSelectionPolicy.both),
+            CheckName("links"): CheckMode(files=later, policy=PairSelectionPolicy.target),
+        }
+
+        with file_selector_cache.scope(cache):
+            result = resolve_file_selections(modes)
+
+        assert result.unwrap_err() == [
+            errors.FileSelectorFailed(scope=("file selector `failed`",), returncode=7, stderr="")
+        ]
+        assert (tmp_path / "runs").read_text().splitlines() == ["first", "failed"]
 
 
 @pytest.mark.usefixtures("project_settings")

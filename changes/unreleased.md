@@ -16,4 +16,5 @@
 - Added mode resolution across checks and reported unknown checks and missing modes before running selectors.
 - Added filtering of check definitions by name, either ID of a relation, or both, while preserving each check's declared direction.
 - Combined mode resolution with relation filtering so a known mode can select no checks.
+- Added file selection for participating checks and preserved each check's pair selection policy when reusing selector results.
 - Upgraded `llm-tool-cli` to 0.3.12 and reused parsed glob patterns during file discovery.

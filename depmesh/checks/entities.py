@@ -6,6 +6,7 @@ from typing import Annotated, NewType, assert_never
 
 import pydantic
 from llm_tool_cli.core.entities import BaseEntity
+from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.domain import Identifier
 from depmesh.domain.entities import RelationId
@@ -81,6 +82,13 @@ class PairSelectionPolicy(StrEnum):
 
 class CheckMode(BaseEntity):
     files: FileSelectorName
+    policy: PairSelectionPolicy
+
+
+class CheckFileSelection(BaseEntity):
+    """A check's pair policy and selected paths. None selects all files."""
+
+    paths: frozenset[ProjectPathId] | None
     policy: PairSelectionPolicy
 
 

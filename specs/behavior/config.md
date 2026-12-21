@@ -237,6 +237,20 @@ Any error MUST fail the entire selection without returning partial results.
 On success, Depmesh MUST return the matching check names and their resolved modes in check declaration order.
 If the relation filter excludes every check that supports a known mode, Depmesh MUST return an empty selection.
 
+### Resolving file selections
+
+Given the [selected check modes](#selecting-check-modes-with-filters), Depmesh MUST return one file selection per participating check in the supplied order.
+Each selection MUST retain the mode's pair selection policy, even when several checks use the same selector.
+With no participating checks, Depmesh MUST return an empty result without running any selectors.
+
+For `files = "all"`, Depmesh MUST return an unrestricted selection without running a selector or enumerating files.
+For a named [file selector](#file-selector-execution), Depmesh MUST use its normalized set of paths.
+An empty set MUST select no files.
+Resolving file selections MUST leave relation discovery and pair matching to separate operations.
+
+Depmesh MUST resolve selectors in the order of the participating checks and stop at the first failure.
+It MUST return the selector's diagnostics unchanged without returning partial selections.
+
 ## Filesets
 
 Depmesh MUST support project-defined filesets and properties across programming languages and project layouts.
