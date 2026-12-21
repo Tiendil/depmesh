@@ -96,8 +96,18 @@ It MUST occur exactly once and MAY occupy any position.
 Every other status represents a completed assessment.
 The array MUST include at least one such result status.
 
+Each check MAY list other checks by name in a `prerequisites` array.
+Omitting the array MUST be equivalent to specifying `prerequisites = []`.
+A prerequisite declares that the named check takes precedence when the two assessments share an artifact.
+Neither the order of the names in the array nor the order of check definitions gives a check precedence.
+
+Each name MUST refer to a declared check, which MAY appear later in the configuration.
+The array MUST NOT contain duplicate names or the declaring check's own name.
+Depmesh MUST accept cycles between distinct checks.
+
 Depmesh MUST validate check definitions when loading the configuration without running the checks.
 For each unknown relation reference, the diagnostic MUST identify the check name and the supplied relation ID.
+For each unknown prerequisite or self-reference, the diagnostic MUST identify the declaring check and the offending name.
 Declaring a check MUST leave relation rules and dependency query results unchanged.
 
 ## Filesets
@@ -246,7 +256,7 @@ Configuration loading MUST enforce the declaration constraints in the following 
 - [TOML structure](#toml-structure), including the schema version and supported fields.
 - [Identifier syntax](#identifier-syntax).
 - [Relations](#relations), including distinct IDs in both directions.
-- [Check definitions](#check-definitions), including references to declared relations.
+- [Check definitions](#check-definitions), including references to declared relations and prerequisite checks.
 - [Filesets](#filesets), including declared names and acyclic references.
 - [Selection and rule expressions](./expressions.md), including context restrictions and binding availability.
 - [Property definitions and values](#property-definitions-and-values), including template references to available bindings.

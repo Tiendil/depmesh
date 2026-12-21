@@ -355,6 +355,36 @@ reverse_description = "Specifications for the artifact."
             ),
         }
 
+    def test_preserves_forward_prerequisite_references_per_check(self, tmp_path: Path) -> None:
+        config_path = tmp_path / "depmesh.toml"
+        config_path.write_text(
+            """version = 3
+[relations.governs]
+reverse_id = "governed_by"
+[relations.tests]
+reverse_id = "tested_by"
+
+[checks.coverage]
+relation = "tested_by"
+prerequisites = ["Review.docs-2", "review.docs-2"]
+
+[checks."review.docs-2"]
+relation = "governs"
+
+[checks."Review.docs-2"]
+relation = "governed_by"
+""",
+            encoding="utf-8",
+        )
+
+        config = load_config(config_path, Config).unwrap()
+        validate_declarations(config).unwrap()
+        checks = construct_workspace(config).checks
+
+        assert set(checks[CheckName("coverage")].prerequisites) == {"Review.docs-2", "review.docs-2"}
+        assert not checks[CheckName("review.docs-2")].prerequisites
+        assert not checks[CheckName("Review.docs-2")].prerequisites
+
 
 def read_base_config_fixture() -> str:
     return (

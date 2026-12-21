@@ -3,6 +3,7 @@ from __future__ import annotations
 from llm_tool_cli.core.entities import ExitCode
 
 from depmesh.checks import errors
+from depmesh.checks.entities import CheckName
 from depmesh.domain.entities import RelationId
 
 
@@ -18,3 +19,26 @@ class TestUnknownRelation:
             "relation": "tests",
             "scope": ["check `coverage`"],
         }
+
+
+class TestUnknownPrerequisite:
+    def test_as_record__identifies_check_and_undeclared_prerequisite(self) -> None:
+        error = errors.UnknownPrerequisite(scope=("check `coverage`",), prerequisite=CheckName("review"))
+
+        assert error.cli_exit_code == ExitCode.configuration_error
+        record = error.as_record()
+        assert record["code"] == "unknown_check_prerequisite"
+        assert record["scope"] == ["check `coverage`"]
+        assert record["prerequisite"] == "review"
+        assert "`review`" in error.format_message()
+
+
+class TestSelfPrerequisite:
+    def test_as_record__identifies_check_that_lists_itself(self) -> None:
+        error = errors.SelfPrerequisite(scope=("check `coverage`",))
+
+        assert error.cli_exit_code == ExitCode.configuration_error
+        record = error.as_record()
+        assert record["code"] == "check_self_prerequisite"
+        assert record["scope"] == ["check `coverage`"]
+        assert "itself" in error.format_message()

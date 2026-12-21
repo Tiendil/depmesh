@@ -29,23 +29,30 @@ class CheckDefinition(BaseEntity):
     relation: RelationId
     description: CheckDescription | None = None
     statuses: tuple[CheckStatus, ...] = (CheckStatus("passed"), CheckStatus("failed"), PENDING)
+    prerequisites: tuple[CheckName, ...] = ()
 
-    @pydantic.field_validator("statuses", mode="before")
+    @pydantic.field_validator("statuses", "prerequisites", mode="before")
     @classmethod
-    def validate_status_array(cls, value: object) -> object:
+    def validate_array(cls, value: object, info: pydantic.ValidationInfo) -> object:
         if not isinstance(value, (list, tuple)):
-            raise ValueError("check statuses must be an array of strings")
+            raise ValueError(f"check {info.field_name} must be an array of strings")
         return value
+
+    @pydantic.field_validator("statuses", "prerequisites")
+    @classmethod
+    def validate_unique[T: str](cls, values: tuple[T, ...], info: pydantic.ValidationInfo) -> tuple[T, ...]:
+        seen: set[T] = set()
+        for value in values:
+            if value in seen:
+                label = "check status" if info.field_name == "statuses" else "prerequisite"
+                raise ValueError(f"duplicate {label} {value!r}")
+            seen.add(value)
+        return values
 
     @pydantic.field_validator("statuses")
     @classmethod
     def validate_statuses(cls, statuses: tuple[CheckStatus, ...]) -> tuple[CheckStatus, ...]:
-        seen: set[CheckStatus] = set()
-        for status in statuses:
-            if status in seen:
-                raise ValueError(f"duplicate check status {status!r}")
-            seen.add(status)
-        if PENDING not in seen or len(seen) < 2:
+        if PENDING not in statuses or len(statuses) < 2:
             raise ValueError(f"check statuses must include {PENDING!r} and at least one result status")
         return statuses
 

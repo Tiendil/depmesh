@@ -60,13 +60,14 @@ class TestCheckDefinition:
 
         assert check.statuses == ("passed", "failed", "pending")
 
-    @pytest.mark.parametrize("statuses", ["pending", {"pending": "passed"}, {"pending", "passed"}, None])
-    def test_validate_status_array__rejects_non_arrays(self, statuses: object) -> None:
+    @pytest.mark.parametrize("field", ["statuses", "prerequisites"])
+    @pytest.mark.parametrize("value", ["pending", {"pending": "passed"}, {"pending", "passed"}, None])
+    def test_validate_array__rejects_non_arrays(self, field: str, value: object) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
-            CheckDefinition.model_validate({"relation": "governs", "statuses": statuses})
+            CheckDefinition.model_validate({"relation": "governs", field: value})
 
         (error,) = caught.value.errors()
-        assert error["loc"] == ("statuses",)
+        assert error["loc"] == (field,)
         assert "array of strings" in error["msg"]
 
     @pytest.mark.parametrize(
@@ -84,8 +85,6 @@ class TestCheckDefinition:
             ["pending"],
             ["passed", "failed"],
             ["Pending", "done"],
-            ["pending", "done", "pending"],
-            ["done", "pending", "done"],
         ],
     )
     def test_validate_statuses__rejects_invalid_status_lists(self, statuses: list[str]) -> None:
@@ -100,3 +99,36 @@ class TestCheckDefinition:
     def test_model_validate__rejects_unknown_fields(self) -> None:
         with pytest.raises(pydantic.ValidationError):
             CheckDefinition.model_validate({"relation": "governs", "unknown": True})
+
+    def test_model_validate__defaults_to_no_prerequisites(self) -> None:
+        assert CheckDefinition.model_validate({"relation": "governs"}).prerequisites == ()
+
+    @pytest.mark.parametrize("names", [[], ["review", "Review"]])
+    def test_validate_unique__accepts_distinct_prerequisite_names(self, names: list[str]) -> None:
+        check = CheckDefinition.model_validate({"relation": "governs", "prerequisites": names})
+
+        assert set(check.prerequisites) == set(names)
+
+    @pytest.mark.parametrize("name", ["", "2_review", "review ", 42])
+    def test_model_validate__identifies_invalid_prerequisite_name(self, name: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({"relation": "governs", "prerequisites": ["audit", name]})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("prerequisites", 1)
+
+    @pytest.mark.parametrize(
+        ("field", "values"),
+        [
+            ("statuses", ["pending", "done", "pending"]),
+            ("statuses", ["done", "pending", "done"]),
+            ("prerequisites", ["audit", "review", "audit"]),
+        ],
+    )
+    def test_validate_unique__identifies_duplicate_value(self, field: str, values: list[str]) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({"relation": "governs", field: values})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == (field,)
+        assert values[-1] in error["msg"]

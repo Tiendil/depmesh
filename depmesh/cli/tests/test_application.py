@@ -1284,6 +1284,20 @@ target = 'glob("~/tests/*.py")'
                 "Assign a unique id to every canonical and reverse relation direction.",
             ),
             (
+                'version = 3\n[relations.tests]\nreverse_id = "tested_by"\n'
+                '[checks.coverage]\nrelation = "tested_by"\nprerequisites = ["review"]\n',
+                {"code": "unknown_check_prerequisite", "prerequisite": "review"},
+                "check `coverage`",
+                "Declare the referenced check",
+            ),
+            (
+                'version = 3\n[relations.tests]\nreverse_id = "tested_by"\n'
+                '[checks.coverage]\nrelation = "tested_by"\nprerequisites = ["coverage"]\n',
+                {"code": "check_self_prerequisite"},
+                "check `coverage`",
+                "Remove the check's own name",
+            ),
+            (
                 'version = 3\n[relations.tests]\nreverse_id = "tested_by"\nrules = ["a => a | @/b.py"]\n'
                 '[filesets]\na = "@/a.py"\n',
                 {"code": "invalid_selection", "reason": "physical selections are not allowed in rules"},

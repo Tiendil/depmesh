@@ -9,10 +9,15 @@ from depmesh.domain.entities import RelationId
 
 
 def validate_checks(checks: CheckDefinitions, relation_ids: set[RelationId]) -> Result[None]:
-    """Validate check references against both directions of the declared relations."""
+    """Validate references to relation directions and other checks."""
     problems: EnvironmentErrors = []
     for name, check in checks.items():
-        if check.relation not in relation_ids:
-            with error_scope(f"check `{name}`", environment=True):
+        with error_scope(f"check `{name}`", environment=True):
+            if check.relation not in relation_ids:
                 problems.append(errors.UnknownRelation(relation=check.relation))
+            for prerequisite in check.prerequisites:
+                if prerequisite == name:
+                    problems.append(errors.SelfPrerequisite())
+                elif prerequisite not in checks:
+                    problems.append(errors.UnknownPrerequisite(prerequisite=prerequisite))
     return Err(problems) if problems else Ok(None)

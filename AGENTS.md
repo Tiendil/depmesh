@@ -898,7 +898,7 @@ The following modules are its direct children.
   It MUST NOT contain narrower subsystem concepts merely because multiple modules use them.
   It MUST remain independent of subsystem rules, configuration and workspace specifics, and CLI and rendering concerns.
 - `depmesh.discovery` owns relations, their rules, and dependency queries.
-- `depmesh.checks` owns check definitions and validates their relation references.
+- `depmesh.checks` owns check definitions and validates their references to relations and other checks.
 - `depmesh.expressions` owns the syntax of selection and rule expressions and parses them into typed selections from `depmesh.filesets`.
   It MUST remain independent of rule declarations, workspace loading, and filesystem access.
 - `depmesh.filesets` owns named filesets, selection expressions, bindings, property definitions and resolution, membership, and member discovery.

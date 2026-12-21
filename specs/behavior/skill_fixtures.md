@@ -50,6 +50,7 @@ It MUST explain the following.
 - Paired relation IDs and rules with shared variables.
 - Named check definitions and their choice of relation direction.
 - The default check statuses, how to replace them for one check, and the meaning of `pending`.
+- How to name prerequisite checks and when a prerequisite declares precedence between assessments.
 - Case-sensitive identifiers and how to write dotted names in TOML keys and property selectors.
 - The selection expression language, fileset composition, and the forms permitted in fileset definitions and rule endpoints.
 - Unambiguous matching for overlapping selections.

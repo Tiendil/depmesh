@@ -208,7 +208,21 @@ Set `relation` to the canonical ID (`governs`) or the reverse ID (`governed_by`)
 
 Use distinct, nonempty strings. Depmesh preserves their order, case, and whitespace. Include at least one result status and exactly one `pending` in any position. The reserved status `pending` means an assessment has no result yet.
 
-Depmesh validates these definitions when it loads the configuration. Declaring a check does not run it or change dependency results.
+### Declare Prerequisites
+
+Use `prerequisites` to declare which checks should come first when two assessments share a file. This example uses the `tested_by` relation and the `strict_consistency` check defined above.
+
+```toml
+[checks.test_coverage]
+relation = "tested_by"
+prerequisites = ["strict_consistency"]
+```
+
+For `@/src/app.py`, checking the module against `@/specs/python.md` takes precedence over checking its coverage in `@/src/tests/test_app.py`. A consistency check for `@/src/worker.py` shares no file with that coverage check.
+
+List each prerequisite once by its case-sensitive check name. Omitting `prerequisites` means the check has none. You can refer to checks declared later. Neither declaration order nor array order sets priority. Distinct checks can name each other, but a check cannot name itself.
+
+Depmesh validates these definitions when it loads the configuration. It does not schedule or run checks. Dependency queries return the same results with or without check definitions.
 
 ## Check the Configuration
 
