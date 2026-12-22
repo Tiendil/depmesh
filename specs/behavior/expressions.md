@@ -109,8 +109,8 @@ Each declared capture MUST supply a binding on a match, including when its value
 
 ## Bindings
 
-Capture names and property-selector variables MUST start with an ASCII letter or underscore and contain only ASCII letters, ASCII digits, and underscores.
-Names are case-sensitive and local to the containing fileset definition or relation rule.
+Capture names and property-selector variables MUST follow the case-sensitive [identifier syntax](./config.md#identifier-syntax).
+Names are local to the containing fileset definition or relation rule.
 Captures and property selectors within that scope use the same binding namespace.
 
 A supplied string, including the empty string, MUST compare equal only to the same string.
@@ -127,7 +127,7 @@ Unused captures MAY differ or be absent across matching alternatives.
 
 A property selector MUST enclose one or more comma-separated constraints in brackets after its scope.
 Property names in constraints MUST follow the [identifier syntax](./config.md#identifier-syntax) and appear without quotes.
-For example, `documents[doc.kind=$K]` binds the property `doc.kind` to the variable `K`.
+For example, `documents[doc_kind=$K]` binds the property `doc_kind` to the variable `K`.
 Each property name MUST occur at most once in a selector.
 The scope MUST be a fileset name in a fileset definition.
 In a rule it MAY be `*` to search all named filesets.

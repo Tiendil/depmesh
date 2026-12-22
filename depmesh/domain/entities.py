@@ -4,9 +4,7 @@ from enum import StrEnum
 from typing import Annotated, NewType
 
 import pydantic
-from llm_tool_cli.core.entities import BaseEntity
-
-from depmesh.domain.ids import Identifier
+from llm_tool_cli.core.entities import BaseEntity, Identifier
 
 ArtifactId = NewType("ArtifactId", str)
 _FileDigest = NewType("_FileDigest", bytes)
@@ -21,7 +19,6 @@ RelationDescription = Annotated[
 
 class RelationId(Identifier):
     __slots__ = ()
-    label = "relation ID"
 
 
 class RelationDirection(BaseEntity):

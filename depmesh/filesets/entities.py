@@ -7,10 +7,9 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, NamedTuple, NewType, assert_never
 
 import pydantic
-from llm_tool_cli.core.entities import BaseEntity
+from llm_tool_cli.core.entities import BaseEntity, Identifier
 from llm_tool_cli.paths import ProjectPathId, is_project_path_id
 
-from depmesh.domain import Identifier
 from depmesh.domain.entities import FileDigest, FileState
 
 if TYPE_CHECKING:
@@ -18,7 +17,6 @@ if TYPE_CHECKING:
 
 _FilesetName = NewType("_FilesetName", str)
 _PropertyValue = NewType("_PropertyValue", str)
-_BindingName = NewType("_BindingName", str)
 _BindingText = NewType("_BindingText", str)
 
 
@@ -49,7 +47,6 @@ FilesetName = Annotated[
 
 class PropertyName(Identifier):
     __slots__ = ()
-    label = "property name"
 
 
 IDENTITY_SELECTOR = PropertyName("identity")
@@ -59,10 +56,12 @@ PropertyValue = Annotated[
     pydantic.StringConstraints(strict=True, min_length=1),
     pydantic.AfterValidator(_validate_property_value),
 ]
-BindingName = Annotated[
-    _BindingName,
-    pydantic.StringConstraints(strict=True, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$"),
-]
+
+
+class BindingName(Identifier):
+    __slots__ = ()
+
+
 BindingText = Annotated[_BindingText, pydantic.StringConstraints(strict=True)]
 
 

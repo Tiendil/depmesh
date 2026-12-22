@@ -5,10 +5,9 @@ from enum import StrEnum
 from typing import Annotated, NewType, assert_never
 
 import pydantic
-from llm_tool_cli.core.entities import BaseEntity
+from llm_tool_cli.core.entities import BaseEntity, Identifier
 from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.domain import Identifier
 from depmesh.domain.entities import FileDigest, RelationId
 
 _CheckDescription = NewType("_CheckDescription", str)
@@ -22,7 +21,6 @@ PENDING = CheckStatus("pending")
 
 class FileSelectorName(Identifier):
     __slots__ = ()
-    label = "file selector name"
 
 
 ALL_FILES = FileSelectorName("all")
@@ -52,7 +50,6 @@ FileSelectorDefinitions = Mapping[DeclaredFileSelectorName, FileSelectorDefiniti
 
 class ModeName(Identifier):
     __slots__ = ()
-    label = "mode name"
 
 
 DEFAULT_MODE_NAME = ModeName("default")
@@ -100,7 +97,6 @@ class CheckFileSelection(BaseEntity):
 
 class CheckName(Identifier):
     __slots__ = ()
-    label = "check name"
 
 
 RecordId = NewType("RecordId", int)
@@ -108,8 +104,6 @@ RecordId = NewType("RecordId", int)
 
 class RecordIdentity(BaseEntity):
     """Inputs that identify an assessment, with endpoints in canonical rule order."""
-
-    model_config = pydantic.ConfigDict(ser_json_bytes="hex", val_json_bytes="hex")
 
     check: CheckName
     source: ProjectPathId

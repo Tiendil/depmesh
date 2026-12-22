@@ -36,9 +36,9 @@ The `production` fileset selects Python files under `src/` outside `tests/` dire
 
 ### Identifiers
 
-Relation IDs, file selector names, check names, mode names, and property names are case-sensitive. Start each with an ASCII letter or underscore. Later characters can also be ASCII digits, dots, or hyphens. For example, `docs.Links` and `docs.links` are distinct IDs. Use the same spelling in declarations, references, and CLI filters.
+Relation IDs and the names of file selectors, checks, modes, properties, variables, and glob captures follow the same rule. Start with an ASCII letter or underscore. Use only ASCII letters, digits, and underscores after that. Names are case-sensitive, so `docs_Links` and `docs_links` are distinct IDs. Use the same spelling in declarations, references, and CLI filters.
 
-Quote dotted TOML keys, as in `[relations."docs.Links"]`, `[checks."review.All"]`, and `properties = { "doc.kind" = "guide" }`. In a property selector, write the property name without quotes, as in `documents[doc.kind=$K]`. Variables and glob captures use ASCII letters, digits, and underscores and start with a letter or underscore.
+Fileset names are case-sensitive, must be nonempty, and cannot start with `@/`. They can contain dots and hyphens. Quote dotted fileset keys in TOML, as in `[filesets."docs.guides"]`. In a selector, write `docs.guides[doc_kind=$K]` to bind the `doc_kind` property to `K`.
 
 ## Select Files
 

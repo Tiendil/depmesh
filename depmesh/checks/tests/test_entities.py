@@ -28,13 +28,14 @@ class SelectorTable(BaseEntity):
 
 
 class TestFileSelectorName:
-    @pytest.mark.parametrize("name", ["", "2_branch", "-branch", "branch ", "ñ", 42])
+    @pytest.mark.parametrize("name", ["", "2_branch", "-branch", "branch ", "a.b", "a-b", "ñ", 42])
     def test_model_validate__rejects_invalid_selector_names(self, name: object) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
             SelectorTable.model_validate({"file_selectors": {name: ["tool"]}})
 
         (error,) = caught.value.errors()
-        assert "file selector name" in error["msg"]
+        assert error["loc"] == ("file_selectors", name, "[key]")
+        assert "FileSelectorName" in error["msg"]
 
 
 class TestValidateDeclaredFileSelectorName:
@@ -46,7 +47,7 @@ class TestValidateDeclaredFileSelectorName:
         assert error["loc"] == ("file_selectors", "all", "[key]")
         assert "reserved" in error["msg"]
 
-    @pytest.mark.parametrize("name", ["All", "ALL", "_", "all.changed-2"])
+    @pytest.mark.parametrize("name", ["All", "ALL", "_", "all_changed2"])
     def test_accepts_other_valid_names(self, name: str) -> None:
         table = SelectorTable.model_validate({"file_selectors": {name: ["tool"]}})
 
@@ -78,7 +79,7 @@ class TestValidateFileSelectorCommand:
 
 
 class TestModeName:
-    @pytest.mark.parametrize("name", ["", "2_feature", "feature ", "a/b"])
+    @pytest.mark.parametrize("name", ["", "2_feature", "feature ", "a/b", "a.b", "a-b"])
     def test_model_validate__rejects_invalid_mode_names(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
             CheckDefinition.model_validate(
@@ -113,9 +114,9 @@ class TestPairSelectionPolicy:
 class TestCheckMode:
     @pytest.mark.parametrize("policy", ["source", "target", "both", "either"])
     def test_model_validate__accepts_supported_policies(self, policy: str) -> None:
-        mode = CheckMode.model_validate({"files": "Branch.changes-2", "policy": policy})
+        mode = CheckMode.model_validate({"files": "Branch_changes2", "policy": policy})
 
-        assert mode.files == "Branch.changes-2"
+        assert mode.files == "Branch_changes2"
         assert mode.policy.value == policy
 
     @pytest.mark.parametrize(
@@ -172,11 +173,11 @@ class TestCheckName:
     class Model(BaseEntity):
         value: CheckName
 
-    @pytest.mark.parametrize("value", ["_", "Audit.Check-2", "check_2"])
+    @pytest.mark.parametrize("value", ["_", "Audit_Check2", "check_2"])
     def test_model_validate__accepts_relation_id_characters(self, value: str) -> None:
         assert self.Model.model_validate({"value": value}).value == value
 
-    @pytest.mark.parametrize("value", ["", "2", "-a", ".a", "ñ", " a", "a ", 2, b"a"])
+    @pytest.mark.parametrize("value", ["", "2", "-a", ".a", "a.b", "a-b", "ñ", " a", "a ", 2, b"a"])
     def test_model_validate__rejects_invalid_names(self, value: object) -> None:
         with pytest.raises(pydantic.ValidationError):
             self.Model.model_validate({"value": value})
@@ -361,7 +362,7 @@ class TestCheckDefinition:
 
         assert check.resolve_mode(ModeName("default")) is None
 
-    @pytest.mark.parametrize("name", ["default", "Feature.changed-2"])
+    @pytest.mark.parametrize("name", ["default", "Feature_changed2"])
     def test_resolve_mode__uses_explicit_definition(self, name: str) -> None:
         check = CheckDefinition.model_validate(
             {"relation": "governs", "modes": {name: {"files": "branch", "policy": "target"}}}

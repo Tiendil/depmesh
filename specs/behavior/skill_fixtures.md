@@ -61,7 +61,7 @@ It MUST explain the following.
 - When a check provides an implicit `default` mode.
 - How each mode policy refers to the canonical rule endpoints in either relation direction.
 - How to try a configured mode with [`checks scan`](./cli.md#scan-check-pairs).
-- Case-sensitive identifiers and how to write dotted names in TOML keys and property selectors.
+- The case-sensitive [identifier syntax](./config.md#identifier-syntax) and the separate rules for [fileset names](./config.md#filesets).
 - The selection expression language, fileset composition, and the forms permitted in fileset definitions and rule endpoints.
 - Unambiguous matching for overlapping selections.
 - Member properties scoped to a fileset and the built-in identity selector.

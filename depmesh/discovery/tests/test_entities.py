@@ -36,10 +36,10 @@ class TestRule:
 
 class TestRelation:
     def test_model_validate__preserves_distinct_case_in_direction_ids(self) -> None:
-        relation = Relation(id=RelationId("Tests.By-2"), reverse_id=RelationId("tests.By-2"))
+        relation = Relation(id=RelationId("Tests_By2"), reverse_id=RelationId("tests_By2"))
 
-        assert relation.id == "Tests.By-2"
-        assert relation.reverse_id == "tests.By-2"
+        assert relation.id == "Tests_By2"
+        assert relation.reverse_id == "tests_By2"
 
     @pytest.mark.parametrize("field", ["id", "reverse_id"])
     def test_model_validate__rejects_padded_direction_id(self, field: str) -> None:

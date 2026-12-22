@@ -3,9 +3,9 @@ from __future__ import annotations
 from typing import Annotated
 
 import typer
+from llm_tool_cli.core.entities import Identifier
 
 from depmesh.checks.entities import CheckName, ModeName
-from depmesh.domain import Identifier
 from depmesh.domain.entities import ArtifactId, RelationId
 
 
@@ -17,7 +17,8 @@ def _parse_identifier[T: Identifier](kind: type[T], value: str) -> T:
     result = kind.parse(value)
     if result.is_err():
         (error,) = result.unwrap_err()
-        raise typer.BadParameter(error.format_message())
+        fixes = (fix.format(error=error) for fix in error.ways_to_fix)
+        raise typer.BadParameter(" ".join((error.format_message(), *fixes)))
     return result.unwrap()
 
 

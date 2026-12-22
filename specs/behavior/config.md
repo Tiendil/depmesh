@@ -58,11 +58,8 @@ statuses = ["inconsistent", "pending", "consistent"]
 ## Identifier syntax
 
 Relation IDs, check names, and property names MUST start with an ASCII letter or underscore.
-Each subsequent character MUST be an ASCII letter, an ASCII digit, an underscore, a dot, or a hyphen.
+Each subsequent character MUST be an ASCII letter, an ASCII digit, or an underscore.
 Depmesh MUST compare these identifiers case-sensitively.
-
-Dots are literal characters in identifiers.
-Quote a TOML key containing a dot, as in `[relations."docs.Links"]`, `[checks."review.All"]`, or `properties = { "doc.kind" = "guide" }`.
 
 ## Relations
 
@@ -608,7 +605,7 @@ A rule MAY rely on its filesets' names and declared properties so that projects 
 
 Use property selectors to pull in a specific binding when composing filesets.
 Scope selectors to a named fileset when different memberships give a property different meanings.
-When a local capture serves only to supply one property by direct copy, authors SHOULD use the property name for the capture if it is a valid [binding name](./expressions.md#bindings).
+When a local capture serves only to supply one property by direct copy, authors SHOULD use the property name for the capture.
 A template that derives a value may name the capture for its role in the path.
 For example, `module = "app.{command}"` uses a command name to derive a module.
 Agents MUST obtain human developer approval before introducing a new property name or changing the meaning of an existing one.

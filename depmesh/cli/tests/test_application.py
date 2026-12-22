@@ -1287,7 +1287,7 @@ target = 'glob("~/tests/*.py")'
         assert result.exit_code == 2
         assert not result.stdout
         assert "--relation" in result.stderr
-        assert f"Invalid relation ID {relation_filter!r}" in result.stderr
+        assert f"Invalid RelationId {relation_filter!r}" in result.stderr
 
     def test_unknown_relation_filter_is_a_query_error(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         write_project(tmp_path)
@@ -1365,11 +1365,11 @@ target = 'glob("~/tests/*.py")'
             ('version = 3\n[filesets]\na = "source | )"\n', "line 1, column 10"),
             (
                 'version = 3\n[relations."tested_by "]\nreverse_id = "tests"\n',
-                "Invalid relation ID 'tested_by '",
+                "Invalid RelationId 'tested_by '",
             ),
             (
                 'version = 3\n[checks.2_audit]\nrelation = "governs"\n',
-                "Invalid check name '2_audit'",
+                "Invalid CheckName '2_audit'",
             ),
             (
                 'version = 3\n[file_selectors]\nall = ["tool"]\n',
@@ -1390,7 +1390,7 @@ target = 'glob("~/tests/*.py")'
             ),
             (
                 'version = 3\n[filesets.docs]\nfiles = "@/README.md"\nproperties = { 2_kind = "docs" }\n',
-                "Invalid property name '2_kind'",
+                "Invalid PropertyName '2_kind'",
             ),
             (
                 'version = 3\n[relations.tests]\nreverse_id = "tested_by"\nrules = ["a => a | )"]\n'
@@ -2586,8 +2586,8 @@ class TestSkill:
     @pytest.mark.parametrize(
         ("relation", "artifact", "dependency"),
         [
-            ("docs.Links", "@/README.md", "@/docs/guide.md"),
-            ("linked-by", "@/docs/guide.md", "@/README.md"),
+            ("docs_Links", "@/README.md", "@/docs/guide.md"),
+            ("linked_by", "@/docs/guide.md", "@/README.md"),
         ],
     )
     def test_migration_2_to_3_preserves_dependency_pair_after_renaming_identifiers(
@@ -2599,7 +2599,7 @@ class TestSkill:
         assert original["version"] == 2
         assert original["relations"]["2_links"]["reverse_id"] == "2_linked_by"
         assert original["filesets"]["documents"]["properties"] == {"2_kind": "guide"}
-        assert tomllib.loads(after)["filesets"]["documents"]["properties"] == {"doc.kind": "guide"}
+        assert tomllib.loads(after)["filesets"]["documents"]["properties"] == {"doc_kind": "guide"}
 
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(after, encoding="utf-8")

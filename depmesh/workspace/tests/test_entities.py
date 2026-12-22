@@ -103,10 +103,10 @@ class TestConfig:
         config = Config.model_validate(
             {
                 "version": 3,
-                "filesets": {"docs": {"files": "@/README.md", "properties": {"Doc.kind": "docs"}}},
-                "relations": {"Doc.links": {"reverse_id": "linked-by"}},
-                "file_selectors": {"Doc.changes": ["changed-files"]},
-                "checks": {"Doc.audit": {"relation": "linked-by"}},
+                "filesets": {"docs": {"files": "@/README.md", "properties": {"Doc_kind": "docs"}}},
+                "relations": {"Doc_links": {"reverse_id": "linked_by"}},
+                "file_selectors": {"Doc_changes": ["changed-files"]},
+                "checks": {"Doc_audit": {"relation": "linked_by"}},
             }
         )
 

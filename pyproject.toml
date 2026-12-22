@@ -37,7 +37,7 @@ classifiers = [
     "Topic :: Utilities",
 ]
 dependencies = [
-    "llm-tool-cli==0.3.13",
+    "llm-tool-cli==0.3.14",
     "sqlite-utils==4.4",
 ]
 

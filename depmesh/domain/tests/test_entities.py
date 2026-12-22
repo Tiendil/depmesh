@@ -26,13 +26,13 @@ class TestRelationId:
     class Model(BaseEntity):
         value: RelationId
 
-    @pytest.mark.parametrize("value", ["tested_by", "tested_by_2", "Tests.By-2", "_"])
+    @pytest.mark.parametrize("value", ["tested_by", "tested_by_2", "Tests_By2", "_"])
     def test_model_validate__valid_id(self, value: str) -> None:
         assert self.Model.model_validate({"value": value}).value == value
 
     @pytest.mark.parametrize(
         "value",
-        ["", " \n ", " tested_by", "tested_by ", "2_tests", "-id", "a b", "ñ", 42, True, b"id"],
+        ["", " \n ", " tested_by", "tested_by ", "2_tests", "-id", "a.b", "a-b", "a b", "ñ", 42, True, b"id"],
     )
     def test_model_validate__invalid_id(self, value: object) -> None:
         with pytest.raises(pydantic.ValidationError):

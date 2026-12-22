@@ -225,8 +225,8 @@ class TestConstructWorkspace:
         config_path.write_text(
             """version = 3
 [file_selectors]
-"Branch.changes-2" = [" ./no such tool ", "--base", "", " main "]
-"branch.changes-2" = ["./missing"]
+Branch_changes2 = [" ./no such tool ", "--base", "", " main "]
+branch_changes2 = ["./missing"]
 """,
             encoding="utf-8",
         )
@@ -235,8 +235,8 @@ class TestConstructWorkspace:
         validate_declarations(config).unwrap()
 
         assert construct_workspace(config).file_selectors == {
-            FileSelectorName("Branch.changes-2"): (" ./no such tool ", "--base", "", " main "),
-            FileSelectorName("branch.changes-2"): ("./missing",),
+            FileSelectorName("Branch_changes2"): (" ./no such tool ", "--base", "", " main "),
+            FileSelectorName("branch_changes2"): ("./missing",),
         }
 
     def test_preserves_check_local_modes_with_a_selector_declared_later(self, tmp_path: Path) -> None:
@@ -275,18 +275,18 @@ changed = ["./missing"]
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 3
-[checks."Review.docs-2"]
-relation = "Docs.links"
+[checks.Review_docs2]
+relation = "Docs_links"
 description = "Check changed lines."
 
 [checks.strict]
-relation = "Docs.links"
+relation = "Docs_links"
 
-[checks."review.docs-2"]
-relation = "docs.links"
+[checks.review_docs2]
+relation = "docs_links"
 
-[relations."docs.links"]
-reverse_id = "Docs.links"
+[relations.docs_links]
+reverse_id = "Docs_links"
 """,
             encoding="utf-8",
         )
@@ -295,11 +295,11 @@ reverse_id = "Docs.links"
         validate_declarations(config).unwrap()
 
         assert construct_workspace(config).checks == {
-            CheckName("Review.docs-2"): CheckDefinition(
-                relation=RelationId("Docs.links"), description=CheckDescription("Check changed lines.")
+            CheckName("Review_docs2"): CheckDefinition(
+                relation=RelationId("Docs_links"), description=CheckDescription("Check changed lines.")
             ),
-            CheckName("strict"): CheckDefinition(relation=RelationId("Docs.links")),
-            CheckName("review.docs-2"): CheckDefinition(relation=RelationId("docs.links")),
+            CheckName("strict"): CheckDefinition(relation=RelationId("Docs_links")),
+            CheckName("review_docs2"): CheckDefinition(relation=RelationId("docs_links")),
         }
 
     def test_preserves_statuses_per_check_on_the_same_relation(self, tmp_path: Path) -> None:
@@ -426,12 +426,12 @@ reverse_id = "tested_by"
 
 [checks.coverage]
 relation = "tested_by"
-prerequisites = ["Review.docs-2", "review.docs-2"]
+prerequisites = ["Review_docs2", "review_docs2"]
 
-[checks."review.docs-2"]
+[checks.review_docs2]
 relation = "governs"
 
-[checks."Review.docs-2"]
+[checks.Review_docs2]
 relation = "governed_by"
 """,
             encoding="utf-8",
@@ -441,9 +441,9 @@ relation = "governed_by"
         validate_declarations(config).unwrap()
         checks = construct_workspace(config).checks
 
-        assert set(checks[CheckName("coverage")].prerequisites) == {"Review.docs-2", "review.docs-2"}
-        assert not checks[CheckName("review.docs-2")].prerequisites
-        assert not checks[CheckName("Review.docs-2")].prerequisites
+        assert set(checks[CheckName("coverage")].prerequisites) == {"Review_docs2", "review_docs2"}
+        assert not checks[CheckName("review_docs2")].prerequisites
+        assert not checks[CheckName("Review_docs2")].prerequisites
 
 
 def read_base_config_fixture() -> str:

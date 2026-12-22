@@ -112,11 +112,11 @@ class TestDeclaredPropertyName:
     class Model(BaseEntity):
         value: DeclaredPropertyName
 
-    @pytest.mark.parametrize("name", ["module_1", "Identity", "Doc.file-kind"])
+    @pytest.mark.parametrize("name", ["module_1", "Identity", "Doc_file_kind"])
     def test_model_validate__valid_name(self, name: str) -> None:
         assert self.Model.model_validate({"value": name}).value == name
 
-    @pytest.mark.parametrize("name", ["identity", "2_kind"])
+    @pytest.mark.parametrize("name", ["identity", "2_kind", "doc.kind", "doc-kind"])
     def test_model_validate__invalid_or_reserved_name(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError):
             self.Model.model_validate({"value": name})
@@ -133,9 +133,10 @@ class TestBindingName:
     def test_model_validate__valid_name(self) -> None:
         assert self.Model.model_validate({"value": "_Module1"}).value == "_Module1"
 
-    def test_model_validate__invalid_name(self) -> None:
+    @pytest.mark.parametrize("name", ["1Module", "Doc.kind", "Doc-kind"])
+    def test_model_validate__invalid_name(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError):
-            self.Model.model_validate({"value": "1Module"})
+            self.Model.model_validate({"value": name})
 
 
 class TestBindingText:
