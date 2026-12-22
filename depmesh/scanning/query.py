@@ -8,11 +8,11 @@ from llm_tool_cli.paths import ProjectPathId
 from depmesh.checks import resolve_file_selections
 from depmesh.checks.entities import CheckFileSelection, CheckName, ModeName
 from depmesh.discovery.entities import Relation, RelationPair
-from depmesh.discovery.query import discover_relation_pairs, discover_relation_paths, matches_relation_pair
+from depmesh.discovery.query import discover_all_relation_pairs, discover_relation_pairs, matches_relation_pair
 from depmesh.domain.entities import RelationId
 from depmesh.filesets import FilesetDiscovery, read_file_digests
 from depmesh.filesets.errors import FileReadFailed
-from depmesh.scanning.entities import PairsByCheck, ScanObservations
+from depmesh.scanning.entities import PairsByCheck, PairsBySelection, ScanObservations
 from depmesh.workspace import workspace
 
 
@@ -45,11 +45,14 @@ def discover_pairs_by_checks(
     }
 
     discovery = FilesetDiscovery()
+    cache: PairsBySelection = {}
     pairs_by_check: PairsByCheck = {}
     for name, selection in selections.items():
         relation = relations_by_id[compiled_workspace.checks[name].relation]
         known = known_pairs.get(name, frozenset()) if known_pairs else frozenset()
-        pairs_by_check[name] = discover_pairs_by_check(discovery, relation, selection, known_pairs=known).unwrap()
+        pairs_by_check[name] = discover_pairs_by_check(
+            discovery, relation, selection, known_pairs=known, cache=cache
+        ).unwrap()
     return Ok(pairs_by_check)
 
 
@@ -60,17 +63,27 @@ def discover_pairs_by_check(
     selection: CheckFileSelection,
     *,
     known_pairs: frozenset[RelationPair] = frozenset(),
+    cache: PairsBySelection | None = None,
 ) -> Result[frozenset[RelationPair]]:
-    """Discover canonical pairs for one check using its original file selection."""
+    """Share raw pairs only within one discovery, before applying this check's policy and history."""
     paths = selection.paths
-    if paths is None:
-        paths = discover_relation_paths(discovery, relation).unwrap()
+    if cache is None:
+        cache = {}
+    key = (relation.id, paths)
+    if key not in cache:
+        if paths is None:
+            cache[key] = discover_all_relation_pairs(discovery, relation).unwrap()
+        else:
+            cache[key] = discover_relation_pairs(discovery, relation, paths).unwrap()
 
-    pairs = discover_relation_pairs(discovery, relation, paths).unwrap()
+    pairs = cache[key]
+    if paths is None and known_pairs <= pairs:
+        return Ok(pairs)
+
     selected = {pair for pair in pairs if selection.matches_pair(source=pair.source, target=pair.target)}
     for pair in sorted(known_pairs):
-        # Both supplied paths have already been checked against every rule.
-        if pair in pairs and pair.source in paths and pair.target in paths:
+        # Both endpoints have already been checked against every rule.
+        if pair in pairs and (paths is None or (pair.source in paths and pair.target in paths)):
             continue
         if (
             selection.matches_pair(source=pair.source, target=pair.target)

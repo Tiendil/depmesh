@@ -163,7 +163,7 @@ class TestDiscoverPairsByChecks:
         assert query.discover_pairs_by_checks({}).unwrap() == {}
 
     def test_keeps_canonical_pairs_and_empty_results_in_selection_order(
-        self, collected_output: CollectingEmitter
+        self, collected_output: CollectingEmitter, mocker: MockerFixture
     ) -> None:
         module = ProjectPathId("@/src/a.py")
         paths = frozenset({module})
@@ -172,6 +172,7 @@ class TestDiscoverPairsByChecks:
             CheckName("coverage"): CheckFileSelection(paths=paths, policy=PairSelectionPolicy.either),
             CheckName("documentation"): CheckFileSelection(paths=paths, policy=PairSelectionPolicy.target),
         }
+        discover = mocker.spy(query, "discover_relation_pairs")
 
         pairs = query.discover_pairs_by_checks(selections).unwrap()
 
@@ -184,15 +185,45 @@ class TestDiscoverPairsByChecks:
             },
             "documentation": set(),
         }
+        assert discover.call_count == 2
         assert collected_output.cells == []
+
+    def test_keeps_different_input_sets_separate_for_the_same_relation(self) -> None:
+        first = ProjectPathId("@/src/first.py")
+        second = ProjectPathId("@/src/second.py")
+        readme = ProjectPathId("@/README.md")
+        selections = {
+            CheckName("documentation"): CheckFileSelection(
+                paths=frozenset({first}), policy=PairSelectionPolicy.either
+            ),
+            CheckName("review"): CheckFileSelection(paths=frozenset({second}), policy=PairSelectionPolicy.either),
+        }
+
+        assert query.discover_pairs_by_checks(selections).unwrap() == {
+            "documentation": {RelationPair(first, readme)},
+            "review": {RelationPair(second, readme)},
+        }
+
+    def test_keeps_known_missing_pairs_local_to_each_check(self) -> None:
+        selection = CheckFileSelection(paths=None, policy=PairSelectionPolicy.either)
+        documentation, review = CheckName("documentation"), CheckName("review")
+        pair = RelationPair(ProjectPathId("@/src/missing.py"), ProjectPathId("@/README.md"))
+
+        pairs = query.discover_pairs_by_checks(
+            {documentation: selection, review: selection}, known_pairs={documentation: frozenset({pair})}
+        ).unwrap()
+
+        assert pairs == {documentation: {pair}, review: set()}
 
     def test_shares_fileset_discovery_only_within_one_call(self, project: PathInput, mocker: MockerFixture) -> None:
         selection = CheckFileSelection(paths=None, policy=PairSelectionPolicy.either)
         selections = {CheckName("documentation"): selection, CheckName("review"): selection}
         discover = mocker.spy(GlobSelection, "discover_matches")
+        discover_pairs = mocker.spy(query, "discover_all_relation_pairs")
 
         assert query.discover_pairs_by_checks(selections).unwrap() == {"documentation": set(), "review": set()}
         assert discover.call_count == 1
+        assert discover_pairs.call_count == 1
 
         (project / "src").mkdir()
         (project / "src/a.py").touch()
@@ -201,6 +232,7 @@ class TestDiscoverPairsByChecks:
         pair = RelationPair(ProjectPathId("@/src/a.py"), ProjectPathId("@/README.md"))
         assert pairs == {"documentation": {pair}, "review": {pair}}
         assert discover.call_count == 2
+        assert discover_pairs.call_count == 2
 
     def test_stops_at_first_discovery_failure(self, project: PathInput, mocker: MockerFixture) -> None:
         (project / "src").symlink_to(project / "tests")

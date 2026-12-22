@@ -6,9 +6,10 @@ from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.checks.entities import CheckName, CheckStatus, RecordIdentity
 from depmesh.discovery.entities import RelationPair
-from depmesh.domain.entities import FileDigest
+from depmesh.domain.entities import FileDigest, RelationId
 
 type PairsByCheck = dict[CheckName, frozenset[RelationPair]]
+type PairsBySelection = dict[tuple[RelationId, frozenset[ProjectPathId] | None], frozenset[RelationPair]]
 FileCount = NewType("FileCount", int)
 
 

@@ -8,10 +8,46 @@ from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import PathInput, ProjectPathId, normalize_path
 
 from depmesh.discovery import errors
-from depmesh.discovery.entities import DependencyMatches, QueryResult, Relation, RelationPair
+from depmesh.discovery.entities import DependencyMatches, QueryResult, Relation, RelationPair, Rule
 from depmesh.discovery.rules import evaluate_rule
 from depmesh.domain.entities import ArtifactId, Dependency, RelationId
-from depmesh.filesets import FilesetDiscovery, discover_selection, file_state
+from depmesh.filesets import FilesetDiscovery, SelectionMatches, discover_selection, file_state
+
+
+@unwrap_to_error
+def _discover_rule_endpoints(
+    discovery: FilesetDiscovery, relation_id: RelationId, rule: Rule
+) -> Result[tuple[SelectionMatches, SelectionMatches]]:
+    """Evaluate both endpoints independently in diagnostic order."""
+    with error_scope(rule.diagnostic_label(relation_id), environment=True):
+        with error_scope("source", environment=True):
+            sources = discover_selection(discovery, rule.source).unwrap()
+        with error_scope("target", environment=True):
+            targets = discover_selection(discovery, rule.target).unwrap()
+    return Ok((sources, targets))
+
+
+@unwrap_to_error
+def discover_all_relation_pairs(discovery: FilesetDiscovery, relation: Relation) -> Result[frozenset[RelationPair]]:
+    """Join each rule's enumerated endpoints by their complete binding assignments."""
+    pairs: set[RelationPair] = set()
+    missing: set[ProjectPathId] = set()
+    for rule in relation.rules:
+        sources, targets = _discover_rule_endpoints(discovery, relation.id, rule).unwrap()
+        missing.update(sources.missing_filenames)
+        missing.update(targets.missing_filenames)
+
+        targets_by_bindings = {part.bindings: part.files.filenames for part in targets.partitions}
+        for part in sources.partitions:
+            target_paths = targets_by_bindings.get(part.bindings)
+            if target_paths is not None:
+                pairs.update(RelationPair(source, target) for source in part.files for target in target_paths)
+
+    # A missing path enumerated by one endpoint can match a glob in another rule
+    # only as a supplied path. Its counterpart must still be discoverable there.
+    if missing:
+        pairs.update(discover_relation_pairs(discovery, relation, missing).unwrap())
+    return Ok(frozenset(pairs))
 
 
 @unwrap_to_error
@@ -19,12 +55,9 @@ def discover_relation_paths(discovery: FilesetDiscovery, relation: Relation) -> 
     """Collect paths from every rule endpoint, including paths without a matching counterpart."""
     paths: set[ProjectPathId] = set()
     for rule in relation.rules:
-        with error_scope(rule.diagnostic_label(relation.id), environment=True):
-            for name, selection in (("source", rule.source), ("target", rule.target)):
-                with error_scope(name, environment=True):
-                    matches = discover_selection(discovery, selection).unwrap()
-                for partition in matches.partitions:
-                    paths.update(partition.files.filenames)
+        for matches in _discover_rule_endpoints(discovery, relation.id, rule).unwrap():
+            for partition in matches.partitions:
+                paths.update(partition.files.filenames)
     return Ok(frozenset(paths))
 
 
