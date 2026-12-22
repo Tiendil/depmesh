@@ -12,6 +12,7 @@ from llm_tool_cli.paths import ProjectRootPath, resolve_inside_project
 from llm_tool_cli.tool_cache import ToolCache
 from sqlite_utils import Database, Migrations
 
+from depmesh.storage.entities import Catalog
 from depmesh.storage.errors import CheckDatabaseError
 from depmesh.storage.migrations import migrations
 
@@ -26,7 +27,7 @@ class Storage:
     def __init__(self) -> None:
         self.resources = ExitStack()
         self.database: Result[Database] | None = None
-        self.catalog: dict[str, int] | None = None
+        self.catalog: Catalog | None = None
 
     def close(self) -> None:
         self.resources.close()

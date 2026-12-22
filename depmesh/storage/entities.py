@@ -1,6 +1,15 @@
+from typing import NamedTuple
+
 from llm_tool_cli.core.entities import BaseEntity
 
 from depmesh.checks.entities import CheckStatus, RecordId
+
+
+class Catalog(NamedTuple):
+    """Both directions of the invocation's word and ID mapping."""
+
+    ids: dict[str, int]
+    words: dict[int, str]
 
 
 class StoredRecord(BaseEntity):

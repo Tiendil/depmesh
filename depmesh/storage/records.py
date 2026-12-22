@@ -1,70 +1,105 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from collections.abc import Collection, Sequence
 
 import pydantic
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
+from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.checks.entities import PENDING, CheckName, RecordId, RecordIdentity
 from depmesh.discovery.entities import RelationPair
 from depmesh.storage.database import get_database, storage
-from depmesh.storage.entities import StoredRecord
+from depmesh.storage.entities import Catalog, StoredRecord
 from depmesh.storage.errors import CheckDatabaseError
 
 _pairs = pydantic.TypeAdapter(frozenset[RelationPair])
 
 
+def _path_ids(paths: Collection[ProjectPathId] | None) -> str | None:
+    """Bind catalog IDs as a JSON array, reserving SQL NULL for unrestricted reads.
+
+    json_each(NULL) yields no rows, so the unrestricted branch of each UNION ALL
+    is disjoint from the two endpoint lookups.
+    """
+    if paths is None:
+        return None
+    ids = get_catalog().ids
+    return json.dumps([ids[path] for path in paths if path in ids])
+
+
 @unwrap_to_error
-def known_pairs(check: CheckName) -> Result[frozenset[RelationPair]]:
-    """Return distinct endpoints across current and obsolete records of one check."""
+def known_pairs(
+    check: CheckName, *, paths: Collection[ProjectPathId] | None = None
+) -> Result[frozenset[RelationPair]]:
+    """Return distinct current and obsolete pairs, optionally touching the given paths."""
     db = get_database().unwrap()
     try:
+        catalog = get_catalog()
         rows = db.execute(
             """
-            SELECT source.word, target.word
-            FROM check_records AS r
-            JOIN catalog AS source ON source.id = r.source_id
-            JOIN catalog AS target ON target.id = r.target_id
-            WHERE r.check_id = ?
-            GROUP BY r.source_id, r.target_id
+            WITH selected_paths AS (SELECT value FROM json_each(:paths))
+            SELECT source_id, target_id FROM check_records
+            WHERE check_id = :check AND source_id IN selected_paths
+            UNION
+            SELECT source_id, target_id FROM check_records
+            WHERE check_id = :check AND target_id IN selected_paths
+            UNION ALL
+            SELECT DISTINCT source_id, target_id FROM check_records
+            WHERE :paths IS NULL AND check_id = :check
             """,
-            (catalog_ids().get(check),),
+            {"check": catalog.ids.get(check), "paths": _path_ids(paths)},
         )
-        return Ok(_pairs.validate_python(rows))
+        pairs = ((catalog.words.get(source_id), catalog.words.get(target_id)) for source_id, target_id in rows)
+        return Ok(_pairs.validate_python(pairs))
     except (sqlite3.DatabaseError, pydantic.ValidationError) as error:
         return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
 
 
 @unwrap_to_error
-def current_records(checks: Collection[CheckName]) -> Result[dict[RecordIdentity, StoredRecord]]:
-    """Read only the current versions for the supplied check names."""
+def current_records(
+    checks: Collection[CheckName], *, paths: Collection[ProjectPathId] | None = None
+) -> Result[dict[RecordIdentity, StoredRecord]]:
+    """Read current records for the supplied checks, optionally touching the given paths."""
     db = get_database().unwrap()
     current = {}
     try:
-        for check in checks:
-            rows = db.execute(
-                """
-                SELECT r.id, status.word, source.word, r.source_digest, target.word, r.target_digest
-                FROM current_records AS c
-                JOIN check_records AS r ON r.id = c.record_id
-                JOIN catalog AS status ON status.id = r.status_id
-                JOIN catalog AS source ON source.id = c.source_id
-                JOIN catalog AS target ON target.id = c.target_id
-                WHERE c.check_id = ?
-                """,
-                (catalog_ids().get(check),),
+        catalog = get_catalog()
+        # Reuse the requested check names without parsing the same name for every row.
+        checks_by_id = {catalog.ids[check]: check for check in checks if check in catalog.ids}
+        rows = db.execute(
+            """
+            WITH selected_checks AS (SELECT value FROM json_each(:checks)),
+                 selected_paths AS (SELECT value FROM json_each(:paths)),
+                 records AS (
+                     SELECT record_id FROM current_records
+                     WHERE check_id IN selected_checks AND source_id IN selected_paths
+                     UNION
+                     SELECT record_id FROM current_records
+                     WHERE check_id IN selected_checks AND target_id IN selected_paths
+                     UNION ALL
+                     SELECT record_id FROM current_records
+                     WHERE :paths IS NULL AND check_id IN selected_checks
+                 )
+            SELECT r.check_id, r.id, r.status_id, r.source_id, r.source_digest, r.target_id, r.target_digest
+            FROM records
+            JOIN check_records AS r ON r.id = records.record_id
+            """,
+            {"checks": json.dumps(list(checks_by_id)), "paths": _path_ids(paths)},
+        )
+        for check_id, record_id, status_id, source_id, source_digest, target_id, target_digest in rows:
+            identity = RecordIdentity.model_validate(
+                {
+                    "check": checks_by_id[check_id],
+                    "source": catalog.words.get(source_id),
+                    "source_digest": source_digest,
+                    "target": catalog.words.get(target_id),
+                    "target_digest": target_digest,
+                }
             )
-            for record_id, status, source, source_digest, target, target_digest in rows:
-                identity = RecordIdentity(
-                    check=check,
-                    source=source,
-                    source_digest=source_digest,
-                    target=target,
-                    target_digest=target_digest,
-                )
-                current[identity] = StoredRecord(id=record_id, status=status)
+            current[identity] = StoredRecord.model_validate({"id": record_id, "status": catalog.words.get(status_id)})
     except (sqlite3.DatabaseError, pydantic.ValidationError) as error:
         return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
     return Ok(current)
@@ -75,28 +110,28 @@ def find(identity: RecordIdentity) -> Result[StoredRecord | None]:
     """Look up one exact identity, including a retained obsolete version."""
     db = get_database().unwrap()
     try:
-        ids = catalog_ids()
+        catalog = get_catalog()
         row = db.execute(
             """
-            SELECT r.id, status.word
-            FROM check_records AS r
-            JOIN catalog AS status ON status.id = r.status_id
-            WHERE r.check_id = ?
-              AND r.source_id = ?
-              AND r.target_id = ?
-              AND r.source_digest IS ? AND r.target_digest IS ?
+            SELECT id, status_id
+            FROM check_records
+            WHERE check_id = ?
+              AND source_id = ?
+              AND target_id = ?
+              AND source_digest IS ? AND target_digest IS ?
             """,
             (
-                ids.get(identity.check),
-                ids.get(identity.source),
-                ids.get(identity.target),
+                catalog.ids.get(identity.check),
+                catalog.ids.get(identity.source),
+                catalog.ids.get(identity.target),
                 identity.source_digest,
                 identity.target_digest,
             ),
         ).fetchone()
         if row is None:
             return Ok(None)
-        return Ok(StoredRecord(id=row[0], status=row[1]))
+        record_id, status_id = row
+        return Ok(StoredRecord.model_validate({"id": record_id, "status": catalog.words.get(status_id)}))
     except (sqlite3.DatabaseError, pydantic.ValidationError) as error:
         return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
 
@@ -160,17 +195,23 @@ def _enqueue(identities: Sequence[RecordIdentity]) -> None:
         )
 
 
-def catalog_ids() -> dict[str, int]:
+def get_catalog() -> Catalog:
     state = storage.get()
     if state.catalog is None:
-        state.catalog = dict(get_database().unwrap().execute("SELECT word, id FROM catalog"))
+        catalog = Catalog(ids={}, words={})
+        for word_id, word in get_database().unwrap().execute("SELECT id, word FROM catalog"):
+            catalog.ids[word] = word_id
+            catalog.words[word_id] = word
+        state.catalog = catalog
     return state.catalog
 
 
 def _id_for(word: str) -> int:
-    ids = catalog_ids()
-    if word not in ids:
-        (ids[word],) = (
+    catalog = get_catalog()
+    if word not in catalog.ids:
+        (word_id,) = (
             get_database().unwrap().execute("INSERT INTO catalog (word) VALUES (?) RETURNING id", (word,)).fetchone()
         )
-    return ids[word]
+        catalog.ids[word] = word_id
+        catalog.words[word_id] = word
+    return catalog.ids[word]

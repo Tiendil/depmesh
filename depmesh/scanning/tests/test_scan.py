@@ -67,6 +67,55 @@ class TestScan:
         assert result.files_examined == result.records_removed == result.records_created == 0
         assert not runtime_config.get().cache_dir.exists()
 
+    def test_empty_selections_report_every_participating_check_without_opening_cache(self, project: PathInput) -> None:
+        (project / "changes.py").touch()
+        checks = [CheckName("review"), CheckName("coverage")]
+
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            result = scan(ModeName("default"), check_names=checks).unwrap()
+
+        assert list(result.statuses_by_check.items()) == [(name, {}) for name in checks]
+        assert result.files_examined == result.records_removed == result.records_created == 0
+        assert not runtime_config.get().cache_dir.exists()
+
+    def test_empty_selectors_do_not_exclude_an_unrestricted_check(self, project: PathInput) -> None:
+        (project / "src").mkdir()
+        (project / "src/a.py").touch()
+        (project / "changes.py").touch()
+
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            result = scan(ModeName("default")).unwrap()
+
+        assert result.statuses_by_check == {"documentation": {"pending": 1}, "review": {}, "coverage": {}}
+        assert result.files_examined == 2
+        assert result.records_created == 1
+        assert result.records_removed == 0
+        (row,) = read_records()
+        assert (row.check, row.source, row.target) == ("documentation", "@/src/a.py", "@/README.md")
+
+    def test_restricted_rescan_does_not_load_unrelated_pairs(self, project: PathInput, mocker: MockerFixture) -> None:
+        (project / "src").mkdir()
+        (project / "src/a.py").touch()
+        (project / "src/b.py").touch()
+        selector = project / "changes.py"
+        selector.write_text("print('src/a.py')\nprint('tests/a.py')\nprint('src/b.py')\nprint('tests/b.py')")
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            scan(ModeName("feature")).unwrap()
+        before = read_records()
+        assert {row.source for row in before} == {"@/src/a.py", "@/src/b.py"}
+
+        selector.write_text("print('src/a.py')\nprint('tests/a.py')")
+        current = mocker.spy(storage, "current_records")
+        known = mocker.spy(storage, "known_pairs")
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            result = scan(ModeName("feature")).unwrap()
+
+        assert result.statuses_by_check == {"coverage": {"pending": 1}}
+        assert result.records_created == result.records_removed == 0
+        assert {row.source for batch in current.spy_return_list for row in batch.unwrap()} == {"@/src/a.py"}
+        assert {pair.source for batch in known.spy_return_list for pair in batch.unwrap()} == {"@/src/a.py"}
+        assert read_records() == before
+
     def test_selector_failure_precedes_opening_the_cache(self, project: PathInput) -> None:
         (project / "changes.py").write_text("raise SystemExit(7)")
 
@@ -148,6 +197,43 @@ class TestScan:
         assert result.records_removed == 1
         assert result.records_created == 0
         assert read_records() == []
+
+    @pytest.mark.parametrize("lost", [False, True], ids=["new-pair", "lost-pair"])
+    def test_changed_counterpart_invalidates_filtered_checks_without_reading_their_other_endpoints(
+        self, project: PathInput, mocker: MockerFixture, lost: bool
+    ) -> None:
+        (project / "src").mkdir()
+        source = project / "src/a.py"
+        source.touch()
+        (project / "changes.py").write_text("print('src/a.py')\nprint('README.md')")
+        review, coverage = CheckName("review"), CheckName("coverage")
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            scan(ModeName("default"), check_names=[coverage, review] if lost else [coverage]).unwrap()
+        assert {row.target for row in read_records() if row.check == coverage} == {"@/tests/a.py", "@/tests/shared.py"}
+
+        if lost:
+            source.unlink()
+            source.mkdir()
+        else:
+            source.write_text("changed")
+        (project / "changes.py").write_text("print('README.md')")
+        opened = mocker.spy(Path, "open")
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            result = scan(ModeName("default"), check_names=[review]).unwrap()
+
+        assert result.files_examined == 2
+        assert not any(project / "tests" in call.args[0].parents for call in opened.call_args_list)
+        if lost:
+            assert result.statuses_by_check == {review: {}}
+            assert result.records_removed == 3
+            assert result.records_created == 0
+            assert read_records() == []
+        else:
+            assert result.statuses_by_check == {review: {"pending": 1}}
+            assert result.records_removed == 2
+            assert result.records_created == 1
+            (row,) = read_records()
+            assert (row.check, row.source, row.target) == (review, "@/src/a.py", "@/README.md")
 
     def test_digest_failure_preserves_records_without_emitting_output(
         self, project: PathInput, collected_output: CollectingEmitter, mocker: MockerFixture
@@ -242,14 +328,19 @@ class TestScan:
         assert restored.records_removed == restored.records_created == 0
         assert read_records() == [original, latest]
 
-    def test_reuses_an_obsolete_result_for_a_missing_glob_path_when_the_rule_returns(self, project: PathInput) -> None:
+    @pytest.mark.parametrize("name", ["documentation", "review"], ids=["unrestricted", "target-only"])
+    def test_reuses_an_obsolete_result_for_a_missing_glob_path_when_the_rule_returns(
+        self, project: PathInput, name: str
+    ) -> None:
         (project / "src").mkdir()
         source = project / "src/a.py"
         source.touch()
-        check = CheckName("documentation")
-        scan(ModeName("default"), check_names=[check]).unwrap()
-        source.unlink()
-        scan(ModeName("default"), check_names=[check]).unwrap()
+        (project / "changes.py").write_text("print('README.md')")
+        check = CheckName(name)
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            scan(ModeName("default"), check_names=[check]).unwrap()
+            source.unlink()
+            scan(ModeName("default"), check_names=[check]).unwrap()
         (pending,) = read_records()
         seed_completed_result(pending.id, "failed", "details")
         (original,) = read_records()
@@ -257,7 +348,7 @@ class TestScan:
             {
                 "version": 3,
                 "relations": {"docs": {"reverse_id": "docs_for"}},
-                "checks": {"documentation": {"relation": "docs"}},
+                "checks": {name: {"relation": "docs"}},
             }
         )
         validate_declarations(config).unwrap()
@@ -270,7 +361,8 @@ class TestScan:
         assert removed.records_created == removed.records_removed == 0
         assert read_records() == [original._replace(current=False)]
 
-        restored = scan(ModeName("default"), check_names=[check]).unwrap()
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            restored = scan(ModeName("default"), check_names=[check]).unwrap()
 
         assert restored.statuses_by_check == {check: {"failed": 1}}
         assert restored.records_created == restored.records_removed == 0

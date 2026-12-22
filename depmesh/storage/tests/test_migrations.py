@@ -6,6 +6,7 @@ from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.checks.entities import CheckName, RecordIdentity
 from depmesh.domain.entities import FileDigest
+from depmesh.storage.database import get_database
 from depmesh.storage.errors import CheckDatabaseError
 from depmesh.storage.records import apply, find
 from depmesh.storage.tests.helpers import read_records, storage_scope
@@ -42,3 +43,9 @@ class TestCreateCheckRecords:
         assert isinstance(error.cause, sqlite3.IntegrityError)
         assert "UNIQUE" in error.reason
         assert read_records() == before
+
+    def test_indexes_records_by_check_and_target(self) -> None:
+        database = get_database().unwrap()
+
+        for table in ("check_records", "current_records"):
+            assert ["check_id", "target_id", "source_id"] in [index.columns for index in database.table(table).indexes]

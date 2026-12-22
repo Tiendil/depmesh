@@ -21,11 +21,26 @@ def scan(
 ) -> Result[ScanResult]:
     """Resolve selectors before taking exclusive access to the records for this scan."""
     selections = resolve_check_selections(mode, check_names=check_names, relation_filters=relation_filters).unwrap()
-    if not selections:
-        return Ok(ScanResult(statuses_by_check={}, files_examined=FileCount(0), records_created=0, records_removed=0))
+    unrestricted = {name for name, selection in selections.items() if selection.paths is None}
+    selected = {path for selection in selections.values() if selection.paths for path in selection.paths}
+    if not unrestricted and not selected:
+        return Ok(
+            ScanResult(
+                statuses_by_check={name: {} for name in selections},
+                files_examined=FileCount(0),
+                records_created=0,
+                records_removed=0,
+            )
+        )
 
-    current = storage.current_records(workspace.get().checks.keys()).unwrap()
-    known = {name: storage.known_pairs(name).unwrap() for name in selections}
+    # Every current pair in scope either belongs to an unrestricted check or
+    # touches a selected path. Selected paths can also invalidate filtered checks.
+    remaining = workspace.get().checks.keys() - unrestricted
+    current = storage.current_records(unrestricted).unwrap() if unrestricted else {}
+    if selected and remaining:
+        current.update(storage.current_records(remaining, paths=selected).unwrap())
+
+    known = {name: storage.known_pairs(name, paths=selection.paths).unwrap() for name, selection in selections.items()}
     pairs = discover_pairs_by_checks(selections, known_pairs=known).unwrap()
 
     # A current pair can disappear during discovery. Both of its endpoints still matter in scope.
@@ -35,7 +50,6 @@ def scan(
         if identity.check in selections
         and selections[identity.check].matches_pair(source=identity.source, target=identity.target)
     }
-    selected = {path for selection in selections.values() if selection.paths for path in selection.paths}
     referenced = frozenset(
         path
         for identity in current
@@ -43,6 +57,13 @@ def scan(
         if identity in in_scope or path in selected
     )
     observations = observe_check_pairs(pairs, referenced_paths=referenced).unwrap()
+
+    # Only invalidate records touching observed counterparts. Do not follow
+    # their other endpoints or extend the original selection.
+    if remaining:
+        counterparts = (observations.digests.keys() | observations.ineligible) - selected
+        if counterparts:
+            current.update(storage.current_records(remaining, paths=counterparts).unwrap())
     return _reconcile(current, in_scope, observations)
 
 

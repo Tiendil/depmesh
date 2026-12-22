@@ -28,6 +28,7 @@ def create_check_records(db: Database) -> None:
             check_id, source_id, target_id, coalesce(source_digest, x''), coalesce(target_digest, x'')
         )
         """)
+    db.execute("CREATE INDEX check_records_by_target ON check_records (check_id, target_id, source_id)")
     db.execute("""
         CREATE TABLE current_records (
             check_id INTEGER NOT NULL,
@@ -39,6 +40,7 @@ def create_check_records(db: Database) -> None:
                 REFERENCES check_records (id, check_id, source_id, target_id) ON DELETE CASCADE
         )
         """)
+    db.execute("CREATE INDEX current_records_by_target ON current_records (check_id, target_id, source_id)")
     db.execute("""
         CREATE TABLE check_reports (
             record_id INTEGER PRIMARY KEY REFERENCES check_records(id) ON DELETE CASCADE,

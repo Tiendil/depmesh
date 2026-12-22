@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 from collections.abc import Iterator, Sequence
-from contextlib import closing
+from contextlib import closing, contextmanager
 
 import pytest
 from llm_tool_cli.config.tests.fixtures import runtime_settings
@@ -16,7 +17,16 @@ from depmesh.domain.entities import FileDigest
 from depmesh.storage.database import Storage, get_database, storage
 from depmesh.storage.entities import StoredRecord
 from depmesh.storage.errors import CheckDatabaseError
-from depmesh.storage.records import _enqueue, _id_for, apply, catalog_ids, current_records, find, known_pairs
+from depmesh.storage.records import (
+    _enqueue,
+    _id_for,
+    _path_ids,
+    apply,
+    current_records,
+    find,
+    get_catalog,
+    known_pairs,
+)
 from depmesh.storage.tests.helpers import database_path, read_records, seed_completed_result, storage_scope
 
 __all__ = ["runtime_settings", "storage_scope"]
@@ -53,7 +63,73 @@ def unreadable_database() -> Iterator[None]:
     assert read_records() == before
 
 
+@contextmanager
+def single_record_statement(*, variable_limit: int = 3) -> Iterator[None]:
+    get_catalog()
+    connection = get_database().unwrap().conn
+    statements: list[str] = []
+    original = connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, variable_limit)
+    connection.set_trace_callback(statements.append)
+    connection.set_authorizer(
+        lambda action, table, *_: (
+            sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_READ and table == "catalog" else sqlite3.SQLITE_OK
+        )
+    )
+    try:
+        yield
+    finally:
+        connection.set_authorizer(None)
+        connection.set_trace_callback(None)
+        connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, original)
+    assert len(statements) == 1
+
+
+class TestPathIds:
+    def test_unrestricted_selection(self) -> None:
+        assert _path_ids(None) is None
+
+    @pytest.mark.parametrize("paths", [[], [ProjectPathId("@/unknown")]])
+    def test_explicit_selection_without_known_paths(self, paths: list[ProjectPathId]) -> None:
+        encoded = _path_ids(paths)
+
+        assert encoded is not None
+        assert json.loads(encoded) == []
+
+    def test_encodes_only_existing_catalog_ids(self) -> None:
+        queue(FIRST)
+        ids = get_catalog().ids
+        encoded = _path_ids([FIRST.source, ProjectPathId("@/unknown"), FIRST.target])
+
+        assert encoded is not None
+        assert json.loads(encoded) == [ids[FIRST.source], ids[FIRST.target]]
+
+
 class TestCurrentRecords:
+    @pytest.mark.parametrize("restricted", [False, True], ids=["unrestricted", "restricted"])
+    def test_reads_multiple_checks_in_one_statement(self, restricted: bool) -> None:
+        audit = SECOND.replace(check=AUDIT, source=ProjectPathId("@/audit.md"))
+        other = FIRST.replace(source=ProjectPathId("@/other"), target=ProjectPathId("@/unrelated"))
+        queue(FIRST, SECOND, audit, other)
+        paths = [FIRST.source, FIRST.target, SECOND.target, ProjectPathId("@/unknown")] if restricted else None
+
+        with single_record_statement():
+            rows = current_records([REVIEW, AUDIT, REVIEW, CheckName("unknown")], paths=paths).unwrap()
+
+        assert set(rows) == ({FIRST, SECOND, audit} if restricted else {FIRST, SECOND, audit, other})
+
+    def test_scopes_current_identities_by_either_endpoint_and_check(self) -> None:
+        other = SECOND.replace(source=ProjectPathId("@/other"))
+        audit = FIRST.replace(check=AUDIT)
+        queue(FIRST, SECOND, other, audit)
+        before = read_records()
+
+        assert current_records([REVIEW], paths=[]).unwrap() == {}
+        assert current_records([REVIEW], paths=[ProjectPathId("@/unknown")]).unwrap() == {}
+        assert set(current_records([REVIEW], paths=[FIRST.source]).unwrap()) == {FIRST, SECOND}
+        assert set(current_records([REVIEW, AUDIT], paths=[FIRST.target]).unwrap()) == {FIRST, audit}
+        assert set(current_records([REVIEW], paths=[FIRST.source, FIRST.target]).unwrap()) == {FIRST, SECOND}
+        assert read_records() == before
+
     def test_returns_only_requested_current_identities(self) -> None:
         queue(FIRST, SECOND, FIRST.replace(check=AUDIT))
         first, second, _ = read_records()
@@ -69,14 +145,31 @@ class TestCurrentRecords:
         }
         assert read_records() == before
 
-    def test_reports_read_failure(self, unreadable_database: None) -> None:
-        (error,) = current_records([REVIEW]).unwrap_err()
+    @pytest.mark.parametrize("paths", [None, [FIRST.target]])
+    def test_reports_read_failure(self, unreadable_database: None, paths: list[ProjectPathId] | None) -> None:
+        (error,) = current_records([REVIEW], paths=paths).unwrap_err()
         assert isinstance(error, CheckDatabaseError)
         assert error.path == database_path()
         assert error.reason
+        assert isinstance(error.cause, sqlite3.DatabaseError)
 
 
 class TestKnownPairs:
+    @pytest.mark.parametrize("restricted", [False, True], ids=["unrestricted", "restricted"])
+    def test_reads_pairs_in_one_statement(self, restricted: bool) -> None:
+        third = SECOND.replace(source=ProjectPathId("@/other"))
+        queue(FIRST, SECOND, third)
+        paths = (
+            [FIRST.source, FIRST.target, SECOND.target, FIRST.source, ProjectPathId("@/unknown")]
+            if restricted
+            else None
+        )
+
+        with single_record_statement():
+            pairs = known_pairs(REVIEW, paths=paths).unwrap()
+
+        assert pairs == {RelationPair(row.source, row.target) for row in (FIRST, SECOND, third)}
+
     def test_includes_obsolete_pairs_and_deduplicates_distinct_versions(self) -> None:
         queue(FIRST, SECOND, FIRST.replace(check=AUDIT))
         first, second, _ = read_records()
@@ -96,13 +189,22 @@ class TestKnownPairs:
             RelationPair(SECOND.source, SECOND.target),
         }
         assert known_pairs(AUDIT).unwrap() == {RelationPair(FIRST.source, FIRST.target)}
+        assert known_pairs(REVIEW, paths=[]).unwrap() == frozenset()
+        assert known_pairs(REVIEW, paths=[ProjectPathId("@/unknown")]).unwrap() == frozenset()
+        assert known_pairs(REVIEW, paths=[SECOND.target]).unwrap() == {RelationPair(SECOND.source, SECOND.target)}
+        assert known_pairs(REVIEW, paths=[FIRST.source, FIRST.target]).unwrap() == {
+            RelationPair(FIRST.source, FIRST.target),
+            RelationPair(SECOND.source, SECOND.target),
+        }
         assert read_records() == before
 
-    def test_reports_read_failure(self, unreadable_database: None) -> None:
-        (error,) = known_pairs(REVIEW).unwrap_err()
+    @pytest.mark.parametrize("paths", [None, [FIRST.target]])
+    def test_reports_read_failure(self, unreadable_database: None, paths: list[ProjectPathId] | None) -> None:
+        (error,) = known_pairs(REVIEW, paths=paths).unwrap_err()
         assert isinstance(error, CheckDatabaseError)
         assert error.path == database_path()
         assert error.reason
+        assert isinstance(error.cause, sqlite3.DatabaseError)
 
 
 class TestFind:
@@ -110,7 +212,8 @@ class TestFind:
         queue(FIRST)
         (original,) = read_records()
 
-        assert find(FIRST).unwrap() == StoredRecord(id=RecordId(original.id), status=PENDING)
+        with single_record_statement(variable_limit=5):
+            assert find(FIRST).unwrap() == StoredRecord(id=RecordId(original.id), status=PENDING)
         assert find(FIRST.replace(check=AUDIT)).unwrap() is None
         assert find(FIRST.replace(source=FIRST.target, target=FIRST.source)).unwrap() is None
         assert find(FIRST.replace(source_digest=EMPTY)).unwrap() is None
@@ -191,7 +294,9 @@ class TestApply:
         assert error.path == database_path()
         assert error.reason
         assert read_records() == before
-        assert SECOND.target not in catalog_ids()
+        catalog = get_catalog()
+        assert SECOND.target not in catalog.ids
+        assert SECOND.target not in catalog.words.values()
         with closing(sqlite3.connect(database_path())) as connection:
             assert connection.execute("SELECT id FROM catalog WHERE word = ?", (SECOND.target,)).fetchone() is None
 
@@ -201,6 +306,7 @@ class TestApply:
         assert replacement.target == SECOND.target
         assert replacement.current
         assert replacement.status == "pending"
+        assert catalog.words[catalog.ids[SECOND.target]] == SECOND.target
 
     def test_unexpected_failure_rolls_back_and_propagates(self, mocker: MockerFixture) -> None:
         def fail_after_insert(identities: Sequence[RecordIdentity]) -> None:
@@ -213,7 +319,8 @@ class TestApply:
             apply(delete=(), deactivate=(), reactivate=(), enqueue=[FIRST])
 
         assert read_records() == []
-        assert catalog_ids() == {}
+        assert get_catalog().ids == {}
+        assert get_catalog().words == {}
 
 
 class TestEnqueue:
@@ -239,21 +346,36 @@ class TestIdFor:
             ids = {word: _id_for(word) for word in words}
             assert len(set(ids.values())) == len(words)
             assert _id_for("review") == ids["review"]
+            assert get_catalog().ids == ids
+            assert get_catalog().words == {number: word for word, number in ids.items()}
 
         with db.atomic():
             assert {word: _id_for(word) for word in words} == ids
         assert dict(db.execute("SELECT word, id FROM catalog")) == ids
 
 
-class TestCatalogIds:
-    def test_reuses_the_mapping_only_in_the_current_invocation(self) -> None:
+class TestGetCatalog:
+    def test_loads_both_mappings_once_per_invocation(self) -> None:
         with closing(Storage()) as first, storage.scope(first):
             queue(FIRST)
-            original = catalog_ids()
-            assert set(original) == {FIRST.check, FIRST.source, FIRST.target, PENDING}
-            assert catalog_ids() is original
+            (pending,) = read_records()
+            seed_completed_result(pending.id, " needs review ", None)
+            original = get_catalog()
+            assert set(original.ids) == {FIRST.check, FIRST.source, FIRST.target, PENDING, " needs review "}
+            assert original.words == {number: word for word, number in original.ids.items()}
+            assert get_catalog() is original
 
-        restored = catalog_ids()
-        assert restored == original
+        connection = get_database().unwrap().conn
+        statements: list[str] = []
+        connection.set_trace_callback(statements.append)
+        try:
+            restored = get_catalog()
+            assert get_catalog() is restored
+        finally:
+            connection.set_trace_callback(None)
+
+        assert len(statements) == 1
+        assert restored.ids == original.ids
+        assert restored.words == original.words
         assert restored is not original
-        assert catalog_ids() is restored
+        assert find(FIRST).unwrap() == StoredRecord(id=RecordId(pending.id), status=CheckStatus(" needs review "))

@@ -10,6 +10,8 @@ from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.paths import path_hash
 
 from depmesh.storage import Storage, storage
+from depmesh.storage.database import get_database
+from depmesh.storage.records import _id_for
 
 
 @pytest.fixture
@@ -57,12 +59,11 @@ def read_records() -> list[StoredRecord]:
 def seed_completed_result(record_id: int, status: str, report: str | None) -> None:
     # Approved fixture for completed assessments. Scan can only create pending records
     # until the mark operation is implemented.
-    with closing(sqlite3.connect(database_path())) as connection, connection:
-        connection.execute("INSERT OR IGNORE INTO catalog(word) VALUES (?)", (status,))
-        connection.execute(
-            "UPDATE check_records SET status_id = (SELECT id FROM catalog WHERE word = ?), "
-            "updated_at = updated_at + 1 WHERE id = ?",
-            (status, record_id),
+    database = get_database().unwrap()
+    with database.atomic():
+        database.execute(
+            "UPDATE check_records SET status_id = ?, updated_at = updated_at + 1 WHERE id = ?",
+            (_id_for(status), record_id),
         )
         if report is not None:
-            connection.execute("INSERT INTO check_reports(record_id, report) VALUES (?, ?)", (record_id, report))
+            database.execute("INSERT INTO check_reports(record_id, report) VALUES (?, ?)", (record_id, report))
