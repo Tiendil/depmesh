@@ -10,7 +10,7 @@ from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutput
 from llm_tool_cli.protocol.output_cells.base import OutputCell, RenderContext
 from llm_tool_cli.protocol.tests.helpers import cell_payloads
 
-from depmesh.checks.entities import CheckName
+from depmesh.checks.entities import PENDING, CheckName, CheckStatus
 from depmesh.discovery.entities import QueryResult
 from depmesh.domain.entities import (
     ArtifactId,
@@ -28,6 +28,7 @@ from depmesh.protocol.cells import (
     FilesetCell,
     FilesetMembershipsCell,
     _display_name,
+    _display_statuses,
     relation_cells,
 )
 
@@ -63,6 +64,15 @@ class TestDisplayName:
     )
     def test_quotes_ambiguous_names_as_json_strings(self, name: str) -> None:
         assert _display_name(name) == json.dumps(name)
+
+
+class TestDisplayStatuses:
+    def test_empty_counts(self) -> None:
+        assert _display_statuses({}) == ""
+
+    @pytest.mark.parametrize("name", ["left,right", "left=right", "value ", "line\nbreak"])
+    def test_quotes_ambiguous_names_and_separates_counts(self, name: str) -> None:
+        assert _display_statuses({CheckStatus(name): 1, PENDING: 2}) == f"{json.dumps(name)}=1, pending=2"
 
 
 class TestDependenciesCell:
@@ -210,7 +220,19 @@ class TestDependenciesCell:
 class TestCheckScanCell:
     @pytest.fixture
     def cell(self) -> CheckScanCell:
-        return CheckScanCell(pairs_by_check={CheckName("review"): 3, CheckName("audit"): 0}, files_examined=4)
+        return CheckScanCell(
+            statuses_by_check={
+                CheckName("review"): {CheckStatus("passed"): 1, PENDING: 2},
+                CheckName("audit"): {},
+                CheckName("coverage"): {PENDING: 1},
+            },
+            files_examined=4,
+            records_created=1,
+            records_removed=2,
+        )
+
+    def test_totals__accumulates_statuses_in_first_appearance_order(self, cell: CheckScanCell) -> None:
+        assert list(cell.totals.items()) == [("passed", 1), ("pending", 3)]
 
     def test_model_validate__rejects_journal_delivery(self, cell: CheckScanCell) -> None:
         assert not cell.is_journal
@@ -225,32 +247,59 @@ class TestCheckScanCell:
         assert output.media_type == "text/markdown"
         assert output.content is not None
         assert [line.split() for line in output.content.splitlines() if line.strip()] == [
-            ["Check", "Pairs"],
-            ["review", "3"],
+            ["Check", "Pairs", "Statuses"],
+            ["review", "3", "passed=1,", "pending=2"],
             ["audit", "0"],
-            ["Total", "3"],
+            ["coverage", "1", "pending=1"],
+            ["Total", "4", "passed=1,", "pending=3"],
             ["Files", "examined", "4"],
+            ["Records", "created", "1"],
+            ["Records", "removed", "2"],
         ]
 
     def test_render__automation_has_structured_counts(self, cell: CheckScanCell) -> None:
         assert cell_payloads([json.loads(render_one(cell, Protocol.automation))]) == [
             {
                 "type": "check_scan",
-                "checks": [{"check": "review", "pairs": 3}, {"check": "audit", "pairs": 0}],
-                "pairs": 3,
+                "checks": [
+                    {"check": "review", "pairs": 3, "statuses": {"passed": 1, "pending": 2}},
+                    {"check": "audit", "pairs": 0, "statuses": {}},
+                    {"check": "coverage", "pairs": 1, "statuses": {"pending": 1}},
+                ],
+                "pairs": 4,
+                "statuses": {"passed": 1, "pending": 3},
                 "files_examined": 4,
+                "records_created": 1,
+                "records_removed": 2,
                 "content": None,
             }
         ]
 
+    def test_render__preserves_custom_status_text_without_inserting_new_lines(self) -> None:
+        status = CheckStatus(" needs\nreview ")
+        cell = CheckScanCell(
+            statuses_by_check={CheckName("review"): {status: 1}},
+            files_examined=2,
+            records_created=0,
+            records_removed=0,
+        )
+        for protocol in (Protocol.human, Protocol.llm):
+            output = render_one(cell, protocol)
+            assert output.count(f"{json.dumps(status)}=1") == 2
+        (record,) = cell_payloads([json.loads(render_one(cell, Protocol.automation))])
+        assert record["statuses"] == {status: 1}
+
     @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
     def test_render__zero_totals_without_participating_checks(self, protocol: Protocol) -> None:
-        (output,) = CheckScanCell(pairs_by_check={}, files_examined=0).render(protocol)
+        cell = CheckScanCell(statuses_by_check={}, files_examined=0, records_created=0, records_removed=0)
+        (output,) = cell.render(protocol)
 
         assert output.content is not None
         lines = [line.split() for line in output.content.splitlines()]
         assert ["Total", "0"] in lines
         assert ["Files", "examined", "0"] in lines
+        assert ["Records", "created", "0"] in lines
+        assert ["Records", "removed", "0"] in lines
 
 
 class TestRelationCells:

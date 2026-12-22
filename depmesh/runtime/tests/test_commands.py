@@ -2,7 +2,8 @@ from pathlib import Path
 
 import pytest
 from llm_tool_cli.cli.errors import InvalidArguments
-from llm_tool_cli.core.result import Err
+from llm_tool_cli.config.tests.fixtures import runtime_settings
+from llm_tool_cli.core.result import Err, Ok
 from llm_tool_cli.output.tests.helpers import CollectingEmitter
 from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
@@ -10,19 +11,20 @@ from llm_tool_cli.protocol import Protocol
 from pytest_mock import MockerFixture
 
 from depmesh.checks import FileSelectorCache, file_selector_cache
-from depmesh.checks.entities import CheckName, ModeName
+from depmesh.checks.entities import PENDING, CheckName, CheckStatus, ModeName
 from depmesh.checks.errors import MissingCheckMode
 from depmesh.discovery import query
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
 from depmesh.filesets import FilesetDefinition, GlobSelection, PropertyTemplate
-from depmesh.filesets.errors import FileReadFailed
 from depmesh.protocol.cells import CheckScanCell, DependenciesCell, FilesetCell, FilesetMembershipsCell
 from depmesh.runtime import commands
+from depmesh.scanning.entities import FileCount, ScanResult
+from depmesh.storage.tests.helpers import storage_scope
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 from depmesh.workspace.tests.fixtures import project, workspace_scope
 
-__all__ = ["project", "workspace_scope"]
+__all__ = ["project", "runtime_settings", "storage_scope", "workspace_scope"]
 
 
 @pytest.mark.usefixtures("workspace_scope")
@@ -97,7 +99,7 @@ class TestSelectedRelationIds:
         assert result.unwrap_err() == [UnknownRelationFilter(relation=RelationId("zeta"))]
 
 
-@pytest.mark.usefixtures("workspace_scope")
+@pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestScanChecks:
     def test_counts_only_paired_endpoints_including_missing_counterparts(
         self, project: PathInput, collected_output: CollectingEmitter
@@ -111,8 +113,49 @@ class TestScanChecks:
 
         (cell,) = collected_output.cells
         assert isinstance(cell, CheckScanCell)
-        assert list(cell.pairs_by_check.items()) == [("documentation", 1), ("review", 0), ("coverage", 2)]
+        assert list(cell.statuses_by_check.items()) == [
+            ("documentation", {"pending": 1}),
+            ("review", {}),
+            ("coverage", {"pending": 2}),
+        ]
         assert cell.files_examined == 4
+        assert cell.records_created == 3
+        assert cell.records_removed == 0
+
+    def test_reports_configured_statuses_before_sorted_removed_statuses(
+        self, collected_output: CollectingEmitter, mocker: MockerFixture
+    ) -> None:
+        check = CheckName("documentation")
+        result = ScanResult(
+            statuses_by_check={
+                check: {
+                    CheckStatus("warn"): 1,
+                    CheckStatus("failed"): 1,
+                    CheckStatus("deferred"): 1,
+                    CheckStatus("passed"): 1,
+                    PENDING: 1,
+                }
+            },
+            files_examined=FileCount(6),
+            records_created=1,
+            records_removed=2,
+        )
+        mocker.patch.object(commands, "scan", return_value=Ok(result))
+
+        commands.scan_checks(ModeName("default"), check_names=[check]).unwrap()
+
+        (cell,) = collected_output.cells
+        assert isinstance(cell, CheckScanCell)
+        assert list(cell.statuses_by_check[check].items()) == [
+            ("passed", 1),
+            ("failed", 1),
+            ("pending", 1),
+            ("deferred", 1),
+            ("warn", 1),
+        ]
+        assert cell.files_examined == 6
+        assert cell.records_created == 1
+        assert cell.records_removed == 2
 
     def test_mode_failure_suppresses_summary(self, collected_output: CollectingEmitter) -> None:
         check, mode = CheckName("review"), ModeName("feature")
@@ -130,20 +173,6 @@ class TestScanChecks:
         result = commands.scan_checks(ModeName("default"), check_names=[CheckName("documentation")])
 
         assert result.is_err(InvalidProjectPath)
-        assert collected_output.cells == []
-
-    def test_digest_failure_suppresses_summary(
-        self, project: PathInput, collected_output: CollectingEmitter, mocker: MockerFixture
-    ) -> None:
-        (project / "src").mkdir()
-        (project / "src/a.py").touch()
-        cause = PermissionError("read denied")
-        mocker.patch.object(Path, "open", side_effect=cause)
-
-        result = commands.scan_checks(ModeName("default"), check_names=[CheckName("documentation")])
-
-        error = FileReadFailed(path=ProjectPathId("@/README.md"), reason=str(cause)).with_cause(cause)
-        assert result.unwrap_err() == [error]
         assert collected_output.cells == []
 
 

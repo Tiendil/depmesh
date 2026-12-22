@@ -81,7 +81,9 @@ depmesh -p llm filesets inspect @/src/app.py
 
 ## Scan Check Pairs
 
-`checks scan` counts the pairs selected for each check and reads both endpoints to identify their file versions. It runs any file selector commands needed by the selected modes. It does not run checkers or store records or results.
+`checks scan` updates the check queue in the selected cache. It runs the file selectors needed by the selected modes and examines both files of each matching pair. It does not run checkers or decide whether a check passes.
+
+Each resolved project root has its own queue. Configuration files in the same directory share that queue. For a separate queue in the same project, pass `--cache-dir DIRECTORY` before the command on each invocation. Keep it outside scanned filesets so changes to the database do not queue new work.
 
 ```bash
 depmesh -p llm checks scan
@@ -93,15 +95,39 @@ Omitting `--mode` selects `default`. To use another mode such as `feature`, the 
 
 Repeat `--check` or `--relation` to allow several values. Each check must match both filters when you supply both. Either ID of a relation selects the same checks.
 
-The total counts a pair once for each check that selects it. The file count includes each distinct endpoint path once across all checks, including missing files.
+A new combination of check name, ordered paths and file versions enters the queue as `pending`. A matching record keeps its ID. Pending work keeps its queue position, and completed work keeps its result. Restoring earlier file contents can reuse a retained result.
+
+When a scan observes a changed file, it removes stale pending records and retains completed results as obsolete. This applies across all configured checks, even outside the scan filters. Only pairs selected by this scan get replacements. Depmesh applies all record changes together. A selector failure leaves records and queue order unchanged.
+
+### Read the Scan Summary
+
+The pair and status counts cover the current records matched by this scan, including previously queued records and reused results. Each check counts its own pairs. Only statuses with a positive count appear.
+
+- `files_examined` counts each distinct path examined once across all checks, including missing paths and counterparts outside the selection.
+- `records_created` counts newly queued records.
+- `records_removed` counts all pending records the scan deleted, including those outside the selection. Retaining an obsolete result adds nothing to this count.
 
 A check listed with zero pairs participated in the scan but matched no pairs. If no checks participate, the scan succeeds with zero totals and no check rows.
 
-Suppose `strict_consistency` selects one pair connecting `@/specs/python.md` and `@/src/app.py`. Running the second command with `-p automation` gives this summary.
+Suppose `strict_consistency` selects one pair connecting `@/specs/python.md` and `@/src/app.py`. Running the second command with `-p automation` on an empty cache gives this summary.
 
 ```jsonl
-{"checks":[{"check":"strict_consistency","pairs":1}],"content":null,"files_examined":2,"id":"<id>","pairs":1,"type":"check_scan"}
+{"checks":[{"check":"strict_consistency","pairs":1,"statuses":{"pending":1}}],"content":null,"files_examined":2,"id":"<id>","pairs":1,"records_created":1,"records_removed":0,"statuses":{"pending":1},"type":"check_scan"}
 ```
+
+Repeat the scan with unchanged inputs and the same cache. The pair stays pending and both `records_created` and `records_removed` are zero.
+
+## Clean the Cache
+
+`cache clean` deletes the current project's queue and retained results **without confirmation**. It locates the configuration file without reading its contents. Use the same `--cache-dir` as the scan if you selected a custom cache.
+
+```bash
+depmesh -p llm cache clean
+```
+
+Use `cache clean --global` for shared data only or `cache clean --all` for shared data and every project in the selected cache. Both options work outside a project. Cleanup preserves unrelated files.
+
+The output identifies the cache directory and `scope` (`project`, `global` or `all`). The outcome is `cleaned` if entries were removed or `unchanged` if there was nothing to remove.
 
 ## Output
 

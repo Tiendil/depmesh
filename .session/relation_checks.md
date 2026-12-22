@@ -27,7 +27,7 @@ Check composition, managing child agents, concurrent edits during a check and da
 - `status` — `pending` for a record without a result, or the result status for a completed assessment.
 - `file selector` — a named command that supplies project paths.
 - `mode` — a named file selection and pair selection policy supported by a check.
-- `queue` — the pending records of configured checks in the selected cache, in processing order.
+- `queue` — the pending records of configured checks in the selected project's database, in processing order.
 - `frontier` — the matching records that can be processed first according to the dependencies between records.
 
 ## Temporary integration
@@ -50,12 +50,12 @@ depmesh checks query [FILTERS] [--frontier] [PROJECTION] [ORDERING] [LIMIT]
 depmesh checks mark STATUS FILTERS [--report TEXT]
 depmesh checks delete FILTERS
 depmesh checks delete --unconfigured
-depmesh cache clean
+depmesh cache clean [--global | --all]
 ```
 
 The [general CLI contract](../specs/behavior/cli.md) applies to global options, path handling, output protocols, diagnostics and exit statuses.
-The `checks` commands MUST use the selected project.
-`cache clean` operates on the selected cache independently of project configuration.
+All `checks` commands MUST limit record access to the [selected project's database](#database-lifecycle).
+[`cache clean`](../specs/behavior/cli.md#cache-command) clears only the selected project's cache by default.
 
 For `scan`, each participating check's [mode](#scan-modes-and-filters) determines which pairs Depmesh examines.
 The other `checks` commands apply [filters to stored records](#record-filters) of configured checks.
@@ -165,7 +165,7 @@ Depmesh MUST reject new assignments of the removed status for that check.
 ### Record visibility
 
 A record is visible only while the selected configuration defines its check name.
-Removing a check definition MUST leave its pending records and completed results in the cache.
+Removing a check definition MUST leave its pending records and completed results in the project's database.
 Depmesh MUST exclude those records from scans, the queue, summaries, queries, frontier calculation, marking and ordinary deletion.
 This includes `query --outdated` and `delete --all`.
 Selecting another mode or filtering out a check does not remove its definition.
@@ -435,7 +435,7 @@ Both commands MUST report zero when no records are affected.
 
 ## Reading records
 
-`summary` and `query` MUST read the accumulated state in the cache without reserving records or changing queue order.
+`summary` and `query` MUST read the accumulated state in the project's database without reserving records or changing queue order.
 A record can reflect an older version of a file until a scan observes the change.
 By default, both commands MUST include all visible current records across scans and check definitions.
 
@@ -522,7 +522,7 @@ Depmesh MUST reject `--frontier` with `--outdated`.
 
 #### Dependencies between records
 
-The dependency graph MUST include all visible current records in the selected cache, including records that do not match the query.
+The dependency graph MUST include all visible current records in the project's database, including records that do not match the query.
 An edge from A to B means A precedes B.
 Depmesh MUST compare artifacts by normalized project path when determining these edges.
 Depmesh MUST apply the following rules for direct dependencies.
@@ -569,7 +569,7 @@ For example, consider the three `governs` records in the order above.
 
 In the first row, processing `(a, b)` could change `b`, requiring another assessment of `(b, c)`.
 That assessment could lead to a change in `c`.
-In the last row, the cache contains no record connecting the two pending pairs.
+In the last row, the project's database contains no record connecting the two pending pairs.
 
 The same gap can occur after a partial scan.
 Suppose all three pairs are pending, then `b` changes and a scan covers only `(a, b)`.
@@ -619,7 +619,7 @@ depmesh checks query --status failed
 depmesh checks mark pending --status failed
 ```
 
-The caller can also request reassessment for one specification or for all current records in the selected cache.
+The caller can also request reassessment for one specification or for all visible current records in the project's database.
 
 ```sh
 depmesh checks mark pending --source @/rules.md
@@ -695,18 +695,23 @@ Both commands leave other checks untouched.
 
 ### Database lifecycle
 
-Depmesh MUST use the `sqlite-utils` Python library to store check records and results in one SQLite database per selected cache.
-The database MUST reside in an owned entry of the cache selected by `llm_tool_cli`, including the global `--cache-dir` override.
-Developers are responsible for selecting separate cache roots with `--cache-dir` when they need independent queues and results.
+Depmesh MUST use `sqlite-utils` to store check records and results in one SQLite database per project within the selected cache root.
+`llm_tool_cli` selects the cache root, honoring the global `--cache-dir` override.
+The database MUST reside in an owned cache entry keyed by the resolved absolute path of the configuration root.
+Invocations from different working directories that select the same configuration root and cache root MUST use the same database.
+Different configuration roots MUST have independent queues and results even when check names, project paths and file contents match.
+Selecting a different cache root for the same project MUST also select an independent database.
+
 The [shared cache contract](../../llm-tool-cli/specs/behavior/cache.md) governs entry ownership, exclusive access and cleanup.
 
 `cache clean` MUST use the [shared cleanup command](../../llm-tool-cli/specs/behavior/cli.md#cache-cleanup-command) on the `cache` command group.
-It removes all verified owned entries under the selected cache root, including pending records, results and manual decisions.
-It MUST preserve unrelated content.
+Clearing a project removes its pending records, results and manual decisions.
+`--global` clears only shared data and `--all` clears shared data and every project in the selected cache root.
+Cleanup MUST preserve unrelated content.
 
-Only one process at a time may access the database.
+Only one process at a time may access entries under the same cache root, even for different projects.
 Depmesh MUST hold exclusive cache access throughout database use and close the database before releasing access.
-The coordinator MUST be able to run a checker between CLI calls without retaining the database lock.
+The coordinator MUST be able to run a checker between CLI calls without retaining the cache lock.
 
 Depmesh MUST initialize the database lazily on first access.
 Selecting a cache location alone MUST NOT create storage.

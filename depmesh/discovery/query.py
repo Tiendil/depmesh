@@ -51,6 +51,21 @@ def discover_relation_pairs(
 
 
 @unwrap_to_error
+def matches_relation_pair(discovery: FilesetDiscovery, relation: Relation, pair: RelationPair) -> Result[bool]:
+    """Match both supplied endpoints even when neither is enumerable by a glob."""
+    matched = False
+    for rule in relation.rules:
+        with error_scope(rule.diagnostic_label(relation.id), environment=True):
+            with error_scope("source", environment=True):
+                source = discovery.matcher.match_selection(rule.source, pair.source).unwrap()
+            with error_scope("target", environment=True):
+                target = discovery.matcher.match_selection(rule.target, pair.target).unwrap()
+            if source is not None and source == target:
+                matched = True
+    return Ok(matched)
+
+
+@unwrap_to_error
 def query_fileset_dependencies(
     discovery: FilesetDiscovery,
     relations: tuple[Relation, ...],

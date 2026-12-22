@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Mapping
 from typing import ClassVar, Literal
 
@@ -11,7 +12,7 @@ from llm_tool_cli.protocol.logic_cells.base import LogicCell
 from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutputCell, LLMOutputCell
 from llm_tool_cli.protocol.output_cells.base import OutputCell
 
-from depmesh.checks.entities import CheckName
+from depmesh.checks.entities import CheckName, CheckStatus
 from depmesh.discovery.entities import QueryResult
 from depmesh.domain.entities import FileState, RelationDirection
 from depmesh.filesets import PropertyDefinitions
@@ -140,12 +141,17 @@ class CheckScanCell(LogicCell):
     _kind: ClassVar[str] = "check_scan"
 
     is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
-    pairs_by_check: Mapping[CheckName, int]
+    statuses_by_check: Mapping[CheckName, Mapping[CheckStatus, int]]
     files_examined: int
+    records_created: int
+    records_removed: int
 
     @property
-    def total_pairs(self) -> int:
-        return sum(self.pairs_by_check.values())
+    def totals(self) -> Counter[CheckStatus]:
+        totals: Counter[CheckStatus] = Counter()
+        for counts in self.statuses_by_check.values():
+            totals.update(counts)
+        return totals
 
     def render_human(self) -> list[OutputCell]:
         return self._render_text(HumanOutputCell)
@@ -154,19 +160,28 @@ class CheckScanCell(LogicCell):
         return self._render_text(LLMOutputCell)
 
     def _render_text(self, cell_type: type[OutputCell]) -> list[OutputCell]:
-        rows = [
-            ("Check", "Pairs"),
-            *self.pairs_by_check.items(),
-            ("", ""),
-            ("Total", self.total_pairs),
-            ("Files examined", self.files_examined),
+        totals = self.totals
+        rows: list[tuple[str, str | int, str]] = [
+            ("Check", "Pairs", "Statuses"),
+            *(
+                (name, sum(counts.values()), _display_statuses(counts))
+                for name, counts in self.statuses_by_check.items()
+            ),
+            ("", "", ""),
+            ("Total", totals.total(), _display_statuses(totals)),
+            ("Files examined", self.files_examined, ""),
+            ("Records created", self.records_created, ""),
+            ("Records removed", self.records_removed, ""),
         ]
-        name_width = max(len(name) for name, _ in rows)
-        count_width = max(len(str(count)) for _, count in rows)
-        lines = [f"{name:<{name_width}}  {count:>{count_width}}" if name else "" for name, count in rows]
+        name_width = max(len(name) for name, _, _ in rows)
+        count_width = max(len(str(count)) for _, count, _ in rows)
+        lines = [
+            f"{name:<{name_width}}  {count:>{count_width}}  {statuses}".rstrip() for name, count, statuses in rows
+        ]
         return [cell_type.build_markdown(kind=self._kind, type=self._kind, content="\n".join(lines))]
 
     def render_automation(self) -> list[OutputCell]:
+        totals = self.totals
         return [
             AutomationOutputCell(
                 kind=self._kind,
@@ -174,12 +189,29 @@ class CheckScanCell(LogicCell):
                 content=None,
                 record={
                     "type": self._kind,
-                    "checks": [{"check": name, "pairs": count} for name, count in self.pairs_by_check.items()],
-                    "pairs": self.total_pairs,
+                    "checks": [
+                        {
+                            "check": name,
+                            "pairs": sum(counts.values()),
+                            "statuses": {status: count for status, count in counts.items()},
+                        }
+                        for name, counts in self.statuses_by_check.items()
+                    ],
+                    "pairs": totals.total(),
+                    "statuses": {status: count for status, count in totals.items()},
                     "files_examined": self.files_examined,
+                    "records_created": self.records_created,
+                    "records_removed": self.records_removed,
                 },
             )
         ]
+
+
+def _display_statuses(counts: Mapping[CheckStatus, int]) -> str:
+    return ", ".join(
+        f"{json.dumps(name) if ',' in name or '=' in name else _display_name(name)}={count}"
+        for name, count in counts.items()
+    )
 
 
 def _display_name(name: str) -> str:

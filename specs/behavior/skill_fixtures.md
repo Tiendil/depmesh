@@ -38,7 +38,10 @@ Usage MUST describe:
 - canonical and reverse relation queries.
 - listing filesets and inspecting artifact memberships.
 - scanning check pairs by mode, check name, and relation, including how to interpret the per-check counts and totals.
-- when a scan runs file selectors and how it differs from running checks or storing results.
+- when a scan runs file selectors, queues work and reuses results without running checkers.
+- how to distinguish scan scope from invalidation across configured checks.
+- how project roots and `--cache-dir` select queues.
+- what `cache clean` removes by default, with `--global` and with `--all`.
 - missing dependency markers in text output and file state in automation records.
 - root discovery and `--config`.
 - root-anchored project artifact ids.

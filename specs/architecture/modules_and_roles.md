@@ -27,7 +27,8 @@ The following modules are its direct children.
   It MUST remain independent of subsystem rules, configuration and workspace specifics, and CLI and rendering concerns.
 - `depmesh.discovery` owns relations, their rules, and dependency queries.
   For one relation, it enumerates paths from rule endpoints and separately discovers canonical source and target pairs from supplied paths.
-  Both operations MUST remain independent of checks and their pair selection policies.
+  It also checks whether two explicitly supplied endpoints still match a rule.
+  These operations MUST remain independent of checks and their pair selection policies.
   Callers MUST be able to share the fileset discovery cache between these operations within a single selection.
 - `depmesh.checks` owns file selector definitions, check definitions, and check mode resolution.
   It MUST represent the immutable record identity and the integer record ID as distinct types.
@@ -50,17 +51,25 @@ The following modules are its direct children.
 - `depmesh.workspace` owns the configuration schema, workspace compilation, and the starter configuration under `depmesh/workspace/fixtures/`.
   It filters checks by name and relation using only the compiled workspace's relation and check definitions.
   It combines mode resolution from `depmesh.checks` with relation filtering.
-- `depmesh.scanning` owns check scans in the active workspace.
+- `depmesh.scanning` owns the complete [incremental scan](../behavior/scanning.md) in the active workspace.
   It combines check mode selection from `depmesh.workspace` with file selection from `depmesh.checks` independently of pair discovery.
+  It MUST resolve selections before requesting records from `depmesh.storage`.
+  It determines which stored pairs and additional paths to examine.
   For each participating check, it combines relation discovery from `depmesh.discovery` with pair matching from `depmesh.checks` using the check's resolved file selection.
   It MUST share one fileset discovery cache across path and pair discovery for all checks in a single selection.
   It coordinates file digest reads across checks and constructs record identities from canonical pairs.
-  It MUST return a typed scan result with record identities grouped by participating check and the number of distinct endpoint paths examined.
-  It MUST remain independent of command invocation, output, and persistence.
+  Pair discovery and file observation MUST remain independent of persistence.
+  Scanning decides which records to invalidate or reuse and which new records to queue in which order.
+  It MUST submit all record changes together and return typed [scan statistics](../behavior/scanning.md#scan-statistics) only after success.
+  It MUST remain independent of command invocation, output and database representation.
+- `depmesh.storage` owns the [check record database](./storage.md), including cache access and transactions.
+  It reads stored pairs and records and applies the record changes requested by its caller.
+  It MUST remain independent of scanning, the active workspace, CLI and output.
 - `depmesh.protocol` owns dependency, relation, fileset, and check scan cells and their application-specific projections.
 - `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.
   It coordinates fileset listing and inspection.
-  It invokes `depmesh.scanning` and prepares the scan summary from the result.
+  It invokes `depmesh.scanning` and prepares the scan summary from the returned statistics.
+  It MUST NOT access storage directly.
   It MUST NOT parse CLI arguments, select the output protocol, or write output.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.
 - `depmesh.cli` owns argument parsing, runtime invocation, and integration with shared output and error handling.
@@ -75,6 +84,10 @@ Role placement paths are relative to the root of the most specific owning module
 - **Entities** — `entities.py` files outside test directories define the module's types, entities, and semantic values.
 - **Errors** — `errors.py` directly inside a declared module defines its error models and internal exceptions, following `./specs/architecture/errors.md`.
 - **Public** — `__init__.py`, `application.py`, `query.py`, `cells.py`, and `commands.py` directly inside a declared module expose module-specific interfaces.
+- **Database Access** — `database.py`, `records.py`, and `migrations.py` in `depmesh.storage` own database setup, queries, writes and migrations.
+  Only standalone functions in this role MAY execute SQL in production.
+  Record operations MUST obtain the database from the active context.
+  Migration callbacks receive the database from `sqlite-utils`.
 - **Private** — All other Python files contain implementation or initialization code for their owning module.
 
 Depmesh follows the DTO-centric architecture in `./specs/programming/dto.md`.
@@ -86,8 +99,9 @@ Introducing a rich domain entity or converting a DTO into one MUST have explicit
 
 Every declared module MAY contain files with the Public, Private, and Tests roles.
 
-- `checks`, `cli`, `domain`, `discovery`, `filesets`, `scanning`, `workspace`, and `skills` MAY also use Entities.
-- `checks`, `core`, `discovery`, `domain`, and `filesets` MAY also use Errors.
+- `checks`, `cli`, `domain`, `discovery`, `filesets`, `scanning`, `storage`, `workspace`, and `skills` MAY also use Entities.
+- `checks`, `core`, `discovery`, `domain`, `filesets`, and `storage` MAY also use Errors.
+- `storage` MAY also use Database Access.
 
 ## Dependencies and public interfaces
 
@@ -112,6 +126,7 @@ Files with any role MAY import files with the Public or Private role.
 Files with the Public or Private role MAY import files with any role except Tests.
 Other same-module imports are allowed only in the following directions.
 
+- Database Access — Entities, Errors.
 - Entities — Errors.
 - Errors — Entities.
 - Tests — all roles.
@@ -133,7 +148,7 @@ The following kinds are ordered from the highest to the lowest dependency layer.
 - Edge — `depmesh.cli`.
 - Coordination — `depmesh.runtime`.
 - Projection — `depmesh.protocol`.
-- Domain-level — `depmesh.workspace`, `depmesh.scanning`, `depmesh.discovery`, `depmesh.checks`, `depmesh.expressions`, and `depmesh.filesets`.
+- Domain-level — `depmesh.workspace`, `depmesh.scanning`, `depmesh.storage`, `depmesh.discovery`, `depmesh.checks`, `depmesh.expressions`, and `depmesh.filesets`.
 - Foundational — `depmesh.domain`, `depmesh.skills`, and `depmesh.core`.
 
 The root startup module `depmesh` is outside the declared kinds and follows the explicit startup dependency rule below.
@@ -162,8 +177,9 @@ Depmesh MUST directly use the reusable `llm_tool_cli` infrastructure, following 
 Depmesh MUST NOT duplicate these facilities or introduce wrappers that merely forward shared calls.
 Depmesh MUST directly use `llm_tool_cli.core.entities.BaseEntity` as the shared base class under the Pydantic DTO foundation in `./specs/python/libs/pydantic.dto_foundation.md`.
 
-CLI code MUST directly use shared application construction, command scope, and project-loading scope.
-The skill, version, and initialization commands MUST use the corresponding shared registration functions.
+CLI code MUST directly use shared application construction, command scope, project discovery and configuration loading.
+The skill, version, initialization and cache cleanup commands MUST use the corresponding shared registration functions.
+Storage MUST use the active project root to acquire its entry in the shared invocation cache through `llm_tool_cli.tool_cache`.
 Depmesh supplies the identity, document definitions, schema, and template defined by its own specifications.
 
 Command-facing runtime operations MUST submit complete logic cells directly to shared output and return `Result[None]` when no other value is useful.
@@ -180,7 +196,7 @@ CLI tests MUST use the setup and finalization provided by `llm_tool_cli` without
 Tests SHOULD reuse the automation payload and error assertion helpers provided by `llm_tool_cli` when applicable.
 
 The workspace MUST use shared strict version validation.
-It MUST compile the validated configuration yielded by the shared project scope.
+It MUST compile the validated configuration loaded from the active project.
 Compiled workspaces MUST contain relations with their compiled rules, independent of the input file shape and without copies of the active project path or root.
 Compiled workspaces MUST retain each file selector's command by selector name.
 Compiled workspaces MUST retain each check definition by name, including the relation ID as declared.
@@ -192,6 +208,9 @@ Runtime query operations MUST read the active project root from shared project s
 
 Each configuration-dependent command MUST bind a fresh file selector cache through a shared context value for the lifetime of the active workspace.
 The cache MUST use the workspace's selector definitions and keep results separate from the compiled workspace.
+
+Each configuration-dependent command MUST bind fresh storage state for the lifetime of the workspace.
+The state owns the lazy connection and catalog described in [storage](./storage.md).
 
 The filesets module MUST use `llm_tool_cli.paths` for path processing, glob matching, and file enumeration.
 It MUST use shared capture validation during schema loading.

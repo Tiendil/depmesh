@@ -25,4 +25,8 @@
 - Added pair discovery across checks, keeping separate results for each check even when several checks assess the same relation.
 - Added SHA-256 digests for regular files and kept missing paths distinct from empty files. Digest requests rejected symbolic links below the project root and skipped other nonregular entries.
 - Defined check record identity by the check name, canonical source and target paths, and their file digests. Kept the integer record ID separate.
-- Upgraded `llm-tool-cli` to 0.3.12 and reused parsed glob patterns during file discovery.
+- Upgraded `llm-tool-cli` to 0.3.13 and reused parsed glob patterns during file discovery.
+- Changed the diagnostic for a missing file or directory passed to `--config` from `config_unreadable` to `config_not_found` during project discovery.
+- Added `checks scan` to queue new assessments, reuse records for matching file versions and remove stale pending work across configured checks. Scans reported counts by check and status, files examined and records created and removed.
+- Isolated check queues by project root within each cache.
+- Added `cache clean` for the current project, `--global` for shared data only and `--all` for the entire selected cache.

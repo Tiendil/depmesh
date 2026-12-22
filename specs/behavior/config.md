@@ -12,9 +12,11 @@ It also covers file digests for project paths and the identity of check records.
 
 ## Configuration file discovery
 
-Depmesh MUST follow the Path resolution, Existing configuration selection, Configuration loading, and Configuration initialization contracts in `specs/behavior/config.md` in `llm-tool-cli`.
+Depmesh MUST follow the Project scopes contract in `specs/behavior/config.md` in `llm-tool-cli`.
 The default configuration filename MUST be `depmesh.toml`.
-Configuration-dependent commands MUST select and validate the file using the invocation directory and optional `--config` before performing their requested work.
+Commands using an existing project MUST discover it from the invocation directory and optional `--config`.
+An explicit path to a missing file or directory MUST fail discovery with `config_not_found`.
+Commands requiring a workspace MUST load and validate the active project's configuration before performing their requested work.
 The selected configuration file and configuration root MUST remain consistent through execution and output.
 Configuration failures MUST preserve the diagnostic information specified by the shared contract.
 
@@ -273,6 +275,10 @@ Given one relation and a check's [resolved file selection](#resolving-file-selec
 - For a set of selected paths, use exactly that set, even when it is empty.
 
 Depmesh MUST return the set of discovered pairs that [match the original file selection](#matching-a-pair-against-a-file-selection).
+When the caller supplies previously known pairs in scope, Depmesh MUST also test each such pair against the relation with both paths supplied explicitly.
+It MUST include each pair that still satisfies a rule, even when glob enumeration omits one or both missing paths.
+Matching one rule MUST NOT suppress an error from another rule.
+This additional matching MUST NOT expand the original selection or discover unrelated pairs from the supplied pairs.
 If path or pair discovery fails, Depmesh MUST propagate the failure without returning partial results.
 
 ### Discovering pairs across checks
@@ -292,10 +298,12 @@ It MUST preserve the order of the checks and include checks with no pairs.
 
 Depmesh MUST obtain [file digests](#file-digests) for both endpoints of every pair, including counterparts outside the original file selection.
 It MUST determine the file digest or missing value for each distinct endpoint path once across all checks and use that observation wherever the path occurs.
-It MUST NOT read the contents of selected files that occur in no matching pair.
+It MUST also observe [paths required for invalidation](./scanning.md#scan-scope) and share each observation across all pairs and checks.
+It MUST NOT read the contents of any other selected files.
 
 Depmesh MUST propagate digest failures unchanged without returning partial observations.
 If an endpoint has become a directory or another nonregular entry since discovery, Depmesh MUST fail the observation with an environment error identifying the first such path in lexicographic order.
+For paths examined solely because a current record references them, Depmesh MUST distinguish ineligible paths from missing files for [invalidation](./scanning.md#invalidation).
 An eligible missing path MUST still contribute a record identity.
 
 ### Check record identity

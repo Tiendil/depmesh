@@ -1,0 +1,79 @@
+# Check record storage
+
+## Goal of the document
+
+This document describes the storage architecture for persistent check records.
+
+## Scope
+
+This specification applies to the SQLite database in the selected Depmesh cache.
+It covers the database lifecycle and the representation of [check records](../behavior/scanning.md).
+
+## Database lifecycle
+
+Depmesh MUST store one SQLite database named `db.sqlite3` in each project's entry under the selected cache root.
+Entry selection and locking MUST follow the Cache entries and Exclusive access contracts in `specs/behavior/cache.md` in `llm-tool-cli`.
+Storage MUST acquire exclusive access and open one connection on the first database request in an invocation.
+It MUST reuse the connection through output finalization and close it before releasing the entry, including on failure.
+It MUST reject symbolic links at the database path.
+Cleanup MUST use the same cache policy without opening the database.
+
+Depmesh MUST use `sqlite-utils` for database access and migrations.
+Generic database setup and migration execution MUST remain separate from the check schema and reconciliation logic.
+On first access in an invocation, Depmesh MUST apply one ordered migration set before using application tables.
+The set and each migration MUST have stable names.
+New migrations MUST append forward steps independently of configuration versions.
+Each migration MUST commit together with its entry in `_sqlite_migrations`.
+A failed migration MUST remain pending and prevent further use in that invocation.
+
+Storage MUST enforce foreign keys.
+It MUST provide typed access to current records, previously stored pairs and individual record identities.
+Storage MUST apply all requested record changes in one transaction and preserve the supplied order of new records.
+The scanner owns [invalidation and reuse decisions](../behavior/scanning.md#invalidation).
+Expected database failures MUST identify the database path and reason through the [error architecture](./errors.md).
+Cache acquisition failures MUST retain their original diagnostics.
+
+## Catalog
+
+The single `catalog` table MUST assign a unique integer `id` to each distinct `word`.
+Normalized project paths, check names and status names MUST share this mapping.
+Identical text MUST use the same ID in every role.
+Different text, including differences in case or surrounding whitespace, MUST remain distinct.
+Storage MUST load the mapping into memory on first use and share it across operations in the invocation.
+After rollback, subsequent operations MUST see only committed IDs.
+The active configuration determines visibility and status ordering independently of the catalog.
+
+## Check records
+
+Each row of `check_records` MUST represent one [record identity](../behavior/config.md#check-record-identity).
+Its integer primary key `id` MUST be database-assigned and never reused after deletion.
+The following columns MUST reference `catalog.id`.
+
+- `check_id` identifies the check name.
+- `source_id` and `target_id` identify the canonical paths.
+- `status_id` identifies the status.
+
+The database MUST enforce uniqueness across the check ID, both ordered path IDs and their respective `source_digest` and `target_digest`.
+Each digest MUST be a 32-byte value or SQL NULL for a missing file.
+Two missing values at the same endpoint MUST compare equal for uniqueness.
+
+## Current records and reports
+
+A record is current exactly when `current_records` references it.
+The primary key MUST be `(check_id, source_id, target_id)`.
+The unique `record_id` MUST reference the matching record with the same check and endpoints.
+Making a record obsolete MUST remove only the mapping.
+Reactivation MUST restore it.
+An unchanged match MUST leave the mapping in place.
+
+The `check_reports` table MUST contain one row per result with a report, keyed by `record_id` and containing the text in `report`.
+Pending records MUST have no report.
+Deleting a record MUST remove its mapping and any report.
+
+## Queue order
+
+Each record MUST store `created_at` and `updated_at` as integer microseconds since the Unix epoch.
+Both MUST initially equal the creation timestamp.
+Pending records MUST be ordered by ascending `(updated_at, id)`.
+Newly queued records MUST use a timestamp later than every existing pending timestamp, including those of hidden records.
+Records created together MAY share a timestamp.

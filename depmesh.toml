@@ -18,6 +18,8 @@ starter_config = "@/depmesh/workspace/fixtures/*.toml"
 skill_fixtures = "@/depmesh/skills/fixtures/*.md"
 checks_python = "@/depmesh/checks/**/*.py"
 scanning_python = "@/depmesh/scanning/**/*.py"
+storage_python = "@/depmesh/storage/**/*.py"
+cli_tests = "@/depmesh/cli/tests/**/*.py"
 runtime_python = "@/depmesh/runtime/**/*.py"
 cli_artifacts = '''
   @/depmesh/cli/**/*.py
@@ -73,7 +75,8 @@ software_specs = '''
 shared_python_specs = "python_specs - @/specs/python/errors.*.md"
 python_error_strategies = "spec.python.exceptions | spec.python.results"
 application_specs = '''
-  @/specs/architecture/*.md
+  spec.architecture.errors
+  | spec.architecture.modules_roles
   | spec.programming.dto
   | spec.programming.errors
   | python_error_strategies
@@ -81,6 +84,8 @@ application_specs = '''
 
 "spec.architecture.errors" = "@/specs/architecture/errors.md"
 "spec.architecture.modules_roles" = "@/specs/architecture/modules_and_roles.md"
+"spec.architecture.storage" = "@/specs/architecture/storage.md"
+"spec.behavior.scanning" = "@/specs/behavior/scanning.md"
 "spec.behavior.cli" = "@/specs/behavior/cli.md"
 "spec.behavior.config" = "@/specs/behavior/config.md"
 "spec.behavior.expressions" = "@/specs/behavior/expressions.md"
@@ -136,9 +141,11 @@ rules = [
 
   # Project architecture, behavior, and documentation.
   "application_specs => application_python",
+  "spec.architecture.storage => storage_python | scanning_python",
+  "spec.behavior.scanning => storage_python | scanning_python | runtime_python | skill_fixtures | cli_tests",
   "spec.behavior.cli => cli_artifacts",
   "spec.behavior.skill_fixtures => skill_fixtures",
-  "spec.behavior.config => configuration_scope | checks_python | scanning_python",
+  "spec.behavior.config => configuration_scope | checks_python | scanning_python | storage_python",
   "spec.behavior.expressions => expression_scope",
   "spec.architecture.modules_roles => module_layout_metadata",
   "spec.documentation.readme => readme",

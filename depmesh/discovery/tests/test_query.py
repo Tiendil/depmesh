@@ -13,6 +13,7 @@ from depmesh.discovery.query import (
     collect_dependency_matches,
     discover_relation_pairs,
     discover_relation_paths,
+    matches_relation_pair,
     query_fileset_dependencies,
     query_identity_dependencies,
     resolve_dependency_matches,
@@ -288,6 +289,77 @@ class TestDiscoverRelationPairs:
         assert failure.scope[:2] == ("rule `target => ambiguous` (`tested_by`)", "target")
         assert {} in (failure.first, failure.second)
         assert {BindingName("module"): "c"} in (failure.first, failure.second)
+
+
+@pytest.mark.usefixtures("project_settings")
+class TestMatchesRelationPair:
+    @pytest.mark.parametrize(
+        ("source", "target", "matches"),
+        [
+            ("@/src/a.py", "@/test_a.py", True),
+            ("@/src/a.py", "@/test_b.py", False),
+            ("@/test_a.py", "@/src/a.py", False),
+            ("@/src/a.py", "@/unrelated", False),
+        ],
+    )
+    def test_checks_missing_glob_paths_in_canonical_order(self, source: str, target: str, matches: bool) -> None:
+        catalog = make_valid_catalog(
+            source=define(glob("@/src/{*module}.py"), module="{module}"),
+            target=define(glob("@/test_{*module}.py"), module="{module}"),
+        )
+        rule = make_rule(select("source", module=variable("M")), select("target", module=variable("M")))
+        relation = make_relation(rules=(rule,))
+        validate_relations(catalog, (relation,)).unwrap()
+        pair = RelationPair(ProjectPathId(source), ProjectPathId(target))
+
+        with workspace_scope(catalog):
+            assert matches_relation_pair(FilesetDiscovery(), relation, pair).unwrap() == matches
+
+    def test_matching_rule_does_not_hide_ambiguity_in_a_later_rule_for_missing_paths(self) -> None:
+        catalog = make_valid_catalog(
+            code=define(glob("@/src/{*module}.py"), module="{module}", topic="other"),
+            tests=define(glob("@/tests/{*module}.py"), module="{module}"),
+        )
+        first = make_rule(reference("code"), reference("tests"), expression="code => tests")
+        ambiguous = make_rule(
+            union(select("code", module=variable("M")), select("code", topic=variable("M"))),
+            select("tests", module=variable("M")),
+            expression="code[module=$M] | code[topic=$M] => tests[module=$M]",
+        )
+        relation = make_relation(rules=(first, ambiguous))
+        validate_relations(catalog, (relation,)).unwrap()
+        pair = RelationPair(ProjectPathId("@/src/app.py"), ProjectPathId("@/tests/app.py"))
+
+        with workspace_scope(catalog):
+            result = matches_relation_pair(FilesetDiscovery(), relation, pair)
+
+        (failure,) = result.unwrap_err()
+        assert isinstance(failure, fileset_errors.AmbiguousSelection)
+        assert failure.identity == pair.source
+        assert failure.scope[:2] == (f"rule `{ambiguous.expression}` (`tested_by`)", "source")
+        assert {failure.first[BindingName("M")], failure.second[BindingName("M")]} == {"app", "other"}
+
+    def test_rejects_directory_at_a_previous_endpoint(self, tmp_path: Path) -> None:
+        (tmp_path / "target").mkdir()
+        catalog = make_valid_catalog(source=define(exact("@/source")), target=define(exact("@/target")))
+        relation = make_relation(rules=(make_rule(reference("source"), reference("target")),))
+        pair = RelationPair(ProjectPathId("@/source"), ProjectPathId("@/target"))
+
+        with workspace_scope(catalog):
+            assert not matches_relation_pair(FilesetDiscovery(), relation, pair).unwrap()
+
+    def test_preserves_rule_and_endpoint_scope_for_failed_path_checks(self, tmp_path: Path) -> None:
+        (tmp_path / "linked").symlink_to(tmp_path)
+        catalog = make_valid_catalog(source=define(exact("@/source")), target=define(glob("@/linked/*.py")))
+        rule = make_rule(reference("source"), reference("target"), expression="source => target")
+        pair = RelationPair(ProjectPathId("@/source"), ProjectPathId("@/linked/target.py"))
+
+        with workspace_scope(catalog):
+            result = matches_relation_pair(FilesetDiscovery(), make_relation(rules=(rule,)), pair)
+
+        (failure,) = result.unwrap_err()
+        assert isinstance(failure, InvalidProjectPath)
+        assert failure.scope[:2] == ("rule `source => target` (`tested_by`)", "target")
 
 
 @pytest.mark.usefixtures("project_settings")

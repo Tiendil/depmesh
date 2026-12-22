@@ -34,6 +34,10 @@ The following topics are out of scope:
 - `check record` — one named check applied to a canonical source and target with their observed file digests.
 - `record identity` — the combination of check name, ordered paths, and file digests used to match a check record.
 - `record ID` — the integer a database assigns to a stored check record.
+- `check result` — a completed assessment with a status and an optional report.
+- `current record` — a record matched by a scan and still valid according to the observations made so far.
+- `obsolete record` — a completed record retained for possible reuse after invalidation.
+- `queue` — the pending records of configured checks in the selected project's database, in processing order.
 - `rule` — a declaration that establishes a relation between artifacts selected by its source and target expressions.
 - `protocol` — a CLI output contract selected by `--protocol`.
 - `human protocol` — output protocol optimized for terminal users.

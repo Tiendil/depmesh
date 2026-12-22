@@ -23,10 +23,10 @@ Automation cell and error output MUST contain only JSON Lines.
 Help MUST use plain text.
 Framework parsing MAY use ordinary non-JSON stderr diagnostics even under automation.
 
-For a fixed configuration and filesystem state, the same arguments, working directory, and invocation environment MUST produce the same payloads and order.
+For a fixed configuration, filesystem state and initial cache contents, the same arguments, working directory, and invocation environment MUST produce the same payloads and order.
 Cell IDs MUST follow `specs/behavior/protocol.md` in `llm-tool-cli` and MAY vary per invocation.
 Configuration-dependent commands MUST select and validate the configuration before performing their requested work.
-Skill, init, and version MUST operate independently of any existing workspace configuration.
+Skill, init, version and cache cleanup MUST NOT read existing configuration contents.
 
 ## Commands
 
@@ -37,7 +37,8 @@ Each command MUST have a single accepted name.
 - `relations` — List both directions of each configured relation.
 - `filesets list` — List fileset names and their property definitions.
 - `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
-- `checks scan [--mode NAME] [--check NAME]... [--relation ID]...` — Count selected pairs and examine their files.
+- `checks scan [--mode NAME] [--check NAME]... [--relation ID]...` — Reconcile selected pairs with cached check records.
+- `cache clean [--global | --all]` — Clear the current project's cache by default.
 - `skill [DOCUMENT]` — Read built-in documentation.
 - `init` — Create a starter configuration.
 - `version` — Show the installed version.
@@ -261,27 +262,40 @@ It MUST reject positional arguments, direct file selections, `--all`, and pair p
 The command MUST [resolve file selections](./config.md#resolving-file-selections) for the requested mode and filters.
 Each explicitly named check MUST support the mode even if the relation filter excludes it.
 Either ID of a relation MUST select the same checks.
-The command MUST [discover pairs across the participating checks](./config.md#discovering-pairs-across-checks) and [observe their endpoints](./config.md#observing-check-pairs).
-It MUST NOT run checkers or access cache storage.
-It MUST NOT assign statuses or store check records or results.
+The command MUST apply the [check record lifecycle](./scanning.md) to the selected cache without running checkers.
+Each project has its own queue.
+Callers MAY use `--cache-dir` to select a separate queue for the same project.
 
-On success, the command MUST emit one `check_scan` cell with the following statistics.
+On success, the command MUST emit one `check_scan` cell with the following [scan statistics](./scanning.md#scan-statistics).
 
-- Pairs per check — the number of record identities for each participating check in declaration order, including zero counts.
-- Total pairs — the sum of the per-check counts.
-- Files examined — the number of distinct normalized endpoint paths across all participating checks, including eligible missing paths.
+- Pairs and counts by status for each participating check in declaration order, including checks with zero pairs.
+- Total pairs and totals by status across the participating checks.
+- Files examined, including eligible missing paths and paths examined solely for invalidation.
+- Records created and records removed.
 
-When no checks participate, the command MUST succeed with no per-check entries and both totals equal to zero.
-Human and LLM output MUST show a Markdown cell with the check names and pair counts followed by both totals.
+Only statuses with positive counts MUST appear.
+When no checks participate, the command MUST succeed with no per-check entries, no statuses and all totals equal to zero.
+Human and LLM output MUST show a Markdown cell with the check names, pair counts and counts by status followed by the totals.
+Within each check, text output MUST list statuses in configured order followed by any removed statuses in lexicographic order.
+Totals MUST use the order in which the statuses first appear across those rows.
 Automation MUST emit one record with `type = check_scan`, null `content`, and the generated `id`.
-Its `checks` array MUST contain one object with `check` and `pairs` per participating check.
-The top-level `pairs` and `files_examined` fields MUST hold the totals.
+Its `checks` array MUST contain one object with `check`, `pairs` and `statuses` per participating check.
+Each `statuses` object MUST map exact status names to record counts.
+The top-level fields MUST include `pairs`, `statuses`, `files_examined`, `records_created` and `records_removed` with the corresponding totals.
 
-For example, two checks that select the same single pair of distinct paths produce the following automation record.
+For example, two checks that select the same single pair of distinct paths in an empty cache produce the following automation record.
 
 ```jsonl
-{"checks":[{"check":"review","pairs":1},{"check":"audit","pairs":1}],"content":null,"files_examined":2,"id":"<id-1>","pairs":2,"type":"check_scan"}
+{"checks":[{"check":"review","pairs":1,"statuses":{"pending":1}},{"check":"audit","pairs":1,"statuses":{"pending":1}}],"content":null,"files_examined":2,"id":"<id-1>","pairs":2,"records_created":2,"records_removed":0,"statuses":{"pending":2},"type":"check_scan"}
 ```
+
+## Cache Command
+
+`cache clean` MUST follow the Cache cleanup command contract in `specs/behavior/cli.md` in `llm-tool-cli`.
+By default it MUST discover the current project and remove only its cache entry, including hidden records and obsolete results.
+`--global` MUST remove only shared data and `--all` MUST remove shared data and every project's entry.
+Both flags MUST skip project discovery.
+Cleanup MUST report the selected `scope` without opening a check database.
 
 ## Skill Command
 

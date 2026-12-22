@@ -22,55 +22,6 @@ __all__ = ["project", "workspace_scope"]
 
 
 @pytest.mark.usefixtures("workspace_scope")
-class TestScan:
-    def test_returns_selected_identities_without_emitting_output(
-        self, project: PathInput, collected_output: CollectingEmitter, mocker: MockerFixture
-    ) -> None:
-        (project / "src").mkdir()
-        (project / "src/a.py").write_bytes(b"source")
-        (project / "unrelated.txt").touch()
-        (project / "changes.py").write_text("print('README.md')\nprint('unrelated.txt')")
-        review = CheckName("review")
-        opened = mocker.spy(Path, "open")
-
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            result = query.scan(
-                ModeName("default"),
-                check_names=[review, CheckName("coverage")],
-                relation_filters=[RelationId("docs")],
-            ).unwrap()
-
-        assert result.identities_by_check == {
-            review: {
-                RecordIdentity(
-                    check=review,
-                    source=ProjectPathId("@/src/a.py"),
-                    source_digest=FileDigest(hashlib.sha256(b"source").digest()),
-                    target=ProjectPathId("@/README.md"),
-                    target_digest=FileDigest(hashlib.sha256(b"").digest()),
-                )
-            }
-        }
-        assert result.files_examined == 2
-        assert project / "unrelated.txt" not in [call.args[0] for call in opened.call_args_list]
-        assert collected_output.cells == []
-
-    def test_returns_no_identities_when_relation_excludes_all_checks(self) -> None:
-        result = query.scan(ModeName("feature"), relation_filters=[RelationId("docs")]).unwrap()
-
-        assert result.identities_by_check == {}
-        assert result.files_examined == 0
-
-    def test_returns_mode_failure_without_emitting_output(self, collected_output: CollectingEmitter) -> None:
-        check, mode = CheckName("review"), ModeName("feature")
-
-        result = query.scan(mode, check_names=[check])
-
-        assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
-        assert collected_output.cells == []
-
-
-@pytest.mark.usefixtures("workspace_scope")
 class TestResolveCheckSelections:
     def test_applies_both_filters_before_resolving_paths_without_discovery(
         self, project: PathInput, collected_output: CollectingEmitter
@@ -194,6 +145,20 @@ class TestDiscoverPairsByCheck:
 
 @pytest.mark.usefixtures("workspace_scope")
 class TestDiscoverPairsByChecks:
+    def test_rechecks_stored_pairs_with_two_missing_glob_paths_under_current_bindings(self) -> None:
+        check = CheckName("coverage")
+        source = ProjectPathId("@/src/new.py")
+        matching = RelationPair(source, ProjectPathId("@/tests/new.py"))
+        unmatched = RelationPair(source, ProjectPathId("@/tests/other.py"))
+        selection = CheckFileSelection(paths=None, policy=PairSelectionPolicy.either)
+
+        result = query.discover_pairs_by_checks(
+            {check: selection}, known_pairs={check: frozenset({matching, unmatched})}
+        ).unwrap()
+
+        assert matching in result[check]
+        assert unmatched not in result[check]
+
     def test_empty_selection(self) -> None:
         assert query.discover_pairs_by_checks({}).unwrap() == {}
 
@@ -256,6 +221,18 @@ class TestDiscoverPairsByChecks:
 
 @pytest.mark.usefixtures("workspace_scope")
 class TestObserveCheckPairs:
+    def test_observes_referenced_paths_when_selection_matches_no_pairs(self, project: PathInput) -> None:
+        (project / "src").mkdir()
+        (project / "src/a.py").write_bytes(b"changed")
+        selected = ProjectPathId("@/src/a.py")
+        pairs = {CheckName("review"): frozenset[RelationPair]()}
+
+        result = query.observe_check_pairs(pairs, referenced_paths=frozenset({selected})).unwrap()
+
+        assert result.digests == {selected: hashlib.sha256(b"changed").digest()}
+        assert result.identities_by_check == {"review": set()}
+        assert result.files_examined == 1
+
     def test_reads_shared_endpoints_once_and_sets_both_digests_in_canonical_order(
         self, project: PathInput, mocker: MockerFixture
     ) -> None:
@@ -306,6 +283,15 @@ class TestObserveCheckPairs:
 
         assert isinstance(error, FileReadFailed)
         assert error.path == "@/src"
+
+    def test_distinguishes_ineligible_references_from_missing_paths(self) -> None:
+        directory, missing = ProjectPathId("@/tests"), ProjectPathId("@/missing")
+
+        result = query.observe_check_pairs({}, referenced_paths=frozenset({directory, missing})).unwrap()
+
+        assert result.digests == {missing: None}
+        assert result.ineligible == {directory}
+        assert result.files_examined == 2
 
     def test_no_participating_checks(self) -> None:
         result = query.observe_check_pairs({}).unwrap()

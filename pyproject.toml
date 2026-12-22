@@ -37,7 +37,8 @@ classifiers = [
     "Topic :: Utilities",
 ]
 dependencies = [
-    "llm-tool-cli==0.3.12",
+    "llm-tool-cli==0.3.13",
+    "sqlite-utils==4.4",
 ]
 
 # Uncomment to use the local shared-library checkout during development.

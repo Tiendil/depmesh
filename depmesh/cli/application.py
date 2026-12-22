@@ -7,14 +7,15 @@ from pathlib import Path
 import pydantic
 import typer
 from llm_tool_cli.cli.application import create_app
+from llm_tool_cli.cli.commands.cache import register_cache_clean_command
 from llm_tool_cli.cli.commands.initialization import register_init_command
 from llm_tool_cli.cli.commands.skills import register_skill_command
 from llm_tool_cli.cli.commands.version import register_version_command
 from llm_tool_cli.cli.context import command_context
-from llm_tool_cli.config import load_project
+from llm_tool_cli.config import load_project_config, project_context
 from llm_tool_cli.core import settings
 from llm_tool_cli.core.entities import ToolName
-from llm_tool_cli.core.result import Result
+from llm_tool_cli.core.result import Ok, Result
 from llm_tool_cli.paths import PathInput
 
 from depmesh.checks import FileSelectorCache, file_selector_cache
@@ -22,20 +23,31 @@ from depmesh.checks.entities import DEFAULT_MODE_NAME
 from depmesh.cli.entities import ArtifactsArgument, CheckOption, ModeOption, RelationOption
 from depmesh.protocol import SkillDocument
 from depmesh.runtime import commands
+from depmesh.storage import Storage, selected_cache, storage
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
 app = create_app(help="Inspect configured relations, dependencies, filesets, and checks.")
 filesets_app = typer.Typer(help="List filesets and inspect artifact memberships.", no_args_is_help=True)
 app.add_typer(filesets_app, name="filesets")
-checks_app = typer.Typer(help="Count file pairs selected for configured checks.", no_args_is_help=True)
+checks_app = typer.Typer(help="Manage check records for related files.", no_args_is_help=True)
 app.add_typer(checks_app, name="checks")
+cache_app = typer.Typer(help="Manage the selected Depmesh cache.", no_args_is_help=True)
+app.add_typer(cache_app, name="cache")
+register_cache_clean_command(
+    cache_app,
+    cache_factory=lambda context: Ok(selected_cache()),
+    help=(
+        "Delete the current project's cache, including pending checks and retained results, without confirmation. "
+        "Use --global for shared data only or --all for shared data and every project."
+    ),
+)
 register_skill_command(app, package="depmesh.skills", documents=SkillDocument)
 register_version_command(app, distribution="depmesh")
 register_init_command(app, config_class=Config, package="depmesh.workspace", template="base_config.toml")
 
 
 def _validate_config(config: pydantic.BaseModel) -> Result[None]:
-    # Both load_project and the registered init command use Config as their schema.
+    # Both configuration loading and initialization use Config as their schema.
     assert isinstance(config, Config)
     return validate_declarations(config)
 
@@ -57,9 +69,13 @@ def main() -> None:
 def _workspace_command_context(context: typer.Context) -> Iterator[PathInput]:
     with command_context(context) as command:
         cwd = PathInput(Path.cwd())
-        config = context.with_resource(load_project(Config, cwd=cwd, path=command.config_input)).unwrap()
+        context.with_resource(project_context(cwd=cwd, path=command.config_input)).unwrap()
+        config = load_project_config(Config).unwrap()
         context.with_resource(workspace.scope(construct_workspace(config)))
         context.with_resource(file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)))
+        state = Storage()
+        context.with_resource(storage.scope(state))
+        context.call_on_close(state.close)
         yield cwd
 
 
@@ -100,9 +116,11 @@ def scan_checks(
     check: CheckOption = None,
     relation: RelationOption = None,
 ) -> None:
-    """Count selected pairs and examine both files without running checks or storing results.
+    """Update cached records for selected pairs without running checkers.
 
-    Scan runs the file selector commands required by the selected checks.
+    Scan runs the required file selectors and queues new file versions as pending.
+    Observed changes invalidate stale records across all configured checks.
+    Each project has its own queue. Use --cache-dir before checks for a separate queue in the same project.
     By default, include all checks that support the requested mode. Either relation ID selects the same checks.
     """
     with _workspace_command_context(context):

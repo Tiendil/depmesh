@@ -2,16 +2,57 @@ from collections.abc import Mapping
 from typing import NewType
 
 from llm_tool_cli.core.entities import BaseEntity
+from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.checks.entities import CheckName, RecordIdentity
+from depmesh.checks.entities import CheckName, CheckStatus, RecordIdentity
 from depmesh.discovery.entities import RelationPair
+from depmesh.domain.entities import FileDigest
 
 type PairsByCheck = dict[CheckName, frozenset[RelationPair]]
 FileCount = NewType("FileCount", int)
 
 
 class ScanResult(BaseEntity):
-    """Record identities in check order and the number of distinct endpoint paths examined."""
+    """Matched statuses and changes committed by one incremental scan."""
 
-    identities_by_check: Mapping[CheckName, frozenset[RecordIdentity]]
+    statuses_by_check: Mapping[CheckName, Mapping[CheckStatus, int]]
     files_examined: FileCount
+    records_created: int
+    records_removed: int
+
+
+class ScanObservations(BaseEntity):
+    """One observation per path, including paths needed only for invalidation."""
+
+    pairs_by_check: Mapping[CheckName, frozenset[RelationPair]]
+    digests: Mapping[ProjectPathId, FileDigest | None]
+    ineligible: frozenset[ProjectPathId] = frozenset()
+
+    @property
+    def files_examined(self) -> FileCount:
+        return FileCount(len(self.digests) + len(self.ineligible))
+
+    def has_changed(self, identity: RecordIdentity) -> bool:
+        """Only observed endpoints can invalidate a stored version."""
+        return (
+            identity.source in self.ineligible
+            or identity.target in self.ineligible
+            or self.digests.get(identity.source, identity.source_digest) != identity.source_digest
+            or self.digests.get(identity.target, identity.target_digest) != identity.target_digest
+        )
+
+    @property
+    def identities_by_check(self) -> dict[CheckName, frozenset[RecordIdentity]]:
+        return {
+            name: frozenset(
+                RecordIdentity(
+                    check=name,
+                    source=pair.source,
+                    source_digest=self.digests[pair.source],
+                    target=pair.target,
+                    target_digest=self.digests[pair.target],
+                )
+                for pair in pairs
+            )
+            for name, pairs in self.pairs_by_check.items()
+        }

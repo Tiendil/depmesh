@@ -67,6 +67,7 @@ For example, a project can define relations such as:
 - **Unified queries** — One interface for discovering project dependencies.
 - **Configurable filesets** — Name individual files and groups defined by glob patterns, set operations, or file properties.
 - **Reverse lookups** — Query either direction of a relation from the same rules.
+- **Incremental scans** — Queue new file versions for review and reuse matching check records across scans.
 
 ## Quick Usage
 
@@ -96,6 +97,19 @@ depmesh dependencies @/src/app.py @/src/service.py
 
 You can query a path before the file exists. Exact paths can select missing dependencies. Depmesh merges results across inputs, deduplicates entries within each relation, and sorts by relation and dependency.
 Run separate queries when you need to know which input produced each dependency.
+
+For a project with configured checks, scan related pairs and queue new work.
+
+```bash
+depmesh checks scan
+```
+
+The scan reports counts by check and status, files examined, and records created and removed. It does not run checkers.
+Each project root has its own queue. To keep a second queue for the same project, use `depmesh --cache-dir DIRECTORY checks scan`.
+Keep that directory outside scanned filesets and repeat the option to reuse the queue.
+
+`depmesh cache clean` deletes the current project's queue and retained results **without confirmation**.
+Use `--global` for shared data only or `--all` for shared data and every project in the selected cache.
 
 Initialize a starter configuration:
 
@@ -191,10 +205,11 @@ depmesh --config /path/to/project/depmesh.toml relations
 
 Depmesh uses configuration version 3. To upgrade an existing file, run `depmesh skill migrations`.
 
-The configuration supports three tables.
+The configuration supports four tables.
 
 - `filesets` names groups of project files and can define properties of their members.
 - `relations` defines relations and the rules that connect files. The arrow in `source => target` points in the direction named by the table key.
+- `file_selectors` names commands that supply paths for check modes.
 - `checks` names optional assessments of a relation in a chosen direction. Depmesh validates these definitions when it loads the configuration.
 
 In this example, the README specification governs the README, and `@/specs/python.md` governs every `.py` file. The `@/**/*.py` glob matches files in the project root and its subdirectories.

@@ -5,6 +5,8 @@ import os
 import re
 import sys
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from importlib import metadata, resources
 from pathlib import Path
 
@@ -22,6 +24,8 @@ from llm_tool_cli.paths import CacheRootPath, PathInput, ProjectConfigPath, reso
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
 from llm_tool_cli.protocol.tests.helpers import assert_error_cells, cell_payloads
+from llm_tool_cli.tool_cache import ToolCache
+from llm_tool_cli.tool_cache.errors import LockTimeout
 from pytest_mock import MockerFixture
 from typer.testing import CliRunner
 
@@ -34,7 +38,8 @@ from depmesh.discovery import errors as discovery_errors
 from depmesh.domain.entities import RelationId
 from depmesh.runtime import commands
 from depmesh.skills.entities import SkillDocument
-from depmesh.workspace import Config, construct_workspace, workspace
+from depmesh.storage import Storage, known_pairs, storage
+from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
 
 def normalize_cell_ids(text: str) -> str:
@@ -147,6 +152,9 @@ class TestCommandContext:
             ["filesets", "list"],
             ["filesets", "inspect", "@/src/a.py"],
             ["checks", "scan"],
+            ["cache", "clean"],
+            ["cache", "clean", "--global"],
+            ["cache", "clean", "--all"],
             ["init"],
             ["skill"],
             ["version"],
@@ -159,8 +167,11 @@ class TestCommandContext:
         cache_dir = tmp_path / "cache"
         command = arguments[0]
         uses_workspace = command in ("dependencies", "relations", "filesets", "checks")
+        uses_project = uses_workspace or command == "init" or arguments == ["cache", "clean"]
         if uses_workspace:
             write_project(tmp_path)
+        elif arguments == ["cache", "clean"]:
+            path.write_bytes(b"\xff")
         observed: list[ProjectConfig | None] = []
         write = StreamOutputEmitter.flush
 
@@ -170,6 +181,7 @@ class TestCommandContext:
             assert runtime_config.get().cache_dir == cache_dir
             observed.append(project_config.get() if project_config.is_set() else None)
             assert file_selector_cache.is_set() == uses_workspace
+            assert storage.is_set() == uses_workspace
             if uses_workspace:
                 assert tuple(sorted(workspace.get().catalog.definitions)) == ("sources", "tests")
             else:
@@ -184,12 +196,71 @@ class TestCommandContext:
             assert runtime_config.get() == previous
 
         assert result.exit_code == 0, result.exception
-        expected = None if command in ("skill", "version") else ProjectConfig(config_path=ProjectConfigPath(path))
+        expected = ProjectConfig(config_path=ProjectConfigPath(path)) if uses_project else None
         assert observed == [expected]
         assert not project_config.is_set()
         assert not workspace.is_set()
         assert not file_selector_cache.is_set()
+        assert not storage.is_set()
         assert not cache_dir.exists()
+
+    def test_scan_holds_storage_through_output_and_releases_it_after_success_or_failure(
+        self, tmp_path: Path, mocker: MockerFixture
+    ) -> None:
+        write_project(tmp_path)
+        path = tmp_path / "depmesh.toml"
+        with path.open("a", encoding="utf-8") as config:
+            config.write('\n[checks.audit]\nrelation = "tests"\n')
+        cache = ToolCache(root=CacheRootPath(tmp_path / "cache"), timeout=0)
+        arguments = ["--config", str(path), "--cache-dir", str(cache.root), "-p", "automation", "checks", "scan"]
+        observed: list[Storage] = []
+        flush = StreamOutputEmitter.flush
+
+        def observe(emitter: StreamOutputEmitter) -> None:
+            observed.append(storage.get())
+            assert pool.submit(cache.clean_all).result().is_err(LockTimeout)
+            known_pairs(CheckName("audit")).unwrap()
+            flush(emitter)
+
+        mocker.patch.object(StreamOutputEmitter, "flush", autospec=True, side_effect=observe)
+        with ThreadPoolExecutor(max_workers=1) as pool, closing(Storage()) as previous, storage.scope(previous):
+            successful = CliRunner().invoke(app, arguments)
+            assert successful.exit_code == 0, successful.exception
+            assert storage.get() is previous
+            assert pool.submit(cache.clean_all).result().unwrap()
+
+            (tmp_path / "src").rename(tmp_path / "sources")
+            (tmp_path / "src").symlink_to(tmp_path / "sources")
+            failed = CliRunner().invoke(app, arguments)
+            assert failed.exit_code == 3, failed.exception
+            assert storage.get() is previous
+            assert pool.submit(cache.clean_all).result().unwrap()
+
+        first, second = observed
+        assert first is not second
+        assert first is not previous and second is not previous
+
+    @pytest.mark.parametrize("command", ["relations", "init"])
+    def test_project_binding_during_declaration_validation(
+        self, tmp_path: Path, mocker: MockerFixture, command: str
+    ) -> None:
+        path = tmp_path / "depmesh.toml"
+        if command == "relations":
+            write_project(tmp_path)
+        previous = ProjectConfig(config_path=ProjectConfigPath(tmp_path / "previous.toml"))
+        observed: list[ProjectConfig] = []
+
+        def validate(config: Config) -> Result[None]:
+            observed.append(project_config.get())
+            return validate_declarations(config)
+
+        mocker.patch("depmesh.cli.application.validate_declarations", side_effect=validate)
+        with project_config.scope(previous):
+            result = CliRunner().invoke(app, ["--config", str(path), command])
+            assert project_config.get() == previous
+
+        assert result.exit_code == 0, result.exception
+        assert observed == [previous if command == "init" else ProjectConfig(config_path=ProjectConfigPath(path))]
 
     def test_file_selector_cache_is_fresh_and_restored_after_each_command(
         self, tmp_path: Path, mocker: MockerFixture
@@ -235,7 +306,7 @@ class TestCommandContext:
         )
 
         assert result.exit_code == 2
-        assert [record["code"] for record in json_lines(result.stdout)] == ["config_unreadable"]
+        assert [record["code"] for record in json_lines(result.stdout)] == ["config_not_found"]
         assert not project_config.is_set()
 
     @pytest.mark.parametrize("command", ["relations", "init"])
@@ -297,7 +368,7 @@ reverse_id = "linked_by"
         assert second_text.count("Reference a binding supplied by the selection") == 1
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
-    @pytest.mark.parametrize("command, code", [("relations", "config_unreadable"), ("init", "config_already_exists")])
+    @pytest.mark.parametrize("command, code", [("relations", "config_not_found"), ("init", "config_already_exists")])
     def test_config_path_directory_is_checked_by_configuration_operation(
         self, tmp_path: Path, protocol: str, command: str, code: str
     ) -> None:
@@ -342,7 +413,7 @@ reverse_id = "linked_by"
             assert result.exit_code == 2
             assert not result.stderr
             record = cell_payloads(json_lines(result.stdout))[0]
-            assert record["code"] == "config_unreadable"
+            assert record["code"] == "config_not_found"
             assert record["path"] == str(tmp_path / name)
 
         result = runner.invoke(app, ["relations"])
@@ -1244,13 +1315,13 @@ target = 'glob("~/tests/*.py")'
         record = cell_payloads(json_lines(result.stdout))[0]
         assert record == {
             "type": "error",
-            "code": "config_unreadable",
+            "code": "config_not_found",
             "content": f"{config_path}: {record['reason']}",
             "path": str(config_path),
             "reason": record["reason"],
         }
         assert isinstance(record["reason"], str)
-        assert "No such file" in record["reason"]
+        assert "configuration file" in record["reason"]
         assert result.stderr == ""
 
     def test_automation_invalid_toml_preserves_parser_reason(self, tmp_path: Path) -> None:
@@ -1693,7 +1764,7 @@ docs = "@/guide.md | @/./README.md"
 
         assert result.exit_code == 2
         record = cell_payloads(json_lines(result.stdout))[0]
-        assert record["code"] == "config_unreadable"
+        assert record["code"] == "config_not_found"
         assert record["path"] == str(tmp_path / "missing.toml")
 
     def test_human_output(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2029,9 +2100,7 @@ class TestScanChecks:
         assert arguments[0] in result.stderr
 
     @pytest.mark.parametrize("protocol", ["human", "llm"])
-    def test_default_scan_reports_shared_pairs_per_check_without_creating_cache(
-        self, tmp_path: Path, protocol: str
-    ) -> None:
+    def test_default_scan_queues_shared_pairs_per_check(self, tmp_path: Path, protocol: str) -> None:
         write_project(tmp_path)
         path = tmp_path / "depmesh.toml"
         with path.open("a", encoding="utf-8") as config:
@@ -2044,12 +2113,14 @@ class TestScanChecks:
 
         assert result.exit_code == 0, result.stdout
         assert not result.stderr
-        assert not cache.exists()
+        assert cache.is_dir()
         lines = [line.split() for line in result.stdout.splitlines()]
-        assert ["review", "2"] in lines
-        assert ["audit", "2"] in lines
-        assert ["Total", "4"] in lines
+        assert ["review", "2", "pending=2"] in lines
+        assert ["audit", "2", "pending=2"] in lines
+        assert ["Total", "4", "pending=4"] in lines
         assert ["Files", "examined", "4"] in lines
+        assert ["Records", "created", "4"] in lines
+        assert ["Records", "removed", "0"] in lines
         if protocol == "llm":
             assert "type=check_scan" in result.stdout.splitlines()
 
@@ -2084,7 +2155,7 @@ modes.feature = {{files = "unused", policy = "either"}}
 relation = "tests"
 modes.feature = {{files = "unused", policy = "either"}}
 """)
-        options = ["--config", str(path), "-p", "automation"]
+        options = ["--config", str(path), "--cache-dir", str(tmp_path / "cache"), "-p", "automation"]
         checks = ["--check", "links", "--check", "coverage", "--check", "zero", "--check", "excluded"]
 
         result = CliRunner().invoke(
@@ -2097,25 +2168,124 @@ modes.feature = {{files = "unused", policy = "either"}}
             {
                 "type": "check_scan",
                 "checks": [
-                    {"check": "zero", "pairs": 0},
-                    {"check": "coverage", "pairs": 1},
-                    {"check": "links", "pairs": 2},
+                    {"check": "zero", "pairs": 0, "statuses": {}},
+                    {"check": "coverage", "pairs": 1, "statuses": {"pending": 1}},
+                    {"check": "links", "pairs": 2, "statuses": {"pending": 2}},
                 ],
                 "pairs": 3,
+                "statuses": {"pending": 3},
                 "files_examined": 3,
+                "records_created": 3,
+                "records_removed": 0,
                 "content": None,
             }
         ]
 
+    def test_overlapping_scans_reuse_only_the_selected_cache(self, tmp_path: Path) -> None:
+        project = tmp_path / "project"
+        write_project(project)
+        path = project / "depmesh.toml"
+        with path.open("a", encoding="utf-8") as config:
+            config.write(f"""
+[file_selectors]
+changes = {json.dumps([sys.executable, "-c", "print('src/b.py')"])}
+[checks.audit]
+relation = "tested_by"
+modes.default = {{files = "all", policy = "either"}}
+modes.feature = {{files = "changes", policy = "source"}}
+""")
+        alias = tmp_path / "alias"
+        alias.symlink_to(project, target_is_directory=True)
+        alternate = alias / "custom.toml"
+        alternate.write_bytes(path.read_bytes())
+        for root, selected, mode, pairs, created in [
+            ("first", path, "default", 2, 2),
+            ("first", alternate, "feature", 1, 0),
+            ("second", path, "default", 2, 2),
+            ("first", path, "default", 2, 0),
+        ]:
+            options = ["--config", str(selected), "--cache-dir", str(tmp_path / root), "-p", "automation"]
+            result = CliRunner().invoke(app, [*options, "checks", "scan", "--mode", mode])
+
+            assert result.exit_code == 0, result.stdout
+            (summary,) = cell_payloads(json_lines(result.stdout))
+            assert summary["checks"] == [{"check": "audit", "pairs": pairs, "statuses": {"pending": pairs}}]
+            assert summary["files_examined"] == 2 * pairs
+            assert summary["records_created"] == created
+            assert summary["records_removed"] == 0
+
+    def test_selected_source_can_invalidate_other_checks_with_zero_matching_pairs(self, tmp_path: Path) -> None:
+        write_project(tmp_path)
+        path = tmp_path / "depmesh.toml"
+        with path.open("a", encoding="utf-8") as config:
+            config.write(f"""
+[file_selectors]
+changes = {json.dumps([sys.executable, "-c", "print('src/a.py')"])}
+[checks.review]
+relation = "tests"
+modes.default = {{files = "all", policy = "either"}}
+modes.feature = {{files = "changes", policy = "target"}}
+[checks.audit]
+relation = "tested_by"
+""")
+        options = ["--config", str(path), "--cache-dir", str(tmp_path / "cache"), "-p", "automation"]
+        args = [*options, "checks", "scan"]
+        initial = CliRunner().invoke(app, args)
+        assert initial.exit_code == 0, initial.stdout
+        assert json.loads(initial.stdout)["records_created"] == 4
+        (tmp_path / "src/a.py").write_text("changed")
+
+        result = CliRunner().invoke(app, [*args, "--mode", "feature", "--check", "review"])
+
+        assert result.exit_code == 0, result.stdout
+        (summary,) = cell_payloads(json_lines(result.stdout))
+        assert summary["checks"] == [{"check": "review", "pairs": 0, "statuses": {}}]
+        assert summary["files_examined"] == 1
+        assert summary["records_created"] == 0
+        assert summary["records_removed"] == 2
+        restored = CliRunner().invoke(app, args)
+        assert restored.exit_code == 0, restored.stdout
+        assert json.loads(restored.stdout)["records_created"] == 2
+
+    def test_cache_error_suppresses_summary_and_preserves_unrelated_data(self, tmp_path: Path) -> None:
+        write_project(tmp_path)
+        path = tmp_path / "depmesh.toml"
+        with path.open("a", encoding="utf-8") as config:
+            config.write('\n[checks.audit]\nrelation = "tests"\n')
+        cache = tmp_path / "cache"
+        cache.write_text("unrelated")
+        options = ["--config", str(path), "--cache-dir", str(cache), "-p", "automation"]
+
+        result = CliRunner().invoke(app, [*options, "checks", "scan"])
+
+        assert result.exit_code == 3
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert error["type"] == "error"
+        assert error["code"] == "cache_access_failed"
+        assert error["path"] == str(cache)
+        assert cache.read_text() == "unrelated"
+
     def test_empty_default_scan_reports_zero_totals(self, tmp_path: Path) -> None:
         path = tmp_path / "depmesh.toml"
         path.write_text("version = 3\n")
+        cache = tmp_path / "cache"
 
-        result = CliRunner().invoke(app, ["--config", str(path), "-p", "automation", "checks", "scan"])
+        options = ["--config", str(path), "--cache-dir", str(cache), "-p", "automation"]
+        result = CliRunner().invoke(app, [*options, "checks", "scan"])
 
         assert result.exit_code == 0, result.stdout
+        assert not cache.exists()
         assert cell_payloads(json_lines(result.stdout)) == [
-            {"type": "check_scan", "checks": [], "pairs": 0, "files_examined": 0, "content": None}
+            {
+                "type": "check_scan",
+                "checks": [],
+                "pairs": 0,
+                "statuses": {},
+                "files_examined": 0,
+                "records_created": 0,
+                "records_removed": 0,
+                "content": None,
+            }
         ]
 
     def test_reports_check_and_mode_errors_before_relation_errors(self, tmp_path: Path) -> None:
@@ -2124,12 +2294,13 @@ modes.feature = {{files = "unused", policy = "either"}}
             'version = 3\n[relations.tests]\nreverse_id = "tested_by"\n[checks.audit]\nrelation = "tests"\n'
         )
         filters = ["--check", "unknown", "--check", "audit", "--relation", "missing"]
+        cache = tmp_path / "cache"
+        options = ["--config", str(path), "--cache-dir", str(cache), "-p", "automation"]
 
-        result = CliRunner().invoke(
-            app, ["--config", str(path), "-p", "automation", "checks", "scan", "--mode", "feature", *filters]
-        )
+        result = CliRunner().invoke(app, [*options, "checks", "scan", "--mode", "feature", *filters])
 
         assert result.exit_code == 1
+        assert not cache.exists()
         assert not result.stderr
         errors: EnvironmentErrors = [
             UnknownCheck(check=CheckName("unknown")),
@@ -2151,15 +2322,105 @@ modes.feature = {{files = "unused", policy = "either"}}
             'modes.default = {files = "changes", policy = "either"}\n'
         )
 
-        result = CliRunner().invoke(app, ["--config", str(path), "-p", "automation", "checks", "scan"])
+        cache = tmp_path / "cache"
+        options = ["--config", str(path), "--cache-dir", str(cache), "-p", "automation"]
+        result = CliRunner().invoke(app, [*options, "checks", "scan"])
 
         assert result.exit_code == 3
+        assert not cache.exists()
         assert not result.stderr
         (record,) = cell_payloads(json_lines(result.stdout))
         assert record["type"] == "error"
         assert record["code"] == FileSelectorFailed(returncode=7, stderr="").code
         assert record["returncode"] == 7
         assert "Scope: file selector `changes`" in str(record["content"])
+
+
+class TestCacheClean:
+    @pytest.mark.parametrize(
+        "flags, scope, recreated",
+        [([], "project", (2, 0)), (["--global"], "global", (0, 0)), (["--all"], "all", (2, 2))],
+    )
+    def test_removes_only_selected_entries_without_loading_configuration(
+        self, tmp_path: Path, flags: list[str], scope: str, recreated: tuple[int, int]
+    ) -> None:
+        cache = CacheRootPath(tmp_path / "cache")
+        options = ["--cache-dir", str(cache), "-p", "automation"]
+        first = tmp_path / "first/project"
+        second = tmp_path / "second/project"
+
+        def scan(root: Path) -> int:
+            result = CliRunner().invoke(app, [*options, "--config", str(root / "depmesh.toml"), "checks", "scan"])
+            assert result.exit_code == 0, result.stdout
+            (summary,) = cell_payloads(json_lines(result.stdout))
+            assert summary["statuses"] == {"pending": 2}
+            assert summary["records_removed"] == 0
+            created = summary["records_created"]
+            assert isinstance(created, int)
+            return created
+
+        for root in (first, second):
+            write_project(root)
+            with (root / "depmesh.toml").open("a", encoding="utf-8") as config:
+                config.write('\n[checks.audit]\nrelation = "tests"\n')
+            assert scan(root) == 2
+
+        with ToolCache(root=cache, timeout=0).global_entry() as acquired:
+            shared = acquired.unwrap()
+        unrelated = cache / "notes"
+        unrelated.write_text("preserve")
+        selected = first / "custom.toml"
+        if not flags:
+            selected.write_bytes(b"\xff")
+
+        for outcome in ("cleaned", "unchanged"):
+            result = CliRunner().invoke(app, [*options, "--config", str(selected), "cache", "clean", *flags])
+
+            assert result.exit_code == 0, result.stdout
+            assert cell_payloads(json_lines(result.stdout)) == [
+                {
+                    "type": "cache",
+                    "operation": "clean",
+                    "scope": scope,
+                    "cache_dir": str(cache),
+                    "outcome": outcome,
+                    "content": None,
+                }
+            ]
+            assert unrelated.read_text() == "preserve"
+            assert shared.exists() == (scope == "project")
+
+        assert (scan(first), scan(second)) == recreated
+
+    @pytest.mark.parametrize(
+        "flags, exit_code, code", [([], 2, "config_not_found"), (["--global", "--all"], 1, "invalid_arguments")]
+    )
+    def test_invalid_scope_or_project_fails_before_cleanup(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str], exit_code: int, code: str
+    ) -> None:
+        write_project(tmp_path)
+        monkeypatch.chdir(tmp_path)
+        cache = tmp_path / "cache"
+        options = ["--cache-dir", str(cache), "--config", "missing.toml", "-p", "automation"]
+
+        result = CliRunner().invoke(app, [*options, "cache", "clean", *flags])
+
+        assert result.exit_code == exit_code
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert error["code"] == code
+        assert not cache.exists()
+
+    def test_help_explains_scope_and_data_loss(self) -> None:
+        result = CliRunner().invoke(app, ["cache", "clean", "--help"])
+
+        assert result.exit_code == 0
+        help_text = " ".join(result.stdout.split())
+        assert "--global" in help_text
+        assert "--all" in help_text
+        assert "project" in help_text
+        assert "pending" in help_text
+        assert "retained" in help_text
+        assert "without confirmation" in help_text
 
 
 class TestSkill:
@@ -2266,9 +2527,8 @@ class TestSkill:
         (expected,) = [record for record in records if record["type"] == "check_scan"]
         del expected["id"]
 
-        result = CliRunner().invoke(
-            app, ["--config", str(path), "-p", "automation", "checks", "scan", "--check", "strict_consistency"]
-        )
+        options = ["--config", str(path), "--cache-dir", str(tmp_path / "cache"), "-p", "automation"]
+        result = CliRunner().invoke(app, [*options, "checks", "scan", "--check", "strict_consistency"])
 
         assert result.exit_code == 0, result.stdout
         assert cell_payloads(json_lines(result.stdout)) == [expected]

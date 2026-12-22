@@ -239,6 +239,8 @@ If you include `description`, supply a nonempty string explaining what the check
 
 Use distinct, nonempty strings. Depmesh preserves their order, case, and whitespace. Include at least one result status and exactly one `pending` in any position. The reserved status `pending` means an assessment has no result yet.
 
+Scans reuse records by check name, canonical source and target paths, and both file versions. Changing the description, mode or direction of the same relation preserves matching records. Removing a check hides its records until you restore its name. Use distinct names for independent assessments.
+
 ### Declare Prerequisites
 
 Use `prerequisites` to declare which checks should come first when two assessments share a file. This example uses the `tested_by` relation and the `strict_consistency` check defined above.
@@ -286,7 +288,7 @@ Set `files` to a file selector name or `"all"` for all files. Set `policy` to sp
 
 The rule `python_spec => production` makes the specification the source and the Python module the target, even though `incremental_consistency` uses `governed_by`. If `branch_changes` lists only the specification, the pair qualifies for `grooming` but not `feature`.
 
-With the project's `./bin/changed-files` script in place, compare the pair counts for the two modes.
+With the project's `./bin/changed-files` script in place, compare the pair counts for the two modes. Both scans update the same queue. See `depmesh -p llm skill usage` for cache selection and scan statistics.
 
 ```bash
 depmesh -p llm checks scan --check incremental_consistency --mode feature
@@ -294,6 +296,8 @@ depmesh -p llm checks scan --check incremental_consistency --mode grooming
 ```
 
 Depmesh looks for pairs in both directions from each path the selector lists. If `branch_changes` lists only `@/src/app.py`, finding `@/specs/python.md` does not bring in other modules governed by that specification. If the selector lists both paths, the pair `(@/specs/python.md, @/src/app.py)` appears only once.
+
+If only the specification changes and the selector lists just that file, `feature` selects zero pairs. The scan still examines the specification when a current record of a configured check refers to it. It removes pending records for the old version without queuing replacements.
 
 If a check omits `modes` or leaves it empty, its only mode is an implicit `default` with `files = "all"` and `policy = "either"`. Once you declare any modes, the check supports only the names you declare.
 
@@ -305,7 +309,7 @@ If you name checks explicitly, each must exist and support the requested mode. R
 
 Only participating checks request file selections. Checks that use the same selector share its paths and keep their own pair selection policies. If `branch_changes` writes no paths, neither `feature` nor `grooming` matches any pair.
 
-With `files = "all"`, pair discovery starts from all paths discovered on either side of the relation's rules. Every pair it finds matches, even under `both`.
+With `files = "all"`, pair discovery starts from all paths discovered on either side of the relation's rules. Depmesh also checks whether each stored pair for that check still matches the rules. Either or both paths of a stored pair can still match a glob when missing. Every pair found matches, even under `both`.
 
 To include `incremental_consistency` in `default` while limiting it to changed modules, add this mode.
 

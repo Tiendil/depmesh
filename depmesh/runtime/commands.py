@@ -19,7 +19,7 @@ from depmesh.domain.entities import ArtifactId, RelationDirection, RelationId
 from depmesh.filesets import FilesetDiscovery, FilesetMatcher, file_state
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
 from depmesh.protocol.cells import CheckScanCell, DependenciesCell, FilesetCell, FilesetMembershipsCell, relation_cells
-from depmesh.scanning.query import scan
+from depmesh.scanning import scan
 from depmesh.workspace import Workspace, workspace
 
 
@@ -54,11 +54,19 @@ def scan_checks(
     check_names: Sequence[CheckName] = (),
     relation_filters: Sequence[RelationId] = (),
 ) -> Result[None]:
-    """Report the number of pairs per check and the distinct files examined."""
+    """Present the committed scan statistics in configured status order."""
     result = scan(mode, check_names=check_names, relation_filters=relation_filters).unwrap()
+    checks = workspace.get().checks
+    statuses_by_check = {}
+    for name, counts in result.statuses_by_check.items():
+        configured = checks[name].statuses
+        order = (*configured, *sorted(counts.keys() - set(configured)))
+        statuses_by_check[name] = {status: counts[status] for status in order if status in counts}
     summary = CheckScanCell(
-        pairs_by_check={name: len(identities) for name, identities in result.identities_by_check.items()},
+        statuses_by_check=statuses_by_check,
         files_examined=result.files_examined,
+        records_created=result.records_created,
+        records_removed=result.records_removed,
     )
     return output.get().emit([summary])
 
