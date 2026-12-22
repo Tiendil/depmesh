@@ -9,6 +9,7 @@ from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from pytest_mock import MockerFixture
 
+from depmesh.domain.entities import FileState
 from depmesh.filesets import (
     Bindings,
     FilesetCatalog,
@@ -52,6 +53,34 @@ def match(catalog: FilesetCatalog, selection: SelectionExpression, path: str) ->
 
 
 class TestFilesetMatcher:
+    def test_file_state__caches_each_successful_classification_only_for_this_matcher(self, tmp_path: Path) -> None:
+        paths = [ProjectPathId("@/file"), ProjectPathId("@/future"), ProjectPathId("@/directory")]
+        (tmp_path / "file").touch()
+        (tmp_path / "directory").mkdir()
+        matcher = FilesetMatcher()
+        original = [FileState.present, FileState.missing, None]
+        assert [matcher.file_state(path).unwrap() for path in paths] == original
+
+        (tmp_path / "file").rename(tmp_path / "future")
+        (tmp_path / "directory").rmdir()
+
+        assert [matcher.file_state(path).unwrap() for path in paths] == original
+        fresh = FilesetMatcher()
+        assert [fresh.file_state(path).unwrap() for path in paths] == [
+            FileState.missing,
+            FileState.present,
+            FileState.missing,
+        ]
+
+    def test_file_state__retries_failed_path_resolution(self, tmp_path: Path) -> None:
+        matcher = FilesetMatcher()
+        path = ProjectPathId("@/link")
+        (tmp_path / "link").symlink_to(tmp_path / "target")
+        assert matcher.file_state(path).is_err(InvalidProjectPath)
+
+        (tmp_path / "link").unlink()
+        assert matcher.file_state(path).unwrap() == FileState.missing
+
     def test_match_fileset__evaluates_each_definition_once_per_identity(self, mocker: MockerFixture) -> None:
         definitions = {"f0": define(exact("@/a")), "f1": define(exact("@/b"))}
         for index in range(2, 19):

@@ -77,7 +77,7 @@ class TestResolveDependencyMatches:
         relation = RelationId("tests")
         matches = {ProjectPathId("@/folder"): {relation}, ProjectPathId("@/future"): {relation}}
 
-        result = resolve_dependency_matches(matches).unwrap()
+        result = resolve_dependency_matches(FilesetDiscovery(), matches).unwrap()
 
         assert result.dependencies == (
             Dependency(relation=relation, artifact=ArtifactId("@/future"), state=FileState.missing),
@@ -86,7 +86,7 @@ class TestResolveDependencyMatches:
     def test_propagates_file_state_failure(self, tmp_path: Path) -> None:
         (tmp_path / "linked").symlink_to(tmp_path)
 
-        result = resolve_dependency_matches({ProjectPathId("@/linked"): {RelationId("tests")}})
+        result = resolve_dependency_matches(FilesetDiscovery(), {ProjectPathId("@/linked"): {RelationId("tests")}})
 
         assert result.is_err(InvalidProjectPath)
 

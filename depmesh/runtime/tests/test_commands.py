@@ -5,7 +5,7 @@ from llm_tool_cli.cli.errors import InvalidArguments
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.core.result import Err, Ok
 from llm_tool_cli.output.tests.helpers import CollectingEmitter
-from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath
+from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, resolve_project_path
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
 from pytest_mock import MockerFixture
@@ -13,7 +13,6 @@ from pytest_mock import MockerFixture
 from depmesh.checks import FileSelectorCache, file_selector_cache
 from depmesh.checks.entities import PENDING, CheckName, CheckStatus, ModeName
 from depmesh.checks.errors import MissingCheckMode
-from depmesh.discovery import query
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
 from depmesh.filesets import FilesetDefinition, GlobSelection, PropertyTemplate
@@ -245,7 +244,7 @@ class TestDependencies:
         )
         validate_declarations(config).unwrap()
         artifacts = [ArtifactId("@/future.md"), ArtifactId("README.md"), ArtifactId("future.md")]
-        state = mocker.spy(query, "file_state")
+        state = mocker.patch("depmesh.filesets.context.resolve_project_path", wraps=resolve_project_path)
 
         with workspace.scope(construct_workspace(config)):
             commands.dependencies(artifacts, [], cwd=project).unwrap()

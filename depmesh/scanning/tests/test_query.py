@@ -253,6 +253,18 @@ class TestDiscoverPairsByChecks:
 
 @pytest.mark.usefixtures("workspace_scope")
 class TestObserveCheckPairs:
+    def test_rechecks_a_discovered_path_before_reading_its_digest(self, project: PathInput) -> None:
+        (project / "src").mkdir()
+        (project / "src/a.py").touch()
+        check = CheckName("documentation")
+        selection = CheckFileSelection(paths=None, policy=PairSelectionPolicy.either)
+        pairs = query.discover_pairs_by_checks({check: selection}).unwrap()
+        readme = project / "README.md"
+        readme.unlink()
+        readme.symlink_to(project / "src/a.py")
+
+        assert query.observe_check_pairs(pairs).unwrap_err() == [InvalidProjectPath(path=str(readme))]
+
     def test_observes_referenced_paths_when_selection_matches_no_pairs(self, project: PathInput) -> None:
         (project / "src").mkdir()
         (project / "src/a.py").write_bytes(b"changed")

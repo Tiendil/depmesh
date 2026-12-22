@@ -93,26 +93,32 @@ class TestScan:
         (row,) = read_records()
         assert (row.check, row.source, row.target) == ("documentation", "@/src/a.py", "@/README.md")
 
-    def test_restricted_rescan_does_not_load_unrelated_pairs(self, project: PathInput, mocker: MockerFixture) -> None:
+    @pytest.mark.parametrize(("mode", "count"), [("feature", 1), ("default", 2)], ids=["both", "shared-target"])
+    def test_restricted_rescan_does_not_load_unrelated_pairs(
+        self, project: PathInput, mocker: MockerFixture, mode: str, count: int
+    ) -> None:
         (project / "src").mkdir()
         (project / "src/a.py").touch()
         (project / "src/b.py").touch()
         selector = project / "changes.py"
         selector.write_text("print('src/a.py')\nprint('tests/a.py')\nprint('src/b.py')\nprint('tests/b.py')")
+        checks = [CheckName("coverage")]
         with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            scan(ModeName("feature")).unwrap()
+            scan(ModeName(mode), check_names=checks).unwrap()
         before = read_records()
         assert {row.source for row in before} == {"@/src/a.py", "@/src/b.py"}
 
         selector.write_text("print('src/a.py')\nprint('tests/a.py')")
         current = mocker.spy(storage, "current_records")
+        differing = mocker.spy(storage, "differing_current_records")
         known = mocker.spy(storage, "known_pairs")
         with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            result = scan(ModeName("feature")).unwrap()
+            result = scan(ModeName(mode), check_names=checks).unwrap()
 
-        assert result.statuses_by_check == {"coverage": {"pending": 1}}
+        assert result.statuses_by_check == {"coverage": {"pending": count}}
         assert result.records_created == result.records_removed == 0
         assert {row.source for batch in current.spy_return_list for row in batch.unwrap()} == {"@/src/a.py"}
+        assert [batch.unwrap() for batch in differing.spy_return_list] == ([{}] if mode == "default" else [])
         assert {pair.source for batch in known.spy_return_list for pair in batch.unwrap()} == {"@/src/a.py"}
         assert read_records() == before
 

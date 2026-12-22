@@ -78,6 +78,7 @@ depends_on = [
     "depmesh.checks",
     "depmesh.core",
     "depmesh.discovery",
+    "depmesh.domain",
 ]
 layer = "project"
 

@@ -41,7 +41,7 @@ def dependencies(
             discovery, compiled_workspace.relations, identity, relation_ids=relation_ids, matches=matches
         ).unwrap()
 
-    result = resolve_dependency_matches(matches).unwrap()
+    result = resolve_dependency_matches(discovery, matches).unwrap()
     return output.get().emit(
         [DependenciesCell(result=result, directions=tuple(compiled_workspace.directions_by_id.values()))]
     )

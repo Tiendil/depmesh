@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 
 import pydantic
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
@@ -11,6 +11,7 @@ from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.checks.entities import PENDING, CheckName, RecordId, RecordIdentity
 from depmesh.discovery.entities import RelationPair
+from depmesh.domain.entities import FileDigest
 from depmesh.storage.database import get_database, storage
 from depmesh.storage.entities import Catalog, StoredRecord
 from depmesh.storage.errors import CheckDatabaseError
@@ -58,27 +59,66 @@ def known_pairs(
         return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
 
 
-@unwrap_to_error
 def current_records(
     checks: Collection[CheckName], *, paths: Collection[ProjectPathId] | None = None
 ) -> Result[dict[RecordIdentity, StoredRecord]]:
     """Read current records for the supplied checks, optionally touching the given paths."""
+    return _read_current_records(checks, None if paths is None else dict.fromkeys(paths))
+
+
+def differing_current_records(
+    checks: Collection[CheckName],
+    *,
+    digests: Mapping[ProjectPathId, FileDigest | None],
+    ineligible: Collection[ProjectPathId],
+) -> Result[dict[RecordIdentity, StoredRecord]]:
+    """Read current records with a different version at either observed endpoint."""
+    # SQLite hex(NULL) is the empty string, distinct from every 32-byte digest.
+    # An ineligible path differs from every stored version, including a missing file.
+    paths: dict[ProjectPathId, str | None] = {
+        path: digest.hex().upper() if digest is not None else "" for path, digest in digests.items()
+    }
+    paths.update(dict.fromkeys(ineligible))
+    return _read_current_records(checks, paths)
+
+
+@unwrap_to_error
+def _read_current_records(
+    checks: Collection[CheckName], paths: Mapping[ProjectPathId, str | None] | None
+) -> Result[dict[RecordIdentity, StoredRecord]]:
+    """Read all paths or those whose stored digest differs from the supplied hex value.
+
+    A null filter accepts any current version of that path.
+    """
     db = get_database().unwrap()
     current = {}
     try:
         catalog = get_catalog()
         # Reuse the requested check names without parsing the same name for every row.
         checks_by_id = {catalog.ids[check]: check for check in checks if check in catalog.ids}
+        selected_paths = None
+        if paths is not None:
+            selected_paths = json.dumps(
+                {catalog.ids[path]: digest for path, digest in paths.items() if path in catalog.ids}
+            )
+        # CROSS JOIN makes SQLite iterate paths first so each index lookup
+        # uses both the check and the endpoint path.
         rows = db.execute(
             """
             WITH selected_checks AS (SELECT value FROM json_each(:checks)),
-                 selected_paths AS (SELECT value FROM json_each(:paths)),
+                 selected_paths AS (SELECT CAST(key AS INTEGER) AS path_id, value AS digest FROM json_each(:paths)),
                  records AS (
-                     SELECT record_id FROM current_records
-                     WHERE check_id IN selected_checks AND source_id IN selected_paths
+                     SELECT c.record_id FROM selected_paths AS p
+                     CROSS JOIN current_records AS c
+                     JOIN check_records AS r ON r.id = c.record_id
+                     WHERE c.check_id IN selected_checks AND c.source_id = p.path_id
+                       AND hex(r.source_digest) IS NOT p.digest
                      UNION
-                     SELECT record_id FROM current_records
-                     WHERE check_id IN selected_checks AND target_id IN selected_paths
+                     SELECT c.record_id FROM selected_paths AS p
+                     CROSS JOIN current_records AS c
+                     JOIN check_records AS r ON r.id = c.record_id
+                     WHERE c.check_id IN selected_checks AND c.target_id = p.path_id
+                       AND hex(r.target_digest) IS NOT p.digest
                      UNION ALL
                      SELECT record_id FROM current_records
                      WHERE :paths IS NULL AND check_id IN selected_checks
@@ -87,7 +127,7 @@ def current_records(
             FROM records
             JOIN check_records AS r ON r.id = records.record_id
             """,
-            {"checks": json.dumps(list(checks_by_id)), "paths": _path_ids(paths)},
+            {"checks": json.dumps(list(checks_by_id)), "paths": selected_paths},
         )
         for check_id, record_id, status_id, source_id, source_digest, target_id, target_digest in rows:
             identity = RecordIdentity.model_validate(

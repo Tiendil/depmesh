@@ -61,9 +61,12 @@ def scan(
     # Only invalidate records touching observed counterparts. Do not follow
     # their other endpoints or extend the original selection.
     if remaining:
-        counterparts = (observations.digests.keys() | observations.ineligible) - selected
-        if counterparts:
-            current.update(storage.current_records(remaining, paths=counterparts).unwrap())
+        digests = {path: digest for path, digest in observations.digests.items() if path not in selected}
+        ineligible = observations.ineligible - selected
+        if digests or ineligible:
+            current.update(
+                storage.differing_current_records(remaining, digests=digests, ineligible=ineligible).unwrap()
+            )
     return _reconcile(current, in_scope, observations)
 
 

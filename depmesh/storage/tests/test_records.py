@@ -21,8 +21,10 @@ from depmesh.storage.records import (
     _enqueue,
     _id_for,
     _path_ids,
+    _read_current_records,
     apply,
     current_records,
+    differing_current_records,
     find,
     get_catalog,
     known_pairs,
@@ -148,6 +150,79 @@ class TestCurrentRecords:
     @pytest.mark.parametrize("paths", [None, [FIRST.target]])
     def test_reports_read_failure(self, unreadable_database: None, paths: list[ProjectPathId] | None) -> None:
         (error,) = current_records([REVIEW], paths=paths).unwrap_err()
+        assert isinstance(error, CheckDatabaseError)
+        assert error.path == database_path()
+        assert error.reason
+        assert isinstance(error.cause, sqlite3.DatabaseError)
+
+
+class TestReadCurrentRecords:
+    def test_scopes_endpoints_by_the_versions_to_exclude(self) -> None:
+        queue(FIRST, SECOND)
+        paths = {FIRST.source: "", FIRST.target: EMPTY.hex().upper(), SECOND.target: None}
+
+        assert set(_read_current_records([REVIEW], None).unwrap()) == {FIRST, SECOND}
+        assert set(_read_current_records([REVIEW], paths).unwrap()) == {SECOND}
+
+
+class TestDifferingCurrentRecords:
+    def test_filters_and_deduplicates_before_fetching_rows(self, mocker: MockerFixture) -> None:
+        audit = FIRST.replace(check=AUDIT, source_digest=EMPTY)
+        unchanged = SECOND.replace(source_digest=EMPTY)
+        queue(FIRST, audit, unchanged, FIRST.replace(check=CheckName("hidden")))
+        first, second, _, _ = read_records()
+        seed_completed_result(first.id, "failed", "details")
+        before = read_records()
+        digests = {FIRST.source: EMPTY, FIRST.target: None, SECOND.target: None, ProjectPathId("@/unknown"): None}
+        fetched = mocker.patch.object(get_database().unwrap().conn, "row_factory", side_effect=lambda _, row: row)
+
+        with single_record_statement():
+            rows = differing_current_records(
+                [REVIEW, AUDIT, REVIEW, CheckName("unknown")], digests=digests, ineligible=[]
+            ).unwrap()
+
+        assert rows == {
+            FIRST: StoredRecord(id=RecordId(first.id), status=CheckStatus("failed")),
+            audit: StoredRecord(id=RecordId(second.id), status=PENDING),
+        }
+        assert fetched.call_count == len(rows)
+        assert read_records() == before
+
+    @pytest.mark.parametrize(
+        ("digests", "ineligible", "expected"),
+        [
+            ({}, [], set()),
+            ({FIRST.source: None, FIRST.target: EMPTY}, [], set()),
+            ({FIRST.source: EMPTY}, [], {FIRST, SECOND}),
+            ({FIRST.target: FileDigest(hashlib.sha256(b"changed").digest())}, [], {FIRST}),
+            ({}, [FIRST.source], {FIRST, SECOND}),
+            ({}, [SECOND.target, SECOND.target], {SECOND}),
+        ],
+        ids=["empty", "equal", "appeared", "modified", "ineligible-source", "ineligible-target"],
+    )
+    def test_distinguishes_missing_digests_from_ineligible_paths(
+        self,
+        digests: dict[ProjectPathId, FileDigest | None],
+        ineligible: list[ProjectPathId],
+        expected: set[RecordIdentity],
+    ) -> None:
+        queue(FIRST, SECOND)
+
+        rows = differing_current_records([REVIEW], digests=digests, ineligible=ineligible).unwrap()
+
+        assert set(rows) == expected
+
+    def test_ignores_obsolete_versions_and_unrequested_checks(self) -> None:
+        queue(FIRST, FIRST.replace(check=AUDIT))
+        first, _ = read_records()
+        seed_completed_result(first.id, "passed", None)
+        apply(delete=(), deactivate=[RecordId(first.id)], reactivate=(), enqueue=()).unwrap()
+
+        assert differing_current_records([REVIEW], digests={FIRST.target: None}, ineligible=[]).unwrap() == {}
+        assert differing_current_records([], digests={}, ineligible=[FIRST.source]).unwrap() == {}
+
+    def test_reports_read_failure(self, unreadable_database: None) -> None:
+        (error,) = differing_current_records([REVIEW], digests={FIRST.target: None}, ineligible=[]).unwrap_err()
         assert isinstance(error, CheckDatabaseError)
         assert error.path == database_path()
         assert error.reason

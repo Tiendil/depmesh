@@ -6,6 +6,7 @@ from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
 
+from depmesh.domain.entities import FileState
 from depmesh.filesets.bindings import Bindings
 from depmesh.filesets.context import file_state
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
@@ -19,10 +20,18 @@ if TYPE_CHECKING:
 class FilesetMatcher:
     """Reuse single-path matches within one operation in the active workspace."""
 
-    __slots__ = ("_matches",)
+    __slots__ = ("_matches", "_states")
 
     def __init__(self) -> None:
         self._matches: dict[tuple[FilesetName, ProjectPathId], Bindings | None] = {}
+        self._states: dict[ProjectPathId, FileState | None] = {}
+
+    @unwrap_to_error
+    def file_state(self, identity: ProjectPathId) -> Result[FileState | None]:
+        """Share successful path classifications within this discovery, including ineligible paths."""
+        if identity not in self._states:
+            self._states[identity] = file_state(identity).unwrap()
+        return Ok(self._states[identity])
 
     def match_fileset(self, fileset: FilesetName, identity: ProjectPathId) -> Result[Bindings | None]:
         """Match an eligible path using the definition's own relevant bindings."""
@@ -68,6 +77,6 @@ class FilesetMatcher:
         identity: ProjectPathId,
     ) -> Result[Bindings | None]:
         """Match a validated rule selection against one file, with all its bindings relevant."""
-        if file_state(identity).unwrap() is None:
+        if self.file_state(identity).unwrap() is None:
             return Ok(None)
         return selection.match(self, identity, frozenset(selection.binding_availability()))

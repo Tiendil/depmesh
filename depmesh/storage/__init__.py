@@ -1,6 +1,15 @@
 """Persistence of check records in the selected tool cache."""
 
 from depmesh.storage.database import Storage, selected_cache, storage
-from depmesh.storage.records import apply, current_records, find, known_pairs
+from depmesh.storage.records import apply, current_records, differing_current_records, find, known_pairs
 
-__all__ = ["Storage", "apply", "current_records", "find", "known_pairs", "selected_cache", "storage"]
+__all__ = [
+    "Storage",
+    "apply",
+    "current_records",
+    "differing_current_records",
+    "find",
+    "known_pairs",
+    "selected_cache",
+    "storage",
+]

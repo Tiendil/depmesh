@@ -11,7 +11,7 @@ from depmesh.discovery import errors
 from depmesh.discovery.entities import DependencyMatches, QueryResult, Relation, RelationPair, Rule
 from depmesh.discovery.rules import evaluate_rule
 from depmesh.domain.entities import ArtifactId, Dependency, RelationId
-from depmesh.filesets import FilesetDiscovery, SelectionMatches, discover_selection, file_state
+from depmesh.filesets import FilesetDiscovery, SelectionMatches, discover_selection
 
 
 @unwrap_to_error
@@ -132,7 +132,7 @@ def query_identity_dependencies(
     """Evaluate a normalized project identity for the selected, validated relation directions."""
     matches: DependencyMatches = {}
     collect_dependency_matches(discovery, relations, identity, relation_ids=relation_ids, matches=matches).unwrap()
-    return resolve_dependency_matches(matches)
+    return resolve_dependency_matches(discovery, matches)
 
 
 @unwrap_to_error
@@ -160,11 +160,11 @@ def collect_dependency_matches(
 
 
 @unwrap_to_error
-def resolve_dependency_matches(matches: DependencyMatches) -> Result[QueryResult]:
-    """Check each output path once, in path order for deterministic failures."""
+def resolve_dependency_matches(discovery: FilesetDiscovery, matches: DependencyMatches) -> Result[QueryResult]:
+    """Resolve output states in path order, reusing paths already checked during discovery."""
     dependencies: list[Dependency] = []
     for filename, matched_relation_ids in sorted(matches.items()):
-        state = file_state(filename).unwrap()
+        state = discovery.matcher.file_state(filename).unwrap()
         if state is not None:
             dependencies.extend(
                 Dependency(relation=relation_id, artifact=ArtifactId(filename), state=state)
