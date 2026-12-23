@@ -1,24 +1,30 @@
 """Select or delete stored check records without discovering pairs or observing files."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
-from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
+from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
 from depmesh import storage
 from depmesh.check_records.entities import ResolvedRecordSelection
+from depmesh.check_records.errors import UnknownRecordSelector
 from depmesh.check_records.frontier import frontier_ids
 from depmesh.check_records.query import resolve_check_selections
+from depmesh.checks import resolve_file_selections
 from depmesh.checks.entities import (
     PENDING,
     CheckDefinitions,
+    CheckMode,
     CheckName,
+    DirectorySelection,
     ModeName,
     RecordCount,
     RecordCounts,
     RecordDetails,
+    RecordFileSelection,
     RecordFilters,
     RecordLimit,
     RecordQueryScope,
+    RecordSelection,
 )
 from depmesh.domain.entities import RelationId
 from depmesh.workspace import workspace
@@ -27,31 +33,47 @@ from depmesh.workspace import workspace
 @unwrap_to_error
 def _resolve_record_selection(
     *,
-    mode: ModeName | None,
+    selection: RecordSelection | None,
     check_names: Sequence[CheckName],
     relation_filters: Sequence[RelationId],
 ) -> Result[ResolvedRecordSelection]:
-    """Return checks that can match and keep every participating mode selection for summaries."""
-    if mode is None:
-        checks = workspace.get().select_checks(check_names=check_names, relation_filters=relation_filters).unwrap()
-        return Ok((checks.keys(), None))
+    """Keep all participants for summaries, even when their file selection matches nothing."""
+    selections: Mapping[CheckName, RecordFileSelection]
+    if isinstance(selection, ModeName):
+        selections = resolve_check_selections(
+            selection, check_names=check_names, relation_filters=relation_filters
+        ).unwrap()
+    else:
+        project = workspace.get()
+        checks = project.select_checks(check_names=check_names, relation_filters=relation_filters).unwrap()
+        if selection is None:
+            return Ok((checks.keys(), None))
+        if isinstance(selection, CheckMode):
+            if selection.files not in project.file_selectors:
+                return Err([UnknownRecordSelector(selector=selection.files)])
+            selections = resolve_file_selections(dict.fromkeys(checks, selection)).unwrap()
+        else:
+            selections = dict.fromkeys(checks, selection)
 
-    selections = resolve_check_selections(mode, check_names=check_names, relation_filters=relation_filters).unwrap()
-    candidates = [name for name, selection in selections.items() if selection.paths is None or selection.paths]
+    candidates = [
+        name
+        for name, files in selections.items()
+        if isinstance(files, DirectorySelection) or files.paths is None or files.paths
+    ]
     return Ok((candidates, selections))
 
 
 @unwrap_to_error
 def summarize_records(
     *,
-    mode: ModeName | None = None,
+    selection: RecordSelection | None = None,
     check_names: Sequence[CheckName] = (),
     relation_filters: Sequence[RelationId] = (),
     filters: RecordFilters = RecordFilters(),
 ) -> Result[RecordCounts]:
     """Count current matches in check declaration order, including checks with no matches."""
     checks, selections = _resolve_record_selection(
-        mode=mode, check_names=check_names, relation_filters=relation_filters
+        selection=selection, check_names=check_names, relation_filters=relation_filters
     ).unwrap()
     counts: RecordCounts = {}
     if checks:
@@ -63,7 +85,7 @@ def summarize_records(
 @unwrap_to_error
 def query_records(
     *,
-    mode: ModeName | None = None,
+    selection: RecordSelection | None = None,
     check_names: Sequence[CheckName] = (),
     relation_filters: Sequence[RelationId] = (),
     filters: RecordFilters = RecordFilters(),
@@ -73,7 +95,7 @@ def query_records(
     """Return visible records in processing order, applying any limit last."""
     frontier = scope == RecordQueryScope.frontier
     records = _select_records(
-        mode=mode,
+        selection=selection,
         check_names=check_names,
         relation_filters=relation_filters,
         filters=filters,
@@ -95,7 +117,7 @@ def query_records(
 @unwrap_to_error
 def _select_records(
     *,
-    mode: ModeName | None,
+    selection: RecordSelection | None,
     check_names: Sequence[CheckName],
     relation_filters: Sequence[RelationId],
     filters: RecordFilters,
@@ -104,14 +126,15 @@ def _select_records(
 ) -> Result[list[RecordDetails]]:
     """Select matching records in storage order, limiting the read only when safe."""
     checks, selections = _resolve_record_selection(
-        mode=mode, check_names=check_names, relation_filters=relation_filters
+        selection=selection, check_names=check_names, relation_filters=relation_filters
     ).unwrap()
     if not checks:
         return Ok([])
 
     # Limit an unrestricted pending query in storage because its order is already final.
     if filters.statuses != {PENDING} or (
-        selections is not None and any(selections[name].paths is not None for name in checks)
+        selections is not None
+        and any(isinstance(files, DirectorySelection) or files.paths for files in selections.values())
     ):
         storage_limit = None
     return storage.record_details(
@@ -122,7 +145,7 @@ def _select_records(
 @unwrap_to_error
 def delete_records(
     *,
-    mode: ModeName | None = None,
+    selection: RecordSelection | None = None,
     check_names: Sequence[CheckName] = (),
     relation_filters: Sequence[RelationId] = (),
     filters: RecordFilters = RecordFilters(),
@@ -130,7 +153,7 @@ def delete_records(
 ) -> Result[RecordCount]:
     """Remove exactly the visible matches, treating record IDs as ordinary filters."""
     checks, selections = _resolve_record_selection(
-        mode=mode, check_names=check_names, relation_filters=relation_filters
+        selection=selection, check_names=check_names, relation_filters=relation_filters
     ).unwrap()
     if not checks:
         return Ok(RecordCount(0))

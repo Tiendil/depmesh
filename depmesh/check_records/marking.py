@@ -13,10 +13,10 @@ from depmesh.checks.entities import (
     CheckName,
     CheckReport,
     CheckStatus,
-    ModeName,
     RecordCount,
     RecordFilters,
     RecordId,
+    RecordSelection,
 )
 from depmesh.domain.entities import RelationId
 from depmesh.workspace import workspace
@@ -27,14 +27,14 @@ def mark_records(
     status: CheckStatus,
     *,
     report: CheckReport | None = None,
-    mode: ModeName | None = None,
+    selection: RecordSelection | None = None,
     check_names: Sequence[CheckName] = (),
     relation_filters: Sequence[RelationId] = (),
     filters: RecordFilters = RecordFilters(),
 ) -> Result[RecordCount]:
     """Apply one status to all matches. Only completed assessments take a report."""
     records = query_records(
-        mode=mode, check_names=check_names, relation_filters=relation_filters, filters=filters
+        selection=selection, check_names=check_names, relation_filters=relation_filters, filters=filters
     ).unwrap()
     checks = workspace.get().checks
 

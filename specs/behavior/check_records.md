@@ -92,8 +92,9 @@ Queries and filtered deletions MUST select current records by default and only o
 An obsolete selection MAY match several completed records for the same check and canonical pair, each with a different record identity.
 Selection MUST NOT discover relation pairs, observe file versions or run checkers.
 
-Without a mode, Depmesh MUST [filter configured checks by name and relation](./config.md#filtering-checks-by-name-and-relation) without resolving modes or running file selectors.
+Without a mode, Depmesh MUST [filter configured checks by name and relation](./config.md#filtering-checks-by-name-and-relation) without resolving modes.
 It MUST NOT inherit a scan's file selection.
+Only an explicit mode or a [directly requested selector](#direct-file-selection) MAY run a file selector.
 With an explicit mode, Depmesh MUST [resolve file selections](./config.md#resolving-file-selections) before accessing records.
 It MUST match the stored endpoints against [each check's own selection](./config.md#matching-a-pair-against-a-file-selection).
 If selection or a database read fails, Depmesh MUST propagate the failure without returning partial results.
@@ -110,6 +111,26 @@ A valid filter that matches no records MUST select no records.
 The second scan reports 20 pending records.
 An unfiltered summary counts all 500 and an unfiltered query returns all 500.
 Adding the `feature` mode to either command selects 20 if the selector still supplies the same paths.
+
+### Direct file selection
+
+A direct selection MUST apply the same file selection and [pair selection policy](./config.md#check-modes) to every participating check, regardless of its declared modes.
+The selection MUST match the stored endpoints in canonical order and combine with all other record filters.
+It MUST take effect before [frontier selection](#frontier), ordering and limits.
+Both matching endpoints or duplicate paths MUST NOT cause the same record to match more than once.
+
+Explicit file lists MUST match by normalized path, including missing paths.
+An empty list MUST match no records.
+For a named selector, Depmesh MUST validate the name against the active configuration and [run the selector](./config.md#file-selector-execution) only if at least one check participates.
+Selection failure MUST leave records and queue order unchanged.
+
+A directory MUST match exactly the stored paths strictly below it at any depth, using literal, case-sensitive path components.
+Directory matching MUST include missing paths and work even when the directory no longer exists.
+It MUST NOT enumerate the filesystem.
+The project root selects every stored file path.
+
+**Example:** For a directory selection of `@/src` with policy `target`, a record targeting `@/src/lib/old.py` matches even after the file is deleted.
+Records targeting `@/src` or `@/src2/old.py` do not match.
 
 ### Result age
 

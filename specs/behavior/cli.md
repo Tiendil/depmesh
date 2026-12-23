@@ -39,10 +39,10 @@ Each command MUST have a single accepted name.
 - `filesets list` — List fileset names and their property definitions.
 - `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
 - `checks scan [--mode NAME] [--check NAME]... [--relation ID]...` — Reconcile selected pairs with cached check records.
-- `checks summary [OPTIONS]` — Count current records across scans by check and status.
-- `checks query [OPTIONS]` — Read current or obsolete records of configured checks across scans.
-- `checks mark STATUS [OPTIONS]` — Record a result or return selected records to the queue.
-- `checks delete [OPTIONS]` — Remove selected records or all records of unconfigured checks.
+- `checks summary [OPTIONS] [ARTIFACT]...` — Count current records across scans by check and status.
+- `checks query [OPTIONS] [ARTIFACT]...` — Read current or obsolete records of configured checks across scans.
+- `checks mark STATUS [OPTIONS] [ARTIFACT]...` — Record a result or return selected records to the queue.
+- `checks delete [OPTIONS] [ARTIFACT]...` — Remove selected records or all records of unconfigured checks.
 - `cache clean [--global | --all]` — Clear the current project's cache by default.
 - `skill [DOCUMENT]` — Read built-in documentation.
 - `init` — Create a starter configuration.
@@ -327,11 +327,32 @@ With `--outdated`, both commands MUST select only visible obsolete results.
 The other filters MUST apply to the selected records in either case.
 `checks summary` and `checks mark` MUST reject `--outdated`.
 
+#### Direct file selection
+
+Each command that accepts record filters MUST allow an optional [direct file selection](./check_records.md#direct-file-selection) with exactly one `--match POLICY`.
+The policy MUST be one of the [pair selection policies](./config.md#check-modes).
+The caller MUST supply the selection in one of the following forms.
+
+- `ARTIFACT...` supplies one or more paths under the [artifact argument rules](#argument-artifact).
+  For `checks mark`, these paths MUST follow the new status.
+- `--directory PATH` selects descendants of a project directory.
+  The command MUST use the same path rules as for artifacts except that it MUST also accept trailing directory separators.
+- `--selector NAME` requests a declared [file selector](./config.md#file-selectors).
+- `--files-from -` reads standard input once in the [file selector output format](./config.md#file-selector-output), including its rules for relative paths and diagnostics.
+  An input read failure or invalid stream MUST be an environment error.
+
+A direct selection with its policy MUST satisfy the filter requirement for marking or deleting records.
+The command MUST reject a direct selection together with `--mode` or `--all`.
+It MUST reject repeated or conflicting direct selection options, a missing or repeated policy, and `--match` without a direct selection.
+The command MUST report these invalid combinations as argument errors.
+Unknown policies, undeclared selectors including `all`, and values other than `-` for `--files-from` MUST also be argument errors.
+The command MUST reject conflicting input sources before reading standard input or starting a selector.
+
 ### Summarize check records
 
 `checks summary` MUST report a [record summary](./check_records.md#record-summaries) for the supplied [filters](#check-record-filters).
 With no filters it MUST count all visible current records across scans.
-The command MUST reject positional arguments and options specific to querying or marking records.
+The command MUST reject options specific to querying or marking records.
 
 On success, every protocol MUST emit one cell of kind and type `check_summary`, even when the total is zero.
 Human and LLM output MUST use the same per-check rows and totals as [scan output](#scan-check-pairs), including check and status order.
@@ -353,7 +374,6 @@ The command MUST reject `--frontier` with `--outdated` as an argument error.
 Without `--frontier`, precedence MUST NOT restrict the results.
 The check's declared relation ID MUST determine precedence within the check regardless of which ID the caller uses to filter records.
 The optional `--limit N` MUST accept a positive integer and apply after [processing order](./check_records.md#processing-order).
-The command MUST reject positional arguments.
 
 **Example:** `depmesh checks query --status pending --status failed --frontier --limit 10` treats pending and failed records as unresolved and returns up to ten records that can be processed first.
 
@@ -404,6 +424,7 @@ The command MUST reject `--all` with `--mode` and MUST NOT accept `--limit`.
 
 `--report TEXT` MUST supply the same text to every matching record.
 `--report -` MUST read standard input once as UTF-8 and preserve the text, including line endings.
+The command MUST reject `--report -` with `--files-from -` as an argument error before reading standard input.
 The command MUST reject any report for `pending`.
 Invalid selections and disallowed status assignments MUST be argument errors.
 A report read or decoding failure MUST be an environment error.
@@ -425,7 +446,7 @@ For visible records, the command MUST require at least one [record filter](#chec
 Either `--mode NAME` or `--outdated` alone MUST count as a filter.
 `--all` MUST select all visible current records by default or all visible obsolete records with `--outdated`, subject to any other filters.
 The command MUST reject `--all` with `--mode`.
-It MUST reject positional arguments and query-only or mark-only options.
+It MUST reject query-only or mark-only options.
 
 `checks delete --unconfigured` MUST delete all records of checks absent from the loaded configuration.
 The command MUST reject `--unconfigured` with any record filter or `--all`.

@@ -7,7 +7,7 @@ import durationpy
 import typer
 from llm_tool_cli.core.entities import Identifier
 
-from depmesh.checks.entities import CheckName, ModeName
+from depmesh.checks.entities import CheckName, FileSelectorName, ModeName, PairSelectionPolicy
 from depmesh.domain.entities import ArtifactId, RelationId
 
 _DURATION_HINT = "Use a positive duration such as 1d12h or 2w. The suffix m means minutes and mm means 30-day months."
@@ -87,7 +87,60 @@ RecordModeOption = Annotated[
         "--mode",
         metavar="NAME",
         parser=lambda value: _parse_identifier(ModeName, value),
-        help="Run the mode's selectors and match stored endpoints. Omit to include records across modes.",
+        help="Use each check's mode and policy. Omit to include records across modes. Cannot be used with --match.",
+    ),
+]
+
+RecordArtifactsArgument = Annotated[
+    list[ArtifactId] | None,
+    typer.Argument(
+        metavar="[ARTIFACT]...",
+        parser=_parse_artifact,
+        help="Select paths relative to the current directory or starting with @/. Requires --match.",
+    ),
+]
+
+DirectoryOption = Annotated[
+    list[ArtifactId] | None,
+    typer.Option(
+        "--directory",
+        metavar="PATH",
+        parser=_parse_artifact,
+        help=(
+            "Select stored paths below PATH, including missing files. "
+            "Use @/ or the current directory. Requires --match."
+        ),
+    ),
+]
+
+SelectorOption = Annotated[
+    list[FileSelectorName] | None,
+    typer.Option(
+        "--selector",
+        metavar="NAME",
+        parser=lambda value: _parse_identifier(FileSelectorName, value),
+        help="Run one configured file selector for all selected checks. Requires --match.",
+    ),
+]
+
+FilesFromOption = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--files-from",
+        metavar="-",
+        help="Read one UTF-8 path per line from stdin, relative to the configuration root. Requires --match.",
+    ),
+]
+
+MatchOption = Annotated[
+    list[PairSelectionPolicy] | None,
+    typer.Option(
+        "--match",
+        metavar="POLICY",
+        help=(
+            "Match the canonical source, target, both or either. "
+            "Choose one input from ARTIFACT paths, --directory, --selector or --files-from -."
+        ),
     ),
 ]
 
@@ -97,11 +150,11 @@ StatusArgument = Annotated[
 ]
 
 ReportOption = Annotated[
-    str | None,
+    list[str] | None,
     typer.Option(
         "--report",
         metavar="TEXT",
-        help="For completed results, omit to keep each report. Supply text or use - to read UTF-8 from stdin.",
+        help="Omit to keep each report. Supply text or use - for UTF-8 stdin unless --files-from - reads it.",
     ),
 ]
 
@@ -109,7 +162,7 @@ AllRecordsOption = Annotated[
     bool,
     typer.Option(
         "--all",
-        help="Select all visible records in this scope. Other filters still apply. Cannot be combined with --mode.",
+        help="Select all visible records in this scope. Other filters apply. Cannot be used with --mode or --match.",
     ),
 ]
 

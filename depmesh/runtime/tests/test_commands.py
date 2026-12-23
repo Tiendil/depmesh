@@ -18,10 +18,13 @@ from depmesh.check_records.tests.helpers import queue
 from depmesh.checks import FileSelectorCache, file_selector_cache
 from depmesh.checks.entities import (
     PENDING,
+    CheckFileSelection,
     CheckName,
     CheckReport,
     CheckStatus,
+    DirectorySelection,
     ModeName,
+    PairSelectionPolicy,
     RecordFilters,
     RecordId,
     RecordLimit,
@@ -93,6 +96,23 @@ class TestNormalizeInputArtifacts:
         result = commands.normalize_input_artifacts([ArtifactId(".")], root, cwd=PathInput(root / "nested"))
 
         assert result.unwrap() == [ProjectPathId("@/nested")]
+
+    def test_file_paths_reject_trailing_separators_by_default(self, root: ProjectRootPath) -> None:
+        result = commands.normalize_input_artifacts([ArtifactId("@/src//")], root)
+
+        assert result.is_err(InvalidArguments)
+
+    def test_directory_paths_accept_trailing_separators(self, root: ProjectRootPath) -> None:
+        result = commands.normalize_input_artifacts([ArtifactId("@/src//")], root, allow_trailing_separator=True)
+
+        assert result.unwrap() == [ProjectPathId("@/src")]
+
+    def test_directory_error_preserves_trailing_separators(self, root: ProjectRootPath) -> None:
+        invalid = ArtifactId("@/../")
+
+        result = commands.normalize_input_artifacts([invalid], root, allow_trailing_separator=True)
+
+        assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path=invalid).format_message())]
 
     def test_empty_input(self, root: ProjectRootPath) -> None:
         assert commands.normalize_input_artifacts([], root).unwrap() == []
@@ -247,7 +267,7 @@ class TestSummarizeChecks:
         self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:
         mode, check = ModeName("feature"), CheckName("review")
-        result = commands.summarize_checks(cwd=project, mode=mode, check_names=[check])
+        result = commands.summarize_checks(cwd=project, selection=mode, check_names=[check])
 
         assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
         assert not collected_output.cells
@@ -364,7 +384,7 @@ class TestQueryChecks:
         self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:
         mode, check = ModeName("feature"), CheckName("review")
-        result = commands.query_checks(cwd=project, mode=mode, check_names=[check])
+        result = commands.query_checks(cwd=project, selection=mode, check_names=[check])
 
         assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
         assert collected_output.cells == []
@@ -382,6 +402,68 @@ class TestQueryChecks:
 
         assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path=invalid).format_message())]
         assert collected_output.cells == []
+
+
+@pytest.mark.usefixtures("workspace_scope")
+class TestNormalizeRecordArtifacts:
+    def test_normalizes_and_deduplicates_paths_even_when_missing(self, project: PathInput) -> None:
+        paths = [ArtifactId("../src/a.py"), ArtifactId("@/src/./a.py"), ArtifactId(str(project / "tests/a.py"))]
+
+        selection = commands.normalize_record_artifacts(
+            paths, policy=PairSelectionPolicy.both, cwd=PathInput(project / "tests")
+        ).unwrap()
+
+        assert selection == CheckFileSelection(
+            paths=frozenset({ProjectPathId("@/src/a.py"), ProjectPathId("@/tests/a.py")}),
+            policy=PairSelectionPolicy.both,
+        )
+
+    def test_empty_input_selects_no_files(self, project: PathInput) -> None:
+        selection = commands.normalize_record_artifacts([], policy=PairSelectionPolicy.source, cwd=project).unwrap()
+
+        assert selection.paths == frozenset()
+
+    def test_invalid_path_rejects_the_whole_selection(self, project: PathInput) -> None:
+        invalid = ArtifactId("@/../outside")
+
+        result = commands.normalize_record_artifacts(
+            [ArtifactId("README.md"), invalid], policy=PairSelectionPolicy.either, cwd=project
+        )
+
+        assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path=invalid).format_message())]
+
+
+@pytest.mark.usefixtures("workspace_scope")
+class TestNormalizeRecordDirectory:
+    @pytest.mark.parametrize(
+        ("directory", "expected"),
+        [(".", "@/tests"), ("../src/", "@/src"), ("@/src//", "@/src"), ("@/tests/../src/", "@/src"), ("@/", "@/")],
+    )
+    def test_normalizes_existing_and_missing_directories(
+        self, project: PathInput, directory: str, expected: str
+    ) -> None:
+        selection = commands.normalize_record_directory(
+            ArtifactId(directory), policy=PairSelectionPolicy.target, cwd=PathInput(project / "tests")
+        ).unwrap()
+
+        assert selection == DirectorySelection(directory=ProjectPathId(expected), policy=PairSelectionPolicy.target)
+
+    @pytest.mark.parametrize("invalid", ["", "@/../outside", "../outside", "/"])
+    def test_rejects_empty_or_outside_paths(self, project: PathInput, invalid: str) -> None:
+        result = commands.normalize_record_directory(
+            ArtifactId(invalid), policy=PairSelectionPolicy.source, cwd=project
+        )
+
+        assert result.is_err(InvalidArguments)
+
+    def test_rejects_a_symlink_in_the_project(self, project: PathInput) -> None:
+        (project / "link").symlink_to(project / "tests")
+
+        result = commands.normalize_record_directory(
+            ArtifactId("link"), policy=PairSelectionPolicy.target, cwd=project
+        )
+
+        assert result.is_err(InvalidArguments)
 
 
 class TestNormalizeRecordFilters:
@@ -487,7 +569,7 @@ class TestMarkChecks:
         self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:
         mode, check = ModeName("feature"), CheckName("review")
-        result = commands.mark_checks(PENDING, cwd=project, mode=mode, check_names=[check])
+        result = commands.mark_checks(PENDING, cwd=project, selection=mode, check_names=[check])
 
         assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
         assert not collected_output.cells
@@ -526,7 +608,7 @@ class TestDeleteChecks:
         mode, check = ModeName("feature"), CheckName("review")
         before = queue((check, "@/a", "@/doc"))
 
-        result = commands.delete_checks(cwd=project, mode=mode, check_names=[check])
+        result = commands.delete_checks(cwd=project, selection=mode, check_names=[check])
 
         assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
         assert not collected_output.cells

@@ -22,14 +22,18 @@ from depmesh.check_records import (
     summarize_records,
 )
 from depmesh.checks.entities import (
+    CheckFileSelection,
     CheckName,
     CheckReport,
     CheckStatus,
+    DirectorySelection,
     ModeName,
+    PairSelectionPolicy,
     RecordFilters,
     RecordId,
     RecordLimit,
     RecordQueryScope,
+    RecordSelection,
     ResultCutoff,
 )
 from depmesh.discovery.entities import DependencyMatches
@@ -99,7 +103,7 @@ def scan_checks(
 def summarize_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds RecordFilters.
     *,
     cwd: PathInput,
-    mode: ModeName | None = None,
+    selection: RecordSelection | None = None,
     check_names: Sequence[CheckName] = (),
     relation_filters: Sequence[RelationId] = (),
     sources: Sequence[ArtifactId] = (),
@@ -120,7 +124,7 @@ def summarize_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint
         older_than=older_than,
     ).unwrap()
     counts = summarize_records(
-        mode=mode, check_names=check_names, relation_filters=relation_filters, filters=filters
+        selection=selection, check_names=check_names, relation_filters=relation_filters, filters=filters
     ).unwrap()
     return output.get().emit([CheckSummaryCell(statuses_by_check=_ordered_status_counts(counts))])
 
@@ -142,7 +146,7 @@ def _ordered_status_counts(
 def query_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds RecordFilters.
     *,
     cwd: PathInput,
-    mode: ModeName | None = None,
+    selection: RecordSelection | None = None,
     check_names: Sequence[CheckName] = (),
     relation_filters: Sequence[RelationId] = (),
     sources: Sequence[ArtifactId] = (),
@@ -165,7 +169,7 @@ def query_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint nor
         older_than=older_than,
     ).unwrap()
     records = query_records(
-        mode=mode,
+        selection=selection,
         check_names=check_names,
         relation_filters=relation_filters,
         filters=filters,
@@ -188,7 +192,7 @@ def mark_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint norm
     *,
     cwd: PathInput,
     report: CheckReport | None = None,
-    mode: ModeName | None = None,
+    selection: RecordSelection | None = None,
     check_names: Sequence[CheckName] = (),
     relation_filters: Sequence[RelationId] = (),
     sources: Sequence[ArtifactId] = (),
@@ -209,7 +213,12 @@ def mark_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint norm
         older_than=older_than,
     ).unwrap()
     changed = mark_records(
-        status, report=report, mode=mode, check_names=check_names, relation_filters=relation_filters, filters=filters
+        status,
+        report=report,
+        selection=selection,
+        check_names=check_names,
+        relation_filters=relation_filters,
+        filters=filters,
     ).unwrap()
     return output.get().emit([check_mark_cell(changed)])
 
@@ -218,7 +227,7 @@ def mark_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint norm
 def delete_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds RecordFilters.
     *,
     cwd: PathInput,
-    mode: ModeName | None = None,
+    selection: RecordSelection | None = None,
     check_names: Sequence[CheckName] = (),
     relation_filters: Sequence[RelationId] = (),
     sources: Sequence[ArtifactId] = (),
@@ -240,7 +249,11 @@ def delete_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint no
         older_than=older_than,
     ).unwrap()
     removed = delete_records(
-        mode=mode, check_names=check_names, relation_filters=relation_filters, filters=filters, obsolete=obsolete
+        selection=selection,
+        check_names=check_names,
+        relation_filters=relation_filters,
+        filters=filters,
+        obsolete=obsolete,
     ).unwrap()
     return output.get().emit([check_delete_cell(removed)])
 
@@ -250,6 +263,26 @@ def delete_unconfigured_checks() -> Result[None]:
     """Report removals for check names absent from the active configuration."""
     removed = delete_unconfigured_records().unwrap()
     return output.get().emit([check_delete_cell(removed)])
+
+
+@unwrap_to_error
+def normalize_record_artifacts(
+    artifacts: Sequence[ArtifactId], *, policy: PairSelectionPolicy, cwd: PathInput
+) -> Result[CheckFileSelection]:
+    """Resolve explicit file arguments relative to the invocation directory."""
+    _, root = _artifact_query_context().unwrap()
+    paths = normalize_input_artifacts(artifacts, root, cwd=cwd).unwrap()
+    return Ok(CheckFileSelection(paths=frozenset(paths), policy=policy))
+
+
+@unwrap_to_error
+def normalize_record_directory(
+    directory: ArtifactId, *, policy: PairSelectionPolicy, cwd: PathInput
+) -> Result[DirectorySelection]:
+    """Allow a trailing directory separator without requiring the directory to exist."""
+    _, root = _artifact_query_context().unwrap()
+    (path,) = normalize_input_artifacts([directory], root, cwd=cwd, allow_trailing_separator=True).unwrap()
+    return Ok(DirectorySelection(directory=path, policy=policy))
 
 
 @unwrap_to_error
@@ -325,14 +358,24 @@ def _artifact_query_context() -> Result[tuple[Workspace, ProjectRootPath]]:
 
 @unwrap_to_error
 def normalize_input_artifacts(
-    artifacts: Sequence[ArtifactId], root: ProjectRootPath, *, cwd: PathInput | None = None
+    artifacts: Sequence[ArtifactId],
+    root: ProjectRootPath,
+    *,
+    cwd: PathInput | None = None,
+    allow_trailing_separator: bool = False,
 ) -> Result[list[ProjectPathId]]:
     """Resolve command arguments to distinct, sorted project identities."""
     identities: set[ProjectPathId] = set()
     for artifact in artifacts:
-        normalized = normalize_path(artifact, root, cwd=cwd)
+        candidate = artifact
+        if allow_trailing_separator and artifact.startswith("@/"):
+            candidate = ArtifactId("@/" + artifact.removeprefix("@/").rstrip("/"))
+        normalized = normalize_path(candidate, root, cwd=cwd)
         if normalized.is_err(InvalidProjectPath):
             (error,) = normalized.unwrap_err()
+            assert isinstance(error, InvalidProjectPath)
+            if candidate != artifact and error.path == candidate:
+                error = InvalidProjectPath(path=artifact)
             return Err([cli_errors.InvalidArguments(reason=error.format_message())])
         identities.add(normalized.unwrap())
     return Ok(sorted(identities))

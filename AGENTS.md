@@ -956,6 +956,7 @@ The following modules are its direct children.
   It combines mode resolution from `depmesh.checks` with relation filtering.
 - `depmesh.check_records` owns the check record lifecycle in the active workspace.
   It combines check and mode selection from `depmesh.workspace` with file selection from `depmesh.checks` independently of pair discovery.
+  For [direct file selection](../behavior/check_records.md#direct-file-selection), it validates requested selector names and supplies one selection and policy across the participating checks.
   It MUST resolve selections before requesting records from `depmesh.storage`.
   Only the [incremental scan](../behavior/check_records.md) discovers pairs and observes file versions.
   The scan determines which stored pairs and additional paths to examine.
@@ -965,7 +966,7 @@ The following modules are its direct children.
   Pair discovery and file observation MUST remain independent of persistence.
   The scan decides which records to invalidate or reuse and which new records to queue in which order.
   It MUST submit all record changes together and return typed [scan statistics](../behavior/check_records.md#scan-statistics) only after success.
-  [Record summaries](../behavior/check_records.md#record-summaries) MUST share check and mode selection with queries.
+  [Record summaries](../behavior/check_records.md#record-summaries) MUST share record selection with queries of current records.
   The module MUST preserve the participating checks in declaration order, including those with no matching records.
   [Record queries](../behavior/check_records.md#record-queries) select visible records, apply any resolved pair selection and determine processing order before limiting the results.
   When a query requests the [frontier](../behavior/check_records.md#frontier), the module MUST derive precedence from the active check definitions and the endpoints of all visible current records.
@@ -973,7 +974,7 @@ The following modules are its direct children.
   [Result updates](../behavior/check_records.md#recording-results) MUST share record selection with queries.
   The module MUST validate explicit record IDs and allowed statuses, determine which statuses or reports change and submit only those changes together.
   It MUST return the changed record count only after the changes succeed.
-  [Filtered deletion](../behavior/check_records.md#deleting-records) MUST share check and mode selection with queries and request the same current or obsolete records.
+  [Filtered deletion](../behavior/check_records.md#deleting-records) MUST share record selection with queries and request the same current or obsolete records.
   For deletion of hidden records, the module MUST supply the complete set of configured check names to preserve.
   The module MUST remain independent of command invocation, output and database representation.
 - `depmesh.storage` owns the [check record database](./storage.md), including cache access and transactions.
@@ -987,11 +988,12 @@ The following modules are its direct children.
   It coordinates fileset listing and inspection.
   It invokes `depmesh.check_records` and orders statuses for both scan statistics and record summaries.
   For record queries it combines stored details with the active check and canonical relation descriptions.
-  It normalizes the shared record filters and submits acknowledgements for result updates and deletions.
+  It normalizes the shared record filters, including explicit artifact and directory arguments, and submits acknowledgements for result updates and deletions.
   It MUST NOT access storage directly.
   It MUST NOT parse CLI arguments, select the output protocol, or write output.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.
-- `depmesh.cli` owns argument parsing, reading reports from standard input, runtime invocation, and integration with shared output and error handling.
+- `depmesh.cli` owns argument parsing, reading reports or file lists from standard input, runtime invocation, and integration with shared output and error handling.
+  It MUST validate the choice of input before reading standard input and use the path list parser from `depmesh.checks`.
 
 The `depmesh.filesets.selections` package is an internal component family owned directly by `depmesh.filesets`, not a separate architectural module.
 

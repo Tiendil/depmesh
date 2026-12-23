@@ -33,7 +33,8 @@ It MUST restrict matches to the supplied checks and apply the supplied ID, statu
 For a [result age](../behavior/check_records.md#result-age) filter, storage MUST select only completed records whose `updated_at` is strictly earlier than the cutoff supplied by the caller.
 Storage MUST support indexed lookups by record ID and by either canonical endpoint within a check so that a narrow selection does not require scanning all of that check's records.
 A supplied status or endpoint filter with no values in the [catalog](#catalog) MUST match no records.
-When the caller supplies [resolved file selections](../behavior/config.md#resolving-file-selections), storage MUST restrict the rows to matches for each check's own selection before counting, constructing record details or deleting records.
+When the caller supplies [resolved mode selections](../behavior/config.md#resolving-file-selections) or a [direct file selection](../behavior/check_records.md#direct-file-selection), storage MUST restrict the rows to matches for each check's selection before counting, constructing record details or deleting records.
+For a directory selection, storage MUST determine membership from stored endpoint paths independently of their current filesystem state.
 It MUST include each matching record once, even when both endpoints match an `either` policy.
 For [record summaries](../behavior/check_records.md#record-summaries), storage MUST group counts by check and stored status in the database without fetching individual record details or reports.
 For record details, it MUST derive the stored file states from the presence or absence of the corresponding digests and include any report.

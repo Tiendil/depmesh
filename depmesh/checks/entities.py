@@ -95,6 +95,18 @@ class CheckFileSelection(BaseEntity):
         return self.policy.matches(source_selected=source in self.paths, target_selected=target in self.paths)
 
 
+class DirectorySelection(BaseEntity):
+    """Match stored endpoints below a normalized project directory."""
+
+    directory: ProjectPathId
+    policy: PairSelectionPolicy
+
+
+type RecordFileSelection = CheckFileSelection | DirectorySelection
+# A named mode belongs to each check. A directly supplied selector and policy apply to every selected check.
+type RecordSelection = ModeName | CheckMode | RecordFileSelection
+
+
 class CheckName(Identifier):
     __slots__ = ()
 

@@ -4,13 +4,20 @@ from typing import ClassVar
 import pydantic
 from llm_tool_cli.core.entities import ExitCode
 
-from depmesh.checks.entities import CheckName, CheckStatus, RecordId
+from depmesh.checks.entities import CheckName, CheckStatus, FileSelectorName, RecordId
 from depmesh.core import errors as core_errors
 
 
 class EnvironmentError(core_errors.EnvironmentError):
     cli_exit_code: ClassVar[ExitCode] = ExitCode.invalid_arguments
     code: str = "check_record_error"
+
+
+class UnknownRecordSelector(EnvironmentError):
+    code: str = "unknown_record_selector"
+    message: str = "Unknown file selector `{error.selector}`."
+    ways_to_fix: list[str] = ["Use a name declared in the `file_selectors` table with --selector."]
+    selector: FileSelectorName
 
 
 class RecordNotCurrent(EnvironmentError):

@@ -18,6 +18,7 @@ from depmesh.checks.entities import (
     CheckName,
     CheckReport,
     CheckStatus,
+    DirectorySelection,
     PairSelectionPolicy,
     RecordDetails,
     RecordFilters,
@@ -228,12 +229,31 @@ class TestSelectionParameters:
 
         parameters = _selection_parameters(selections)
 
-        assert json.loads(parameters["mode_paths"] or "null") == {
+        assert json.loads(parameters["paths_by_check"] or "null") == {
             str(ids[REVIEW]): [ids[FIRST.target]],
             str(ids[AUDIT]): [],
         }
         assert json.loads(parameters["source_only"] or "null") == [ids[AUDIT]]
         assert json.loads(parameters["target_only"] or "null") == [ids[REVIEW]]
+
+    def test_shared_directories_keep_each_checks_policy(self) -> None:
+        nested = ProjectPathId("@/src/sub/a.py")
+        queue(FIRST.replace(source=nested), SECOND.replace(check=AUDIT, target=nested))
+        ids = get_catalog().ids
+        directory = ProjectPathId("@/src")
+        selections = {
+            REVIEW: DirectorySelection(directory=directory, policy=PairSelectionPolicy.source),
+            AUDIT: DirectorySelection(directory=directory, policy=PairSelectionPolicy.target),
+        }
+
+        parameters = _selection_parameters(selections)
+
+        assert json.loads(parameters["paths_by_check"] or "null") == {
+            str(ids[REVIEW]): [ids[nested]],
+            str(ids[AUDIT]): [ids[nested]],
+        }
+        assert json.loads(parameters["source_only"] or "null") == [ids[REVIEW]]
+        assert json.loads(parameters["target_only"] or "null") == [ids[AUDIT]]
 
 
 class TestMatchingRecords:
@@ -314,6 +334,39 @@ class TestCurrentRecordCounts:
 
 
 class TestRecordDetails:
+    @pytest.mark.parametrize(
+        ("policy", "indices"),
+        [
+            (PairSelectionPolicy.source, [0, 1]),
+            (PairSelectionPolicy.target, [0, 2]),
+            (PairSelectionPolicy.both, [0]),
+            (PairSelectionPolicy.either, [0, 1, 2]),
+        ],
+    )
+    def test_directory_selects_only_literal_stored_descendants_including_missing_files(
+        self, policy: PairSelectionPolicy, indices: list[int]
+    ) -> None:
+        directory = ProjectPathId("@/src_%[a]")
+        source = ProjectPathId("@/src_%[a]/sub/module")
+        target = ProjectPathId("@/src_%[a]/test")
+        queue(
+            SECOND.replace(source=source, target=target),
+            SECOND.replace(source=source),
+            SECOND.replace(target=target),
+            SECOND.replace(source=directory),
+            SECOND.replace(source=ProjectPathId("@/src_%[a]2/module")),
+            SECOND.replace(source=ProjectPathId("@/SRC_%[a]/module")),
+            SECOND.replace(source=ProjectPathId("@/src_X[a]/module")),
+            SECOND.replace(source=ProjectPathId("@/src_%a/module")),
+        )
+        before = read_records()
+        selection = DirectorySelection(directory=directory, policy=policy)
+
+        rows = record_details([REVIEW], selections={REVIEW: selection}).unwrap()
+
+        assert [row.record_id for row in rows] == [before[i].id for i in indices]
+        assert read_records() == before
+
     @pytest.mark.parametrize("obsolete", [False, True])
     @pytest.mark.parametrize("lookup", ["record", "source", "target"])
     def test_selective_lookup_skips_unrelated_pairs_in_the_same_check(self, lookup: str, obsolete: bool) -> None:

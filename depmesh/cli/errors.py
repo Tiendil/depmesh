@@ -5,6 +5,13 @@ class EnvironmentError(core_errors.EnvironmentError):
     code: str = "cli_error"
 
 
+class FileListReadFailed(EnvironmentError):
+    code: str = "file_list_read_failed"
+    message: str = "Could not read paths from standard input ({error.reason})."
+    ways_to_fix: list[str] = ["Supply UTF-8 paths on standard input or pass the paths as arguments."]
+    reason: str
+
+
 class ReportReadFailed(EnvironmentError):
     code: str = "report_read_failed"
     message: str = "Could not read the report from standard input ({error.reason})."

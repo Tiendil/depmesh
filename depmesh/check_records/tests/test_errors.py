@@ -1,8 +1,20 @@
 import pytest
 from llm_tool_cli.core.entities import ExitCode
 
-from depmesh.check_records.errors import RecordNotCurrent, StatusNotAllowed
-from depmesh.checks.entities import CheckName, CheckStatus, RecordId
+from depmesh.check_records.errors import RecordNotCurrent, StatusNotAllowed, UnknownRecordSelector
+from depmesh.checks.entities import CheckName, CheckStatus, FileSelectorName, RecordId
+
+
+class TestUnknownRecordSelector:
+    def test_as_record__identifies_the_requested_selector(self) -> None:
+        error = UnknownRecordSelector(selector=FileSelectorName("Changes"))
+
+        assert error.cli_exit_code == ExitCode.invalid_arguments
+        record = error.as_record()
+        assert record["code"] == "unknown_record_selector"
+        assert record["selector"] == "Changes"
+        assert "Changes" in error.format_message()
+        assert error.ways_to_fix
 
 
 class TestRecordNotCurrent:

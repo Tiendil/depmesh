@@ -153,7 +153,7 @@ Combine filters to narrow the results. Repeat `--check`, `--relation`, `--source
 
 Both relation IDs select the same records. The `source` and `target` always follow the canonical rule, even when the check uses the reverse ID.
 
-Omit `--mode` to include work from earlier scans without running selectors. Supply a single mode such as `--mode feature` to apply its current file selection and pair policy to stored endpoints. A query never discovers new pairs.
+Omit `--mode` to include work across modes. Supply a single mode such as `--mode feature` to apply each check's current file selection and pair policy to stored endpoints. A query never discovers new pairs.
 
 When all matches are pending, the oldest queued records come first. Otherwise, each status takes its position in its check's configured list. Removed statuses remain searchable and come last. The limit applies after ordering. With `--older-than`, a later query can return a different batch as more results cross the age threshold.
 
@@ -176,6 +176,27 @@ Automation emits one `check_record` per match. For example, `depmesh -p automati
 ```
 
 Use the numeric `ID` from the table or `record_id` from automation with `--record`. The generated `id` identifies only the output cell. Querying the same record again produces a new cell ID.
+
+### Select Records by File
+
+Use the same file filters with `checks summary`, `query`, `mark` and `delete`. Choose one input and one `--match` policy. This applies the same policy across checks, including checks without a default mode. Omit `--mode` and `--all`.
+
+- Pass one or more paths to select those files. For `mark`, put the new status first.
+- Use `--directory PATH` for all stored paths below a directory, including missing files. For example, `@/src` includes `@/src/lib/old.py` even after deletion and excludes `@/src2/old.py`.
+- Use `--selector NAME` to run a configured file selector once for the participating checks.
+- Use `--files-from -` to read one UTF-8 path per line from standard input. Supply a report as text if needed. Only one option can read standard input.
+
+Relative file and directory arguments start at the current directory. Paths from a selector or standard input start at the configuration root. All forms accept `@/` paths. In a path list, spaces are literal and an empty stream matches no records.
+
+Choose `source` or `target` to require that canonical endpoint, `both` to require both endpoints, or `either` to require at least one. Other filters still apply.
+
+```bash
+depmesh -p llm checks query --status pending --match either @/src/app.py
+depmesh -p llm checks summary --directory @/src --match target
+printf 'specs/python.md\nsrc/app.py\n' | depmesh -p llm checks query --files-from - --match both
+```
+
+For the single pending pair above, each command matches one record. With only `src/app.py` on standard input, the last command matches nothing.
 
 ### Find Records That Can Run First
 
@@ -219,7 +240,7 @@ depmesh -p llm checks mark passed --record 2 --record 3 --status pending
 
 With `--status pending`, Depmesh skips current records that already have results. Every supplied ID must still be visible and current, and every matching check must allow the new status. Otherwise the update fails and the entire batch stays unchanged.
 
-Supply at least one filter or use `--all` for all visible current records. Other filters still narrow `--all`. Use `--mode` on its own or with filters other than `--all`. Marking uses stored file versions without scanning.
+Supply at least one filter or use `--all` for all visible current records. Choose at most one of `--all`, `--mode` and a direct file selection with `--match`. Other filters still narrow the selection. Marking uses stored file versions without scanning.
 
 One supplied report applies to every match. Use separate commands for different statuses or different new reports. For a completed result, omit `--report` to keep each record's report, even when changing its status. Use `--report -` to read a UTF-8 report from standard input.
 
@@ -233,7 +254,7 @@ Requeued records go to the end of the queue in ascending record ID order. Alread
 
 ## Preview and Delete Check Records
 
-`checks delete` permanently removes matching records and their reports **without confirmation**. For configured checks, preview the selection with `checks query` in the same project and cache. Use the same filters and omit `--all` from the query. Each command evaluates its filters independently, including any mode selectors.
+`checks delete` permanently removes matching records and their reports **without confirmation**. For configured checks, preview the selection with `checks query` in the same project and cache. Use the same filters and omit `--all` from the query. Each command evaluates its filters independently, including any file selectors.
 
 To delete only reviewed records, repeat `--record` with their IDs. Depmesh skips missing, hidden or otherwise excluded IDs and still deletes every matching record. The query options `--limit` and `--frontier` cannot restrict a deletion.
 
@@ -261,7 +282,7 @@ depmesh -p automation checks delete --outdated --record 1
 
 To invalidate a checker's results after changing the checker, mark its current records pending and delete its obsolete results. Use the same `--check` filter for both commands.
 
-Supply a filter or `--all`. A mode alone counts as a filter. Use `--all` without a mode to remove all visible current records, or `--outdated` alone to remove all visible obsolete results. Other filters narrow either selection. If selection or deletion fails, the entire batch stays unchanged.
+Supply a filter or `--all`. A mode or a direct file selection with `--match` counts as a filter. Use `--all` alone to remove all visible current records, or `--outdated` alone to remove all visible obsolete results. Omit `--all` when using `--mode` or `--match`. If selection or deletion fails, the entire batch stays unchanged.
 
 **Hidden records** belong to checks absent from the selected configuration. Ordinary queries and deletions skip them. Restoring a check makes its retained records visible again.
 

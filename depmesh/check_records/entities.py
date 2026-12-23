@@ -4,13 +4,13 @@ from typing import NewType
 from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.checks.entities import CheckFileSelection, CheckName, CheckStatus, RecordIdentity
+from depmesh.checks.entities import CheckName, CheckStatus, RecordFileSelection, RecordIdentity
 from depmesh.discovery.entities import RelationPair
 from depmesh.domain.entities import FileDigest, RelationId
 
 type PairsByCheck = dict[CheckName, frozenset[RelationPair]]
 type PairsBySelection = dict[tuple[RelationId, frozenset[ProjectPathId] | None], frozenset[RelationPair]]
-type ResolvedRecordSelection = tuple[Collection[CheckName], Mapping[CheckName, CheckFileSelection] | None]
+type ResolvedRecordSelection = tuple[Collection[CheckName], Mapping[CheckName, RecordFileSelection] | None]
 FileCount = NewType("FileCount", int)
 
 

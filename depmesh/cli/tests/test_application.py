@@ -32,12 +32,35 @@ from llm_tool_cli.tool_cache.errors import LockTimeout
 from pytest_mock import MockerFixture
 from typer.testing import CliRunner
 
-from depmesh.check_records.errors import RecordNotCurrent, StatusNotAllowed
+from depmesh.check_records.errors import RecordNotCurrent, StatusNotAllowed, UnknownRecordSelector
 from depmesh.checks import FileSelectorCache, file_selector_cache
-from depmesh.checks.entities import CheckName, CheckStatus, FileSelectorName, ModeName, RecordId
-from depmesh.checks.errors import FileSelectorFailed, MissingCheckMode, UnknownCheck, UnknownRelationFilter
-from depmesh.cli.application import _read_report, _validate_config, app, initialize_settings, main
-from depmesh.cli.errors import ReportReadFailed
+from depmesh.checks.entities import (
+    CheckMode,
+    CheckName,
+    CheckStatus,
+    FileSelectorName,
+    ModeName,
+    PairSelectionPolicy,
+    RecordId,
+)
+from depmesh.checks.errors import (
+    FileSelectorFailed,
+    InvalidPathEncoding,
+    InvalidSelectedPath,
+    MissingCheckMode,
+    UnknownCheck,
+    UnknownRelationFilter,
+)
+from depmesh.cli.application import (
+    _read_file_list,
+    _read_report,
+    _record_selection,
+    _validate_config,
+    app,
+    initialize_settings,
+    main,
+)
+from depmesh.cli.errors import FileListReadFailed, ReportReadFailed
 from depmesh.core import errors as core_errors
 from depmesh.discovery import errors as discovery_errors
 from depmesh.domain.entities import RelationId
@@ -2106,6 +2129,8 @@ class TestScanChecks:
             ["--outdated"],
             ["--older-than", "1d"],
             ["--selector", "changes"],
+            ["--files-from", "-"],
+            ["--directory", "@/src"],
             ["--match", "both"],
             ["--policy", "both"],
             ["@/src/a.py"],
@@ -2406,6 +2431,86 @@ def aged_results(scanned: list[str], mocker: MockerFixture) -> list[str]:
     return scanned
 
 
+class TestReadFileList:
+    @pytest.mark.parametrize(
+        ("data", "paths"),
+        [(b"", set()), ("café\r\n@/café\nsrc/./a.py".encode(), {"@/café", "@/src/a.py"})],
+    )
+    def test_reads_selector_bytes_without_text_decoding_by_the_stream(
+        self, mocker: MockerFixture, data: bytes, paths: set[str]
+    ) -> None:
+        with TextIOWrapper(BytesIO(data), encoding="ascii") as stream:
+            mocker.patch.object(sys, "stdin", stream)
+            assert _read_file_list().unwrap() == paths
+
+    def test_unavailable_stdin_reports_a_file_list_read_failure(self, mocker: MockerFixture) -> None:
+        mocker.patch.object(sys, "stdin", None)
+
+        assert _read_file_list().is_err(FileListReadFailed)
+
+    def test_closed_stdin_reports_a_file_list_read_failure(self, mocker: MockerFixture) -> None:
+        with TextIOWrapper(BytesIO()) as stream:
+            stream.close()
+            mocker.patch.object(sys, "stdin", stream)
+            assert _read_file_list().is_err(FileListReadFailed)
+
+    def test_read_failure_preserves_the_cause(self, mocker: MockerFixture) -> None:
+        stream = mocker.patch.object(sys, "stdin")
+        stream.buffer.read.side_effect = PermissionError("access denied")
+
+        (error,) = _read_file_list().unwrap_err()
+
+        assert isinstance(error, FileListReadFailed)
+        assert "access denied" in error.reason
+        assert isinstance(error.cause, PermissionError)
+
+
+class TestRecordSelection:
+    @pytest.mark.parametrize("mode", [None, ModeName("feature")])
+    def test_omitting_direct_inputs_preserves_the_requested_mode(self, tmp_path: Path, mode: ModeName | None) -> None:
+        selection = _record_selection(
+            cwd=PathInput(tmp_path),
+            mode=mode,
+            artifacts=None,
+            directory=None,
+            selector=None,
+            files_from=None,
+            match=None,
+        )
+
+        assert selection.unwrap() == mode
+
+    def test_keeps_the_requested_selector_and_policy_for_resolution(self, tmp_path: Path) -> None:
+        selector = FileSelectorName("changes")
+        selection = _record_selection(
+            cwd=PathInput(tmp_path),
+            mode=None,
+            artifacts=None,
+            directory=None,
+            selector=[selector],
+            files_from=None,
+            match=[PairSelectionPolicy.target],
+        )
+
+        assert selection.unwrap() == CheckMode(files=selector, policy=PairSelectionPolicy.target)
+
+    def test_conflict_precedes_reading_stdin(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        stdin = mocker.patch.object(sys, "stdin")
+
+        result = _record_selection(
+            cwd=PathInput(tmp_path),
+            mode=None,
+            artifacts=None,
+            directory=None,
+            selector=[FileSelectorName("changes")],
+            files_from=["-"],
+            match=[PairSelectionPolicy.source],
+        )
+
+        assert result.is_err(cli_errors.InvalidArguments)
+        stdin.buffer.read.assert_not_called()
+
+
 class TestSummarizeChecks:
     def test_group_help_lists_summary(self) -> None:
         result = CliRunner().invoke(app, ["checks", "--help"])
@@ -2416,7 +2521,7 @@ class TestSummarizeChecks:
     @pytest.mark.parametrize(
         "arguments",
         [
-            ["42"],
+            ["--selector", "2_bad"],
             ["--limit", "1"],
             ["--frontier"],
             ["--outdated"],
@@ -2461,6 +2566,9 @@ class TestSummarizeChecks:
         ("filters", "checks"),
         [
             (["--mode", "feature"], ["audit"]),
+            (["@/src/b.py", "--match", "source", "--status", "failed"], ["audit", "review"]),
+            (["--selector", "changes", "--match", "source"], ["audit", "review"]),
+            (["--directory", "@/tests", "--match", "both"], ["audit", "review"]),
             (["--check", "review", "-r", "tested_by"], ["review"]),
             (["--check", "review", "--check", "audit", "--status", "failed"], ["audit", "review"]),
             (["--source", "@/src/a.py", "--source", "@/src/missing.py"], ["audit", "review"]),
@@ -2487,6 +2595,16 @@ class TestSummarizeChecks:
                 "statuses": dict(Counter(row["status"] for row in rows)),
                 "content": None,
             }
+        ]
+
+    def test_empty_stdin_keeps_participating_checks_with_zero_counts(self, scanned: list[str]) -> None:
+        (summary,) = check_payloads(scanned, "summary", "--files-from", "-", "--match", "either", stdin=b"")
+
+        assert summary["pairs"] == 0
+        assert summary["statuses"] == {}
+        assert summary["checks"] == [
+            {"check": "audit", "pairs": 0, "statuses": {}},
+            {"check": "review", "pairs": 0, "statuses": {}},
         ]
 
     def test_age_counts_only_unchanged_results(self, aged_results: list[str]) -> None:
@@ -2525,6 +2643,88 @@ class TestSummarizeChecks:
 
 
 class TestQueryChecks:
+    @pytest.mark.parametrize(
+        ("policy", "indices"),
+        [("source", [0, 2]), ("target", [1, 3]), ("either", [0, 1, 2, 3]), ("both", [])],
+    )
+    def test_positional_artifacts_match_canonical_endpoints_in_queue_order(
+        self, scanned: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy: str, indices: list[int]
+    ) -> None:
+        monkeypatch.chdir(tmp_path / "src")
+        rows = check_payloads(scanned, "query")
+
+        matches = check_payloads(scanned, "query", "@/tests/test_b.py", "a.py", "./a.py", "--match", policy)
+
+        assert matches == [rows[i] for i in indices]
+
+    def test_stdin_paths_start_at_the_configuration_root(
+        self, scanned: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path / "src")
+        rows = check_payloads(scanned, "query")
+        paths = b"src/a.py\r\nsrc/./a.py\n@/tests/test_a.py"
+
+        matches = check_payloads(scanned, "query", "--files-from", "-", "--match", "both", stdin=paths)
+
+        assert matches == [rows[0], rows[2]]
+
+    @pytest.mark.parametrize(("directory", "policy"), [("@/src/", "source"), ("@/", "both")])
+    def test_directory_matches_stored_paths_after_the_directory_disappears(
+        self, scanned: list[str], tmp_path: Path, directory: str, policy: str
+    ) -> None:
+        rows = check_payloads(scanned, "query")
+        (tmp_path / "src").rename(tmp_path / "moved")
+
+        assert check_payloads(scanned, "query", "--directory", directory, "--match", policy) == rows
+
+    def test_direct_selector_applies_across_checks_before_frontier_and_limit(
+        self, dependent_checks: list[str]
+    ) -> None:
+        _, _, _, review_b = check_payloads(dependent_checks, "query")
+        filters = ["--selector", "changes", "--match", "source", "--status", "pending", "--frontier", "--limit", "1"]
+
+        assert check_payloads(dependent_checks, "query", *filters) == [review_b]
+
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            ["42"],
+            ["--selector", "changes"],
+            ["--directory", "@/src"],
+            ["--files-from", "-"],
+            ["--match", "source"],
+            ["--mode", "full", "--match", "both"],
+            ["--mode", "full", "--selector", "changes", "--match", "source"],
+            ["@/src/a.py", "--directory", "@/src", "--match", "source"],
+            ["--directory", "@/src", "--selector", "changes", "--match", "source"],
+            ["--files-from", "paths.txt", "--match", "either"],
+        ],
+    )
+    def test_rejects_missing_or_conflicting_selection_arguments(
+        self, scanned: list[str], arguments: list[str]
+    ) -> None:
+        result = CliRunner().invoke(app, [*scanned, "-p", "automation", "checks", "query", *arguments], input=b"\xff")
+
+        assert result.exit_code == 1
+        assert not result.stderr
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert (error["type"], error["code"]) == ("error", "invalid_arguments")
+        assert "--all" not in str(error["content"])
+
+    @pytest.mark.parametrize("name", ["Changes", "all"])
+    def test_direct_selector_must_be_declared(self, scanned: list[str], name: str) -> None:
+        selection = ["--selector", name, "--match", "source"]
+
+        result = CliRunner().invoke(app, [*scanned, "-p", "automation", "checks", "query", *selection])
+
+        assert result.exit_code == 1
+        assert not result.stderr
+        (error,) = cell_payloads(json_lines(result.stdout))
+        expected = UnknownRecordSelector(selector=FileSelectorName(name))
+        assert (error["type"], error["code"], error["selector"]) == ("error", expected.code, name)
+        assert expected.format_message() in str(error["content"])
+        assert "--selector" in str(error["content"])
+
     def test_outdated_rejects_frontier_even_when_no_records_are_obsolete(self, scanned: list[str]) -> None:
         result = CliRunner().invoke(app, [*scanned, "-p", "automation", "checks", "query", "--outdated", "--frontier"])
 
@@ -2592,6 +2792,8 @@ class TestQueryChecks:
         ("option", "value"),
         [
             ("--mode", "2_bad"),
+            ("--selector", "2_bad"),
+            ("--match", "any"),
             ("--check", "2_bad"),
             ("--relation", "2_bad"),
             ("--record", "0"),
@@ -2616,7 +2818,7 @@ class TestQueryChecks:
         assert not result.stdout
         assert option in result.stderr
 
-    @pytest.mark.parametrize("argument", ["42", "--unconfigured"])
+    @pytest.mark.parametrize("argument", ["--all", "--unconfigured"])
     def test_rejects_unsupported_arguments(self, argument: str) -> None:
         result = CliRunner().invoke(app, ["-p", "automation", "checks", "query", argument])
 
@@ -2771,10 +2973,19 @@ class TestQueryChecks:
         assert not result.stdout
         assert not result.stderr
 
-    @pytest.mark.parametrize("option", ["--source", "--target"])
-    def test_invalid_path_preserves_original_spelling(self, scanned: list[str], option: str) -> None:
-        invalid = "@/src/../../outside.py"
-        result = CliRunner().invoke(app, [*scanned, "-p", "automation", "checks", "query", option, invalid])
+    @pytest.mark.parametrize(
+        ("options", "invalid"),
+        [
+            (["--source"], "@/src/../../outside.py"),
+            (["--target"], "@/src/../../outside.py"),
+            (["--match", "source"], "@/src/../../outside.py"),
+            (["--match", "source", "--directory"], "@/../"),
+        ],
+    )
+    def test_invalid_path_preserves_original_spelling(
+        self, scanned: list[str], options: list[str], invalid: str
+    ) -> None:
+        result = CliRunner().invoke(app, [*scanned, "-p", "automation", "checks", "query", *options, invalid])
 
         assert result.exit_code == 1
         assert not result.stderr
@@ -2856,7 +3067,7 @@ class TestMarkChecks:
             ["passed", "--all", "--limit", "1"],
             ["passed", "--all", "--frontier"],
             ["passed", "--all", "--outdated"],
-            ["passed", "--all", "extra"],
+            ["passed", "--match", "any"],
         ],
     )
     def test_rejects_malformed_arguments_and_query_only_options(self, arguments: list[str]) -> None:
@@ -2872,6 +3083,11 @@ class TestMarkChecks:
             ["passed"],
             ["failed", "--report", "details"],
             ["passed", "--all", "--mode", "full"],
+            ["passed", "--all", "extra", "--match", "source"],
+            ["passed", "--all", "--match", "target"],
+            ["passed", "--files-from", "-", "--match", "either", "--report", "-"],
+            ["passed", "--report", "-", "--report", "text", "--files-from", "-", "--match", "either"],
+            ["passed", "--files-from", "-", "--mode", "full", "--match", "source"],
             ["pending", "--all", "--report", ""],
             ["pending", "--all", "--report", "-"],
         ],
@@ -2895,6 +3111,9 @@ class TestMarkChecks:
             (["--all", "--check", "review"], [2, 3]),
             (["--status", "failed"], []),
             (["--mode", "feature"], [1]),
+            (["a.py", "../tests/test_a.py", "--match", "both"], [0, 2]),
+            (["--selector", "changes", "--match", "source"], [1, 3]),
+            (["--directory", ".", "--match", "source", "--check", "review"], [2, 3]),
             (["--check", "audit"], [0, 1]),
             (["--relation", "links"], []),
             (["-r", "tested_by", "--relation", "links"], [0, 1, 2, 3]),
@@ -2947,6 +3166,19 @@ class TestMarkChecks:
         rows = check_payloads(scanned, "query", "--status", "failed")
         assert [row["report"] for row in rows] == [report, report]
 
+    @pytest.mark.parametrize("reports", [["--report", "details"], ["--report", "first", "--report", "details"]])
+    def test_stdin_selection_uses_the_last_literal_report(self, scanned: list[str], reports: list[str]) -> None:
+        rows = check_payloads(scanned, "query")
+        filters = ["--files-from", "-", "--match", "target", *reports]
+
+        (marked,) = check_payloads(scanned, "mark", "failed", *filters, stdin=b"tests/test_a.py\n")
+
+        assert marked["records_changed"] == 2
+        assert check_payloads(scanned, "query", "--status", "failed") == [
+            {**rows[i], "status": "failed", "report": "details"} for i in (0, 2)
+        ]
+        assert check_payloads(scanned, "query", "--status", "pending") == [rows[1], rows[3]]
+
     def test_invalid_stdin_preserves_records_and_suppresses_summary(self, scanned: list[str]) -> None:
         before = check_payloads(scanned, "query")
         args = [*scanned, "-p", "automation", "checks", "mark", "failed", "--all", "--report", "-"]
@@ -2959,9 +3191,10 @@ class TestMarkChecks:
         assert error["code"] == ReportReadFailed(reason="").code
         assert check_payloads(scanned, "query") == before
 
-    def test_unavailable_record_rejects_the_entire_request(self, scanned: list[str]) -> None:
+    @pytest.mark.parametrize("selection", [[], ["--files-from", "-", "--match", "either"]])
+    def test_unavailable_record_rejects_the_entire_request(self, scanned: list[str], selection: list[str]) -> None:
         before = check_payloads(scanned, "query")
-        filters = ["--record", str(before[0]["record_id"]), "--record", "999"]
+        filters = [*selection, "--record", str(before[0]["record_id"]), "--record", "999"]
         result = CliRunner().invoke(app, [*scanned, "-p", "automation", "checks", "mark", "passed", *filters])
 
         assert result.exit_code == 1
@@ -3047,7 +3280,7 @@ class TestDeleteChecks:
     @pytest.mark.parametrize(
         "arguments",
         [
-            ["42"],
+            ["--selector", "2_bad"],
             ["--limit", "1"],
             ["--frontier"],
             ["--report", "details"],
@@ -3071,6 +3304,17 @@ class TestDeleteChecks:
         [
             [],
             ["--all", "--mode", "full"],
+            ["--directory", "", "--match", "either"],
+            ["--all", "--selector", "changes", "--match", "source"],
+            ["--directory", "@/src", "--directory", "@/", "--match", "both"],
+            ["--selector", "changes", "--selector", "changes", "--match", "source"],
+            ["--files-from", "-", "--files-from", "-", "--match", "source"],
+            ["@/src/a.py", "--match", "target", "--match", "either"],
+            ["--all", "--match", "either"],
+            ["--unconfigured", "@/src/a.py", "--match", "source"],
+            ["--unconfigured", "--directory", "@/src", "--match", "source"],
+            ["--unconfigured", "--selector", "changes", "--match", "source"],
+            ["--unconfigured", "--files-from", "-", "--match", "source"],
             ["--unconfigured", "--all"],
             ["--unconfigured", "--outdated"],
             ["--unconfigured", "--mode", "feature"],
@@ -3107,6 +3351,10 @@ class TestDeleteChecks:
             (["--all", "--check", "review"], [2, 3]),
             (["--status", "failed"], []),
             (["--mode", "feature"], [1]),
+            (["a.py", "--match", "source"], [0, 2]),
+            (["--selector", "changes", "--match", "target"], []),
+            (["--directory", "../tests/", "--match", "target", "--source", "b.py"], [1, 3]),
+            (["--files-from", "-", "--match", "either"], []),
             (["--relation", "links"], []),
             (["-r", "tested_by", "--relation", "links"], [0, 1, 2, 3]),
             (["--source", "a.py"], [0, 2]),
@@ -3130,6 +3378,26 @@ class TestDeleteChecks:
         assert deleted == [{"type": "check_delete", "records_removed": len(indices), "content": None}]
         assert check_payloads(scanned, "query") == [row for i, row in enumerate(rows) if i not in indices]
 
+    @pytest.mark.parametrize(
+        ("invalid", "expected"),
+        [(b"\xff", InvalidPathEncoding(line=2)), (b"../outside", InvalidSelectedPath(line=2, path="../outside"))],
+    )
+    def test_malformed_stdin_rejects_all_paths_before_deletion(
+        self, scanned: list[str], invalid: bytes, expected: InvalidPathEncoding | InvalidSelectedPath
+    ) -> None:
+        before = check_payloads(scanned, "query")
+        args = [*scanned, "-p", "automation", "checks", "delete", "--files-from", "-", "--match", "source"]
+
+        result = CliRunner().invoke(app, args, input=b"src/a.py\n" + invalid)
+
+        assert result.exit_code == 3
+        assert not result.stderr
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert (error["type"], error["code"], error["line"]) == ("error", expected.code, 2)
+        assert "--files-from -" in str(error["content"])
+        assert expected.format_message() in str(error["content"])
+        assert check_payloads(scanned, "query") == before
+
     @pytest.mark.parametrize("scope", [[], ["--outdated"]], ids=["current", "obsolete"])
     def test_age_deletes_only_previewed_visible_results(
         self, aged_results: list[str], tmp_path: Path, scope: list[str]
@@ -3152,8 +3420,11 @@ class TestDeleteChecks:
         path.write_text(original)
         assert check_payloads(aged_results, "query", *scope) == survivors
 
+    @pytest.mark.parametrize(
+        "selection", [["--mode", "feature"], ["--directory", "@/src", "--match", "source", "--check", "audit"]]
+    )
     def test_deleting_one_previewed_result_prevents_reuse_only_for_that_check_on_revert(
-        self, scanned: list[str], tmp_path: Path
+        self, scanned: list[str], tmp_path: Path, selection: list[str]
     ) -> None:
         source = tmp_path / "src/b.py"
         check_payloads(scanned, "mark", "failed", "--source", "@/src/b.py", "--report", "details")
@@ -3161,7 +3432,7 @@ class TestDeleteChecks:
         source.write_text("changed")
         check_payloads(scanned, "scan", "--mode", "full")
         current = check_payloads(scanned, "query")
-        filters = ["--outdated", "--mode", "feature", "--status", "failed", "-r", "tested_by"]
+        filters = ["--outdated", *selection, "--status", "failed", "-r", "tested_by"]
 
         assert check_payloads(scanned, "query", "--outdated") == [audit, review]
         assert check_payloads(scanned, "query", *filters) == [audit]

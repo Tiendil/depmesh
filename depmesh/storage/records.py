@@ -13,13 +13,14 @@ from sqlite_utils import Database
 
 from depmesh.checks.entities import (
     PENDING,
-    CheckFileSelection,
     CheckName,
     CheckReport,
     CheckStatus,
+    DirectorySelection,
     RecordCount,
     RecordCounts,
     RecordDetails,
+    RecordFileSelection,
     RecordFilters,
     RecordId,
     RecordIdentity,
@@ -103,23 +104,36 @@ def current_record_pairs(checks: Collection[CheckName]) -> Result[CurrentRecordP
         return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
 
 
-def _selection_parameters(selections: Mapping[CheckName, CheckFileSelection] | None) -> dict[str, str | None]:
+def _selection_parameters(selections: Mapping[CheckName, RecordFileSelection] | None) -> dict[str, str | None]:
     """Bind path IDs per restricted check and identify when a single endpoint suffices."""
     ids = get_catalog().ids
     paths: dict[int, list[int]] = {}
+    directories: dict[ProjectPathId, list[int]] = {}
     source_only = []
     target_only = []
     for name, selection in (selections or {}).items():
-        if selection.paths is None or name not in ids:
+        if name not in ids:
             continue
         check = ids[name]
-        paths[check] = [ids[path] for path in selection.paths if path in ids]
+        if isinstance(selection, DirectorySelection):
+            directory = selection.directory
+            if directory not in directories:
+                # Only endpoint IDs can match. Keep missing and obsolete paths, and treat glob characters literally.
+                prefix = directory.removesuffix("/") + "/"
+                directories[directory] = [
+                    key for path, key in ids.items() if path.startswith(prefix) and path != prefix
+                ]
+            paths[check] = directories[directory]
+        elif selection.paths is None:
+            continue
+        else:
+            paths[check] = [ids[path] for path in selection.paths if path in ids]
         if selection.policy.matches(source_selected=True, target_selected=False):
             source_only.append(check)
         if selection.policy.matches(source_selected=False, target_selected=True):
             target_only.append(check)
     return {
-        "mode_paths": json.dumps(paths) if paths else None,
+        "paths_by_check": json.dumps(paths) if paths else None,
         "source_only": json.dumps(source_only),
         "target_only": json.dumps(target_only),
     }
@@ -128,7 +142,7 @@ def _selection_parameters(selections: Mapping[CheckName, CheckFileSelection] | N
 def _matching_records(
     checks: Collection[CheckName],
     filters: RecordFilters,
-    selections: Mapping[CheckName, CheckFileSelection] | None,
+    selections: Mapping[CheckName, RecordFileSelection] | None,
     *,
     obsolete: bool,
     select: LiteralString,
@@ -137,7 +151,7 @@ def _matching_records(
     query = ["""
         WITH selected_paths AS (
             SELECT CAST(s.key AS INTEGER) AS check_id, p.value AS path_id
-            FROM json_each(:mode_paths) AS s, json_each(s.value) AS p
+            FROM json_each(:paths_by_check) AS s, json_each(s.value) AS p
         ), eligible AS (
         """]
     if obsolete:
@@ -179,8 +193,8 @@ def _matching_records(
         parameters["updated_before"] = max(filters.updated_before, -(2**63))
     query.append("""
               AND (
-                  :mode_paths IS NULL
-                  OR c.check_id NOT IN (SELECT CAST(key AS INTEGER) FROM json_each(:mode_paths))
+                  :paths_by_check IS NULL
+                  OR c.check_id NOT IN (SELECT CAST(key AS INTEGER) FROM json_each(:paths_by_check))
                   OR ((c.check_id, c.source_id) IN selected_paths
                       AND (c.check_id, c.target_id) IN selected_paths)
                   OR (c.check_id IN (SELECT value FROM json_each(:source_only))
@@ -199,7 +213,7 @@ def current_record_counts(
     checks: Collection[CheckName],
     *,
     filters: RecordFilters = RecordFilters(),
-    selections: Mapping[CheckName, CheckFileSelection] | None = None,
+    selections: Mapping[CheckName, RecordFileSelection] | None = None,
 ) -> Result[RecordCounts]:
     """Count matching current records by check and stored status, omitting empty groups."""
     db = get_database().unwrap()
@@ -227,7 +241,7 @@ def record_details(
     checks: Collection[CheckName],
     *,
     filters: RecordFilters = RecordFilters(),
-    selections: Mapping[CheckName, CheckFileSelection] | None = None,
+    selections: Mapping[CheckName, RecordFileSelection] | None = None,
     obsolete: bool = False,
     limit: RecordLimit | None = None,
 ) -> Result[list[RecordDetails]]:
@@ -417,7 +431,7 @@ def delete_records(
     checks: Collection[CheckName],
     *,
     filters: RecordFilters = RecordFilters(),
-    selections: Mapping[CheckName, CheckFileSelection] | None = None,
+    selections: Mapping[CheckName, RecordFileSelection] | None = None,
     obsolete: bool = False,
 ) -> Result[RecordCount]:
     """Delete the matching versions and let their mappings and reports cascade."""

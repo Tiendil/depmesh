@@ -11,7 +11,17 @@ from depmesh.check_records.errors import RecordNotCurrent, StatusNotAllowed
 from depmesh.check_records.marking import mark_records
 from depmesh.check_records.tests.helpers import queue
 from depmesh.checks import FileSelectorCache, file_selector_cache
-from depmesh.checks.entities import PENDING, CheckName, CheckReport, CheckStatus, ModeName, RecordFilters, RecordId
+from depmesh.checks.entities import (
+    PENDING,
+    CheckFileSelection,
+    CheckName,
+    CheckReport,
+    CheckStatus,
+    ModeName,
+    PairSelectionPolicy,
+    RecordFilters,
+    RecordId,
+)
 from depmesh.checks.errors import FileSelectorFailed, MissingCheckMode
 from depmesh.domain.entities import RelationId
 from depmesh.storage.errors import CheckDatabaseError
@@ -29,9 +39,16 @@ HIDDEN = ("hidden", "@/src/a.py", "@/README.md")
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestMarkRecords:
+    @pytest.mark.parametrize(
+        "selection",
+        [
+            ModeName("feature"),
+            CheckFileSelection(paths=frozenset({ProjectPathId("@/tests/a.py")}), policy=PairSelectionPolicy.target),
+        ],
+    )
     @pytest.mark.parametrize("obsolete", [False, True])
-    def test_only_a_current_id_can_be_excluded_by_the_mode_without_failing_the_batch(
-        self, project: PathInput, obsolete: bool
+    def test_only_a_current_id_can_be_excluded_by_file_selection_without_failing_the_batch(
+        self, project: PathInput, obsolete: bool, selection: ModeName | CheckFileSelection
     ) -> None:
         match, excluded = queue(COVERAGE, ("coverage", "@/src/b.py", "@/tests/b.py"))
         seed_completed_result(excluded.id, "failed", "keep")
@@ -42,7 +59,7 @@ class TestMarkRecords:
         filters = RecordFilters(record_ids=frozenset({RecordId(match.id), RecordId(excluded.id)}))
 
         with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            result = mark_records(CheckStatus("passed"), mode=ModeName("feature"), filters=filters)
+            result = mark_records(CheckStatus("passed"), selection=selection, filters=filters)
 
         if obsolete:
             assert result.unwrap_err() == [RecordNotCurrent(record_id=RecordId(excluded.id))]
@@ -79,7 +96,10 @@ class TestMarkRecords:
 
         with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
             count = mark_records(
-                CheckStatus("passed"), mode=ModeName("default"), relation_filters=[RelationId("docs")], filters=filters
+                CheckStatus("passed"),
+                selection=ModeName("default"),
+                relation_filters=[RelationId("docs")],
+                filters=filters,
             ).unwrap()
 
         assert count == 1
@@ -95,7 +115,7 @@ class TestMarkRecords:
         (project / "changes.py").write_text("print('src/a.py')")
 
         with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            count = mark_records(CheckStatus("passed"), mode=ModeName("default")).unwrap()
+            count = mark_records(CheckStatus("passed"), selection=ModeName("default")).unwrap()
 
         assert count == 2
         assert {row.id: row.status for row in read_records()} == {
@@ -134,7 +154,7 @@ class TestMarkRecords:
         filters = RecordFilters(record_ids=frozenset({missing}))
 
         with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            result = mark_records(CheckStatus("passed"), filters=filters, mode=ModeName("feature"))
+            result = mark_records(CheckStatus("passed"), filters=filters, selection=ModeName("feature"))
 
         assert result.unwrap_err() == [RecordNotCurrent(record_id=missing)]
         assert read_records() == before
@@ -213,7 +233,7 @@ class TestMarkRecords:
 
     def test_mode_errors_precede_relation_exclusion(self) -> None:
         review, mode = CheckName("review"), ModeName("feature")
-        result = mark_records(PENDING, mode=mode, check_names=[review], relation_filters=[RelationId("tests")])
+        result = mark_records(PENDING, selection=mode, check_names=[review], relation_filters=[RelationId("tests")])
 
         assert result.unwrap_err() == [MissingCheckMode(check=review, mode=mode)]
         assert not runtime_config.get().cache_dir.exists()
@@ -221,7 +241,7 @@ class TestMarkRecords:
     def test_propagates_selector_failure_before_opening_storage(self, project: PathInput) -> None:
         (project / "changes.py").write_text("raise SystemExit(7)")
         with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            result = mark_records(PENDING, mode=ModeName("feature"))
+            result = mark_records(PENDING, selection=ModeName("feature"))
 
         assert result.unwrap_err() == [FileSelectorFailed(scope=("file selector `changes`",), returncode=7, stderr="")]
         assert not runtime_config.get().cache_dir.exists()
