@@ -4,6 +4,7 @@ import json
 import sqlite3
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
+from typing import LiteralString
 
 import pydantic
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
@@ -16,6 +17,8 @@ from depmesh.checks.entities import (
     CheckName,
     CheckReport,
     CheckStatus,
+    RecordCount,
+    RecordCounts,
     RecordDetails,
     RecordFilters,
     RecordId,
@@ -30,6 +33,7 @@ from depmesh.storage.errors import CheckDatabaseError
 
 _pairs = pydantic.TypeAdapter(frozenset[RelationPair])
 _current_pair = pydantic.TypeAdapter(tuple[CheckName, RecordId, RelationPair])
+_count_group = pydantic.TypeAdapter(tuple[CheckName, CheckStatus])
 
 
 def _catalog_ids(words: Collection[str] | None) -> str | None:
@@ -121,6 +125,83 @@ def _selection_parameters(selections: Mapping[CheckName, CheckFileSelection] | N
     }
 
 
+def _matching_current_records(
+    checks: Collection[CheckName],
+    filters: RecordFilters,
+    selections: Mapping[CheckName, CheckFileSelection] | None,
+    *,
+    select: LiteralString,
+) -> tuple[str, dict[str, str | None]]:
+    """Apply a fixed SELECT to the same filtered records for detail reads and grouped counts."""
+    query = ["""
+        WITH selected_paths AS (
+            SELECT CAST(s.key AS INTEGER) AS check_id, p.value AS path_id
+            FROM json_each(:mode_paths) AS s, json_each(s.value) AS p
+        ), matches AS (
+            SELECT r.*
+            FROM current_records AS c
+            JOIN check_records AS r ON r.id = c.record_id
+            WHERE c.check_id IN (SELECT value FROM json_each(:checks))
+        """]
+    # Direct predicates let SQLite use the record ID and endpoint indexes.
+    parameters = _selection_parameters(selections)
+    parameters["checks"] = _catalog_ids(checks)
+    if filters.sources:
+        query.append("AND c.source_id IN (SELECT value FROM json_each(:sources))")
+        parameters["sources"] = _catalog_ids(filters.sources)
+    if filters.targets:
+        query.append("AND c.target_id IN (SELECT value FROM json_each(:targets))")
+        parameters["targets"] = _catalog_ids(filters.targets)
+    if filters.statuses:
+        query.append("AND r.status_id IN (SELECT value FROM json_each(:statuses))")
+        parameters["statuses"] = _catalog_ids(filters.statuses)
+    if filters.record_ids:
+        query.append("AND c.record_id IN (SELECT value FROM json_each(:records))")
+        parameters["records"] = json.dumps(list(filters.record_ids))
+    query.append("""
+              AND (
+                  :mode_paths IS NULL
+                  OR c.check_id NOT IN (SELECT CAST(key AS INTEGER) FROM json_each(:mode_paths))
+                  OR ((c.check_id, c.source_id) IN selected_paths
+                      AND (c.check_id, c.target_id) IN selected_paths)
+                  OR (c.check_id IN (SELECT value FROM json_each(:source_only))
+                      AND (c.check_id, c.source_id) IN selected_paths)
+                  OR (c.check_id IN (SELECT value FROM json_each(:target_only))
+                      AND (c.check_id, c.target_id) IN selected_paths)
+              )
+        )
+        """)
+    query.append(select)
+    return "\n".join(query), parameters
+
+
+@unwrap_to_error
+def current_record_counts(
+    checks: Collection[CheckName],
+    *,
+    filters: RecordFilters = RecordFilters(),
+    selections: Mapping[CheckName, CheckFileSelection] | None = None,
+) -> Result[RecordCounts]:
+    """Count matching current records by check and stored status, omitting empty groups."""
+    db = get_database().unwrap()
+    try:
+        query, parameters = _matching_current_records(
+            checks,
+            filters,
+            selections,
+            select="SELECT check_id, status_id, count(*) FROM matches GROUP BY check_id, status_id",
+        )
+        rows = db.execute(query, parameters)
+        words = get_catalog().words
+        counts: RecordCounts = {}
+        for check_id, status_id, count in rows:
+            check, status = _count_group.validate_python((words.get(check_id), words.get(status_id)))
+            counts.setdefault(check, {})[status] = RecordCount(count)
+        return Ok(counts)
+    except (sqlite3.DatabaseError, pydantic.ValidationError) as error:
+        return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
+
+
 @unwrap_to_error
 def current_record_details(
     checks: Collection[CheckName],
@@ -133,49 +214,21 @@ def current_record_details(
     db = get_database().unwrap()
     try:
         words = get_catalog().words
-        query = ["""
-            WITH selected_paths AS (
-                SELECT CAST(s.key AS INTEGER) AS check_id, p.value AS path_id
-                FROM json_each(:mode_paths) AS s, json_each(s.value) AS p
-            )
-            SELECT r.id, c.check_id, c.source_id, r.source_digest IS NULL,
-                   c.target_id, r.target_digest IS NULL, r.status_id, p.report
-            FROM current_records AS c
-            JOIN check_records AS r ON r.id = c.record_id
+        query, parameters = _matching_current_records(
+            checks,
+            filters,
+            selections,
+            select="""
+            SELECT r.id, r.check_id, r.source_id, r.source_digest IS NULL,
+                   r.target_id, r.target_digest IS NULL, r.status_id, p.report
+            FROM matches AS r
             LEFT JOIN check_reports AS p ON p.record_id = r.id
-            WHERE c.check_id IN (SELECT value FROM json_each(:checks))
-            """]
-        # Direct predicates let SQLite use the record ID and endpoint indexes.
-        parameters = _selection_parameters(selections)
-        parameters["checks"] = _catalog_ids(checks)
-        if filters.sources:
-            query.append("AND c.source_id IN (SELECT value FROM json_each(:sources))")
-            parameters["sources"] = _catalog_ids(filters.sources)
-        if filters.targets:
-            query.append("AND c.target_id IN (SELECT value FROM json_each(:targets))")
-            parameters["targets"] = _catalog_ids(filters.targets)
-        if filters.statuses:
-            query.append("AND r.status_id IN (SELECT value FROM json_each(:statuses))")
-            parameters["statuses"] = _catalog_ids(filters.statuses)
-        if filters.record_ids:
-            query.append("AND c.record_id IN (SELECT value FROM json_each(:records))")
-            parameters["records"] = json.dumps(list(filters.record_ids))
-        query.append("""
-              AND (
-                  :mode_paths IS NULL
-                  OR c.check_id NOT IN (SELECT CAST(key AS INTEGER) FROM json_each(:mode_paths))
-                  OR ((c.check_id, c.source_id) IN selected_paths
-                      AND (c.check_id, c.target_id) IN selected_paths)
-                  OR (c.check_id IN (SELECT value FROM json_each(:source_only))
-                      AND (c.check_id, c.source_id) IN selected_paths)
-                  OR (c.check_id IN (SELECT value FROM json_each(:target_only))
-                      AND (c.check_id, c.target_id) IN selected_paths)
-              )
             ORDER BY r.updated_at, r.id
             LIMIT :limit
-            """)
+            """,
+        )
         rows = db.execute(
-            "\n".join(query),
+            query,
             {
                 **parameters,
                 # SQLite binds signed 64-bit integers. A negative LIMIT means no bound.

@@ -34,11 +34,13 @@ from depmesh.storage.records import (
     _catalog_ids,
     _enqueue,
     _id_for,
+    _matching_current_records,
     _queue_timestamp,
     _read_current_records,
     _selection_parameters,
     _write,
     apply,
+    current_record_counts,
     current_record_details,
     current_record_pairs,
     current_records,
@@ -229,6 +231,64 @@ class TestSelectionParameters:
         }
         assert json.loads(parameters["source_only"] or "null") == [ids[AUDIT]]
         assert json.loads(parameters["target_only"] or "null") == [ids[REVIEW]]
+
+
+class TestMatchingCurrentRecords:
+    def test_intersects_checks_with_filters_and_each_checks_selection(self) -> None:
+        queue(FIRST, SECOND, FIRST.replace(source=ProjectPathId("@/other")), FIRST.replace(check=AUDIT))
+        first = read_records()[0]
+        selection = CheckFileSelection(paths=frozenset({FIRST.target}), policy=PairSelectionPolicy.target)
+        filters = RecordFilters(sources=frozenset({FIRST.source}))
+
+        query, parameters = _matching_current_records(
+            [REVIEW], filters, {REVIEW: selection}, select="SELECT id FROM matches"
+        )
+
+        assert list(get_database().unwrap().execute(query, parameters)) == [(first.id,)]
+
+
+class TestCurrentRecordCounts:
+    def test_fetches_one_row_per_check_and_exact_status_without_reading_reports(self, mocker: MockerFixture) -> None:
+        queue(FIRST, SECOND, FIRST.replace(check=AUDIT), SECOND.replace(check=AUDIT))
+        seed_completed_result(read_records()[-1].id, " needs review ", "details")
+        before = read_records()
+        connection = get_database().unwrap().conn
+        fetched = mocker.patch.object(connection, "row_factory", side_effect=lambda _, row: row)
+        connection.set_authorizer(
+            lambda action, table, *_: (
+                sqlite3.SQLITE_DENY
+                if action == sqlite3.SQLITE_READ and table == "check_reports"
+                else sqlite3.SQLITE_OK
+            )
+        )
+        try:
+            counts = current_record_counts([AUDIT, REVIEW, REVIEW, CheckName("unknown")]).unwrap()
+        finally:
+            connection.set_authorizer(None)
+
+        assert counts == {REVIEW: {PENDING: 2}, AUDIT: {PENDING: 1, " needs review ": 1}}
+        assert fetched.call_count == 3
+        assert read_records() == before
+
+    def test_counts_each_matching_record_once_and_omits_empty_groups(self) -> None:
+        queue(FIRST, SECOND, FIRST.replace(check=AUDIT))
+        selection = CheckFileSelection(
+            paths=frozenset({FIRST.source, FIRST.target}), policy=PairSelectionPolicy.either
+        )
+        filters = RecordFilters(targets=frozenset({FIRST.target}))
+        selections = {REVIEW: selection, AUDIT: selection.replace(paths=frozenset())}
+
+        assert current_record_counts([REVIEW, AUDIT], filters=filters, selections=selections).unwrap() == {
+            REVIEW: {PENDING: 1}
+        }
+        assert current_record_counts([]).unwrap() == {}
+
+    def test_reports_read_failure(self, unreadable_database: None) -> None:
+        (error,) = current_record_counts([REVIEW]).unwrap_err()
+
+        assert isinstance(error, CheckDatabaseError)
+        assert error.path == database_path()
+        assert isinstance(error.cause, sqlite3.DatabaseError)
 
 
 class TestCurrentRecordDetails:

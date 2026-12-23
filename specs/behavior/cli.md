@@ -38,6 +38,7 @@ Each command MUST have a single accepted name.
 - `filesets list` — List fileset names and their property definitions.
 - `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
 - `checks scan [--mode NAME] [--check NAME]... [--relation ID]...` — Reconcile selected pairs with cached check records.
+- `checks summary [OPTIONS]` — Count current records across scans by check and status.
 - `checks query [OPTIONS]` — Read current records of configured checks across scans.
 - `checks mark STATUS [OPTIONS]` — Record a result or return selected records to the queue.
 - `cache clean [--global | --all]` — Clear the current project's cache by default.
@@ -293,8 +294,8 @@ For example, two checks that select the same single pair of distinct paths in an
 
 ### Check record filters
 
-`checks query` and `checks mark` MUST apply the same [record selection](./check_records.md#record-selection) in the selected project's cache.
-Both MUST accept the following repeatable filters.
+`checks summary`, `checks query` and `checks mark` MUST apply the same [record selection](./check_records.md#record-selection) in the selected project's cache.
+Each command MUST accept the following repeatable filters.
 
 - `--check NAME` selects a configured check.
 - `--relation ID` or `-r ID` selects checks for either direction of a configured relation.
@@ -304,6 +305,24 @@ Both MUST accept the following repeatable filters.
 
 The optional `--mode NAME` MUST apply the named mode to stored endpoints.
 Omitting it MUST leave the selection unrestricted by mode, including for checks without a default mode.
+
+### Summarize check records
+
+`checks summary` MUST report a [record summary](./check_records.md#record-summaries) for the supplied [filters](#check-record-filters).
+With no filters it MUST count all visible current records across scans.
+The command MUST reject positional arguments and options specific to querying or marking records.
+
+On success, every protocol MUST emit one cell of kind and type `check_summary`, even when the total is zero.
+Human and LLM output MUST use the same per-check rows and totals as [scan output](#scan-check-pairs), including check and status order.
+Automation MUST use the same `checks`, `pairs` and `statuses` fields as scan output, with the generated `id` and null `content`.
+All protocols MUST omit the counts of files examined and records created or removed.
+When no checks participate, the summary MUST contain no check entries, zero pairs and no statuses.
+
+**Example:** After both checks in the scan example receive results, `depmesh -p automation checks summary --status failed` reports one failure if only `review` failed.
+
+```jsonl
+{"checks":[{"check":"review","pairs":1,"statuses":{"failed":1}},{"check":"audit","pairs":0,"statuses":{}}],"content":null,"id":"<id-1>","pairs":1,"statuses":{"failed":1},"type":"check_summary"}
+```
 
 ### Query check records
 

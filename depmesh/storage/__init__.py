@@ -3,6 +3,7 @@
 from depmesh.storage.database import Storage, selected_cache, storage
 from depmesh.storage.records import (
     apply,
+    current_record_counts,
     current_record_details,
     current_record_pairs,
     current_records,
@@ -15,6 +16,7 @@ from depmesh.storage.records import (
 __all__ = [
     "Storage",
     "apply",
+    "current_record_counts",
     "current_record_details",
     "current_record_pairs",
     "current_records",

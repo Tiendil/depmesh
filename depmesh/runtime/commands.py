@@ -11,7 +11,7 @@ from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, normal
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
 
-from depmesh.check_records import mark_records, query_records, scan
+from depmesh.check_records import mark_records, query_records, scan, summarize_records
 from depmesh.checks.entities import CheckName, CheckReport, CheckStatus, ModeName, RecordFilters, RecordId, RecordLimit
 from depmesh.discovery.entities import DependencyMatches
 from depmesh.discovery.errors import UnknownRelationFilter
@@ -23,6 +23,7 @@ from depmesh.protocol.cells import (
     CheckRecordContext,
     CheckRecordsCell,
     CheckScanCell,
+    CheckSummaryCell,
     DependenciesCell,
     FilesetCell,
     FilesetMembershipsCell,
@@ -65,19 +66,49 @@ def scan_checks(
 ) -> Result[None]:
     """Present the committed scan statistics in configured status order."""
     result = scan(mode, check_names=check_names, relation_filters=relation_filters).unwrap()
-    checks = workspace.get().checks
-    statuses_by_check = {}
-    for name, counts in result.statuses_by_check.items():
-        configured = checks[name].statuses
-        order = (*configured, *sorted(counts.keys() - set(configured)))
-        statuses_by_check[name] = {status: counts[status] for status in order if status in counts}
     summary = CheckScanCell(
-        statuses_by_check=statuses_by_check,
+        statuses_by_check=_ordered_status_counts(result.statuses_by_check),
         files_examined=result.files_examined,
         records_created=result.records_created,
         records_removed=result.records_removed,
     )
     return output.get().emit([summary])
+
+
+@unwrap_to_error
+def summarize_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds RecordFilters.
+    *,
+    cwd: PathInput,
+    mode: ModeName | None = None,
+    check_names: Sequence[CheckName] = (),
+    relation_filters: Sequence[RelationId] = (),
+    sources: Sequence[ArtifactId] = (),
+    targets: Sequence[ArtifactId] = (),
+    statuses: Sequence[CheckStatus] = (),
+    record_ids: Sequence[RecordId] = (),
+) -> Result[None]:
+    """Present current record counts across scans, including an empty selection."""
+    _, root = _artifact_query_context().unwrap()
+    filters = normalize_record_filters(
+        root=root, cwd=cwd, sources=sources, targets=targets, statuses=statuses, record_ids=record_ids
+    ).unwrap()
+    counts = summarize_records(
+        mode=mode, check_names=check_names, relation_filters=relation_filters, filters=filters
+    ).unwrap()
+    return output.get().emit([CheckSummaryCell(statuses_by_check=_ordered_status_counts(counts))])
+
+
+def _ordered_status_counts(
+    counts_by_check: Mapping[CheckName, Mapping[CheckStatus, int]],
+) -> dict[CheckName, dict[CheckStatus, int]]:
+    """Keep check order and list removed statuses alphabetically after configured ones."""
+    checks = workspace.get().checks
+    statuses_by_check = {}
+    for name, counts in counts_by_check.items():
+        configured = checks[name].statuses
+        order = (*configured, *sorted(counts.keys() - set(configured)))
+        statuses_by_check[name] = {status: counts[status] for status in order if status in counts}
+    return statuses_by_check
 
 
 @unwrap_to_error
@@ -152,7 +183,7 @@ def normalize_record_filters(
     statuses: Sequence[CheckStatus],
     record_ids: Sequence[RecordId],
 ) -> Result[RecordFilters]:
-    """Match stored values identically when previewing and marking records."""
+    """Match stored values identically for summaries, queries and updates."""
     return Ok(
         RecordFilters(
             sources=frozenset(normalize_input_artifacts(sources, root, cwd=cwd).unwrap()),

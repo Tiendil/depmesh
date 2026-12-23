@@ -1,10 +1,11 @@
 """Select stored check records without discovering pairs or observing files."""
 
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 
 from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
 
 from depmesh import storage
+from depmesh.check_records.entities import ResolvedRecordSelection
 from depmesh.check_records.frontier import frontier_ids
 from depmesh.check_records.query import resolve_check_selections
 from depmesh.checks.entities import (
@@ -12,12 +13,49 @@ from depmesh.checks.entities import (
     CheckDefinitions,
     CheckName,
     ModeName,
+    RecordCounts,
     RecordDetails,
     RecordFilters,
     RecordLimit,
 )
 from depmesh.domain.entities import RelationId
 from depmesh.workspace import workspace
+
+
+@unwrap_to_error
+def _resolve_record_selection(
+    *,
+    mode: ModeName | None,
+    check_names: Sequence[CheckName],
+    relation_filters: Sequence[RelationId],
+) -> Result[ResolvedRecordSelection]:
+    """Return checks that can match and keep every participating mode selection for summaries."""
+    if mode is None:
+        checks = workspace.get().select_checks(check_names=check_names, relation_filters=relation_filters).unwrap()
+        return Ok((checks.keys(), None))
+
+    selections = resolve_check_selections(mode, check_names=check_names, relation_filters=relation_filters).unwrap()
+    candidates = [name for name, selection in selections.items() if selection.paths is None or selection.paths]
+    return Ok((candidates, selections))
+
+
+@unwrap_to_error
+def summarize_records(
+    *,
+    mode: ModeName | None = None,
+    check_names: Sequence[CheckName] = (),
+    relation_filters: Sequence[RelationId] = (),
+    filters: RecordFilters = RecordFilters(),
+) -> Result[RecordCounts]:
+    """Count current matches in check declaration order, including checks with no matches."""
+    checks, selections = _resolve_record_selection(
+        mode=mode, check_names=check_names, relation_filters=relation_filters
+    ).unwrap()
+    counts: RecordCounts = {}
+    if checks:
+        counts = storage.current_record_counts(checks, filters=filters, selections=selections).unwrap()
+    participating = checks if selections is None else selections.keys()
+    return Ok({name: counts.get(name, {}) for name in participating})
 
 
 @unwrap_to_error
@@ -60,15 +98,9 @@ def _select_records(
     storage_limit: RecordLimit | None,
 ) -> Result[list[RecordDetails]]:
     """Select matching records in storage order, limiting the read only when safe."""
-    checks: Collection[CheckName]
-    selections = None
-    if mode is None:
-        checks = workspace.get().select_checks(check_names=check_names, relation_filters=relation_filters).unwrap()
-    else:
-        selections = resolve_check_selections(
-            mode, check_names=check_names, relation_filters=relation_filters
-        ).unwrap()
-        checks = [name for name, selection in selections.items() if selection.paths is None or selection.paths]
+    checks, selections = _resolve_record_selection(
+        mode=mode, check_names=check_names, relation_filters=relation_filters
+    ).unwrap()
     if not checks:
         return Ok([])
 

@@ -31,6 +31,7 @@ from depmesh.filesets import FilesetDefinition, GlobSelection, PropertyTemplate
 from depmesh.protocol.cells import (
     CheckRecordsCell,
     CheckScanCell,
+    CheckSummaryCell,
     DependenciesCell,
     FilesetCell,
     FilesetMembershipsCell,
@@ -190,6 +191,61 @@ class TestScanChecks:
 
         assert result.is_err(InvalidProjectPath)
         assert collected_output.cells == []
+
+
+@pytest.mark.usefixtures("workspace_scope")
+class TestOrderedStatusCounts:
+    def test_orders_only_stored_statuses_and_keeps_empty_checks(self) -> None:
+        counts = commands._ordered_status_counts(
+            {
+                CheckName("review"): {},
+                CheckName("coverage"): {
+                    CheckStatus("z"): 2,
+                    PENDING: 1,
+                    CheckStatus("a"): 3,
+                    CheckStatus("failed"): 4,
+                },
+            }
+        )
+
+        assert [(name, list(row.items())) for name, row in counts.items()] == [
+            ("review", []),
+            ("coverage", [("failed", 4), ("pending", 1), ("a", 3), ("z", 2)]),
+        ]
+
+
+@pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
+class TestSummarizeChecks:
+    def test_normalizes_both_endpoints_and_submits_one_summary(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        queue(("coverage", "@/src/a.py", "@/tests/a.py"), ("coverage", "@/src/a.py", "@/tests/b.py"))
+
+        commands.summarize_checks(
+            cwd=PathInput(project / "tests"),
+            relation_filters=[RelationId("tested_by")],
+            sources=[ArtifactId("../src/a.py")],
+            targets=[ArtifactId("./a.py"), ArtifactId("@/tests/a.py")],
+        ).unwrap()
+
+        (cell,) = collected_output.cells
+        assert isinstance(cell, CheckSummaryCell)
+        assert cell.statuses_by_check == {"coverage": {PENDING: 1}}
+
+    def test_invalid_path_suppresses_summary(self, project: PathInput, collected_output: CollectingEmitter) -> None:
+        result = commands.summarize_checks(cwd=project, sources=[ArtifactId("@/../outside")])
+
+        assert result.is_err(InvalidArguments)
+        assert not collected_output.cells
+
+    def test_selection_failure_suppresses_summary(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        mode, check = ModeName("feature"), CheckName("review")
+        result = commands.summarize_checks(cwd=project, mode=mode, check_names=[check])
+
+        assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
+        assert not collected_output.cells
 
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")

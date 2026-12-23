@@ -9,10 +9,16 @@ from llm_tool_cli.paths import PathInput, ProjectPathId
 from pytest_mock import MockerFixture
 
 from depmesh import storage
-from depmesh.check_records.listing import _order_records, _select_records, query_records
+from depmesh.check_records.listing import (
+    _order_records,
+    _resolve_record_selection,
+    _select_records,
+    query_records,
+    summarize_records,
+)
 from depmesh.check_records.tests.helpers import queue
 from depmesh.checks import FileSelectorCache, file_selector_cache
-from depmesh.checks.entities import PENDING, CheckName, ModeName, RecordFilters, RecordId, RecordLimit
+from depmesh.checks.entities import PENDING, CheckName, CheckStatus, ModeName, RecordFilters, RecordId, RecordLimit
 from depmesh.checks.errors import FileSelectorFailed, MissingCheckMode, UnknownCheck, UnknownRelationFilter
 from depmesh.domain.entities import RelationId
 from depmesh.storage.errors import CheckDatabaseError
@@ -40,6 +46,83 @@ def status_order(workspace_scope: None) -> Iterator[None]:
     validate_declarations(config).unwrap()
     with workspace.scope(construct_workspace(config)):
         yield
+
+
+class TestResolveRecordSelection:
+    def test_no_mode_intersects_check_and_relation_filters_without_selectors(self) -> None:
+        checks, selections = _resolve_record_selection(
+            mode=None,
+            check_names=[CheckName("coverage"), CheckName("review")],
+            relation_filters=[RelationId("docs")],
+        ).unwrap()
+
+        assert list(checks) == ["review"]
+        assert selections is None
+
+    def test_empty_selections_participate_but_cannot_match(self, project: PathInput) -> None:
+        (project / "changes.py").write_text("")
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            checks, selections = _resolve_record_selection(
+                mode=ModeName("default"), check_names=(), relation_filters=()
+            ).unwrap()
+
+        assert list(checks) == ["documentation"]
+        assert selections is not None
+        assert [(name, selection.paths) for name, selection in selections.items()] == [
+            ("documentation", None),
+            ("review", frozenset()),
+            ("coverage", frozenset()),
+        ]
+
+
+class TestSummarizeRecords:
+    def test_counts_only_visible_current_records_in_declaration_order_without_changing_them(self) -> None:
+        _, review, obsolete, _ = queue(
+            ("hidden", "@/a", "@/doc"),
+            ("review", "@/a", "@/doc"),
+            ("coverage", "@/a", "@/test"),
+            ("documentation", "@/a", "@/doc"),
+        )
+        seed_completed_result(review.id, " old ", "details")
+        seed_completed_result(obsolete.id, "passed", "retained")
+        storage.apply(delete=(), deactivate=[RecordId(obsolete.id)], reactivate=(), enqueue=()).unwrap()
+        before = read_records()
+
+        assert list(summarize_records().unwrap().items()) == [
+            ("documentation", {PENDING: 1}),
+            ("review", {" old ": 1}),
+            ("coverage", {}),
+        ]
+        filters = RecordFilters(statuses=frozenset({CheckStatus(" old ")}))
+        assert summarize_records(filters=filters).unwrap() == {
+            "documentation": {},
+            "review": {" old ": 1},
+            "coverage": {},
+        }
+        assert read_records() == before
+
+    def test_empty_mode_selection_retains_participants_without_opening_storage(self, project: PathInput) -> None:
+        (project / "changes.py").write_text("")
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            assert summarize_records(mode=ModeName("feature")).unwrap() == {"coverage": {}}
+
+        assert not runtime_config.get().cache_dir.exists()
+
+    def test_selector_failure_precedes_opening_storage(self, project: PathInput) -> None:
+        (project / "changes.py").write_text("raise SystemExit(7)")
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            (error,) = summarize_records(mode=ModeName("default")).unwrap_err()
+
+        assert isinstance(error, FileSelectorFailed)
+        assert not runtime_config.get().cache_dir.exists()
+
+    def test_propagates_database_failure_without_returning_zero_counts(
+        self, project: PathInput, mocker: MockerFixture
+    ) -> None:
+        failure = CheckDatabaseError(path=project / "db.sqlite3", reason="unreadable")
+        mocker.patch.object(storage, "current_record_counts", return_value=Err([failure]))
+
+        assert summarize_records().unwrap_err() == [failure]
 
 
 class TestQueryRecords:

@@ -28,12 +28,14 @@ A failed migration MUST remain pending and prevent further use in that invocatio
 
 Storage MUST enforce foreign keys.
 It MUST provide typed access to current records, previously stored pairs and individual record identities.
-For [record selection](../behavior/check_records.md#record-selection), storage MUST return the current records of the supplied checks matching the supplied ID, status and endpoint filters.
+For [record selection](../behavior/check_records.md#record-selection), storage MUST apply the same filters to current record details and counts.
+It MUST restrict matches to the supplied checks and apply the supplied ID, status and endpoint filters.
 Storage MUST support indexed lookups by record ID and by either canonical endpoint within a check so that a narrow selection does not require scanning all of that check's records.
 A supplied status or endpoint filter with no values in the [catalog](#catalog) MUST match no records.
-When the caller supplies [resolved file selections](../behavior/config.md#resolving-file-selections), storage MUST restrict the rows it fetches to matches for each check's own selection before constructing record details.
-It MUST return each matching record once, even when both endpoints match an `either` policy.
-It MUST derive the stored file states from the presence or absence of the corresponding digests and include any report.
+When the caller supplies [resolved file selections](../behavior/config.md#resolving-file-selections), storage MUST restrict the rows it fetches to matches for each check's own selection before counting or constructing record details.
+It MUST include each matching record once, even when both endpoints match an `either` policy.
+For [record summaries](../behavior/check_records.md#record-summaries), storage MUST group counts by check and stored status in the database without fetching individual record details or reports.
+For record details, it MUST derive the stored file states from the presence or absence of the corresponding digests and include any report.
 It MUST return these details in ascending `(updated_at, id)` order so the caller can preserve that order for ties.
 When no further filtering or ordering is needed, the caller MAY request only the first matching records up to the query limit.
 Storage MUST apply all requested record changes in one transaction and preserve the supplied order of new records.

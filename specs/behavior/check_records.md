@@ -86,7 +86,7 @@ Making a result obsolete or current MUST NOT count as a removal or creation.
 
 ## Record selection
 
-Queries and result updates MUST select each matching [visible current record](#visibility-and-currency) once, including records from earlier scans.
+Summaries, queries and result updates MUST select each matching [visible current record](#visibility-and-currency) once, including records from earlier scans.
 Selection MUST NOT discover relation pairs, observe file versions or run checkers.
 
 Without a mode, Depmesh MUST [filter configured checks by name and relation](./config.md#filtering-checks-by-name-and-relation) without resolving modes or running file selectors.
@@ -103,14 +103,23 @@ The status filter MUST compare the exact stored status, including case and surro
 Results with statuses removed from the check definition MUST remain visible and filterable.
 A valid filter that matches no records MUST select no records.
 
+**Example:** A scan queues 500 records in an empty cache and a later scan in `feature` mode matches 20 of them without observing any changes.
+The second scan reports 20 pending records.
+An unfiltered summary counts all 500 and an unfiltered query returns all 500.
+Adding the `feature` mode to either command selects 20 if the selector still supplies the same paths.
+
+## Record summaries
+
+A summary MUST count the [selected records](#record-selection) by check and stored status, including statuses removed from the check definition.
+It MUST include every check selected by name, relation and mode, even when its file selection is empty or no records match the other filters.
+It MUST report the total number of matches and totals by status across checks.
+When several checks assess the same pair, each matching record MUST contribute separately to the totals.
+The summary MUST leave records, reports and queue order unchanged.
+
 ## Record queries
 
 A query MUST return the [selected records](#record-selection) in processing order, restricted to the [frontier](#frontier) only when requested.
 It MUST leave the records, reports and queue order unchanged.
-
-For example, one scan queues 500 records and a second scan in `feature` mode matches 20 of them without observing any changes.
-A query for pending records returns all 500.
-Adding the `feature` mode to the query returns the 20 if the selector still supplies the same paths.
 
 ### Frontier
 

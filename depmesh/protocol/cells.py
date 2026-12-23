@@ -138,14 +138,11 @@ class FilesetMembershipsCell(LogicCell):
         ]
 
 
-class CheckScanCell(LogicCell):
-    _kind: ClassVar[str] = "check_scan"
+class CheckSummaryCell(LogicCell):
+    _kind: ClassVar[str] = "check_summary"
 
     is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
     statuses_by_check: Mapping[CheckName, Mapping[CheckStatus, int]]
-    files_examined: int
-    records_created: int
-    records_removed: int
 
     @property
     def totals(self) -> Counter[CheckStatus]:
@@ -153,6 +150,11 @@ class CheckScanCell(LogicCell):
         for counts in self.statuses_by_check.values():
             totals.update(counts)
         return totals
+
+    @property
+    def _statistics(self) -> dict[str, int]:
+        """Only scans report additional statistics after the totals."""
+        return {}
 
     def render_human(self) -> list[OutputCell]:
         return self._render_text(HumanOutputCell)
@@ -170,9 +172,7 @@ class CheckScanCell(LogicCell):
             ),
             ("", "", ""),
             ("Total", totals.total(), _display_statuses(totals)),
-            ("Files examined", self.files_examined, ""),
-            ("Records created", self.records_created, ""),
-            ("Records removed", self.records_removed, ""),
+            *((name.replace("_", " ").capitalize(), value, "") for name, value in self._statistics.items()),
         ]
         name_width = max(len(name) for name, _, _ in rows)
         count_width = max(len(str(count)) for _, count, _ in rows)
@@ -200,12 +200,26 @@ class CheckScanCell(LogicCell):
                     ],
                     "pairs": totals.total(),
                     "statuses": {status: count for status, count in totals.items()},
-                    "files_examined": self.files_examined,
-                    "records_created": self.records_created,
-                    "records_removed": self.records_removed,
+                    **self._statistics,
                 },
             )
         ]
+
+
+class CheckScanCell(CheckSummaryCell):
+    _kind: ClassVar[str] = "check_scan"
+
+    files_examined: int
+    records_created: int
+    records_removed: int
+
+    @property
+    def _statistics(self) -> dict[str, int]:
+        return {
+            "files_examined": self.files_examined,
+            "records_created": self.records_created,
+            "records_removed": self.records_removed,
+        }
 
 
 def check_mark_cell(records_changed: RecordCount) -> ContentCell:

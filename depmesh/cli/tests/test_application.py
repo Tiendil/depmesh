@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import tomllib
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from importlib import metadata, resources
@@ -155,6 +156,7 @@ class TestCommandContext:
             ["filesets", "list"],
             ["filesets", "inspect", "@/src/a.py"],
             ["checks", "scan"],
+            ["checks", "summary"],
             ["checks", "query"],
             ["checks", "mark", "pending", "--all"],
             ["cache", "clean"],
@@ -2388,6 +2390,107 @@ def dependent_checks(tmp_path: Path, scanned: list[str]) -> list[str]:
     return scanned
 
 
+class TestSummarizeChecks:
+    def test_group_help_lists_summary(self) -> None:
+        result = CliRunner().invoke(app, ["checks", "--help"])
+
+        assert result.exit_code == 0
+        assert "summary" in result.stdout.partition("Commands")[2].split()
+
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            ["42"],
+            ["--limit", "1"],
+            ["--frontier"],
+            ["--report", "details"],
+            ["--all"],
+            ["--record", "0"],
+            ["--status", ""],
+            ["--mode", "2_bad"],
+            ["--check", "2_bad"],
+            ["--relation", "2_bad"],
+        ],
+    )
+    def test_rejects_malformed_filters_and_unsupported_arguments(self, arguments: list[str]) -> None:
+        result = CliRunner().invoke(app, ["-p", "automation", "checks", "summary", *arguments])
+
+        assert result.exit_code == 2
+        assert not result.stdout
+        assert arguments[0] in result.stderr
+
+    def test_unfiltered_summary_counts_all_current_records_after_a_narrow_scan(self, scanned: list[str]) -> None:
+        (scan,) = check_payloads(scanned, "scan", "--mode", "feature")
+        assert scan["pairs"] == 1
+        check_payloads(scanned, "mark", "failed", "--mode", "feature", "--report", "details")
+        before = check_payloads(scanned, "query")
+
+        assert check_payloads(scanned, "summary") == [
+            {
+                "type": "check_summary",
+                "checks": [
+                    {"check": "audit", "pairs": 2, "statuses": {"failed": 1, "pending": 1}},
+                    {"check": "review", "pairs": 2, "statuses": {"pending": 2}},
+                ],
+                "pairs": 4,
+                "statuses": {"failed": 1, "pending": 3},
+                "content": None,
+            }
+        ]
+        assert check_payloads(scanned, "query") == before
+
+    @pytest.mark.parametrize(
+        ("filters", "checks"),
+        [
+            (["--mode", "feature"], ["audit"]),
+            (["--check", "review", "-r", "tested_by"], ["review"]),
+            (["--check", "review", "--check", "audit", "--status", "failed"], ["audit", "review"]),
+            (["--source", "@/src/a.py", "--source", "@/src/missing.py"], ["audit", "review"]),
+            (["--target", "@/tests/test_b.py", "--status", "pending"], ["audit", "review"]),
+            (["--status", "unknown"], ["audit", "review"]),
+            (["--relation", "links"], []),
+        ],
+    )
+    def test_counts_the_same_records_as_an_unlimited_query(
+        self, scanned: list[str], filters: list[str], checks: list[str]
+    ) -> None:
+        check_payloads(scanned, "mark", "failed", "--mode", "feature")
+        rows = check_payloads(scanned, "query", *filters)
+        expected = []
+        for check in checks:
+            statuses = Counter(row["status"] for row in rows if row["check"] == check)
+            expected.append({"check": check, "pairs": statuses.total(), "statuses": dict(statuses)})
+
+        assert check_payloads(scanned, "summary", *filters) == [
+            {
+                "type": "check_summary",
+                "checks": expected,
+                "pairs": len(rows),
+                "statuses": dict(Counter(row["status"] for row in rows)),
+                "content": None,
+            }
+        ]
+
+    def test_repeated_record_ids_match_once_and_intersect_with_other_filters(self, scanned: list[str]) -> None:
+        first, _, review, _ = check_payloads(scanned, "query")
+        ids = ["--record", str(first["record_id"])] * 2 + ["--record", str(review["record_id"])]
+
+        (summary,) = check_payloads(scanned, "summary", *ids, "--check", "audit")
+
+        assert summary["checks"] == [{"check": "audit", "pairs": 1, "statuses": {"pending": 1}}]
+
+    def test_selection_error_emits_only_the_diagnostic(self, scanned: list[str]) -> None:
+        args = [*scanned, "-p", "automation", "checks", "summary", "--mode", "feature", "--check", "review"]
+        result = CliRunner().invoke(app, args)
+
+        assert result.exit_code == 1
+        assert not result.stderr
+        (error,) = cell_payloads(json_lines(result.stdout))
+        expected = MissingCheckMode(check=CheckName("review"), mode=ModeName("feature"))
+        assert (error["type"], error["code"]) == ("error", expected.code)
+        assert expected.format_message() in str(error["content"])
+
+
 class TestQueryChecks:
     def test_frontier_applies_active_prerequisites_before_the_pending_limit(self, dependent_checks: list[str]) -> None:
         audit_a, audit_b, review_a, review_b = check_payloads(dependent_checks, "query")
@@ -3035,6 +3138,14 @@ class TestSkill:
 
         assert result.exit_code == 0, result.stdout
         assert cell_payloads(json_lines(result.stdout)) == [expected]
+
+        (expected_summary,) = [record for record in records if record["type"] == "check_summary"]
+        del expected_summary["id"]
+        summary = CliRunner().invoke(
+            app, [*options, "checks", "summary", "--check", "strict_consistency", "--status", "pending"]
+        )
+        assert summary.exit_code == 0, summary.stdout
+        assert cell_payloads(json_lines(summary.stdout)) == [expected_summary]
 
         (expected_record,) = [record for record in records if record["type"] == "check_record"]
         del expected_record["id"]

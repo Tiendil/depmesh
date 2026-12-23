@@ -35,6 +35,7 @@ from depmesh.protocol.cells import (
     CheckRecordContext,
     CheckRecordsCell,
     CheckScanCell,
+    CheckSummaryCell,
     DependenciesCell,
     FilesetCell,
     FilesetMembershipsCell,
@@ -249,6 +250,68 @@ class TestDependenciesCell:
 
         assert len(outputs) == 1
         assert all(isinstance(output, cell_type) for output in outputs)
+
+
+class TestCheckSummaryCell:
+    @pytest.fixture
+    def cell(self) -> CheckSummaryCell:
+        return CheckSummaryCell(
+            statuses_by_check={
+                CheckName("review"): {PENDING: 2},
+                CheckName("audit"): {},
+                CheckName("coverage"): {CheckStatus("failed"): 1, PENDING: 1},
+            }
+        )
+
+    def test_totals__accumulates_statuses_in_first_appearance_order(self, cell: CheckSummaryCell) -> None:
+        assert list(cell.totals.items()) == [("pending", 3), ("failed", 1)]
+
+    def test_model_validate__rejects_journal_delivery(self, cell: CheckSummaryCell) -> None:
+        assert not cell.is_journal
+        with pytest.raises(pydantic.ValidationError, match="is_journal"):
+            CheckSummaryCell.model_validate({**cell.model_dump(), "is_journal": True})
+
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__ends_with_totals_without_scan_statistics(
+        self, protocol: Protocol, cell: CheckSummaryCell
+    ) -> None:
+        (output,) = cell.render(protocol)
+
+        assert output.kind == "check_summary"
+        assert output.media_type == "text/markdown"
+        assert output.model_dump()["meta"] == {"type": "check_summary"}
+        assert output.content is not None
+        assert [line.split() for line in output.content.splitlines() if line.strip()] == [
+            ["Check", "Pairs", "Statuses"],
+            ["review", "2", "pending=2"],
+            ["audit", "0"],
+            ["coverage", "2", "failed=1,", "pending=1"],
+            ["Total", "4", "pending=3,", "failed=1"],
+        ]
+
+    def test_render__automation_preserves_zero_rows_and_exact_status_names(self) -> None:
+        status = CheckStatus(" retired ")
+        cell = CheckSummaryCell(statuses_by_check={CheckName("review"): {status: 2}, CheckName("audit"): {}})
+
+        assert cell_payloads([json.loads(render_one(cell, Protocol.automation))]) == [
+            {
+                "type": "check_summary",
+                "checks": [
+                    {"check": "review", "pairs": 2, "statuses": {status: 2}},
+                    {"check": "audit", "pairs": 0, "statuses": {}},
+                ],
+                "pairs": 2,
+                "statuses": {status: 2},
+                "content": None,
+            }
+        ]
+
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__zero_totals_without_participating_checks(self, protocol: Protocol) -> None:
+        (output,) = CheckSummaryCell(statuses_by_check={}).render(protocol)
+
+        assert output.content is not None
+        assert output.content.splitlines()[-1].split() == ["Total", "0"]
 
 
 class TestCheckScanCell:

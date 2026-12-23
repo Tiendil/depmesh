@@ -117,6 +117,28 @@ Suppose `strict_consistency` selects one pair connecting `@/specs/python.md` and
 
 Repeat the scan with unchanged inputs and the same cache. The pair stays pending and both `records_created` and `records_removed` are zero.
 
+## Summarize Check Records
+
+`checks summary` counts current records of configured checks across scans in the selected cache. It leaves the queue unchanged. Use the same filters as `checks query` to count the records you would see before applying `--frontier` or `--limit`.
+
+```bash
+depmesh -p llm checks summary
+depmesh -p llm checks summary --mode feature
+depmesh -p llm checks summary --check strict_consistency --status pending
+```
+
+Suppose a scan queues 500 records and a later `feature` scan matches 20 of them with no changes. The later scan reports 20 pending records. The first summary counts all 500. The second runs the mode's selectors again and counts 20 if they return the same paths.
+
+Each check counts its own pairs. Only statuses with positive counts appear. Without a status filter, a positive total with no `pending` records means every match has a result.
+
+A check with zero pairs participated but had no matching records. A total with no check rows means no checks participated.
+
+For the single pending pair in the scan example, the last command with `-p automation` returns the following summary.
+
+```jsonl
+{"checks":[{"check":"strict_consistency","pairs":1,"statuses":{"pending":1}}],"content":null,"id":"<id>","pairs":1,"statuses":{"pending":1},"type":"check_summary"}
+```
+
 ## Query Check Records
 
 `checks query` reads current records for configured checks across all scans in the selected cache. It leaves the queue unchanged. File states reflect the last scan of each pair. A file edit alone does not update a record.

@@ -40,6 +40,7 @@ Usage MUST describe:
 - scanning check pairs by mode, check name, and relation, including how to interpret the per-check counts and totals.
 - when a scan runs file selectors, queues work and reuses results without running checkers.
 - how to distinguish scan scope from invalidation across configured checks.
+- how to summarize current records across scans, narrow the counts with record filters and interpret zero counts.
 - how to query current records across scans, apply an explicit mode, and request a limited batch in queue order.
 - how to request the [frontier](./check_records.md#frontier), choose which records count as unresolved and interpret dependencies through nonmatching records.
 - how to interpret canonical endpoints, stored file states and record IDs in query results.

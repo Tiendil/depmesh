@@ -145,6 +145,36 @@ def scan_checks(
         commands.scan_checks(mode, check_names=check or (), relation_filters=relation or ()).unwrap()
 
 
+@checks_app.command("summary")
+def summarize_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
+    context: typer.Context,
+    mode: RecordModeOption = None,
+    check: CheckOption = None,
+    relation: RelationOption = None,
+    status: StatusOption = None,
+    source: SourceOption = None,
+    target: TargetOption = None,
+    record: RecordOption = None,
+) -> None:
+    """Count current records across scans by check and status without changing the queue.
+
+    Use the same filters as checks query. Each check counts its own pairs.
+    A check with zero pairs participated but had no matching records.
+    Use --status pending to count all pending work, including records waiting on other checks.
+    """
+    with _workspace_command_context(context) as cwd:
+        commands.summarize_checks(
+            cwd=cwd,
+            mode=mode,
+            check_names=check or (),
+            relation_filters=relation or (),
+            statuses=[CheckStatus(name) for name in status or ()],
+            sources=source or (),
+            targets=target or (),
+            record_ids=[RecordId(value) for value in record or ()],
+        ).unwrap()
+
+
 @checks_app.command("query")
 def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
     context: typer.Context,

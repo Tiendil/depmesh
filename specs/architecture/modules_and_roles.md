@@ -65,6 +65,8 @@ The following modules are its direct children.
   Pair discovery and file observation MUST remain independent of persistence.
   The scan decides which records to invalidate or reuse and which new records to queue in which order.
   It MUST submit all record changes together and return typed [scan statistics](../behavior/check_records.md#scan-statistics) only after success.
+  [Record summaries](../behavior/check_records.md#record-summaries) MUST share check and mode selection with queries.
+  The module MUST preserve the participating checks in declaration order, including those with no matching records.
   [Record queries](../behavior/check_records.md#record-queries) select visible records, apply any resolved pair selection and determine processing order before limiting the results.
   When a query requests the [frontier](../behavior/check_records.md#frontier), the module MUST derive precedence from the active check definitions and the endpoints of all visible current records.
   It MUST restrict the matches to the frontier before determining processing order.
@@ -74,14 +76,15 @@ The following modules are its direct children.
   The module MUST remain independent of command invocation, output and database representation.
 - `depmesh.storage` owns the [check record database](./storage.md), including cache access and transactions.
   It reads stored pairs and records and applies the record changes requested by its caller.
+  It counts matching current records by check and status.
   It supplies current record IDs and canonical endpoints by check without storing or computing precedence.
   It MUST remain independent of `depmesh.check_records`, the active workspace, CLI and output.
 - `depmesh.protocol` owns dependency, relation, fileset and check cells and their application-specific projections.
 - `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.
   It coordinates fileset listing and inspection.
-  It invokes `depmesh.check_records` and prepares the scan summary from the returned statistics.
+  It invokes `depmesh.check_records` and orders statuses for both scan statistics and record summaries.
   For record queries it combines stored details with the active check and canonical relation descriptions.
-  It normalizes the same record filters for queries and updates and submits the result update acknowledgement.
+  It normalizes the same record filters for summaries, queries and updates and submits the result update acknowledgement.
   It MUST NOT access storage directly.
   It MUST NOT parse CLI arguments, select the output protocol, or write output.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.
