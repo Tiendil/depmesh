@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import ClassVar, Literal
 
 import pydantic
+from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.protocol.logic_cells import ContentCell
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
@@ -207,14 +208,19 @@ class CheckScanCell(LogicCell):
         ]
 
 
-class CheckRecordCell(LogicCell):
-    _kind: ClassVar[str] = "check_record"
+class CheckRecordContext(BaseEntity):
+    """The check description and canonical relation shared by its records."""
+
+    description: CheckDescription | None
+    relation: RelationDirection
+
+
+class CheckRecordsCell(LogicCell):
+    _kind: ClassVar[str] = "check_records"
 
     is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
-    record: RecordDetails
-    relation: RelationId
-    check_description: CheckDescription | None
-    relation_description: RelationDescription | None
+    records: tuple[RecordDetails, ...]
+    checks: Mapping[CheckName, CheckRecordContext]
 
     def render_human(self) -> list[OutputCell]:
         return self._render_text(HumanOutputCell)
@@ -223,49 +229,71 @@ class CheckRecordCell(LogicCell):
         return self._render_text(LLMOutputCell)
 
     def _render_text(self, cell_type: type[OutputCell]) -> list[OutputCell]:
-        record = self.record
-        sections = []
-        for label, text in (
-            ("Check description", self.check_description),
-            ("Relation description", self.relation_description),
-            ("Report", record.report),
-        ):
-            if text is not None:
-                # Preserve readable multiline reports while escaping control characters and edge whitespace.
-                value = (
-                    text
-                    if text and text == text.strip() and text.replace("\n", "").isprintable()
-                    else json.dumps(text)
-                )
-                sections.append(f"{label}\n{value}")
-        return [
-            cell_type.build(
-                kind=self._kind,
-                type=self._kind,
-                media_type="text/markdown" if sections else None,
-                content="\n\n".join(sections) or None,
-                record_id=record.record_id,
-                check=record.check,
-                relation=self.relation,
-                source=_display_name(record.source),
-                source_state=record.source_state.value,
-                target=_display_name(record.target),
-                target_state=record.target_state.value,
-                status=_display_name(record.status),
+        if not self.records:
+            return []
+
+        separator = "  "
+        header = ("ID", "Status", "Check", "Source", "Target")
+        rows = [
+            (
+                str(record.record_id),
+                _display_name(record.status, separator=separator),
+                record.check,
+                _display_file(record.source, record.source_state, separator=separator),
+                _display_file(record.target, record.target_state, separator=separator),
             )
+            for record in self.records
         ]
+        # Limit padding so one long value cannot widen every row. Never truncate values.
+        widths = [min(40, max(map(len, column))) for column in zip(header, *rows, strict=True)]
+
+        def display_row(row: tuple[str, ...]) -> str:
+            return separator.join(value.ljust(width) for value, width in zip(row, widths, strict=True)).rstrip()
+
+        lines = [*self._descriptions(), "", display_row(header)]
+        for record, row in zip(self.records, rows, strict=True):
+            lines.append(display_row(row))
+            if record.report is not None:
+                lines.append(f"    Report: {_display_detail(record.report)}")
+        return [cell_type.build_markdown(kind=self._kind, type=self._kind, content="\n".join(lines))]
+
+    def _descriptions(self) -> list[str]:
+        lines = []
+        relations: dict[RelationId, RelationDescription] = {}
+        for name in dict.fromkeys(record.check for record in self.records):
+            check = self.checks[name]
+            relation = check.relation
+            line = f"Check {name} (relation {relation.id})"
+            if check.description is not None:
+                line += f" — {_display_detail(check.description)}"
+            lines.append(line)
+            if relation.description is not None:
+                relations[relation.id] = relation.description
+        lines.extend(f"Relation {key} — {_display_detail(text)}" for key, text in relations.items())
+        return lines
 
     def render_automation(self) -> list[OutputCell]:
-        return [
-            AutomationOutputCell.build_meta(
-                kind=self._kind,
-                type=self._kind,
-                **self.record.model_dump(mode="json"),
-                relation=self.relation,
-                check_description=self.check_description,
-                relation_description=self.relation_description,
+        cells: list[OutputCell] = []
+        for record in self.records:
+            check = self.checks[record.check]
+            cells.append(
+                AutomationOutputCell.build_meta(
+                    kind="check_record",
+                    type="check_record",
+                    **record.model_dump(mode="json"),
+                    relation=check.relation.id,
+                    check_description=check.description,
+                    relation_description=check.relation.description,
+                )
             )
-        ]
+        return cells
+
+
+def _display_detail(text: str) -> str:
+    if not text.strip():
+        return json.dumps(text)
+    lines = text.replace("\r\n", "\n").removesuffix("\n").split("\n")
+    return "\n    ".join(line if line.isprintable() and line == line.strip() else json.dumps(line) for line in lines)
 
 
 def _display_statuses(counts: Mapping[CheckStatus, int]) -> str:
@@ -275,10 +303,11 @@ def _display_statuses(counts: Mapping[CheckStatus, int]) -> str:
     )
 
 
-def _display_name(name: str) -> str:
+def _display_name(name: str, *, separator: str | None = None) -> str:
     if (
         not name.isprintable()
         or name != name.strip()
+        or (separator is not None and separator in name)
         or name.endswith(_MISSING_SUFFIX)
         or any(character in name for character in ('"', "'", "\\"))
     ):
@@ -286,8 +315,8 @@ def _display_name(name: str) -> str:
     return name
 
 
-def _display_file(artifact: str, state: FileState) -> str:
-    name = _display_name(artifact)
+def _display_file(artifact: str, state: FileState, *, separator: str | None = None) -> str:
+    name = _display_name(artifact, separator=separator)
     return name + _MISSING_SUFFIX if state is FileState.missing else name
 
 

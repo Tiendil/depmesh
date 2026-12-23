@@ -214,7 +214,7 @@
     "specs/architecture/modules_and_roles.md": "e87432932f873d46d50362dbbc7a0795fe18bb3188f721f6d7bc8809b0d8998a",
     "specs/architecture/storage.md": "cc273e691c648161bb5d80f2fda4dcd6f0ad09643d10be3abcd1222eb735dfb0",
     "specs/behavior/check_records.md": "f64b7d327276bd589de32ab00aa7b6ce376a59ab55341de667255cb8a69f1005",
-    "specs/behavior/cli.md": "0a819d74fa59cf4df4c93d723579a2e22b9760fe47a2353f3310b66f6f3640ac",
+    "specs/behavior/cli.md": "ce26dc6d239b817569b96ac879b350dd3744086ccfe2b5068be0b757d39ae3fb",
     "specs/behavior/config.md": "445665be19554e6258f63daf5e9c016d7fcaaf3256cd269175b523514c60d040",
     "specs/behavior/expressions.md": "4a11cd7a50486854f5cd63891ba5aa5ef1fe28fa0f6a6272b5cee4b8ec6b50de",
     "specs/behavior/skill_fixtures.md": "80c805fd3020daa1972c3e5276503dd70b911f445b1196a86d7dfef615d68d44",

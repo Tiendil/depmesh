@@ -20,7 +20,8 @@ from depmesh.domain.entities import ArtifactId, RelationDirection, RelationId
 from depmesh.filesets import FilesetDiscovery, FilesetMatcher, file_state
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
 from depmesh.protocol.cells import (
-    CheckRecordCell,
+    CheckRecordContext,
+    CheckRecordsCell,
     CheckScanCell,
     DependenciesCell,
     FilesetCell,
@@ -102,19 +103,14 @@ def query_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint nor
     records = query_records(
         mode=mode, check_names=check_names, relation_filters=relation_filters, filters=filters, limit=limit
     ).unwrap()
-    cells: list[LogicCell] = []
-    for record in records:
-        check = project.checks[record.check]
+    checks = {}
+    for name in dict.fromkeys(record.check for record in records):
+        check = project.checks[name]
         relation = project.get_relation(check.relation)
-        cells.append(
-            CheckRecordCell(
-                record=record,
-                relation=relation.id,
-                check_description=check.description,
-                relation_description=relation.description,
-            )
+        checks[name] = CheckRecordContext(
+            description=check.description, relation=project.directions_by_id[relation.id]
         )
-    return output.get().emit(cells)
+    return output.get().emit([CheckRecordsCell(records=tuple(records), checks=checks)])
 
 
 def relations() -> Result[None]:

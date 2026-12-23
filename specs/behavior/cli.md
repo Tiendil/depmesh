@@ -306,19 +306,34 @@ Omitting it MUST leave the selection unrestricted by mode, including for checks 
 The optional `--limit N` MUST accept a positive integer and apply after [processing order](./check_records.md#processing-order).
 The command MUST reject positional arguments.
 
-Each match MUST produce one ordinary cell of kind and type `check_record`.
 No matches MUST produce no cells.
 The command MUST succeed regardless of the statuses returned.
-Each cell MUST identify the following values.
+All protocols MUST preserve processing order across checks.
+
+For a nonempty result, human and LLM output MUST emit one Markdown cell of kind and type `check_records`.
+Before the rows, the cell MUST identify each returned check and its canonical relation ID.
+It MUST show each available check description once per check and each available canonical relation description once per relation.
+Checks and relations MUST appear in order of first occurrence in the result.
+
+The cell MUST show a header and one line per record with these columns in order.
+
+- `ID` — the numeric record ID.
+- `Status` — the stored status.
+- `Check` — the check name.
+- `Source` and `Target` — the root-anchored paths in canonical order.
+
+The cell MUST append ` (missing)` to each path whose file was missing at scan time and leave present files unmarked.
+The cell MUST distinguish a literal path ending in that suffix from a missing file.
+Each report, when present, MUST appear immediately below its row with the label `Report` and all its lines indented.
+
+Automation MUST emit one cell of kind and type `check_record` per match with these fields.
 
 - The numeric `record_id`, distinct from the generated cell `id`.
 - The `check` name, canonical `relation` ID and stored `status`.
 - The root-anchored `source` and `target` paths.
 - The [file states](#file-state) at scan time in `source_state` and `target_state`.
-
-Human and LLM output MUST show these fields as metadata and label the check description, canonical relation description and report separately in the content when present.
-Automation MUST include `check_description`, `relation_description` and `report` as separate fields with their exact text or null when absent.
-It MUST use null `content`.
+- `check_description`, `relation_description` and `report` with their exact text or null when absent.
+- Null `content`.
 
 For example, `depmesh -p automation checks query --status pending --limit 1` can return this record.
 

@@ -2515,7 +2515,27 @@ modes.full = {{files = "all", policy = "either"}}
             assert field in result.stdout
         assert "@/src/a.py" not in result.stdout
         if protocol == "llm":
-            assert "type=check_record" in result.stdout.splitlines()
+            assert "type=check_records" in result.stdout.splitlines()
+
+    @pytest.mark.parametrize("protocol", ["human", "llm"])
+    def test_text_shares_descriptions_across_one_ordered_listing(self, scanned: list[str], protocol: str) -> None:
+        result = CliRunner().invoke(app, [*scanned, "-p", protocol, "checks", "query", "--limit", "3"])
+
+        assert result.exit_code == 0, result.stdout
+        assert not result.stderr
+        lines = result.stdout.splitlines()
+        if protocol == "llm":
+            assert result.stdout.count(" BEGIN--\n") == 1
+            assert lines.count("kind=check_records") == lines.count("type=check_records") == 1
+        assert result.stdout.count("Check coverage.") == 1
+        assert result.stdout.count("Tests related to the input artifacts.") == 1
+        assert "Artifacts tested by the input artifacts." not in result.stdout
+        rows = [line.split() for line in lines if re.match(r"\s*\d+\s", line)]
+        assert [row[1:] for row in rows] == [
+            ["pending", "audit", "@/src/a.py", "@/tests/test_a.py"],
+            ["pending", "audit", "@/src/b.py", "@/tests/test_b.py"],
+            ["pending", "review", "@/src/a.py", "@/tests/test_a.py"],
+        ]
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
     @pytest.mark.usefixtures("scanned")

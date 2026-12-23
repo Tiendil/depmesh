@@ -31,11 +31,13 @@ from depmesh.domain.entities import (
 from depmesh.filesets import PropertyTemplate
 from depmesh.filesets.entities import DeclaredPropertyName, FilesetName, PropertyValue
 from depmesh.protocol.cells import (
-    CheckRecordCell,
+    CheckRecordContext,
+    CheckRecordsCell,
     CheckScanCell,
     DependenciesCell,
     FilesetCell,
     FilesetMembershipsCell,
+    _display_detail,
     _display_name,
     _display_statuses,
     relation_cells,
@@ -73,6 +75,27 @@ class TestDisplayName:
     )
     def test_quotes_ambiguous_names_as_json_strings(self, name: str) -> None:
         assert _display_name(name) == json.dumps(name)
+
+
+class TestDisplayDetail:
+    @pytest.mark.parametrize(
+        ("text", "display"),
+        [
+            ("line\n", "line"),
+            ("first\nsecond\nthird", "first\n    second\n    third"),
+            ("first\r\nsecond\r\n", "first\n    second"),
+            ("first\none\ttwo\nlast", 'first\n    "one\\ttwo"\n    last'),
+        ],
+    )
+    def test_indents_continuations_and_quotes_only_unsafe_lines(self, text: str, display: str) -> None:
+        assert _display_detail(text) == display
+
+    def test_preserves_an_internal_blank_line(self) -> None:
+        assert [line.rstrip() for line in _display_detail("first\n\nlast").splitlines()] == ["first", "", "    last"]
+
+    @pytest.mark.parametrize("text", ["", " padded ", "line\rbreak", "line\tbreak", "a\x1bb"])
+    def test_quotes_empty_or_nonprintable_text(self, text: str) -> None:
+        assert _display_detail(text) == json.dumps(text)
 
 
 class TestDisplayStatuses:
@@ -311,88 +334,195 @@ class TestCheckScanCell:
         assert ["Records", "removed", "0"] in lines
 
 
-class TestCheckRecordCell:
+class TestCheckRecordsCell:
     @pytest.fixture
-    def cell(self) -> CheckRecordCell:
-        return CheckRecordCell(
-            record=RecordDetails(
-                record_id=RecordId(17),
-                check=CheckName("review"),
-                source=ProjectPathId("@/docs.md"),
-                source_state=FileState.present,
-                target=ProjectPathId("@/missing.py"),
-                target_state=FileState.missing,
-                status=PENDING,
-                report=None,
-            ),
-            relation=RelationId("governs"),
-            check_description=None,
-            relation_description=None,
+    def record(self) -> RecordDetails:
+        return RecordDetails(
+            record_id=RecordId(17),
+            check=CheckName("review"),
+            source=ProjectPathId("@/docs.md"),
+            source_state=FileState.present,
+            target=ProjectPathId("@/missing.py"),
+            target_state=FileState.missing,
+            status=PENDING,
+            report=None,
         )
 
-    def test_model_validate__rejects_journal_delivery(self, cell: CheckRecordCell) -> None:
+    @pytest.fixture
+    def cell(self, record: RecordDetails) -> CheckRecordsCell:
+        governs = direction("governs", "Governed artifacts.")
+        return CheckRecordsCell(
+            records=(
+                record,
+                record.replace(
+                    record_id=RecordId(3),
+                    check=CheckName("audit"),
+                    status=CheckStatus("failed"),
+                    report=CheckReport("Check the first line.\nSee the next line."),
+                ),
+                record.replace(
+                    record_id=RecordId(14),
+                    source=ProjectPathId("@/future.md"),
+                    source_state=FileState.missing,
+                    target=ProjectPathId("@/app.py"),
+                    target_state=FileState.present,
+                ),
+                record.replace(record_id=RecordId(42), check=CheckName("coverage")),
+            ),
+            checks={
+                CheckName("coverage"): CheckRecordContext(
+                    description=None, relation=direction("covers", "Covered artifacts.")
+                ),
+                CheckName("audit"): CheckRecordContext(description=CheckDescription("Audit code."), relation=governs),
+                CheckName("review"): CheckRecordContext(
+                    description=CheckDescription("Check rules."), relation=governs
+                ),
+            },
+        )
+
+    def test_model_validate__rejects_journal_delivery(self, cell: CheckRecordsCell) -> None:
         assert not cell.is_journal
         with pytest.raises(pydantic.ValidationError, match="is_journal"):
-            CheckRecordCell.model_validate({**cell.model_dump(), "is_journal": True})
+            CheckRecordsCell.model_validate({**cell.model_dump(), "is_journal": True})
+
+    @pytest.mark.parametrize("protocol", list(Protocol))
+    def test_render__empty_result(self, protocol: Protocol) -> None:
+        assert CheckRecordsCell(records=(), checks={}).render(protocol) == []
 
     @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
-    def test_render__omits_empty_sections_and_keeps_stored_states(
-        self, cell: CheckRecordCell, protocol: Protocol
+    def test_render__shares_descriptions_in_first_appearance_order(
+        self, cell: CheckRecordsCell, protocol: Protocol
     ) -> None:
         (output,) = cell.render(protocol)
 
-        assert output.kind == "check_record"
-        assert output.content is None
-        assert output.media_type is None
-        assert output.model_dump()["meta"] == {
-            "type": "check_record",
-            "record_id": 17,
-            "check": "review",
-            "relation": "governs",
-            "source": "@/docs.md",
-            "source_state": "present",
-            "target": "@/missing.py",
-            "target_state": "missing",
-            "status": "pending",
-        }
+        assert output.kind == "check_records"
+        assert output.media_type == "text/markdown"
+        assert output.model_dump()["meta"] == {"type": "check_records"}
+        assert output.content is not None
+        lines = output.content.splitlines()
+        assert [line for line in lines if line.startswith("Check ")] == [
+            "Check review (relation governs) — Check rules.",
+            "Check audit (relation governs) — Audit code.",
+            "Check coverage (relation covers)",
+        ]
+        assert [line for line in lines if line.startswith("Relation ")] == [
+            "Relation governs — Governed artifacts.",
+            "Relation covers — Covered artifacts.",
+        ]
 
     @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
-    def test_render__separates_descriptions_and_report_and_quotes_ambiguous_metadata(
-        self, cell: CheckRecordCell, protocol: Protocol
+    def test_render__keeps_rows_in_query_order_and_indents_reports_under_their_record(
+        self, cell: CheckRecordsCell, protocol: Protocol
     ) -> None:
-        report = CheckReport("Check the first line.\nSee the next line.")
-        record = cell.record.replace(
-            source=ProjectPathId("@/docs\nnotes.md"), status=CheckStatus(" review "), report=report
-        )
-        described = CheckRecordCell(
-            record=record,
-            relation=cell.relation,
-            check_description=CheckDescription("Check rules."),
-            relation_description=RelationDescription("Governed artifacts."),
-        )
+        (output,) = cell.render(protocol)
 
-        (output,) = described.render(protocol)
-
-        assert output.media_type == "text/markdown"
         assert output.content is not None
-        assert "Check description\nCheck rules." in output.content
-        assert "Relation description\nGoverned artifacts." in output.content
-        assert f"Report\n{report}" in output.content
-        metadata = output.model_dump()["meta"]
-        assert metadata["source"] == json.dumps(record.source)
-        assert metadata["status"] == json.dumps(record.status)
+        lines = output.content.splitlines()
+        header = [line.split() for line in lines].index(["ID", "Status", "Check", "Source", "Target"])
+        rows = lines[header + 1 :]
+        assert [" ".join(line.split()) for line in rows] == [
+            "17 pending review @/docs.md @/missing.py (missing)",
+            "3 failed audit @/docs.md @/missing.py (missing)",
+            "Report: Check the first line.",
+            "See the next line.",
+            "14 pending review @/future.md (missing) @/app.py",
+            "42 pending coverage @/docs.md @/missing.py (missing)",
+        ]
+        assert rows[2].startswith(" ") and rows[3].startswith(" ")
 
-    @pytest.mark.parametrize("report", ["", " padded ", "line\rbreak", "line\tbreak"])
-    def test_render__quotes_empty_or_nonprintable_reports_in_text_only(
-        self, cell: CheckRecordCell, report: str
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__preserves_a_long_path_without_padding_every_row_to_its_length(
+        self, record: RecordDetails, protocol: Protocol
     ) -> None:
-        record = cell.record.replace(status=CheckStatus("failed"), report=CheckReport(report))
-        completed = CheckRecordCell(
-            record=record, relation=cell.relation, check_description=None, relation_description=None
+        source = ProjectPathId("@/" + "a" * 200 + ".md")
+        cell = CheckRecordsCell(
+            records=(record, record.replace(record_id=RecordId(18), source=source)),
+            checks={record.check: CheckRecordContext(description=None, relation=direction("governs"))},
+        )
+
+        (output,) = cell.render(protocol)
+
+        assert output.content is not None
+        short_row, long_row = output.content.splitlines()[-2:]
+        assert len(short_row) < len(source)
+        assert source in long_row
+
+    @pytest.mark.parametrize(
+        ("status", "source", "target"),
+        [
+            (" review ", "@/docs\nnotes.md", "@/app.py (missing)"),
+            ("needs  review", "@/two  words.md", "@/app  code.py"),
+        ],
+    )
+    def test_render__quotes_ambiguous_names_in_one_row_only_for_text(
+        self, record: RecordDetails, status: str, source: str, target: str
+    ) -> None:
+        ambiguous = record.replace(
+            source=ProjectPathId(source), target=ProjectPathId(target), status=CheckStatus(status)
+        )
+        cell = CheckRecordsCell(
+            records=(ambiguous,),
+            checks={record.check: CheckRecordContext(description=None, relation=direction("governs"))},
         )
 
         for protocol in (Protocol.human, Protocol.llm):
-            assert json.dumps(report) in render_one(completed, protocol)
+            (output,) = cell.render(protocol)
+            assert output.content is not None
+            row = output.content.splitlines()[-1]
+            assert json.dumps(source) in row
+            assert json.dumps(status) in row
+            assert row.endswith(f"{json.dumps(target)} (missing)")
+        (payload,) = cell_payloads([json.loads(render_one(cell, Protocol.automation))])
+        assert (payload["status"], payload["source"], payload["target"]) == (status, source, target)
+
+    def test_render__automation_emits_individual_records_with_their_own_descriptions(
+        self, cell: CheckRecordsCell
+    ) -> None:
+        outputs = cell.render(Protocol.automation)
+
+        assert all(output.kind == "check_record" for output in outputs)
+        assert len({output.id for output in outputs}) == 4
+        records = cell_payloads(
+            [
+                json.loads(output.render(RenderContext(index=i, total=len(outputs), tool_name=ToolName("depmesh"))))
+                for i, output in enumerate(outputs)
+            ]
+        )
+        assert [(row["record_id"], row["check"], row["check_description"]) for row in records] == [
+            (17, "review", "Check rules."),
+            (3, "audit", "Audit code."),
+            (14, "review", "Check rules."),
+            (42, "coverage", None),
+        ]
+        assert [(row["relation"], row["relation_description"]) for row in records] == [
+            ("governs", "Governed artifacts."),
+            ("governs", "Governed artifacts."),
+            ("governs", "Governed artifacts."),
+            ("covers", "Covered artifacts."),
+        ]
+        assert [row["report"] for row in records] == [None, "Check the first line.\nSee the next line.", None, None]
+
+    @pytest.mark.parametrize(
+        ("report", "display"),
+        [
+            ("", '""'),
+            (" padded ", '" padded "'),
+            ("first\nsecond\n", "first\n    second"),
+            ("first\r\none\ttwo\r\nlast\r\n", 'first\n    "one\\ttwo"\n    last'),
+        ],
+    )
+    def test_render__formats_report_lines_for_text_and_keeps_exact_automation_text(
+        self, record: RecordDetails, report: str, display: str
+    ) -> None:
+        completed = CheckRecordsCell(
+            records=(record.replace(status=CheckStatus("failed"), report=CheckReport(report)),),
+            checks={record.check: CheckRecordContext(description=None, relation=direction("governs"))},
+        )
+
+        for protocol in (Protocol.human, Protocol.llm):
+            (output,) = completed.render(protocol)
+            assert output.content is not None
+            assert output.content.endswith(f"\n    Report: {display}")
         assert cell_payloads([json.loads(render_one(completed, Protocol.automation))]) == [
             {
                 "type": "check_record",

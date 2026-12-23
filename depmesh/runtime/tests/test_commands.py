@@ -19,7 +19,7 @@ from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
 from depmesh.filesets import FilesetDefinition, GlobSelection, PropertyTemplate
 from depmesh.protocol.cells import (
-    CheckRecordCell,
+    CheckRecordsCell,
     CheckScanCell,
     DependenciesCell,
     FilesetCell,
@@ -208,17 +208,47 @@ class TestQueryChecks:
         ).unwrap()
 
         (cell,) = collected_output.cells
-        assert isinstance(cell, CheckRecordCell)
-        assert cell.relation == "tests"
-        assert cell.relation_description == "Related tests."
-        assert cell.check_description is None
-        assert cell.record.record_id == second.id
-        assert cell.record.target_state == FileState.missing
+        assert isinstance(cell, CheckRecordsCell)
+        (record,) = cell.records
+        assert record.record_id == second.id
+        assert record.target_state == FileState.missing
+        assert set(cell.checks) == {check}
+        assert cell.checks[check].relation.id == "tests"
+        assert cell.checks[check].relation.description == "Related tests."
+        assert cell.checks[check].description is None
 
-    def test_no_matches_emit_no_cells(self, project: PathInput, collected_output: CollectingEmitter) -> None:
+    def test_submits_one_ordered_result_with_canonical_relations(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        (project / "src").mkdir()
+        (project / "src/a.py").touch()
+        (project / "changes.py").write_text("print('src/a.py')\nprint('README.md')")
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            scan(ModeName("default")).unwrap()
+
         commands.query_checks(cwd=project).unwrap()
 
-        assert collected_output.cells == []
+        (cell,) = collected_output.cells
+        assert isinstance(cell, CheckRecordsCell)
+        assert [(record.check, record.target) for record in cell.records] == [
+            ("documentation", "@/README.md"),
+            ("review", "@/README.md"),
+            ("coverage", "@/tests/a.py"),
+            ("coverage", "@/tests/shared.py"),
+        ]
+        assert {name: context.relation.id for name, context in cell.checks.items()} == {
+            "documentation": "docs",
+            "review": "docs",
+            "coverage": "tests",
+        }
+
+    def test_no_matches_submit_an_empty_result(self, project: PathInput, collected_output: CollectingEmitter) -> None:
+        commands.query_checks(cwd=project).unwrap()
+
+        (cell,) = collected_output.cells
+        assert isinstance(cell, CheckRecordsCell)
+        assert cell.records == ()
+        assert cell.checks == {}
 
     def test_propagates_selection_failure_without_emitting_cells(
         self, project: PathInput, collected_output: CollectingEmitter

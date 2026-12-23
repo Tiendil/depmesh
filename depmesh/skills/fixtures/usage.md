@@ -135,13 +135,25 @@ Omit `--mode` to include work from earlier scans without running selectors. Supp
 
 When all matches are pending, the oldest queued records come first. Otherwise, each status takes its position in its check's configured list. Removed statuses remain searchable and come last. The limit applies after ordering. Repeating a query with unchanged inputs and records returns the same batch.
 
-For the example pair above, `depmesh -p automation checks query --check strict_consistency --status pending --limit 1` can return the following record.
+In `human` and `llm`, one `check_records` cell lists the matches in processing order. Each check names its canonical relation above the table. Descriptions appear once per check and relation. A ` (missing)` suffix marks a file that was missing at scan time. Each report appears indented below its row.
+
+For the example pair above, `depmesh -p llm checks query --status pending --limit 10` can show this table.
+
+```text
+Check strict_consistency (relation governs) — Check for all inconsistencies between an artifact and its specification.
+Relation governs — Artifacts governed by the specification.
+
+ID  Status   Check               Source             Target
+1   pending  strict_consistency  @/specs/python.md  @/src/app.py
+```
+
+Automation emits one `check_record` per match. For example, `depmesh -p automation checks query --check strict_consistency --status pending --limit 1` can return this record.
 
 ```jsonl
 {"check":"strict_consistency","check_description":"Check for all inconsistencies between an artifact and its specification.","content":null,"id":"<id>","record_id":1,"relation":"governs","relation_description":"Artifacts governed by the specification.","report":null,"source":"@/specs/python.md","source_state":"present","status":"pending","target":"@/src/app.py","target_state":"present","type":"check_record"}
 ```
 
-Use the numeric `record_id` with `--record`. The generated `id` identifies only the output cell. Querying the same record again produces a new cell ID.
+Use the numeric `ID` from the table or `record_id` from automation with `--record`. The generated `id` identifies only the output cell. Querying the same record again produces a new cell ID.
 
 ## Clean the Cache
 

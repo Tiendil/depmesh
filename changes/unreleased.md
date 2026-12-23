@@ -30,3 +30,4 @@
 - Added `checks scan` to queue new assessments, reuse records for matching file versions and remove stale pending work across configured checks. Scans reported counts by check and status, files examined and records created and removed.
 - Isolated check queues by project root within each cache.
 - Added `cache clean` for the current project, `--global` for shared data only and `--all` for the entire selected cache.
+- Added `checks query` to list current records across scans. Grouped human and LLM results into one table with shared descriptions and indented reports. Kept each automation record on its own JSON line.
