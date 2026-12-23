@@ -128,7 +128,15 @@ RecordOption = Annotated[
     typer.Option("--record", metavar="RECORD_ID", min=1, help="Match a numeric record_id. Repeat for alternatives."),
 ]
 
+FrontierOption = Annotated[
+    bool,
+    typer.Option(
+        "--frontier",
+        help="Show which matches can run first, before --limit. Use --status pending to consider only pending work.",
+    ),
+]
+
 LimitOption = Annotated[
     int | None,
-    typer.Option("--limit", metavar="N", min=1, help="Return the first N records after filtering and ordering."),
+    typer.Option("--limit", metavar="N", min=1, help="Return the first N records after selection and ordering."),
 ]

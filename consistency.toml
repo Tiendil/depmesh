@@ -11,7 +11,9 @@ agent_jobs = 20
 # 7,200 seconds, leaving another 300 seconds for scans and result updates.
 launch_window_seconds = 300
 
-# Both modes scan the selected Depmesh check to discover the full dependency graph.
+# Both modes scan the full check. Depmesh selects the frontier of pending and
+# inconsistent records for the selected targets, following specifications first.
+# Independent records for a single target can become ready in different cycles.
 # Incremental runs assess changed targets and keep separate results per Git merge base.
 # Strict runs also assess previously tracked targets. To include a target outside the diff, use
 # mise run check:consistency -- --mode strict enqueue @/path/to/artifact

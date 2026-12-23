@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Coordinate specification checks for Donna with the working-tree Depmesh CLI.
 
-Depmesh owns every check record. Both configured checks scan the full relation.
-The coordinator selects targets for the current run and schedules them using
-the full graph, including specifications outside the selected targets.
+Both configured checks scan the full relation. The coordinator selects targets
+for this run and asks Depmesh for the frontier of their unresolved records.
 """
 
 from __future__ import annotations
@@ -20,7 +19,6 @@ from collections import defaultdict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from enum import IntEnum, StrEnum
-from functools import cache
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -252,6 +250,10 @@ def scan_records(run: Run) -> list[Record]:
     cells = checks(run, "query")
     if summary.get("pairs") != len(cells):
         raise CheckerFailure("The scan and query disagree on the number of records. Check the shared cache.")
+    return parse_records(run, cells)
+
+
+def parse_records(run: Run, cells: list[dict[str, Any]]) -> list[Record]:
     records = []
     seen = set()
     for cell in cells:
@@ -284,11 +286,15 @@ def scan_records(run: Run) -> list[Record]:
     return records
 
 
-def mark(run: Run, records: list[Record], decision: Decision) -> bool:
-    # One report applies to the whole command. Never broaden a failed or empty selection.
+def record_filter(records: list[Record]) -> list[str]:
+    # Omitting all --record arguments would select the entire check.
     if not records:
-        raise CheckerFailure("Cannot mark an empty batch")
-    ids = [argument for record in records for argument in ("--record", str(record.record_id))]
+        raise CheckerFailure("Cannot select an empty batch by record ID")
+    return [argument for record in records for argument in ("--record", str(record.record_id))]
+
+
+def mark(run: Run, records: list[Record], decision: Decision) -> bool:
+    ids = record_filter(records)
     cell = checks(run, "mark", decision.status, "--status", records[0].status, *ids, report=decision.report or None)[0]
     count = cell.get("records_changed")
     if type(count) is not int or not 0 <= count <= len(records):
@@ -325,47 +331,19 @@ def select_targets(run: Run, records: list[Record], *, remember: bool, extra: tu
     return targets
 
 
-def frontier(records: list[Record], targets: set[str]) -> list[Record]:
-    """Schedule specifications before dependants, following paths through unselected files."""
-    # TODO: Replace this traversal when Depmesh can select the dependency frontier
-    # in the required specification-first order for the coordinator's target set.
-    parents: dict[str, set[str]] = defaultdict(set)
-    for record in records:
-        parents[record.target].add(record.source)
-
-    ancestors = {}
-    for target in targets:
-        visited = set()
-        pending = [target]
-        while pending:
-            path = pending.pop()
-            if path not in visited:
-                visited.add(path)
-                pending.extend(parents[path])
-        ancestors[target] = visited & targets
-
-    # Mutually reachable targets form one component. They never block one another.
-    predecessors = {
-        target: {path for path in paths if target not in ancestors[path]}
-        for target, paths in ancestors.items()
-    }
-
-    @cache
-    def depth(path: str) -> int:
-        return 1 + max((depth(parent) for parent in predecessors[path]), default=-1)
-
-    unresolved = {record.target for record in records if record.target in targets and record.status != Status.CONSISTENT}
-    ready = {target for target in unresolved if predecessors[target].isdisjoint(unresolved)}
-
-    def order(record: Record) -> tuple[int, str, str, str]:
-        target = record.target
-        component = min(ancestors[target] - predecessors[target])
-        return depth(target), component, target, record.source
-
-    return sorted(
-        (record for record in records if record.target in ready and record.status != Status.CONSISTENT),
-        key=order,
+def frontier(run: Run, records: list[Record], targets: set[str]) -> list[Record]:
+    """Let Depmesh find the ready records among the selected targets with present endpoints."""
+    eligible = [record for record in records if record.target in targets]
+    if not eligible:
+        return []
+    cells = checks(
+        run, "query", "--frontier", "--status", Status.PENDING, "--status", Status.INCONSISTENT,
+        *record_filter(eligible),
     )
+    ready = parse_records(run, cells)
+    if not set(ready).issubset(eligible):
+        raise CheckerFailure("The frontier contains a record outside the scanned selection.")
+    return ready
 
 
 def prompt_for(run: Run, record: Record, agent: Agent, candidate: str | None) -> str:
@@ -489,7 +467,7 @@ def record_decisions(run: Run, decisions: dict[Record, Decision]) -> bool:
 
     current = scan_records(run)
     targets = select_targets(run, current, remember=False)
-    by_id = {record.record_id: record for record in frontier(current, targets)}
+    by_id = {record.record_id: record for record in frontier(run, current, targets)}
     batches: dict[Decision, list[Record]] = defaultdict(list)
     fresh = True
     for record, decision in decisions.items():
@@ -604,14 +582,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser(
         "frontier",
-        help="refresh the cache and list ready unresolved targets without starting Codex",
-        description="Refresh the selected Depmesh cache and list ready unresolved targets. "
+        help="refresh the cache and list targets with at least one ready record without starting Codex",
+        description="Refresh the selected Depmesh cache and list targets with at least one ready record. "
         "This preview starts no Codex jobs and does not change remembered strict targets.",
     )
     cycle = commands.add_parser(
         "run-cycle",
         help="start live Codex checks (20 concurrent jobs by default, exit 10 on a finding or 20 to repeat)",
-        description="Run live Codex checks on ready targets. Launch jobs during the configured window, "
+        description="Run live Codex checks on ready records. Launch jobs during the configured window, "
         "then wait for active jobs. Exit 0 when clear, 10 on a finding or 20 to repeat the cycle.",
     )
     cycle.add_argument("--agent-jobs", "--jobs", type=int, help="override the configured concurrency (default 20)")
@@ -666,7 +644,7 @@ def execute(argv: list[str]) -> ExitCode:
         return ExitCode.SUCCESS
 
     targets = select_targets(run, records, remember=args.command == "run-cycle")
-    ready = frontier(records, targets)
+    ready = frontier(run, records, targets)
     if args.command == "dismiss":
         dismiss(run, ready, args.record, args.finding, args.reason)
         return ExitCode.SUCCESS
@@ -686,6 +664,7 @@ def self_check() -> ExitCode:
     """Exercise the real CLI in a disposable cache. Never start the configured agents."""
     from collections import Counter
     from contextlib import redirect_stdout
+    from dataclasses import asdict
     from io import StringIO
     from unittest import TestCase, TestLoader, TextTestRunner, mock
 
@@ -717,6 +696,9 @@ def self_check() -> ExitCode:
         run = Run(config, comparison_base(config))
         sample = Record(7, "@/a", "@/b", "governs", "rule", "check", Status.PENDING, None)
 
+        def record_cell(record: Record) -> dict[str, Any]:
+            return dict(asdict(record), check=run.check, source_state="present", target_state="present")
+
         class CoordinatorTests(TestCase):
             def test_modes_and_prompts(self) -> None:
                 other = replace(run, merge_base="different")
@@ -745,16 +727,64 @@ def self_check() -> ExitCode:
                 plain = parse_response('{"check_status":"consistent","report":""}', reviewer=False)
                 self.assertEqual(plain, Decision(Status.CONSISTENT, ""))
 
+            def test_parse_records_excludes_missing_endpoints(self) -> None:
+                missing = record_cell(replace(sample, record_id=8))
+                for endpoint in ("source_state", "target_state"):
+                    cells = [record_cell(sample), {**missing, endpoint: "missing"}]
+                    self.assertEqual(parse_records(run, cells), [sample])
+
+            def test_parse_records_rejects_duplicate_ids(self) -> None:
+                with self.assertRaisesRegex(CheckerFailure, "duplicate record ID"):
+                    parse_records(run, [record_cell(sample), record_cell(sample)])
+
+            def test_record_filter(self) -> None:
+                records = [sample, replace(sample, record_id=8)]
+                self.assertEqual(record_filter(records), ["--record", "7", "--record", "8"])
+                with self.assertRaises(CheckerFailure):
+                    record_filter([])
+
             def test_frontier(self) -> None:
-                # A cycle governs a target through an unchanged intermediate file.
-                cycle = replace(sample, record_id=8, source="@/b", target="@/a")
-                bridge = replace(sample, record_id=9, source="@/b", target="@/bridge", status=Status.CONSISTENT)
-                downstream = replace(sample, record_id=10, source="@/bridge", target="@/product")
-                targets = {"@/a", "@/b", "@/product"}
-                records = [downstream, bridge, sample, cycle]
-                self.assertEqual(frontier(records, targets), [cycle, sample])
-                resolved = [replace(item, status=Status.CONSISTENT) for item in (sample, cycle)]
-                self.assertEqual(frontier([bridge, downstream, *resolved], targets), [downstream])
+                project = root / "frontier"
+                project.mkdir()
+                path = project / "depmesh.toml"
+                path.write_text(
+                    """version = 3
+[filesets]
+a = "@/a"
+b = "@/b"
+c = "@/c"
+x = "@/x"
+bridge = "@/bridge"
+outside = "@/outside"
+missing = "@/missing"
+[relations.governs]
+reverse_id = "governed_by"
+rules = ["a => b", "b => bridge", "bridge => c", "x => c", "outside => x", "missing => c"]
+[checks.strict_consistency]
+relation = "governs"
+statuses = ["inconsistent", "pending", "consistent"]
+""",
+                    encoding="utf-8",
+                )
+                for name in ("a", "b", "c", "x", "bridge", "outside"):
+                    (project / name).touch()
+                with mock.patch.object(module, "DEPMESH", (*DEPMESH, "--config", str(path))):
+                    records = scan_records(run)
+                    ready = frontier(run, records, {"@/b", "@/c"})
+
+                # The unselected bridge still carries precedence. Only one assessment of c can run.
+                self.assertEqual([(r.source, r.target) for r in ready], [("@/a", "@/b"), ("@/x", "@/c")])
+
+            def test_empty_target_selection_never_queries_the_whole_check(self) -> None:
+                with mock.patch.object(module, "checks") as query:
+                    self.assertEqual(frontier(run, [sample], set()), [])
+                    query.assert_not_called()
+
+            def test_frontier_rejects_a_record_outside_the_scanned_selection(self) -> None:
+                cell = record_cell(replace(sample, target="@/other"))
+                with mock.patch.object(module, "checks", return_value=[cell]):
+                    with self.assertRaisesRegex(CheckerFailure, "outside the scanned selection"):
+                        frontier(run, [sample], {sample.target})
 
             def test_selection(self) -> None:
                 local = replace(run, config=replace(config, runtime_dir=root / "selection"))
@@ -786,6 +816,9 @@ def self_check() -> ExitCode:
                     mock.patch.object(module, "comparison_base", return_value=branch.merge_base),
                     mock.patch.object(module, "changed_targets", return_value={sample.target}) as changed,
                     mock.patch.object(module, "scan_records", return_value=[finding]) as scan,
+                    mock.patch.object(
+                        module, "frontier", side_effect=lambda _, rows, targets: [r for r in rows if r.target in targets]
+                    ),
                     mock.patch.object(module, "mark") as update,
                     redirect_stdout(StringIO()),
                 ):
@@ -816,6 +849,7 @@ def self_check() -> ExitCode:
                 with (
                     mock.patch.object(module, "scan_records", return_value=[sample, second]),
                     mock.patch.object(module, "select_targets", return_value={sample.target}),
+                    mock.patch.object(module, "frontier", return_value=[sample, second]),
                     mock.patch.object(module, "mark", return_value=True) as update,
                 ):
                     self.assertFalse(record_decisions(run, {sample: decision, stale: decision, second: decision}))
@@ -827,10 +861,12 @@ def self_check() -> ExitCode:
                     mock.patch.object(module, "assess", return_value=Decision(Status.CONSISTENT, "")),
                     mock.patch.object(module, "scan_records", return_value=[sample, upstream]),
                     mock.patch.object(module, "select_targets", return_value={sample.source, sample.target}),
+                    mock.patch.object(module, "frontier", return_value=[upstream]) as refresh,
                     mock.patch.object(module, "mark") as update,
                     redirect_stdout(StringIO()),
                 ):
                     self.assertEqual(process_frontier(run, [sample], 1), ExitCode.CONTINUE_CYCLE)
+                    refresh.assert_called_once_with(run, [sample, upstream], {sample.source, sample.target})
                     update.assert_not_called()
 
             def test_launch_window(self) -> None:

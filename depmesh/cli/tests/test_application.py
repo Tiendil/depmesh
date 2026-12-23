@@ -2095,9 +2095,17 @@ class TestScanChecks:
         assert "2_bad" in result.stderr
 
     @pytest.mark.parametrize(
-        "arguments", [["--all"], ["--selector", "changes"], ["--match", "both"], ["--policy", "both"], ["@/src/a.py"]]
+        "arguments",
+        [
+            ["--all"],
+            ["--frontier"],
+            ["--selector", "changes"],
+            ["--match", "both"],
+            ["--policy", "both"],
+            ["@/src/a.py"],
+        ],
     )
-    def test_rejects_direct_selections_and_policy_overrides(self, arguments: list[str]) -> None:
+    def test_rejects_unsupported_options_and_positional_arguments(self, arguments: list[str]) -> None:
         result = CliRunner().invoke(app, ["checks", "scan", *arguments])
 
         assert result.exit_code == 2
@@ -2373,7 +2381,33 @@ def check_payloads(options: list[str], *arguments: str, stdin: bytes | None = No
     return cell_payloads(json_lines(result.stdout))
 
 
+@pytest.fixture
+def dependent_checks(tmp_path: Path, scanned: list[str]) -> list[str]:
+    path = tmp_path / "depmesh.toml"
+    path.write_text(path.read_text().replace("[checks.audit]", '[checks.audit]\nprerequisites = ["review"]'))
+    return scanned
+
+
 class TestQueryChecks:
+    def test_frontier_applies_active_prerequisites_before_the_pending_limit(self, dependent_checks: list[str]) -> None:
+        audit_a, audit_b, review_a, review_b = check_payloads(dependent_checks, "query")
+
+        limited = check_payloads(dependent_checks, "query", "--status", "pending", "--frontier", "--limit", "1")
+
+        assert limited == [review_a]
+        assert check_payloads(dependent_checks, "query", "--check", "audit", "--frontier") == [audit_a, audit_b]
+        assert check_payloads(dependent_checks, "query") == [audit_a, audit_b, review_a, review_b]
+
+    def test_frontier_treats_exactly_the_matching_statuses_as_unresolved(self, dependent_checks: list[str]) -> None:
+        audit_a, _, review_a, review_b = check_payloads(dependent_checks, "query")
+        check_payloads(dependent_checks, "mark", "failed", "--record", str(review_a["record_id"]))
+        failed = {**review_a, "status": "failed"}
+
+        assert check_payloads(dependent_checks, "query", "--frontier", "--status", "pending") == [audit_a, review_b]
+        statuses = ["--status", "pending", "--status", "failed"]
+        assert check_payloads(dependent_checks, "query", "--frontier", *statuses) == [failed, review_b]
+        assert check_payloads(dependent_checks, "query", "--frontier") == [failed, review_b]
+
     def test_group_help_lists_query(self) -> None:
         result = CliRunner().invoke(app, ["checks", "--help"])
 
@@ -2616,6 +2650,14 @@ class TestReadReport:
 
 
 class TestMarkChecks:
+    def test_updates_all_matches_including_records_that_are_blocked(self, dependent_checks: list[str]) -> None:
+        before = check_payloads(dependent_checks, "query")
+
+        assert check_payloads(dependent_checks, "mark", "passed", "--all") == [
+            {"type": "check_mark", "records_changed": 4, "content": None}
+        ]
+        assert check_payloads(dependent_checks, "query") == [{**row, "status": "passed"} for row in before]
+
     def test_group_help_lists_mark(self) -> None:
         result = CliRunner().invoke(app, ["checks", "--help"])
 
@@ -2630,6 +2672,7 @@ class TestMarkChecks:
             ["passed", "--record", "0"],
             ["passed", "--status", ""],
             ["passed", "--all", "--limit", "1"],
+            ["passed", "--all", "--frontier"],
             ["passed", "--all", "extra"],
         ],
     )

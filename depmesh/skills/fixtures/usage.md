@@ -155,6 +155,21 @@ Automation emits one `check_record` per match. For example, `depmesh -p automati
 
 Use the numeric `ID` from the table or `record_id` from automation with `--record`. The generated `id` identifies only the output cell. Querying the same record again produces a new cell ID.
 
+### Find Records That Can Run First
+
+Add `--frontier` to return the matches that can run first. Your filters decide which records count as unresolved. Without `--status`, even completed records can block dependent work. The first query considers only pending work. The second also counts failed checks.
+
+```bash
+depmesh -p llm checks query --status pending --frontier --limit 10
+depmesh -p llm checks query --status pending --status failed --frontier
+```
+
+Within a check, its configured relation direction sets precedence. Across checks, a prerequisite takes precedence when the records share a file. Include both checks in the query if you want the prerequisite to block work. Records in a cycle can run together.
+
+Suppose a check follows `a → b → c → d` in that direction. The first and last pairs are pending and the middle pair has passed. The pending frontier contains only `(a, b)`. The middle record still connects the two matches. If `(b, c)` has no current record, both pending pairs can run.
+
+Depmesh applies the usual order and limit after finding the frontier. The query leaves the queue unchanged. To mark only the returned records, repeat `--record` with their IDs.
+
 ## Record a Result or Requeue Work
 
 Use `checks mark` after a checker completes an assessment. Supply the new status after `mark`. Use `--status` to restrict the update to records with a particular previous status.
@@ -172,7 +187,7 @@ depmesh -p automation checks mark failed --record 1 --status pending --report "M
 
 `records_changed` counts records whose status or report changed. Repeating this command returns zero because the record is no longer pending. Repeating an identical result also leaves its age unchanged.
 
-Use the same filters as `checks query`. A query limit applies only to the preview. To update just the records you reviewed, use their IDs.
+Use the same filters as `checks query`. The options `--frontier` and `--limit` apply only to `checks query`. To update just the records you reviewed, repeat `--record` with their IDs.
 
 **Batch records that share a result.** Repeat `--record` in one command so the CLI starts only once. In one benchmark, marking ten IDs together was about 10× faster than running ten commands. This example marks two reviewed records that both passed.
 

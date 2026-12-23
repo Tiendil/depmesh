@@ -399,7 +399,7 @@ Run `donna -p llm run @/workflows/inconsistency-check.donna.md` to execute the w
 
 Check changed artifacts against their governing specifications using Depmesh from the working tree.
 The workflow runs up to 20 concurrent Codex checks by default and repeats after each fix or dismissal.
-Preview eligible files with `mise run check:consistency -- frontier` without starting Codex.
+Preview files with at least one ready record using `mise run check:consistency -- frontier` without starting Codex.
 
 
 #### Polishing Workflow
@@ -586,6 +586,7 @@ The following topics are out of scope:
 - `current record` — a record matched by a scan and still valid according to the observations made so far.
 - `obsolete record` — a completed record retained for possible reuse after invalidation.
 - `queue` — the pending records of configured checks in the selected project's database, in processing order.
+- `frontier` — the matching current records that can be processed first under the precedence rules for checks.
 - `rule` — a declaration that establishes a relation between artifacts selected by its source and target expressions.
 - `protocol` — a CLI output contract selected by `--protocol`.
 - `human protocol` — output protocol optimized for terminal users.
@@ -965,12 +966,15 @@ The following modules are its direct children.
   The scan decides which records to invalidate or reuse and which new records to queue in which order.
   It MUST submit all record changes together and return typed [scan statistics](../behavior/check_records.md#scan-statistics) only after success.
   [Record queries](../behavior/check_records.md#record-queries) select visible records, apply any resolved pair selection and determine processing order before limiting the results.
+  When a query requests the [frontier](../behavior/check_records.md#frontier), the module MUST derive precedence from the active check definitions and the endpoints of all visible current records.
+  It MUST restrict the matches to the frontier before determining processing order.
   [Result updates](../behavior/check_records.md#recording-results) MUST share record selection with queries.
   The module MUST validate explicit record IDs and allowed statuses, determine which statuses or reports change and submit only those changes together.
   It MUST return the changed record count only after the changes succeed.
   The module MUST remain independent of command invocation, output and database representation.
 - `depmesh.storage` owns the [check record database](./storage.md), including cache access and transactions.
   It reads stored pairs and records and applies the record changes requested by its caller.
+  It supplies current record IDs and canonical endpoints by check without storing or computing precedence.
   It MUST remain independent of `depmesh.check_records`, the active workspace, CLI and output.
 - `depmesh.protocol` owns dependency, relation, fileset and check cells and their application-specific projections.
 - `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.

@@ -25,10 +25,11 @@ from depmesh.checks.entities import (
 from depmesh.discovery.entities import RelationPair
 from depmesh.domain.entities import FileDigest, FileState
 from depmesh.storage.database import get_database, storage
-from depmesh.storage.entities import Catalog, StoredRecord
+from depmesh.storage.entities import Catalog, CurrentRecordPairs, StoredRecord
 from depmesh.storage.errors import CheckDatabaseError
 
 _pairs = pydantic.TypeAdapter(frozenset[RelationPair])
+_current_pair = pydantic.TypeAdapter(tuple[CheckName, RecordId, RelationPair])
 
 
 def _catalog_ids(words: Collection[str] | None) -> str | None:
@@ -72,6 +73,30 @@ def current_records(
 ) -> Result[dict[RecordIdentity, StoredRecord]]:
     """Read current records for the supplied checks, optionally touching the given paths."""
     return _read_current_records(checks, None if paths is None else dict.fromkeys(paths))
+
+
+@unwrap_to_error
+def current_record_pairs(checks: Collection[CheckName]) -> Result[CurrentRecordPairs]:
+    """Read only the IDs and canonical endpoints of current records, grouped by check."""
+    db = get_database().unwrap()
+    try:
+        words = get_catalog().words
+        rows = db.execute(
+            """
+            SELECT check_id, record_id, source_id, target_id FROM current_records
+            WHERE check_id IN (SELECT value FROM json_each(:checks))
+            """,
+            {"checks": _catalog_ids(checks)},
+        )
+        pairs: CurrentRecordPairs = {}
+        for check, record, source, target in rows:
+            name, record_id, pair = _current_pair.validate_python(
+                (words.get(check), record, (words.get(source), words.get(target)))
+            )
+            pairs.setdefault(name, {})[record_id] = pair
+        return Ok(pairs)
+    except (sqlite3.DatabaseError, pydantic.ValidationError) as error:
+        return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
 
 
 def _selection_parameters(selections: Mapping[CheckName, CheckFileSelection] | None) -> dict[str, str | None]:

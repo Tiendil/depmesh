@@ -2,7 +2,10 @@ from typing import NamedTuple
 
 from llm_tool_cli.core.entities import BaseEntity
 
-from depmesh.checks.entities import CheckStatus, RecordId
+from depmesh.checks.entities import CheckName, CheckStatus, RecordId
+from depmesh.discovery.entities import RelationPair
+
+type CurrentRecordPairs = dict[CheckName, dict[RecordId, RelationPair]]
 
 
 class Catalog(NamedTuple):

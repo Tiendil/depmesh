@@ -38,6 +38,7 @@ The following topics are out of scope:
 - `current record` — a record matched by a scan and still valid according to the observations made so far.
 - `obsolete record` — a completed record retained for possible reuse after invalidation.
 - `queue` — the pending records of configured checks in the selected project's database, in processing order.
+- `frontier` — the matching current records that can be processed first under the precedence rules for checks.
 - `rule` — a declaration that establishes a relation between artifacts selected by its source and target expressions.
 - `protocol` — a CLI output contract selected by `--protocol`.
 - `human protocol` — output protocol optimized for terminal users.

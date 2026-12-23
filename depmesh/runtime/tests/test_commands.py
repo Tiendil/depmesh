@@ -12,6 +12,7 @@ from pytest_mock import MockerFixture
 
 from depmesh.check_records import scan
 from depmesh.check_records.entities import FileCount, ScanResult
+from depmesh.check_records.tests.helpers import queue
 from depmesh.checks import FileSelectorCache, file_selector_cache
 from depmesh.checks.entities import (
     PENDING,
@@ -193,6 +194,19 @@ class TestScanChecks:
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestQueryChecks:
+    def test_frontier_uses_check_direction_and_emits_only_ready_record_context(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        _, ready = queue(("review", "@/a", "@/b"), ("review", "@/b", "@/c"))
+
+        commands.query_checks(cwd=project, relation_filters=[RelationId("docs")], frontier=True).unwrap()
+
+        (cell,) = collected_output.cells
+        assert isinstance(cell, CheckRecordsCell)
+        (record,) = cell.records
+        assert (record.record_id, record.source, record.target) == (ready.id, "@/b", "@/c")
+        assert cell.checks[record.check].relation.id == "docs"
+
     def test_normalizes_endpoint_filters_and_emits_matching_records_in_order(
         self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:
@@ -251,8 +265,11 @@ class TestQueryChecks:
             "coverage": "tests",
         }
 
-    def test_no_matches_submit_an_empty_result(self, project: PathInput, collected_output: CollectingEmitter) -> None:
-        commands.query_checks(cwd=project).unwrap()
+    @pytest.mark.parametrize("frontier", [False, True])
+    def test_no_matches_submit_an_empty_result(
+        self, project: PathInput, collected_output: CollectingEmitter, frontier: bool
+    ) -> None:
+        commands.query_checks(cwd=project, frontier=frontier).unwrap()
 
         (cell,) = collected_output.cells
         assert isinstance(cell, CheckRecordsCell)

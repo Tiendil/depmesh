@@ -26,6 +26,7 @@ from depmesh.cli.entities import (
     AllRecordsOption,
     ArtifactsArgument,
     CheckOption,
+    FrontierOption,
     LimitOption,
     ModeOption,
     RecordModeOption,
@@ -154,6 +155,7 @@ def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
     source: SourceOption = None,
     target: TargetOption = None,
     record: RecordOption = None,
+    frontier: FrontierOption = False,
     limit: LimitOption = None,
 ) -> None:
     """Show current records of configured checks across scans without changing the queue.
@@ -161,6 +163,7 @@ def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
     File states reflect the last scan of each pair. Combine filters to narrow the results.
     A query with no matches succeeds and prints nothing.
     Use --status pending --limit 10 for the first ten pending records in queue order.
+    Add --frontier to skip records that depend on other matches. Records in a cycle can run together.
     """
     with _workspace_command_context(context) as cwd:
         commands.query_checks(
@@ -172,6 +175,7 @@ def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
             sources=source or (),
             targets=target or (),
             record_ids=[RecordId(value) for value in record or ()],
+            frontier=frontier,
             limit=RecordLimit(limit) if limit is not None else None,
         ).unwrap()
 

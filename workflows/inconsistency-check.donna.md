@@ -9,7 +9,7 @@ vars.consistency_check_stderr.type = "string"
 
 Check changed artifacts against their governing specifications using Depmesh from the working tree.
 The workflow runs up to 20 concurrent Codex checks by default and repeats after each fix or dismissal.
-Preview eligible files with `mise run check:consistency -- frontier` without starting Codex.
+Preview files with at least one ready record using `mise run check:consistency -- frontier` without starting Codex.
 
 ## Run Consistency Cycle
 
@@ -34,6 +34,7 @@ mise run check:consistency -- run-cycle
 
 Each cycle uses the mode in `consistency.toml`. A `--mode strict enqueue` command remembers targets for strict runs only.
 Preview them with `mise run check:consistency -- --mode strict frontier`. A preview refreshes the selected cache without starting agents.
+Depmesh selects the frontier of pending and inconsistent records for the selected targets. Other records for a listed file may still depend on earlier work.
 When the launch window closes, the checker finishes active jobs and returns control to Donna for a fresh scan.
 
 ## Resolve a Reported Issue

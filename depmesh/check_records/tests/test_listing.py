@@ -9,7 +9,7 @@ from llm_tool_cli.paths import PathInput, ProjectPathId
 from pytest_mock import MockerFixture
 
 from depmesh import storage
-from depmesh.check_records.listing import query_records
+from depmesh.check_records.listing import _order_records, _select_records, query_records
 from depmesh.check_records.tests.helpers import queue
 from depmesh.checks import FileSelectorCache, file_selector_cache
 from depmesh.checks.entities import PENDING, CheckName, ModeName, RecordFilters, RecordId, RecordLimit
@@ -22,8 +22,26 @@ from depmesh.workspace.tests.fixtures import project, workspace_scope
 
 __all__ = ["project", "runtime_settings", "storage_scope", "workspace_scope"]
 
+pytestmark = pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 
-@pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
+
+@pytest.fixture
+def status_order(workspace_scope: None) -> Iterator[None]:
+    config = Config.model_validate(
+        {
+            "version": 3,
+            "relations": {"docs": {"reverse_id": "docs_for"}},
+            "checks": {
+                "review": {"relation": "docs_for"},
+                "audit": {"relation": "docs", "statuses": ["pending", "failed", "passed", "waived"]},
+            },
+        }
+    )
+    validate_declarations(config).unwrap()
+    with workspace.scope(construct_workspace(config)):
+        yield
+
+
 class TestQueryRecords:
     def test_fetches_mode_matches_before_ranking_across_checks_and_limiting(
         self, project: PathInput, mocker: MockerFixture
@@ -65,81 +83,6 @@ class TestQueryRecords:
         assert read_records() == before
         assert not collected_output.cells
 
-    @pytest.mark.parametrize(
-        ("mode", "paths", "expected"),
-        [
-            ("default", [], ["documentation"]),
-            ("default", ["src/a.py"], ["coverage", "documentation"]),
-            ("default", ["README.md"], ["review", "documentation"]),
-            ("feature", ["src/a.py"], []),
-            ("feature", ["src/a.py", "tests/a.py"], ["coverage"]),
-        ],
-    )
-    def test_explicit_mode_filters_stored_endpoints_with_each_checks_policy(
-        self, project: PathInput, mode: str, paths: list[str], expected: list[str]
-    ) -> None:
-        before = queue(
-            ("review", "@/src/a.py", "@/README.md"),
-            ("coverage", "@/src/a.py", "@/tests/a.py"),
-            ("documentation", "@/src/a.py", "@/README.md"),
-        )
-        (project / "changes.py").write_text("\n".join(f"print({path!r})" for path in paths))
-
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            result = query_records(mode=ModeName(mode), limit=RecordLimit(2)).unwrap()
-
-        assert [row.check for row in result] == expected
-        assert read_records() == before
-
-    @pytest.fixture
-    def status_order(self, workspace_scope: None) -> Iterator[None]:
-        config = Config.model_validate(
-            {
-                "version": 3,
-                "relations": {"docs": {"reverse_id": "docs_for"}},
-                "checks": {
-                    "review": {"relation": "docs_for"},
-                    "audit": {"relation": "docs", "statuses": ["pending", "failed", "passed", "waived"]},
-                },
-            }
-        )
-        validate_declarations(config).unwrap()
-        with workspace.scope(construct_workspace(config)):
-            yield
-
-    def test_orders_by_configured_status_position_then_time_and_id(self, status_order: None) -> None:
-        assessments = [
-            ("review", "passed"),
-            ("audit", "old_z"),
-            ("audit", "pending"),
-            ("review", "pending"),
-            ("review", "failed"),
-            ("audit", "passed"),
-            ("review", "old_a"),
-            ("audit", "waived"),
-        ]
-        pending = queue(*[(name, f"@/{index}", "@/doc") for index, (name, _) in enumerate(assessments)])
-        for row, (_, status) in zip(pending, assessments, strict=True):
-            if status != PENDING:
-                seed_completed_result(row.id, status, None)
-        before = read_records()
-
-        rows = query_records().unwrap()
-        limited = query_records(limit=RecordLimit(2)).unwrap()
-
-        assert [(row.check, row.status) for row in rows] == [
-            ("audit", "pending"),
-            ("review", "passed"),
-            ("review", "failed"),
-            ("review", "pending"),
-            ("audit", "passed"),
-            ("audit", "waived"),
-            ("audit", "old_z"),
-            ("review", "old_a"),
-        ]
-        assert limited == rows[:2]
-        assert read_records() == before
-
     @pytest.mark.parametrize("explicit", [True, False], ids=["status-filter", "only-pending-match"])
     def test_pending_matches_keep_fifo_across_status_positions_before_limit(
         self, status_order: None, explicit: bool
@@ -155,6 +98,69 @@ class TestQueryRecords:
         rows = query_records(filters=filters, limit=RecordLimit(1)).unwrap()
 
         assert [row.record_id for row in rows] == [pending[0].id]
+
+    @pytest.mark.parametrize("bridge", ["current", "obsolete", "hidden", "absent"])
+    def test_pending_frontier_follows_only_visible_current_bridges(self, bridge: str) -> None:
+        downstream, upstream = queue(("documentation", "@/c", "@/d"), ("documentation", "@/a", "@/b"))
+        if bridge != "absent":
+            check = "hidden" if bridge == "hidden" else "documentation"
+            *_, middle = queue((check, "@/b", "@/c"))
+            seed_completed_result(middle.id, "passed", "details")
+            if bridge == "obsolete":
+                storage.apply(delete=(), deactivate=[RecordId(middle.id)], reactivate=(), enqueue=()).unwrap()
+        before = read_records()
+        filters = RecordFilters(statuses=frozenset({PENDING}))
+
+        rows = query_records(filters=filters, frontier=True).unwrap()
+        limited = query_records(filters=filters, frontier=True, limit=RecordLimit(1)).unwrap()
+
+        expected = [upstream.id] if bridge == "current" else [downstream.id, upstream.id]
+        assert [row.record_id for row in rows] == expected
+        assert limited == rows[:1]
+        assert read_records() == before
+
+    def test_frontier_preserves_paths_through_pairs_excluded_by_mode(self, project: PathInput) -> None:
+        _, selected, _, _ = queue(
+            ("coverage", "@/x", "@/a"),
+            ("coverage", "@/a", "@/b"),
+            ("coverage", "@/b", "@/c"),
+            ("coverage", "@/c", "@/d"),
+        )
+        (project / "changes.py").write_text("print('a')\nprint('c')")
+
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            rows = query_records(mode=ModeName("default"), check_names=[CheckName("coverage")], frontier=True).unwrap()
+
+        assert [row.record_id for row in rows] == [selected.id]
+
+    def test_frontier_preserves_paths_through_checks_excluded_by_name(self) -> None:
+        docs, review, coverage = map(CheckName, ("documentation", "review", "coverage"))
+        active = workspace.get()
+        checks = dict(active.checks)
+        checks[review] = checks[review].replace(prerequisites=(docs,))
+        checks[coverage] = checks[coverage].replace(prerequisites=(review,))
+        first, _, _ = queue((docs, "@/a", "@/b"), (review, "@/b", "@/c"), (coverage, "@/c", "@/d"))
+
+        with workspace.scope(active.replace(checks=checks)):
+            rows = query_records(check_names=[docs, coverage], frontier=True).unwrap()
+
+        assert [row.record_id for row in rows] == [first.id]
+
+    def test_pending_only_frontier_keeps_fifo_when_a_blocked_record_has_a_result(self, status_order: None) -> None:
+        oldest, newer, blocked = queue(("review", "@/a", "@/b"), ("audit", "@/x", "@/y"), ("review", "@/z", "@/a"))
+        seed_completed_result(blocked.id, "passed", None)
+
+        rows = query_records(frontier=True).unwrap()
+
+        assert [row.record_id for row in rows] == [oldest.id, newer.id]
+
+    def test_frontier_read_failure_returns_no_partial_results(self, project: PathInput, mocker: MockerFixture) -> None:
+        before = queue(("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"))
+        failure = CheckDatabaseError(path=project / "db.sqlite3", reason="unreadable")
+        mocker.patch.object(storage, "current_record_pairs", return_value=Err([failure]))
+
+        assert query_records(frontier=True).unwrap_err() == [failure]
+        assert read_records() == before
 
     def test_empty_check_selection_leaves_cache_untouched(self) -> None:
         assert query_records(check_names=[CheckName("coverage")], relation_filters=[RelationId("docs")]).unwrap() == []
@@ -188,3 +194,102 @@ class TestQueryRecords:
         mocker.patch.object(storage, "current_record_details", return_value=Err([failure]))
 
         assert query_records().unwrap_err() == [failure]
+
+
+class TestSelectRecords:
+    @pytest.mark.parametrize(
+        ("mode", "paths", "expected"),
+        [
+            ("default", [], ["documentation"]),
+            ("default", ["src/a.py"], ["coverage", "documentation"]),
+            ("default", ["README.md"], ["review", "documentation"]),
+            ("feature", ["src/a.py"], []),
+            ("feature", ["src/a.py", "tests/a.py"], ["coverage"]),
+        ],
+    )
+    def test_explicit_mode_filters_stored_endpoints_with_each_checks_policy(
+        self, project: PathInput, mode: str, paths: list[str], expected: list[str]
+    ) -> None:
+        before = queue(
+            ("review", "@/src/a.py", "@/README.md"),
+            ("coverage", "@/src/a.py", "@/tests/a.py"),
+            ("documentation", "@/src/a.py", "@/README.md"),
+        )
+        (project / "changes.py").write_text("\n".join(f"print({path!r})" for path in paths))
+
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            result = _select_records(
+                mode=ModeName(mode),
+                check_names=(),
+                relation_filters=(),
+                filters=RecordFilters(statuses=frozenset({PENDING})),
+                storage_limit=RecordLimit(1),
+            ).unwrap()
+
+        assert [row.check for row in result] == expected
+        assert read_records() == before
+
+    @pytest.mark.parametrize("mode", [None, ModeName("default")])
+    @pytest.mark.parametrize("pending_only", [True, False])
+    def test_limits_unrestricted_reads_only_for_a_pending_filter(
+        self, mode: ModeName | None, pending_only: bool
+    ) -> None:
+        first, second = queue(("documentation", "@/a", "@/doc"), ("documentation", "@/b", "@/doc"))
+        filters = RecordFilters(statuses=frozenset({PENDING})) if pending_only else RecordFilters()
+
+        rows = _select_records(
+            mode=mode,
+            check_names=[CheckName("documentation")],
+            relation_filters=[RelationId("docs")],
+            filters=filters,
+            storage_limit=RecordLimit(1),
+        ).unwrap()
+
+        assert [row.record_id for row in rows] == ([first.id] if pending_only else [first.id, second.id])
+
+
+@pytest.mark.usefixtures("status_order")
+class TestOrderRecords:
+    def test_pending_records_keep_queue_order_across_checks(self) -> None:
+        pending = queue(("review", "@/a", "@/doc"), ("audit", "@/a", "@/doc"))
+        checks = workspace.get().checks
+        rows = storage.current_record_details(checks).unwrap()
+
+        _order_records(rows, checks)
+
+        assert [row.record_id for row in rows] == [item.id for item in pending]
+
+    def test_orders_by_configured_status_position_then_time_and_id(self) -> None:
+        assessments = [
+            ("review", "passed"),
+            ("audit", "old_z"),
+            ("audit", "pending"),
+            ("review", "pending"),
+            ("review", "failed"),
+            ("audit", "passed"),
+            ("review", "old_a"),
+            ("audit", "waived"),
+        ]
+        pending = queue(*[(name, f"@/{index}", "@/doc") for index, (name, _) in enumerate(assessments)])
+        for row, (_, status) in zip(pending, assessments, strict=True):
+            if status != PENDING:
+                seed_completed_result(row.id, status, None)
+        before = read_records()
+        checks = workspace.get().checks
+        rows = storage.current_record_details(checks).unwrap()
+
+        _order_records(rows, checks)
+
+        assert [(row.check, row.status) for row in rows] == [
+            ("audit", "pending"),
+            ("review", "passed"),
+            ("review", "failed"),
+            ("review", "pending"),
+            ("audit", "passed"),
+            ("audit", "waived"),
+            ("audit", "old_z"),
+            ("review", "old_a"),
+        ]
+        assert query_records().unwrap() == rows
+        assert query_records(limit=RecordLimit(2)).unwrap() == rows[:2]
+        assert read_records() == before

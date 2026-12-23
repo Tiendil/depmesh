@@ -40,6 +40,7 @@ from depmesh.storage.records import (
     _write,
     apply,
     current_record_details,
+    current_record_pairs,
     current_records,
     differing_current_records,
     find,
@@ -171,6 +172,32 @@ class TestCurrentRecords:
         assert isinstance(error, CheckDatabaseError)
         assert error.path == database_path()
         assert error.reason
+        assert isinstance(error.cause, sqlite3.DatabaseError)
+
+
+class TestCurrentRecordPairs:
+    def test_returns_current_ids_and_canonical_endpoints_only_for_requested_checks(self) -> None:
+        queue(FIRST, SECOND, FIRST.replace(check=AUDIT), FIRST.replace(check=CheckName("hidden")))
+        obsolete, pending, completed, _ = read_records()
+        seed_completed_result(obsolete.id, "failed", "retained")
+        seed_completed_result(completed.id, "passed", "details")
+        apply(delete=(), deactivate=[RecordId(obsolete.id)], reactivate=(), enqueue=()).unwrap()
+        before = read_records()
+
+        assert current_record_pairs([]).unwrap() == {}
+        pairs = current_record_pairs([REVIEW, AUDIT, REVIEW, CheckName("unknown")]).unwrap()
+
+        assert pairs == {
+            REVIEW: {RecordId(pending.id): RelationPair(SECOND.source, SECOND.target)},
+            AUDIT: {RecordId(completed.id): RelationPair(FIRST.source, FIRST.target)},
+        }
+        assert read_records() == before
+
+    def test_reports_read_failure(self, unreadable_database: None) -> None:
+        (error,) = current_record_pairs([REVIEW]).unwrap_err()
+
+        assert isinstance(error, CheckDatabaseError)
+        assert error.path == database_path()
         assert isinstance(error.cause, sqlite3.DatabaseError)
 
 

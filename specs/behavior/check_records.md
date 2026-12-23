@@ -105,16 +105,43 @@ A valid filter that matches no records MUST select no records.
 
 ## Record queries
 
-A query MUST return the [selected records](#record-selection) in processing order.
+A query MUST return the [selected records](#record-selection) in processing order, restricted to the [frontier](#frontier) only when requested.
 It MUST leave the records, reports and queue order unchanged.
 
 For example, one scan queues 500 records and a second scan in `feature` mode matches 20 of them without observing any changes.
 A query for pending records returns all 500.
 Adding the `feature` mode to the query returns the 20 if the selector still supplies the same paths.
 
+### Frontier
+
+The query filters determine which records count as unresolved for this query.
+Requesting the frontier MUST NOT imply a status filter.
+Depmesh MUST determine precedence using all [visible current records](#visibility-and-currency), including records that do not match the filters.
+An obsolete record, a hidden record or a pair with no current record MUST NOT contribute a dependency.
+
+Depmesh MUST compare normalized endpoint paths and apply the following rules for direct precedence between records.
+
+- Within a check that declares the canonical relation ID, a record precedes another when its target is the other's source.
+- Within a check that declares the reverse ID, a record precedes another when its source is the other's target.
+- Between checks, record A precedes record B when B's check lists A's check as a [prerequisite](./config.md#check-definitions) and the records share any endpoint.
+
+Precedence MUST extend through nonmatching records.
+Depmesh MUST treat mutually reachable records as one group for precedence.
+A matching record belongs to the frontier exactly when no matching record in another group precedes it directly or transitively.
+Depmesh MUST apply [processing order](#processing-order) and the limit to the resulting frontier.
+
+**Example:** A check in the canonical direction has three pending records `(a, b)`, `(b, c)` and `(x, c)`.
+The pending frontier includes `(a, b)` and `(x, c)`.
+Only `(b, c)` depends on `(a, b)`, even though two records share target `c`.
+
+**Example:** In the chain `(a, b)`, `(b, c)`, `(c, d)`, the middle record has passed and the others are pending.
+In the canonical direction the pending frontier contains only `(a, b)`.
+Even if `(c, d)` entered the queue first, a pending frontier query with a limit of one returns `(a, b)`.
+If the middle pair has no current record, both pending records are on the frontier.
+
 ### Processing order
 
-When all matching records are pending, the query MUST return them in [queue order](#matching-and-reuse) across checks, regardless of the position of `pending` in each check's status list.
+When all records remaining after selection and any frontier restriction are pending, the query MUST return them in [queue order](#matching-and-reuse) across checks, regardless of the position of `pending` in each check's status list.
 Otherwise, the query MUST order records by the position of their status in their own check's [configured statuses](./config.md#check-definitions), earliest first.
 All records with removed statuses MUST form a final group after every configured position.
 Within each position and within the final group, earlier updates MUST come first, with ascending record ID breaking ties.

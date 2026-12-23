@@ -308,8 +308,13 @@ Omitting it MUST leave the selection unrestricted by mode, including for checks 
 ### Query check records
 
 `checks query` MUST return [matching current records](./check_records.md#record-queries) for the supplied [filters](#check-record-filters).
+The query-only flag `--frontier` MUST restrict matches to the [frontier](./check_records.md#frontier) before ordering and limiting them.
+Without the flag, precedence MUST NOT restrict the results.
+The check's declared relation ID MUST determine precedence within the check regardless of which ID the caller uses to filter records.
 The optional `--limit N` MUST accept a positive integer and apply after [processing order](./check_records.md#processing-order).
 The command MUST reject positional arguments.
+
+**Example:** `depmesh checks query --status pending --status failed --frontier --limit 10` treats pending and failed records as unresolved and returns up to ten records that can be processed first.
 
 No matches MUST produce no cells.
 The command MUST succeed regardless of the statuses returned.

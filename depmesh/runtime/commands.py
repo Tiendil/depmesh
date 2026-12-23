@@ -91,6 +91,7 @@ def query_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint nor
     targets: Sequence[ArtifactId] = (),
     statuses: Sequence[CheckStatus] = (),
     record_ids: Sequence[RecordId] = (),
+    frontier: bool = False,
     limit: RecordLimit | None = None,
 ) -> Result[None]:
     """Normalize endpoint filters and describe each stored record using the active configuration."""
@@ -99,7 +100,12 @@ def query_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint nor
         root=root, cwd=cwd, sources=sources, targets=targets, statuses=statuses, record_ids=record_ids
     ).unwrap()
     records = query_records(
-        mode=mode, check_names=check_names, relation_filters=relation_filters, filters=filters, limit=limit
+        mode=mode,
+        check_names=check_names,
+        relation_filters=relation_filters,
+        filters=filters,
+        frontier=frontier,
+        limit=limit,
     ).unwrap()
     checks = {}
     for name in dict.fromkeys(record.check for record in records):

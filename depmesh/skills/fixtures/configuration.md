@@ -233,6 +233,8 @@ description = "Check for all inconsistencies between an artifact and its specifi
 
 Set `relation` to the canonical ID or the reverse ID to specify processing order within the check. For a chain `a → b → c`, `governs` gives `(a, b)` precedence over `(b, c)`. With `governed_by`, `(b, c)` takes precedence. The source and target of each pair stay the same.
 
+Use `depmesh -p llm checks query --status pending --frontier` to apply this precedence and any prerequisites to pending work. An ordinary query returns all matches in processing order.
+
 If you include `description`, supply a nonempty string explaining what the check assesses.
 
 `strict_consistency` uses the default statuses `["passed", "failed", "pending"]`. The `statuses` array replaces that list for `incremental_consistency` alone. Its possible results are `inconsistent` and `consistent`.
