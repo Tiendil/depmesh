@@ -73,6 +73,9 @@ The following modules are its direct children.
   [Record queries](../behavior/check_records.md#record-queries) select visible records, apply any resolved pair selection and determine default or explicit processing order before limiting the results.
   When a query requests the [frontier](../behavior/check_records.md#frontier), the module MUST derive precedence from the active check definitions and the endpoints of all visible current records.
   It MUST restrict the matches to the frontier before determining processing order.
+  If ordering uses `report`, the module MUST request reports for completed matches after any frontier restriction and before ordering, even when output omits `report`.
+  Otherwise, it MUST request reports only for completed records remaining after ordering and any limit, and only when output includes `report`.
+  It MUST request the needed reports in one batch and reuse them when ordering and output both need them.
   [Result updates](../behavior/check_records.md#recording-results) MUST share record selection with queries.
   The module MUST validate explicit record IDs and allowed statuses, determine which statuses or reports change and submit only those changes together.
   It MUST return the changed record count only after the changes succeed.
@@ -81,6 +84,7 @@ The following modules are its direct children.
   The module MUST remain independent of command invocation, output and database representation.
 - `depmesh.storage` owns the [check record database](./storage.md), including cache access and transactions.
   It reads stored pairs and records and applies the record changes requested by its caller.
+  It supplies reports separately by record ID.
   It deletes matching records or records outside a supplied set of checks and returns the committed removal count.
   It counts matching current records by check and status.
   It supplies current record IDs and canonical endpoints by check without storing or computing precedence.
@@ -90,7 +94,8 @@ The following modules are its direct children.
 - `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.
   It coordinates fileset listing and inspection.
   It invokes `depmesh.check_records` and orders statuses for both scan statistics and record summaries.
-  For record queries it passes the requested ordering to `depmesh.check_records` and supplies the returned records, their active check and canonical relation descriptions and any field selection to `depmesh.protocol`.
+  For record queries it passes the requested ordering and field selection to `depmesh.check_records`.
+  It supplies the returned records, their active check and canonical relation descriptions and any field selection to `depmesh.protocol`.
   It normalizes the shared record filters, including explicit artifact and directory arguments, and submits acknowledgements for result updates and deletions.
   It MUST NOT access storage directly.
   It MUST NOT parse CLI arguments, select the output protocol, or write output.

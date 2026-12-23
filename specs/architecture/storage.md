@@ -37,9 +37,12 @@ When the caller supplies [resolved mode selections](../behavior/config.md#resolv
 For a directory selection, storage MUST determine membership from stored endpoint paths independently of their current filesystem state.
 It MUST include each matching record once, even when both endpoints match an `either` policy.
 For [record summaries](../behavior/check_records.md#record-summaries), storage MUST group counts by check and stored status in the database without fetching individual record details or reports.
-For record details, it MUST derive the stored file states from the presence or absence of the corresponding digests and include any report.
+Storage MUST retrieve record details without reading reports.
+It MUST derive the stored file states from the presence or absence of the corresponding digests.
 It MUST return these details in ascending `(updated_at, id)` order so the caller can preserve that order for ties.
 When no further filtering or ordering is needed, the caller MAY request only the first matching records up to the query limit.
+Storage MUST read reports separately for a supplied collection of record IDs.
+It MUST return only existing reports keyed by the requested IDs, preserving the exact text of each report, including empty strings.
 Storage MUST apply all requested record changes in one transaction and preserve the supplied order of new records.
 `depmesh.check_records` owns [invalidation and reuse decisions](../behavior/check_records.md#invalidation), [processing order](../behavior/check_records.md#processing-order) and [result changes](../behavior/check_records.md#recording-results).
 Expected database failures MUST identify the database path and reason through the [error architecture](./errors.md).

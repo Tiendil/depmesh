@@ -35,6 +35,7 @@ from depmesh.storage.errors import CheckDatabaseError
 _pairs = pydantic.TypeAdapter(frozenset[RelationPair])
 _current_pair = pydantic.TypeAdapter(tuple[CheckName, RecordId, RelationPair])
 _count_group = pydantic.TypeAdapter(tuple[CheckName, CheckStatus])
+_reports = pydantic.TypeAdapter(dict[RecordId, CheckReport])
 
 
 def _catalog_ids(words: Collection[str] | None) -> str | None:
@@ -245,7 +246,7 @@ def record_details(
     obsolete: bool = False,
     limit: RecordLimit | None = None,
 ) -> Result[list[RecordDetails]]:
-    """Read current or obsolete records in update time and record ID order."""
+    """Return records in update time and ID order with report set to None. Use record_reports for text."""
     db = get_database().unwrap()
     try:
         words = get_catalog().words
@@ -256,9 +257,8 @@ def record_details(
             obsolete=obsolete,
             select="""
             SELECT r.id, r.check_id, r.source_id, r.source_digest IS NULL,
-                   r.target_id, r.target_digest IS NULL, r.status_id, p.report
+                   r.target_id, r.target_digest IS NULL, r.status_id
             FROM matches AS r
-            LEFT JOIN check_reports AS p ON p.record_id = r.id
             ORDER BY r.updated_at, r.id
             LIMIT :limit
             """,
@@ -282,12 +282,31 @@ def record_details(
                         "target": words.get(target),
                         "target_state": FileState.missing if target_missing else FileState.present,
                         "status": words.get(status),
-                        "report": report,
+                        "report": None,
                     }
                 )
-                for record_id, check, source, source_missing, target, target_missing, status, report in rows
+                for record_id, check, source, source_missing, target, target_missing, status in rows
             ]
         )
+    except (sqlite3.DatabaseError, pydantic.ValidationError) as error:
+        return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
+
+
+@unwrap_to_error
+def record_reports(record_ids: Collection[RecordId]) -> Result[dict[RecordId, CheckReport]]:
+    """Read the stored reports for the supplied IDs, omitting IDs without reports."""
+    if not record_ids:
+        return Ok({})
+    db = get_database().unwrap()
+    try:
+        rows = db.execute(
+            """
+            SELECT record_id, report FROM check_reports
+            WHERE record_id IN (SELECT value FROM json_each(?))
+            """,
+            (json.dumps(list(record_ids)),),
+        )
+        return Ok(_reports.validate_python(dict(rows)))
     except (sqlite3.DatabaseError, pydantic.ValidationError) as error:
         return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
 

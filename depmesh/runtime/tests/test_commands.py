@@ -46,7 +46,7 @@ from depmesh.protocol.cells import (
 )
 from depmesh.runtime import commands
 from depmesh.storage.errors import CheckDatabaseError
-from depmesh.storage.tests.helpers import read_records, storage_scope
+from depmesh.storage.tests.helpers import read_records, seed_completed_result, storage_scope
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 from depmesh.workspace.tests.fixtures import project, workspace_scope
 
@@ -279,7 +279,9 @@ class TestQueryChecks:
     def test_passes_selected_fields_independently_of_order_and_limit(
         self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:
-        _, selected = queue(("coverage", "@/a", "@/z"), ("review", "@/b", "@/doc"))
+        first, selected = queue(("coverage", "@/a", "@/z"), ("review", "@/b", "@/doc"))
+        seed_completed_result(first.id, "passed", None)
+        seed_completed_result(selected.id, "failed", "omitted")
         fields = (RecordField.relation, RecordField.source)
 
         commands.query_checks(
@@ -291,6 +293,7 @@ class TestQueryChecks:
         assert cell.fields == fields
         (record,) = cell.records
         assert record.record_id == selected.id
+        assert record.report is None
         assert set(cell.checks) == {"review"}
         assert cell.checks[record.check].relation.id == "docs"
 

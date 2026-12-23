@@ -85,17 +85,21 @@ def summarize_records(
 
 
 @unwrap_to_error
-def query_records(  # noqa: CFQ002 - Keep scope, ordering and limit separate from shared record filters.
+def query_records(  # noqa: CFQ002 - Keep query options separate from shared record filters.
     *,
     selection: RecordSelection | None = None,
     check_names: Sequence[CheckName] = (),
     relation_filters: Sequence[RelationId] = (),
     filters: RecordFilters = RecordFilters(),
     scope: RecordQueryScope = RecordQueryScope.current,
+    fields: tuple[RecordField, ...] | None = None,
     order_by: tuple[RecordField, ...] | None = None,
     limit: RecordLimit | None = None,
 ) -> Result[list[RecordDetails]]:
-    """Restrict the matches to any requested frontier, then order and limit them."""
+    """Return ordered matches with reports when needed for ordering or the requested fields.
+
+    Omitting fields requests full records. Otherwise only selected fields are guaranteed for output.
+    """
     frontier = scope == RecordQueryScope.frontier
     records = _select_records(
         selection=selection,
@@ -114,6 +118,10 @@ def query_records(  # noqa: CFQ002 - Keep scope, ordering and limit separate fro
         ready = frontier_ids(pairs, {record.record_id for record in records})
         records = [record for record in records if record.record_id in ready]
 
+    order_by_report = order_by is not None and RecordField.report in order_by
+    if order_by_report:
+        records = _with_reports(records).unwrap()
+
     _order_records(records, checks)
     if order_by:
         contexts = project.check_record_contexts(record.check for record in records)
@@ -125,7 +133,28 @@ def query_records(  # noqa: CFQ002 - Keep scope, ordering and limit separate fro
 
         # A stable sort preserves the default processing order when all requested fields tie.
         records.sort(key=sort_key)
-    return Ok(records if limit is None else records[:limit])
+
+    if limit is not None:
+        records = records[:limit]
+    if not order_by_report and (fields is None or RecordField.report in fields):
+        return _with_reports(records)
+    return Ok(records)
+
+
+@unwrap_to_error
+def _with_reports(records: list[RecordDetails]) -> Result[list[RecordDetails]]:
+    """Load reports together for completed records and preserve the input order."""
+    completed = [record.record_id for record in records if record.status != PENDING]
+    if not completed:
+        return Ok(records)
+
+    reports = storage.record_reports(completed).unwrap()
+    return Ok(
+        [
+            record.model_copy(update={"report": reports[record.record_id]}) if record.record_id in reports else record
+            for record in records
+        ]
+    )
 
 
 @unwrap_to_error

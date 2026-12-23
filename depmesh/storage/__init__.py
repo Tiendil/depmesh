@@ -12,6 +12,7 @@ from depmesh.storage.records import (
     find,
     known_pairs,
     record_details,
+    record_reports,
     update_results,
 )
 
@@ -27,6 +28,7 @@ __all__ = [
     "find",
     "known_pairs",
     "record_details",
+    "record_reports",
     "selected_cache",
     "storage",
     "update_results",

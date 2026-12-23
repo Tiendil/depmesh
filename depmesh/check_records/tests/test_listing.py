@@ -14,6 +14,7 @@ from depmesh.check_records.listing import (
     _order_records,
     _resolve_record_selection,
     _select_records,
+    _with_reports,
     delete_records,
     delete_unconfigured_records,
     query_records,
@@ -184,7 +185,106 @@ class TestSummarizeRecords:
         assert summarize_records().unwrap_err() == [failure]
 
 
+class TestWithReports:
+    def test_reads_only_completed_ids_and_preserves_empty_reports(self, mocker: MockerFixture) -> None:
+        pending, empty, absent = queue(
+            ("documentation", "@/a", "@/doc"),
+            ("documentation", "@/b", "@/doc"),
+            ("documentation", "@/c", "@/doc"),
+        )
+        seed_completed_result(empty.id, "passed", "")
+        seed_completed_result(absent.id, "failed", None)
+        details = storage.record_details(workspace.get().checks).unwrap()
+        details.reverse()
+        fetched = mocker.spy(storage, "record_reports")
+
+        rows = _with_reports(details).unwrap()
+
+        fetched.assert_called_once()
+        assert set(fetched.call_args.args[0]) == {empty.id, absent.id}
+        assert [(row.record_id, row.report) for row in rows] == [
+            (absent.id, None),
+            (empty.id, ""),
+            (pending.id, None),
+        ]
+
+    @pytest.mark.parametrize("pending", [False, True])
+    def test_skips_storage_without_completed_records(self, pending: bool, mocker: MockerFixture) -> None:
+        if pending:
+            queue(("documentation", "@/a", "@/doc"))
+        details = storage.record_details(workspace.get().checks).unwrap()
+        fetched = mocker.spy(storage, "record_reports")
+
+        assert _with_reports(details).unwrap() == details
+        fetched.assert_not_called()
+
+
 class TestQueryRecords:
+    def test_skips_reports_when_neither_ordering_nor_output_requires_them(self, mocker: MockerFixture) -> None:
+        (record,) = queue(("review", "@/a", "@/doc"))
+        seed_completed_result(record.id, "failed", "details")
+        fetched = mocker.spy(storage, "record_reports")
+
+        rows = query_records(fields=(RecordField.record_id,), order_by=(RecordField.source,)).unwrap()
+
+        assert [row.record_id for row in rows] == [record.id]
+        fetched.assert_not_called()
+
+    @pytest.mark.parametrize("fields", [None, (RecordField.report,)])
+    def test_fetches_output_reports_only_for_rows_left_after_ordering_and_limit(
+        self, fields: tuple[RecordField, ...] | None, mocker: MockerFixture
+    ) -> None:
+        first, selected = queue(("review", "@/z", "@/doc"), ("review", "@/a", "@/doc"))
+        seed_completed_result(first.id, "passed", "excluded")
+        seed_completed_result(selected.id, "failed", "selected")
+        fetched = mocker.spy(storage, "record_reports")
+
+        rows = query_records(fields=fields, order_by=(RecordField.source,), limit=RecordLimit(1)).unwrap()
+
+        assert [(row.record_id, row.report) for row in rows] == [(selected.id, "selected")]
+        fetched.assert_called_once()
+        assert set(fetched.call_args.args[0]) == {selected.id}
+
+    @pytest.mark.parametrize("fields", [(RecordField.record_id,), (RecordField.record_id, RecordField.report)])
+    def test_reads_reports_for_ordering_once_after_frontier_selection_and_before_limit(
+        self, fields: tuple[RecordField, ...], mocker: MockerFixture
+    ) -> None:
+        first, blocked, selected = queue(
+            ("documentation", "@/a", "@/b"),
+            ("documentation", "@/b", "@/c"),
+            ("documentation", "@/d", "@/e"),
+        )
+        seed_completed_result(first.id, "failed", "z")
+        seed_completed_result(blocked.id, "failed", "")
+        seed_completed_result(selected.id, "failed", "a")
+        fetched = mocker.spy(storage, "record_reports")
+
+        rows = query_records(
+            scope=RecordQueryScope.frontier,
+            fields=fields,
+            order_by=(RecordField.status, RecordField.report),
+            limit=RecordLimit(1),
+        ).unwrap()
+
+        assert [row.record_id for row in rows] == [selected.id]
+        if RecordField.report in fields:
+            assert rows[0].report == "a"
+        fetched.assert_called_once()
+        assert set(fetched.call_args.args[0]) == {first.id, selected.id}
+
+    @pytest.mark.parametrize("order_by", [None, (RecordField.report,)])
+    def test_report_read_failure_returns_no_partial_results(
+        self, order_by: tuple[RecordField, ...] | None, project: PathInput, mocker: MockerFixture
+    ) -> None:
+        completed, _ = queue(("review", "@/a", "@/doc"), ("review", "@/b", "@/doc"))
+        seed_completed_result(completed.id, "failed", "details")
+        before = read_records()
+        error = CheckDatabaseError(path=project / "db.sqlite3", reason="unreadable")
+        mocker.patch.object(storage, "record_reports", return_value=Err([error]))
+
+        assert query_records(order_by=order_by).unwrap_err() == [error]
+        assert read_records() == before
+
     def test_orders_numeric_ids_across_statuses(self) -> None:
         records = queue(*[("documentation", f"@/{index}", "@/doc") for index in range(10)])
         seed_completed_result(records[-1].id, "passed", None)

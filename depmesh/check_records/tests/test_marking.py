@@ -246,6 +246,16 @@ class TestMarkRecords:
         assert result.unwrap_err() == [FileSelectorFailed(scope=("file selector `changes`",), returncode=7, stderr="")]
         assert not runtime_config.get().cache_dir.exists()
 
+    def test_report_read_failure_leaves_the_entire_batch_unchanged(self, mocker: MockerFixture) -> None:
+        completed, _ = queue(REVIEW, DOCUMENTATION)
+        seed_completed_result(completed.id, "failed", "preserve")
+        before = read_records()
+        error = CheckDatabaseError(path=database_path(), reason="read failed")
+        mocker.patch.object(storage, "record_reports", return_value=Err([error]))
+
+        assert mark_records(CheckStatus("passed")).unwrap_err() == [error]
+        assert read_records() == before
+
     def test_propagates_write_failure_without_returning_a_count(self, mocker: MockerFixture) -> None:
         before = queue(REVIEW)
         error = CheckDatabaseError(path=database_path(), reason="write failed")

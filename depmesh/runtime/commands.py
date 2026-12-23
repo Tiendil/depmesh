@@ -176,6 +176,7 @@ def query_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint nor
         relation_filters=relation_filters,
         filters=filters,
         scope=scope,
+        fields=fields,
         order_by=order_by,
         limit=limit,
     ).unwrap()

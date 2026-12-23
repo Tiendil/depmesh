@@ -32,3 +32,4 @@
 - Added `cache clean` for the current project, `--global` for shared data only and `--all` for the entire selected cache.
 - Added `checks query` to list current records across scans. Grouped human and LLM results into one table with shared descriptions and indented reports. Kept each automation record on its own JSON line.
 - Added `--fields` and `--order-by` to `checks query` so callers can sort records before limiting the results and show only the fields they need.
+- Changed `checks query` to read only the reports needed for sorting or output.

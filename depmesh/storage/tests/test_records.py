@@ -52,6 +52,7 @@ from depmesh.storage.records import (
     get_catalog,
     known_pairs,
     record_details,
+    record_reports,
     update_results,
 )
 from depmesh.storage.tests.helpers import database_path, read_records, seed_completed_result, storage_scope
@@ -88,6 +89,20 @@ def unreadable_database() -> Iterator[None]:
     yield
     db.conn.set_authorizer(None)
     assert read_records() == before
+
+
+@contextmanager
+def forbid_report_reads() -> Iterator[None]:
+    connection = get_database().unwrap().conn
+    connection.set_authorizer(
+        lambda action, table, *_: (
+            sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_READ and table == "check_reports" else sqlite3.SQLITE_OK
+        )
+    )
+    try:
+        yield
+    finally:
+        connection.set_authorizer(None)
 
 
 @contextmanager
@@ -296,17 +311,8 @@ class TestCurrentRecordCounts:
         before = read_records()
         connection = get_database().unwrap().conn
         fetched = mocker.patch.object(connection, "row_factory", side_effect=lambda _, row: row)
-        connection.set_authorizer(
-            lambda action, table, *_: (
-                sqlite3.SQLITE_DENY
-                if action == sqlite3.SQLITE_READ and table == "check_reports"
-                else sqlite3.SQLITE_OK
-            )
-        )
-        try:
+        with forbid_report_reads():
             counts = current_record_counts([AUDIT, REVIEW, REVIEW, CheckName("unknown")]).unwrap()
-        finally:
-            connection.set_authorizer(None)
 
         assert counts == {REVIEW: {PENDING: 2}, AUDIT: {PENDING: 1, " needs review ": 1}}
         assert fetched.call_count == 3
@@ -480,15 +486,15 @@ class TestRecordDetails:
         assert fetched.call_count == len(expected)
         assert read_records() == before
 
-    @pytest.mark.parametrize("report", [None, "", " details\nsecond line "])
-    def test_reads_stored_states_and_optional_report_in_update_then_id_order(self, report: str | None) -> None:
+    def test_reads_stored_states_in_update_then_id_order_without_reports(self) -> None:
         audit = FIRST.replace(check=AUDIT, source_digest=EMPTY, target_digest=None)
         queue(FIRST, SECOND, audit)
         first, second, third = read_records()
-        seed_completed_result(first.id, " needs review ", report)
+        seed_completed_result(first.id, " needs review ", "details")
         before = read_records()
 
-        rows = record_details([AUDIT, REVIEW, AUDIT, CheckName("unknown")]).unwrap()
+        with forbid_report_reads():
+            rows = record_details([AUDIT, REVIEW, AUDIT, CheckName("unknown")]).unwrap()
 
         assert rows == [
             RecordDetails(
@@ -519,7 +525,7 @@ class TestRecordDetails:
                 source_state=FileState.missing,
                 target_state=FileState.present,
                 status=CheckStatus(" needs review "),
-                report=CheckReport(report) if report is not None else None,
+                report=None,
             ),
         ]
         assert read_records() == before
@@ -536,8 +542,9 @@ class TestRecordDetails:
 
         assert record_details([]).unwrap() == []
         assert record_details([REVIEW], filters=filters).unwrap() == []
-        (obsolete,) = record_details([REVIEW], filters=filters, obsolete=True).unwrap()
-        assert (obsolete.record_id, obsolete.status, obsolete.report) == (first.id, "failed", "retained")
+        with forbid_report_reads():
+            (obsolete,) = record_details([REVIEW], filters=filters, obsolete=True).unwrap()
+        assert (obsolete.record_id, obsolete.status, obsolete.report) == (first.id, "failed", None)
         assert (obsolete.source_state, obsolete.target_state) == (FileState.missing, FileState.present)
         (replacement,) = record_details([REVIEW]).unwrap()
         assert replacement.record_id not in {first.id, second.id}
@@ -575,6 +582,37 @@ class TestRecordDetails:
 
     def test_reports_read_failure(self, unreadable_database: None) -> None:
         (error,) = record_details([REVIEW]).unwrap_err()
+
+        assert isinstance(error, CheckDatabaseError)
+        assert error.path == database_path()
+        assert isinstance(error.cause, sqlite3.DatabaseError)
+
+
+class TestRecordReports:
+    def test_fetches_only_existing_reports_for_requested_current_and_obsolete_ids(self, mocker: MockerFixture) -> None:
+        queue(FIRST, SECOND, FIRST.replace(check=AUDIT), SECOND.replace(check=AUDIT))
+        obsolete, empty, absent, excluded = [RecordId(row.id) for row in read_records()]
+        seed_completed_result(obsolete, "failed", " details\nsecond line ")
+        seed_completed_result(empty, "passed", "")
+        seed_completed_result(absent, "passed", None)
+        seed_completed_result(excluded, "failed", "excluded")
+        apply(delete=(), deactivate=[obsolete], reactivate=(), enqueue=()).unwrap()
+        before = read_records()
+        fetched = mocker.patch.object(get_database().unwrap().conn, "row_factory", side_effect=lambda _, row: row)
+
+        with single_record_statement():
+            reports = record_reports([empty, absent, obsolete, empty, RecordId(10**30)]).unwrap()
+
+        assert reports == {obsolete: " details\nsecond line ", empty: ""}
+        assert fetched.call_count == 2
+        assert read_records() == before
+
+    def test_empty_batch_leaves_storage_unopened(self) -> None:
+        assert record_reports([]).unwrap() == {}
+        assert not database_path().exists()
+
+    def test_reports_read_failure(self, unreadable_database: None) -> None:
+        (error,) = record_reports([RecordId(read_records()[0].id)]).unwrap_err()
 
         assert isinstance(error, CheckDatabaseError)
         assert error.path == database_path()
