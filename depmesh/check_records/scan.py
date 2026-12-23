@@ -4,10 +4,10 @@ from collections.abc import Mapping, Sequence, Set
 from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
 
 from depmesh import storage
+from depmesh.check_records.entities import FileCount, ScanObservations, ScanResult
+from depmesh.check_records.query import discover_pairs_by_checks, observe_check_pairs, resolve_check_selections
 from depmesh.checks.entities import PENDING, CheckName, CheckStatus, ModeName, RecordId, RecordIdentity
 from depmesh.domain.entities import RelationId
-from depmesh.scanning.entities import FileCount, ScanObservations, ScanResult
-from depmesh.scanning.query import discover_pairs_by_checks, observe_check_pairs, resolve_check_selections
 from depmesh.storage.entities import StoredRecord
 from depmesh.workspace import workspace
 

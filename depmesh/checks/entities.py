@@ -8,7 +8,7 @@ import pydantic
 from llm_tool_cli.core.entities import BaseEntity, Identifier
 from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.domain.entities import FileDigest, RelationId
+from depmesh.domain.entities import FileDigest, FileState, RelationId
 
 _CheckDescription = NewType("_CheckDescription", str)
 _CheckStatus = NewType("_CheckStatus", str)
@@ -100,6 +100,8 @@ class CheckName(Identifier):
 
 
 RecordId = NewType("RecordId", int)
+RecordLimit = NewType("RecordLimit", int)
+CheckReport = NewType("CheckReport", str)
 
 
 class RecordIdentity(BaseEntity):
@@ -110,6 +112,28 @@ class RecordIdentity(BaseEntity):
     source_digest: FileDigest | None
     target: ProjectPathId
     target_digest: FileDigest | None
+
+
+class RecordFilters(BaseEntity):
+    """Match stored values exactly. An empty set leaves that field unrestricted."""
+
+    record_ids: frozenset[RecordId] = frozenset()
+    statuses: frozenset[CheckStatus] = frozenset()
+    sources: frozenset[ProjectPathId] = frozenset()
+    targets: frozenset[ProjectPathId] = frozenset()
+
+
+class RecordDetails(BaseEntity):
+    """The stored assessment and file states observed by the scan."""
+
+    record_id: RecordId
+    check: CheckName
+    source: ProjectPathId
+    source_state: FileState
+    target: ProjectPathId
+    target_state: FileState
+    status: CheckStatus
+    report: CheckReport | None
 
 
 class CheckDefinition(BaseEntity):

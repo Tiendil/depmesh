@@ -7,7 +7,7 @@ This document describes the storage architecture for persistent check records.
 ## Scope
 
 This specification applies to the SQLite database in the selected Depmesh cache.
-It covers the database lifecycle and the representation of [check records](../behavior/scanning.md).
+It covers the database lifecycle and the representation of [check records](../behavior/check_records.md).
 
 ## Database lifecycle
 
@@ -28,8 +28,12 @@ A failed migration MUST remain pending and prevent further use in that invocatio
 
 Storage MUST enforce foreign keys.
 It MUST provide typed access to current records, previously stored pairs and individual record identities.
+For [record queries](../behavior/check_records.md#record-queries), storage MUST return the current records of the supplied checks matching the supplied ID, status and endpoint filters.
+It MUST derive the stored file states from the presence or absence of the corresponding digests and include any report.
+It MUST return these details in ascending `(updated_at, id)` order so the caller can preserve that order for ties.
+When no further filtering or ordering is needed, the caller MAY request only the first matching records up to the query limit.
 Storage MUST apply all requested record changes in one transaction and preserve the supplied order of new records.
-The scanner owns [invalidation and reuse decisions](../behavior/scanning.md#invalidation).
+`depmesh.check_records` owns [invalidation and reuse decisions](../behavior/check_records.md#invalidation) and [processing order](../behavior/check_records.md#processing-order).
 Expected database failures MUST identify the database path and reason through the [error architecture](./errors.md).
 Cache acquisition failures MUST retain their original diagnostics.
 

@@ -424,6 +424,30 @@ class TestWorkspace:
             },
         )
 
+    def test_get_relation__resolves_both_ids_to_the_canonical_relation(self, compiled: Workspace) -> None:
+        for relation in compiled.relations:
+            assert compiled.get_relation(relation.id) == relation
+            assert compiled.get_relation(relation.reverse_id) == relation
+
+    def test_directions_by_id__exposes_a_read_only_mapping_of_all_directions(self, compiled: Workspace) -> None:
+        directions = compiled.directions_by_id
+
+        assert set(directions) == {
+            key for relation in compiled.relations for key in (relation.id, relation.reverse_id)
+        }
+        assert all(directions[key].id == key for key in directions)
+        with pytest.raises(TypeError):
+            directions[RelationId("governs")] = directions[RelationId("governed_by")]  # type: ignore[index]
+
+    def test_replace__preserves_relation_lookups_after_use(self, compiled: Workspace) -> None:
+        relation = compiled.get_relation(RelationId("governed_by"))
+        directions = dict(compiled.directions_by_id)
+
+        copied = compiled.replace()
+
+        assert copied.get_relation(relation.reverse_id) == relation
+        assert copied.directions_by_id == directions
+
     def test_select_checks__omitted_filters_select_all_checks(self, compiled: Workspace) -> None:
         assert list(compiled.select_checks().unwrap().items()) == list(compiled.checks.items())
 

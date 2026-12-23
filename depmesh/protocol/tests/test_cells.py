@@ -10,7 +10,15 @@ from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutput
 from llm_tool_cli.protocol.output_cells.base import OutputCell, RenderContext
 from llm_tool_cli.protocol.tests.helpers import cell_payloads
 
-from depmesh.checks.entities import PENDING, CheckName, CheckStatus
+from depmesh.checks.entities import (
+    PENDING,
+    CheckDescription,
+    CheckName,
+    CheckReport,
+    CheckStatus,
+    RecordDetails,
+    RecordId,
+)
 from depmesh.discovery.entities import QueryResult
 from depmesh.domain.entities import (
     ArtifactId,
@@ -23,6 +31,7 @@ from depmesh.domain.entities import (
 from depmesh.filesets import PropertyTemplate
 from depmesh.filesets.entities import DeclaredPropertyName, FilesetName, PropertyValue
 from depmesh.protocol.cells import (
+    CheckRecordCell,
     CheckScanCell,
     DependenciesCell,
     FilesetCell,
@@ -300,6 +309,107 @@ class TestCheckScanCell:
         assert ["Files", "examined", "0"] in lines
         assert ["Records", "created", "0"] in lines
         assert ["Records", "removed", "0"] in lines
+
+
+class TestCheckRecordCell:
+    @pytest.fixture
+    def cell(self) -> CheckRecordCell:
+        return CheckRecordCell(
+            record=RecordDetails(
+                record_id=RecordId(17),
+                check=CheckName("review"),
+                source=ProjectPathId("@/docs.md"),
+                source_state=FileState.present,
+                target=ProjectPathId("@/missing.py"),
+                target_state=FileState.missing,
+                status=PENDING,
+                report=None,
+            ),
+            relation=RelationId("governs"),
+            check_description=None,
+            relation_description=None,
+        )
+
+    def test_model_validate__rejects_journal_delivery(self, cell: CheckRecordCell) -> None:
+        assert not cell.is_journal
+        with pytest.raises(pydantic.ValidationError, match="is_journal"):
+            CheckRecordCell.model_validate({**cell.model_dump(), "is_journal": True})
+
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__omits_empty_sections_and_keeps_stored_states(
+        self, cell: CheckRecordCell, protocol: Protocol
+    ) -> None:
+        (output,) = cell.render(protocol)
+
+        assert output.kind == "check_record"
+        assert output.content is None
+        assert output.media_type is None
+        assert output.model_dump()["meta"] == {
+            "type": "check_record",
+            "record_id": 17,
+            "check": "review",
+            "relation": "governs",
+            "source": "@/docs.md",
+            "source_state": "present",
+            "target": "@/missing.py",
+            "target_state": "missing",
+            "status": "pending",
+        }
+
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__separates_descriptions_and_report_and_quotes_ambiguous_metadata(
+        self, cell: CheckRecordCell, protocol: Protocol
+    ) -> None:
+        report = CheckReport("Check the first line.\nSee the next line.")
+        record = cell.record.replace(
+            source=ProjectPathId("@/docs\nnotes.md"), status=CheckStatus(" review "), report=report
+        )
+        described = CheckRecordCell(
+            record=record,
+            relation=cell.relation,
+            check_description=CheckDescription("Check rules."),
+            relation_description=RelationDescription("Governed artifacts."),
+        )
+
+        (output,) = described.render(protocol)
+
+        assert output.media_type == "text/markdown"
+        assert output.content is not None
+        assert "Check description\nCheck rules." in output.content
+        assert "Relation description\nGoverned artifacts." in output.content
+        assert f"Report\n{report}" in output.content
+        metadata = output.model_dump()["meta"]
+        assert metadata["source"] == json.dumps(record.source)
+        assert metadata["status"] == json.dumps(record.status)
+
+    @pytest.mark.parametrize("report", ["", " padded ", "line\rbreak", "line\tbreak"])
+    def test_render__quotes_empty_or_nonprintable_reports_in_text_only(
+        self, cell: CheckRecordCell, report: str
+    ) -> None:
+        record = cell.record.replace(status=CheckStatus("failed"), report=CheckReport(report))
+        completed = CheckRecordCell(
+            record=record, relation=cell.relation, check_description=None, relation_description=None
+        )
+
+        for protocol in (Protocol.human, Protocol.llm):
+            assert json.dumps(report) in render_one(completed, protocol)
+        assert cell_payloads([json.loads(render_one(completed, Protocol.automation))]) == [
+            {
+                "type": "check_record",
+                "record_id": 17,
+                "check": "review",
+                "relation": "governs",
+                "source": "@/docs.md",
+                "source_state": "present",
+                "target": "@/missing.py",
+                "target_state": "missing",
+                "status": "failed",
+                "report": report,
+                "check_description": None,
+                "relation_description": None,
+                "content": None,
+            }
+        ]
 
 
 class TestRelationCells:

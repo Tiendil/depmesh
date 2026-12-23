@@ -38,6 +38,7 @@ Each command MUST have a single accepted name.
 - `filesets list` — List fileset names and their property definitions.
 - `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
 - `checks scan [--mode NAME] [--check NAME]... [--relation ID]...` — Reconcile selected pairs with cached check records.
+- `checks query [OPTIONS]` — Read current records of configured checks across scans.
 - `cache clean [--global | --all]` — Clear the current project's cache by default.
 - `skill [DOCUMENT]` — Read built-in documentation.
 - `init` — Create a starter configuration.
@@ -65,7 +66,7 @@ Callers that need to attribute results to an input SHOULD query each input separ
 Ordinary output MUST appear only after successful command completion.
 Fatal failures MUST suppress pending ordinary results.
 Collected non-fatal problems SHOULD use warning cells.
-Dependency, fileset, and check scan cells MUST be delivered only as ordinary output.
+Dependency, fileset, check scan and check record cells MUST be delivered only as ordinary output.
 
 ### File state
 
@@ -262,11 +263,11 @@ It MUST reject positional arguments, direct file selections, `--all`, and pair p
 The command MUST [resolve file selections](./config.md#resolving-file-selections) for the requested mode and filters.
 Each explicitly named check MUST support the mode even if the relation filter excludes it.
 Either ID of a relation MUST select the same checks.
-The command MUST apply the [check record lifecycle](./scanning.md) to the selected cache without running checkers.
+The command MUST apply the [check record lifecycle](./check_records.md) to the selected cache without running checkers.
 Each project has its own queue.
 Callers MAY use `--cache-dir` to select a separate queue for the same project.
 
-On success, the command MUST emit one `check_scan` cell with the following [scan statistics](./scanning.md#scan-statistics).
+On success, the command MUST emit one `check_scan` cell with the following [scan statistics](./check_records.md#scan-statistics).
 
 - Pairs and counts by status for each participating check in declaration order, including checks with zero pairs.
 - Total pairs and totals by status across the participating checks.
@@ -287,6 +288,42 @@ For example, two checks that select the same single pair of distinct paths in an
 
 ```jsonl
 {"checks":[{"check":"review","pairs":1,"statuses":{"pending":1}},{"check":"audit","pairs":1,"statuses":{"pending":1}}],"content":null,"files_examined":2,"id":"<id-1>","pairs":2,"records_created":2,"records_removed":0,"statuses":{"pending":2},"type":"check_scan"}
+```
+
+### Query check records
+
+`checks query` MUST return [matching current records](./check_records.md#record-queries) in the selected project's cache.
+It MUST accept the following repeatable filters.
+
+- `--check NAME` selects a configured check.
+- `--relation ID` or `-r ID` selects checks for either direction of a configured relation.
+- `--source PATH` and `--target PATH` match the corresponding canonical endpoints using the [artifact argument rules](#argument-artifact).
+- `--status STATUS` matches a nonempty stored status.
+- `--record RECORD_ID` matches a positive integer record ID.
+
+The optional `--mode NAME` MUST apply the named mode to stored endpoints.
+Omitting it MUST leave the selection unrestricted by mode, including for checks without a default mode.
+The optional `--limit N` MUST accept a positive integer and apply after [processing order](./check_records.md#processing-order).
+The command MUST reject positional arguments.
+
+Each match MUST produce one ordinary cell of kind and type `check_record`.
+No matches MUST produce no cells.
+The command MUST succeed regardless of the statuses returned.
+Each cell MUST identify the following values.
+
+- The numeric `record_id`, distinct from the generated cell `id`.
+- The `check` name, canonical `relation` ID and stored `status`.
+- The root-anchored `source` and `target` paths.
+- The [file states](#file-state) at scan time in `source_state` and `target_state`.
+
+Human and LLM output MUST show these fields as metadata and label the check description, canonical relation description and report separately in the content when present.
+Automation MUST include `check_description`, `relation_description` and `report` as separate fields with their exact text or null when absent.
+It MUST use null `content`.
+
+For example, `depmesh -p automation checks query --status pending --limit 1` can return this record.
+
+```jsonl
+{"check":"review","check_description":null,"content":null,"id":"<id-1>","record_id":17,"relation":"governs","relation_description":null,"report":null,"source":"@/rules.md","source_state":"present","status":"pending","target":"@/app.py","target_state":"missing","type":"check_record"}
 ```
 
 ## Cache Command

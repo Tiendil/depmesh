@@ -1,10 +1,10 @@
 import pytest
 from llm_tool_cli.paths import ProjectPathId
 
+from depmesh.check_records.entities import ScanObservations
 from depmesh.checks.entities import CheckName, RecordIdentity
 from depmesh.discovery.entities import RelationPair
 from depmesh.domain.entities import FileDigest
-from depmesh.scanning.entities import ScanObservations
 
 
 class TestScanObservations:

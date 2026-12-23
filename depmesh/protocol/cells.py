@@ -12,9 +12,9 @@ from llm_tool_cli.protocol.logic_cells.base import LogicCell
 from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutputCell, LLMOutputCell
 from llm_tool_cli.protocol.output_cells.base import OutputCell
 
-from depmesh.checks.entities import CheckName, CheckStatus
+from depmesh.checks.entities import CheckDescription, CheckName, CheckStatus, RecordDetails
 from depmesh.discovery.entities import QueryResult
-from depmesh.domain.entities import FileState, RelationDirection
+from depmesh.domain.entities import FileState, RelationDescription, RelationDirection, RelationId
 from depmesh.filesets import PropertyDefinitions
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
 
@@ -203,6 +203,67 @@ class CheckScanCell(LogicCell):
                     "records_created": self.records_created,
                     "records_removed": self.records_removed,
                 },
+            )
+        ]
+
+
+class CheckRecordCell(LogicCell):
+    _kind: ClassVar[str] = "check_record"
+
+    is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
+    record: RecordDetails
+    relation: RelationId
+    check_description: CheckDescription | None
+    relation_description: RelationDescription | None
+
+    def render_human(self) -> list[OutputCell]:
+        return self._render_text(HumanOutputCell)
+
+    def render_llm(self) -> list[OutputCell]:
+        return self._render_text(LLMOutputCell)
+
+    def _render_text(self, cell_type: type[OutputCell]) -> list[OutputCell]:
+        record = self.record
+        sections = []
+        for label, text in (
+            ("Check description", self.check_description),
+            ("Relation description", self.relation_description),
+            ("Report", record.report),
+        ):
+            if text is not None:
+                # Preserve readable multiline reports while escaping control characters and edge whitespace.
+                value = (
+                    text
+                    if text and text == text.strip() and text.replace("\n", "").isprintable()
+                    else json.dumps(text)
+                )
+                sections.append(f"{label}\n{value}")
+        return [
+            cell_type.build(
+                kind=self._kind,
+                type=self._kind,
+                media_type="text/markdown" if sections else None,
+                content="\n\n".join(sections) or None,
+                record_id=record.record_id,
+                check=record.check,
+                relation=self.relation,
+                source=_display_name(record.source),
+                source_state=record.source_state.value,
+                target=_display_name(record.target),
+                target_state=record.target_state.value,
+                status=_display_name(record.status),
+            )
+        ]
+
+    def render_automation(self) -> list[OutputCell]:
+        return [
+            AutomationOutputCell.build_meta(
+                kind=self._kind,
+                type=self._kind,
+                **self.record.model_dump(mode="json"),
+                relation=self.relation,
+                check_description=self.check_description,
+                relation_description=self.relation_description,
             )
         ]
 

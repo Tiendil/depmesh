@@ -117,6 +117,32 @@ Suppose `strict_consistency` selects one pair connecting `@/specs/python.md` and
 
 Repeat the scan with unchanged inputs and the same cache. The pair stays pending and both `records_created` and `records_removed` are zero.
 
+## Query Check Records
+
+`checks query` reads current records for configured checks across all scans in the selected cache. It leaves the queue unchanged. File states reflect the last scan of each pair. A file edit alone does not update a record.
+
+```bash
+depmesh -p llm checks query --status pending --limit 10
+depmesh -p llm checks query --check strict_consistency --target @/src/app.py
+depmesh -p llm checks query --record 1
+```
+
+Combine filters to narrow the results. Repeat `--check`, `--relation`, `--source`, `--target`, `--status` or `--record` to accept any of that filter's values. A query with no matches succeeds and prints nothing.
+
+Both relation IDs select the same records. The `source` and `target` always follow the canonical rule, even when the check uses the reverse ID.
+
+Omit `--mode` to include work from earlier scans without running selectors. Supply a single mode such as `--mode feature` to apply its current file selection and pair policy to stored endpoints. A query never discovers new pairs.
+
+When all matches are pending, the oldest queued records come first. Otherwise, each status takes its position in its check's configured list. Removed statuses remain searchable and come last. The limit applies after ordering. Repeating a query with unchanged inputs and records returns the same batch.
+
+For the example pair above, `depmesh -p automation checks query --check strict_consistency --status pending --limit 1` can return the following record.
+
+```jsonl
+{"check":"strict_consistency","check_description":"Check for all inconsistencies between an artifact and its specification.","content":null,"id":"<id>","record_id":1,"relation":"governs","relation_description":"Artifacts governed by the specification.","report":null,"source":"@/specs/python.md","source_state":"present","status":"pending","target":"@/src/app.py","target_state":"present","type":"check_record"}
+```
+
+Use the numeric `record_id` with `--record`. The generated `id` identifies only the output cell. Querying the same record again produces a new cell ID.
+
 ## Clean the Cache
 
 `cache clean` deletes the current project's queue and retained results **without confirmation**. It locates the configuration file without reading its contents. Use the same `--cache-dir` as the scan if you selected a custom cache.

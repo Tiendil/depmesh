@@ -10,16 +10,23 @@ from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
 from pytest_mock import MockerFixture
 
+from depmesh.check_records import scan
+from depmesh.check_records.entities import FileCount, ScanResult
 from depmesh.checks import FileSelectorCache, file_selector_cache
-from depmesh.checks.entities import PENDING, CheckName, CheckStatus, ModeName
+from depmesh.checks.entities import PENDING, CheckName, CheckStatus, ModeName, RecordId, RecordLimit
 from depmesh.checks.errors import MissingCheckMode
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
 from depmesh.filesets import FilesetDefinition, GlobSelection, PropertyTemplate
-from depmesh.protocol.cells import CheckScanCell, DependenciesCell, FilesetCell, FilesetMembershipsCell
+from depmesh.protocol.cells import (
+    CheckRecordCell,
+    CheckScanCell,
+    DependenciesCell,
+    FilesetCell,
+    FilesetMembershipsCell,
+)
 from depmesh.runtime import commands
-from depmesh.scanning.entities import FileCount, ScanResult
-from depmesh.storage.tests.helpers import storage_scope
+from depmesh.storage.tests.helpers import read_records, storage_scope
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 from depmesh.workspace.tests.fixtures import project, workspace_scope
 
@@ -172,6 +179,68 @@ class TestScanChecks:
         result = commands.scan_checks(ModeName("default"), check_names=[CheckName("documentation")])
 
         assert result.is_err(InvalidProjectPath)
+        assert collected_output.cells == []
+
+
+@pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
+class TestQueryChecks:
+    def test_normalizes_endpoint_filters_and_emits_matching_records_in_order(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        source = project / "src"
+        source.mkdir()
+        (source / "a.py").touch()
+        (project / "changes.py").write_text("print('src/a.py')")
+        check = CheckName("coverage")
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            scan(ModeName("default"), check_names=[check]).unwrap()
+        first, second = read_records()
+
+        commands.query_checks(
+            cwd=PathInput(source),
+            check_names=[check],
+            relation_filters=[RelationId("tested_by")],
+            sources=[ArtifactId("a.py"), ArtifactId("@/src/./a.py")],
+            targets=[ArtifactId("../tests/shared.py")],
+            statuses=[PENDING],
+            record_ids=[RecordId(second.id), RecordId(first.id)],
+            limit=RecordLimit(1),
+        ).unwrap()
+
+        (cell,) = collected_output.cells
+        assert isinstance(cell, CheckRecordCell)
+        assert cell.relation == "tests"
+        assert cell.relation_description == "Related tests."
+        assert cell.check_description is None
+        assert cell.record.record_id == second.id
+        assert cell.record.target_state == FileState.missing
+
+    def test_no_matches_emit_no_cells(self, project: PathInput, collected_output: CollectingEmitter) -> None:
+        commands.query_checks(cwd=project).unwrap()
+
+        assert collected_output.cells == []
+
+    def test_propagates_selection_failure_without_emitting_cells(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        mode, check = ModeName("feature"), CheckName("review")
+        result = commands.query_checks(cwd=project, mode=mode, check_names=[check])
+
+        assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
+        assert collected_output.cells == []
+
+    @pytest.mark.parametrize("endpoint", ["source", "target"])
+    def test_rejects_invalid_endpoints_without_emitting_cells(
+        self, endpoint: str, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        invalid = ArtifactId("@/../outside")
+        result = commands.query_checks(
+            cwd=project,
+            sources=[invalid] if endpoint == "source" else [],
+            targets=[invalid] if endpoint == "target" else [],
+        )
+
+        assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path=invalid).format_message())]
         assert collected_output.cells == []
 
 

@@ -40,6 +40,8 @@ Usage MUST describe:
 - scanning check pairs by mode, check name, and relation, including how to interpret the per-check counts and totals.
 - when a scan runs file selectors, queues work and reuses results without running checkers.
 - how to distinguish scan scope from invalidation across configured checks.
+- how to query current records across scans, apply an explicit mode, and request a limited batch in queue order.
+- how to interpret canonical endpoints, stored file states and record IDs in query results.
 - how project roots and `--cache-dir` select queues.
 - what `cache clean` removes by default, with `--global` and with `--all`.
 - missing dependency markers in text output and file state in automation records.

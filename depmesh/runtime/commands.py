@@ -11,15 +11,22 @@ from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, normal
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
 
-from depmesh.checks.entities import CheckName, ModeName
+from depmesh.check_records import query_records, scan
+from depmesh.checks.entities import CheckName, CheckStatus, ModeName, RecordFilters, RecordId, RecordLimit
 from depmesh.discovery.entities import DependencyMatches
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.discovery.query import collect_dependency_matches, resolve_dependency_matches
 from depmesh.domain.entities import ArtifactId, RelationDirection, RelationId
 from depmesh.filesets import FilesetDiscovery, FilesetMatcher, file_state
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
-from depmesh.protocol.cells import CheckScanCell, DependenciesCell, FilesetCell, FilesetMembershipsCell, relation_cells
-from depmesh.scanning import scan
+from depmesh.protocol.cells import (
+    CheckRecordCell,
+    CheckScanCell,
+    DependenciesCell,
+    FilesetCell,
+    FilesetMembershipsCell,
+    relation_cells,
+)
 from depmesh.workspace import Workspace, workspace
 
 
@@ -71,6 +78,45 @@ def scan_checks(
     return output.get().emit([summary])
 
 
+@unwrap_to_error
+def query_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds RecordFilters.
+    *,
+    cwd: PathInput,
+    mode: ModeName | None = None,
+    check_names: Sequence[CheckName] = (),
+    relation_filters: Sequence[RelationId] = (),
+    sources: Sequence[ArtifactId] = (),
+    targets: Sequence[ArtifactId] = (),
+    statuses: Sequence[CheckStatus] = (),
+    record_ids: Sequence[RecordId] = (),
+    limit: RecordLimit | None = None,
+) -> Result[None]:
+    """Normalize endpoint filters and describe each stored record using the active configuration."""
+    project, root = _artifact_query_context().unwrap()
+    filters = RecordFilters(
+        sources=frozenset(normalize_input_artifacts(sources, root, cwd=cwd).unwrap()),
+        targets=frozenset(normalize_input_artifacts(targets, root, cwd=cwd).unwrap()),
+        statuses=frozenset(statuses),
+        record_ids=frozenset(record_ids),
+    )
+    records = query_records(
+        mode=mode, check_names=check_names, relation_filters=relation_filters, filters=filters, limit=limit
+    ).unwrap()
+    cells: list[LogicCell] = []
+    for record in records:
+        check = project.checks[record.check]
+        relation = project.get_relation(check.relation)
+        cells.append(
+            CheckRecordCell(
+                record=record,
+                relation=relation.id,
+                check_description=check.description,
+                relation_description=relation.description,
+            )
+        )
+    return output.get().emit(cells)
+
+
 def relations() -> Result[None]:
     directions = tuple(workspace.get().directions_by_id.values())
     return output.get().emit(list(relation_cells(directions)))
@@ -117,7 +163,7 @@ def _artifact_query_context() -> Result[tuple[Workspace, ProjectRootPath]]:
 
 @unwrap_to_error
 def normalize_input_artifacts(
-    artifacts: list[ArtifactId], root: ProjectRootPath, *, cwd: PathInput | None = None
+    artifacts: Sequence[ArtifactId], root: ProjectRootPath, *, cwd: PathInput | None = None
 ) -> Result[list[ProjectPathId]]:
     """Resolve command arguments to distinct, sorted project identities."""
     identities: set[ProjectPathId] = set()

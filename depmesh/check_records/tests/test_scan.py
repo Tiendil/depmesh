@@ -12,15 +12,15 @@ from llm_tool_cli.paths.errors import InvalidProjectPath
 from pytest_mock import MockerFixture
 
 from depmesh import storage
+from depmesh.check_records import scan
+from depmesh.check_records.entities import ScanObservations
+from depmesh.check_records.scan import _reconcile
 from depmesh.checks import FileSelectorCache, file_selector_cache
 from depmesh.checks.entities import CheckName, ModeName
 from depmesh.checks.errors import FileSelectorFailed
 from depmesh.discovery.entities import RelationPair
 from depmesh.domain.entities import FileDigest, RelationId
 from depmesh.filesets.errors import FileReadFailed
-from depmesh.scanning import scan
-from depmesh.scanning.entities import ScanObservations
-from depmesh.scanning.scan import _reconcile
 from depmesh.storage.errors import CheckDatabaseError
 from depmesh.storage.tests.helpers import database_path, read_records, seed_completed_result, storage_scope
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace

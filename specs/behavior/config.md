@@ -295,12 +295,12 @@ It MUST preserve the order of the checks and include checks with no pairs.
 
 Depmesh MUST obtain [file digests](#file-digests) for both endpoints of every pair, including counterparts outside the original file selection.
 It MUST determine the file digest or missing value for each distinct endpoint path once across all checks and use that observation wherever the path occurs.
-It MUST also observe [paths required for invalidation](./scanning.md#scan-scope) and share each observation across all pairs and checks.
+It MUST also observe [paths required for invalidation](./check_records.md#scan-scope) and share each observation across all pairs and checks.
 It MUST NOT read the contents of any other selected files.
 
 Depmesh MUST propagate digest failures unchanged without returning partial observations.
 If an endpoint has become a directory or another nonregular entry since discovery, Depmesh MUST fail the observation with an environment error identifying the first such path in lexicographic order.
-For paths examined solely because a current record references them, Depmesh MUST distinguish ineligible paths from missing files for [invalidation](./scanning.md#invalidation).
+For paths examined solely because a current record references them, Depmesh MUST distinguish ineligible paths from missing files for [invalidation](./check_records.md#invalidation).
 An eligible missing path MUST still contribute a record identity.
 
 ### Check record identity

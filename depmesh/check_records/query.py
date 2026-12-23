@@ -5,6 +5,7 @@ from collections.abc import Mapping, Sequence
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
 
+from depmesh.check_records.entities import PairsByCheck, PairsBySelection, ScanObservations
 from depmesh.checks import resolve_file_selections
 from depmesh.checks.entities import CheckFileSelection, CheckName, ModeName
 from depmesh.discovery.entities import Relation, RelationPair
@@ -12,7 +13,6 @@ from depmesh.discovery.query import discover_all_relation_pairs, discover_relati
 from depmesh.domain.entities import RelationId
 from depmesh.filesets import FilesetDiscovery, read_file_digests
 from depmesh.filesets.errors import FileReadFailed
-from depmesh.scanning.entities import PairsByCheck, PairsBySelection, ScanObservations
 from depmesh.workspace import workspace
 
 
@@ -38,17 +38,12 @@ def discover_pairs_by_checks(
 ) -> Result[PairsByCheck]:
     """Discover pairs in selection order for checks from the active workspace."""
     compiled_workspace = workspace.get()
-    relations_by_id = {
-        relation_id: relation
-        for relation in compiled_workspace.relations
-        for relation_id in (relation.id, relation.reverse_id)
-    }
 
     discovery = FilesetDiscovery()
     cache: PairsBySelection = {}
     pairs_by_check: PairsByCheck = {}
     for name, selection in selections.items():
-        relation = relations_by_id[compiled_workspace.checks[name].relation]
+        relation = compiled_workspace.get_relation(compiled_workspace.checks[name].relation)
         known = known_pairs.get(name, frozenset()) if known_pairs else frozenset()
         pairs_by_check[name] = discover_pairs_by_check(
             discovery, relation, selection, known_pairs=known, cache=cache

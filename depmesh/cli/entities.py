@@ -13,6 +13,12 @@ def _parse_artifact(value: str) -> ArtifactId:
     return ArtifactId(value)
 
 
+def _parse_status(value: str) -> str:
+    if not value:
+        raise typer.BadParameter("A status must be nonempty.")
+    return value
+
+
 def _parse_identifier[T: Identifier](kind: type[T], value: str) -> T:
     result = kind.parse(value)
     if result.is_err():
@@ -47,7 +53,7 @@ CheckOption = Annotated[
         "--check",
         metavar="NAME",
         parser=lambda value: _parse_identifier(CheckName, value),
-        help="Include a named check. Repeat to include multiple checks. Each must support the requested mode.",
+        help="Include a named check. Repeat to include multiple checks. Each must support any requested mode.",
     ),
 ]
 
@@ -59,4 +65,48 @@ ModeOption = Annotated[
         parser=lambda value: _parse_identifier(ModeName, value),
         help="Use each participating check's file selection and pair policy for this mode.",
     ),
+]
+
+QueryModeOption = Annotated[
+    ModeName | None,
+    typer.Option(
+        "--mode",
+        metavar="NAME",
+        parser=lambda value: _parse_identifier(ModeName, value),
+        help="Run the mode's selectors and match stored endpoints. Omit to include records across modes.",
+    ),
+]
+
+StatusOption = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--status",
+        metavar="STATUS",
+        parser=_parse_status,
+        help="Match an exact stored status, including pending or a removed status. Repeat for alternatives.",
+    ),
+]
+
+SourceOption = Annotated[
+    list[ArtifactId] | None,
+    typer.Option(
+        "--source", metavar="PATH", parser=_parse_artifact, help="Match the canonical source. Repeat for alternatives."
+    ),
+]
+
+TargetOption = Annotated[
+    list[ArtifactId] | None,
+    typer.Option(
+        "--target", metavar="PATH", parser=_parse_artifact, help="Match the canonical target. Repeat for alternatives."
+    ),
+]
+
+RecordOption = Annotated[
+    list[int] | None,
+    typer.Option("--record", metavar="RECORD_ID", min=1, help="Match a numeric record_id. Repeat for alternatives."),
+]
+
+LimitOption = Annotated[
+    int | None,
+    typer.Option("--limit", metavar="N", min=1, help="Return the first N records after filtering and ordering."),
 ]

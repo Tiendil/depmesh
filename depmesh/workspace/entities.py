@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from enum import StrEnum
 from functools import cached_property
+from types import MappingProxyType
 from typing import Annotated, Literal
 
 import pydantic
@@ -109,7 +110,17 @@ class Workspace(BaseEntity):
     checks: CheckDefinitions = pydantic.Field(default_factory=dict)
 
     @cached_property
-    def directions_by_id(self) -> dict[RelationId, RelationDirection]:
+    def _relations_by_id(self) -> dict[RelationId, Relation]:
+        return {
+            relation_id: relation for relation in self.relations for relation_id in (relation.id, relation.reverse_id)
+        }
+
+    def get_relation(self, relation_id: RelationId) -> Relation:
+        """Return the canonical relation for either of its configured IDs."""
+        return self._relations_by_id[relation_id]
+
+    @cached_property
+    def _directions_by_id(self) -> dict[RelationId, RelationDirection]:
         return {
             relation_id: RelationDirection(id=relation_id, description=description)
             for relation in self.relations
@@ -118,6 +129,11 @@ class Workspace(BaseEntity):
                 (relation.reverse_id, relation.reverse_description),
             )
         }
+
+    @property
+    def directions_by_id(self) -> Mapping[RelationId, RelationDirection]:
+        # A cached mapping proxy would prevent deep copies of the workspace.
+        return MappingProxyType(self._directions_by_id)
 
     def select_checks(
         self, *, check_names: Sequence[CheckName] = (), relation_filters: Sequence[RelationId] = ()

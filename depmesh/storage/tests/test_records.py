@@ -11,18 +11,29 @@ from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.paths import ProjectPathId
 from pytest_mock import MockerFixture
 
-from depmesh.checks.entities import PENDING, CheckName, CheckStatus, RecordId, RecordIdentity
+from depmesh.checks.entities import (
+    PENDING,
+    CheckName,
+    CheckReport,
+    CheckStatus,
+    RecordDetails,
+    RecordFilters,
+    RecordId,
+    RecordIdentity,
+    RecordLimit,
+)
 from depmesh.discovery.entities import RelationPair
-from depmesh.domain.entities import FileDigest
+from depmesh.domain.entities import FileDigest, FileState
 from depmesh.storage.database import Storage, get_database, storage
 from depmesh.storage.entities import StoredRecord
 from depmesh.storage.errors import CheckDatabaseError
 from depmesh.storage.records import (
+    _catalog_ids,
     _enqueue,
     _id_for,
-    _path_ids,
     _read_current_records,
     apply,
+    current_record_details,
     current_records,
     differing_current_records,
     find,
@@ -86,13 +97,13 @@ def single_record_statement(*, variable_limit: int = 3) -> Iterator[None]:
     assert len(statements) == 1
 
 
-class TestPathIds:
+class TestCatalogIds:
     def test_unrestricted_selection(self) -> None:
-        assert _path_ids(None) is None
+        assert _catalog_ids(None) is None
 
     @pytest.mark.parametrize("paths", [[], [ProjectPathId("@/unknown")]])
     def test_explicit_selection_without_known_paths(self, paths: list[ProjectPathId]) -> None:
-        encoded = _path_ids(paths)
+        encoded = _catalog_ids(paths)
 
         assert encoded is not None
         assert json.loads(encoded) == []
@@ -100,10 +111,10 @@ class TestPathIds:
     def test_encodes_only_existing_catalog_ids(self) -> None:
         queue(FIRST)
         ids = get_catalog().ids
-        encoded = _path_ids([FIRST.source, ProjectPathId("@/unknown"), FIRST.target])
+        encoded = _catalog_ids([REVIEW, FIRST.source, ProjectPathId("@/unknown"), PENDING, FIRST.target])
 
         assert encoded is not None
-        assert json.loads(encoded) == [ids[FIRST.source], ids[FIRST.target]]
+        assert json.loads(encoded) == [ids[REVIEW], ids[FIRST.source], ids[PENDING], ids[FIRST.target]]
 
 
 class TestCurrentRecords:
@@ -153,6 +164,118 @@ class TestCurrentRecords:
         assert isinstance(error, CheckDatabaseError)
         assert error.path == database_path()
         assert error.reason
+        assert isinstance(error.cause, sqlite3.DatabaseError)
+
+
+class TestCurrentRecordDetails:
+    @pytest.mark.parametrize(("limit", "expected"), [(1, [REVIEW]), (2**64, [REVIEW, AUDIT])])
+    def test_fetches_only_the_first_matching_records_in_queue_order(
+        self, limit: int, expected: list[CheckName], mocker: MockerFixture
+    ) -> None:
+        queue(FIRST, SECOND, SECOND.replace(check=AUDIT))
+        before = read_records()
+        filters = RecordFilters(statuses=frozenset({PENDING}), targets=frozenset({SECOND.target}))
+        fetched = mocker.patch.object(get_database().unwrap().conn, "row_factory", side_effect=lambda _, row: row)
+
+        rows = current_record_details([AUDIT, REVIEW], filters=filters, limit=RecordLimit(limit)).unwrap()
+
+        assert [(row.check, row.target) for row in rows] == [(check, SECOND.target) for check in expected]
+        assert fetched.call_count == len(expected)
+        assert read_records() == before
+
+    @pytest.mark.parametrize("report", [None, "", " details\nsecond line "])
+    def test_reads_stored_states_and_optional_report_in_update_then_id_order(self, report: str | None) -> None:
+        audit = FIRST.replace(check=AUDIT, source_digest=EMPTY, target_digest=None)
+        queue(FIRST, SECOND, audit)
+        first, second, third = read_records()
+        seed_completed_result(first.id, " needs review ", report)
+        before = read_records()
+
+        rows = current_record_details([AUDIT, REVIEW, AUDIT, CheckName("unknown")]).unwrap()
+
+        assert rows == [
+            RecordDetails(
+                record_id=RecordId(second.id),
+                check=REVIEW,
+                source=SECOND.source,
+                target=SECOND.target,
+                source_state=FileState.missing,
+                target_state=FileState.missing,
+                status=PENDING,
+                report=None,
+            ),
+            RecordDetails(
+                record_id=RecordId(third.id),
+                check=AUDIT,
+                source=audit.source,
+                target=audit.target,
+                source_state=FileState.present,
+                target_state=FileState.missing,
+                status=PENDING,
+                report=None,
+            ),
+            RecordDetails(
+                record_id=RecordId(first.id),
+                check=REVIEW,
+                source=FIRST.source,
+                target=FIRST.target,
+                source_state=FileState.missing,
+                target_state=FileState.present,
+                status=CheckStatus(" needs review "),
+                report=CheckReport(report) if report is not None else None,
+            ),
+        ]
+        assert read_records() == before
+
+    def test_excludes_obsolete_results_and_other_checks_even_for_explicit_ids(self) -> None:
+        queue(FIRST, FIRST.replace(check=AUDIT))
+        first, second = read_records()
+        seed_completed_result(first.id, "failed", "retained")
+        apply(
+            delete=(), deactivate=[RecordId(first.id)], reactivate=(), enqueue=[FIRST.replace(target_digest=None)]
+        ).unwrap()
+        filters = RecordFilters(record_ids=frozenset({RecordId(first.id), RecordId(second.id)}))
+        before = read_records()
+
+        assert current_record_details([]).unwrap() == []
+        assert current_record_details([REVIEW], filters=filters).unwrap() == []
+        (replacement,) = current_record_details([REVIEW]).unwrap()
+        assert replacement.record_id not in {first.id, second.id}
+        assert replacement.status == PENDING
+        assert replacement.report is None
+        assert read_records() == before
+
+    def test_intersects_filters_and_matches_exact_values_within_each_filter(self) -> None:
+        queue(FIRST, SECOND, FIRST.replace(source=ProjectPathId("@/another.md")), FIRST.replace(check=AUDIT))
+        first, second, other, audit = read_records()
+        seed_completed_result(first.id, " REVIEW ", "details")
+        filters = RecordFilters(
+            record_ids=frozenset({RecordId(first.id), RecordId(second.id), RecordId(other.id)}),
+            statuses=frozenset({PENDING, CheckStatus(" REVIEW ")}),
+            sources=frozenset({FIRST.source, ProjectPathId("@/unknown")}),
+            targets=frozenset({FIRST.target, SECOND.target}),
+        )
+        before = read_records()
+
+        def ids(selected: RecordFilters) -> list[int]:
+            return [row.record_id for row in current_record_details([REVIEW, AUDIT], filters=selected).unwrap()]
+
+        assert ids(filters) == [second.id, first.id]
+        assert ids(filters.replace(statuses=frozenset({PENDING}))) == [second.id]
+        assert ids(filters.replace(statuses=frozenset({CheckStatus("REVIEW"), CheckStatus(" review ")}))) == []
+        assert ids(filters.replace(targets=frozenset({FIRST.target}))) == [first.id]
+        assert ids(filters.replace(sources=frozenset({ProjectPathId(other.source)}))) == [other.id]
+        assert ids(filters.replace(sources=frozenset({FIRST.target}))) == []
+        assert ids(filters.replace(targets=frozenset({FIRST.source}))) == []
+        assert ids(filters.replace(record_ids=frozenset({RecordId(audit.id)}))) == [audit.id]
+        assert ids(filters.replace(record_ids=frozenset({RecordId(10**30)}))) == []
+        assert read_records() == before
+
+    def test_reports_read_failure(self, unreadable_database: None) -> None:
+        (error,) = current_record_details([REVIEW]).unwrap_err()
+
+        assert isinstance(error, CheckDatabaseError)
+        assert error.path == database_path()
         assert isinstance(error.cause, sqlite3.DatabaseError)
 
 

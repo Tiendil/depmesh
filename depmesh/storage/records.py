@@ -9,9 +9,17 @@ import pydantic
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.checks.entities import PENDING, CheckName, RecordId, RecordIdentity
+from depmesh.checks.entities import (
+    PENDING,
+    CheckName,
+    RecordDetails,
+    RecordFilters,
+    RecordId,
+    RecordIdentity,
+    RecordLimit,
+)
 from depmesh.discovery.entities import RelationPair
-from depmesh.domain.entities import FileDigest
+from depmesh.domain.entities import FileDigest, FileState
 from depmesh.storage.database import get_database, storage
 from depmesh.storage.entities import Catalog, StoredRecord
 from depmesh.storage.errors import CheckDatabaseError
@@ -19,16 +27,12 @@ from depmesh.storage.errors import CheckDatabaseError
 _pairs = pydantic.TypeAdapter(frozenset[RelationPair])
 
 
-def _path_ids(paths: Collection[ProjectPathId] | None) -> str | None:
-    """Bind catalog IDs as a JSON array, reserving SQL NULL for unrestricted reads.
-
-    json_each(NULL) yields no rows, so the unrestricted branch of each UNION ALL
-    is disjoint from the two endpoint lookups.
-    """
-    if paths is None:
+def _catalog_ids(words: Collection[str] | None) -> str | None:
+    """Bind known catalog IDs as a JSON array, reserving SQL NULL for unrestricted reads."""
+    if words is None:
         return None
     ids = get_catalog().ids
-    return json.dumps([ids[path] for path in paths if path in ids])
+    return json.dumps([ids[word] for word in words if word in ids])
 
 
 @unwrap_to_error
@@ -51,7 +55,7 @@ def known_pairs(
             SELECT DISTINCT source_id, target_id FROM check_records
             WHERE :paths IS NULL AND check_id = :check
             """,
-            {"check": catalog.ids.get(check), "paths": _path_ids(paths)},
+            {"check": catalog.ids.get(check), "paths": _catalog_ids(paths)},
         )
         pairs = ((catalog.words.get(source_id), catalog.words.get(target_id)) for source_id, target_id in rows)
         return Ok(_pairs.validate_python(pairs))
@@ -64,6 +68,60 @@ def current_records(
 ) -> Result[dict[RecordIdentity, StoredRecord]]:
     """Read current records for the supplied checks, optionally touching the given paths."""
     return _read_current_records(checks, None if paths is None else dict.fromkeys(paths))
+
+
+@unwrap_to_error
+def current_record_details(
+    checks: Collection[CheckName], *, filters: RecordFilters = RecordFilters(), limit: RecordLimit | None = None
+) -> Result[list[RecordDetails]]:
+    """Read matching current records in queue order, including reports and stored file states."""
+    db = get_database().unwrap()
+    try:
+        words = get_catalog().words
+        rows = db.execute(
+            """
+            SELECT r.id, c.check_id, c.source_id, r.source_digest IS NULL,
+                   c.target_id, r.target_digest IS NULL, r.status_id, p.report
+            FROM current_records AS c
+            JOIN check_records AS r ON r.id = c.record_id
+            LEFT JOIN check_reports AS p ON p.record_id = r.id
+            WHERE c.check_id IN (SELECT value FROM json_each(:checks))
+              AND (:sources IS NULL OR c.source_id IN (SELECT value FROM json_each(:sources)))
+              AND (:targets IS NULL OR c.target_id IN (SELECT value FROM json_each(:targets)))
+              AND (:statuses IS NULL OR r.status_id IN (SELECT value FROM json_each(:statuses)))
+              AND (:records IS NULL OR c.record_id IN (SELECT value FROM json_each(:records)))
+            ORDER BY r.updated_at, r.id
+            LIMIT :limit
+            """,
+            {
+                "checks": _catalog_ids(checks),
+                "sources": _catalog_ids(filters.sources or None),
+                "targets": _catalog_ids(filters.targets or None),
+                "statuses": _catalog_ids(filters.statuses or None),
+                "records": json.dumps(list(filters.record_ids)) if filters.record_ids else None,
+                # SQLite binds signed 64-bit integers. A negative LIMIT means no bound.
+                "limit": -1 if limit is None else min(limit, 2**63 - 1),
+            },
+        )
+        return Ok(
+            [
+                RecordDetails.model_validate(
+                    {
+                        "record_id": record_id,
+                        "check": words.get(check),
+                        "source": words.get(source),
+                        "source_state": FileState.missing if source_missing else FileState.present,
+                        "target": words.get(target),
+                        "target_state": FileState.missing if target_missing else FileState.present,
+                        "status": words.get(status),
+                        "report": report,
+                    }
+                )
+                for record_id, check, source, source_missing, target, target_missing, status, report in rows
+            ]
+        )
+    except (sqlite3.DatabaseError, pydantic.ValidationError) as error:
+        return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
 
 
 def differing_current_records(

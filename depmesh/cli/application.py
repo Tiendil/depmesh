@@ -19,8 +19,19 @@ from llm_tool_cli.core.result import Ok, Result
 from llm_tool_cli.paths import PathInput
 
 from depmesh.checks import FileSelectorCache, file_selector_cache
-from depmesh.checks.entities import DEFAULT_MODE_NAME
-from depmesh.cli.entities import ArtifactsArgument, CheckOption, ModeOption, RelationOption
+from depmesh.checks.entities import DEFAULT_MODE_NAME, CheckStatus, RecordId, RecordLimit
+from depmesh.cli.entities import (
+    ArtifactsArgument,
+    CheckOption,
+    LimitOption,
+    ModeOption,
+    QueryModeOption,
+    RecordOption,
+    RelationOption,
+    SourceOption,
+    StatusOption,
+    TargetOption,
+)
 from depmesh.protocol import SkillDocument
 from depmesh.runtime import commands
 from depmesh.storage import Storage, selected_cache, storage
@@ -125,3 +136,35 @@ def scan_checks(
     """
     with _workspace_command_context(context):
         commands.scan_checks(mode, check_names=check or (), relation_filters=relation or ()).unwrap()
+
+
+@checks_app.command("query")
+def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
+    context: typer.Context,
+    mode: QueryModeOption = None,
+    check: CheckOption = None,
+    relation: RelationOption = None,
+    status: StatusOption = None,
+    source: SourceOption = None,
+    target: TargetOption = None,
+    record: RecordOption = None,
+    limit: LimitOption = None,
+) -> None:
+    """Show current records of configured checks across scans without changing the queue.
+
+    File states reflect the last scan of each pair. Combine filters to narrow the results.
+    A query with no matches succeeds and prints nothing.
+    Use --status pending --limit 10 for the first ten pending records in queue order.
+    """
+    with _workspace_command_context(context) as cwd:
+        commands.query_checks(
+            cwd=cwd,
+            mode=mode,
+            check_names=check or (),
+            relation_filters=relation or (),
+            statuses=[CheckStatus(name) for name in status or ()],
+            sources=source or (),
+            targets=target or (),
+            record_ids=[RecordId(value) for value in record or ()],
+            limit=RecordLimit(limit) if limit is not None else None,
+        ).unwrap()

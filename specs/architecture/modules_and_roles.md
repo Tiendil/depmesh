@@ -32,6 +32,7 @@ The following modules are its direct children.
   Callers MUST be able to share the fileset discovery cache between these operations within a single selection.
 - `depmesh.checks` owns file selector definitions, check definitions, and check mode resolution.
   It MUST represent the immutable record identity and the integer record ID as distinct types.
+  It owns the shared types for stored record details and filters on stored values.
   It validates each check's references to relations, other checks, and file selectors.
   It resolves a requested mode across the supplied checks.
   Mode resolution MUST remain independent of the active workspace and file selector cache.
@@ -50,25 +51,30 @@ The following modules are its direct children.
   It MUST remain independent of relation rules, workspace loading, and CLI and rendering concerns.
 - `depmesh.workspace` owns the configuration schema, workspace compilation, and the starter configuration under `depmesh/workspace/fixtures/`.
   It filters checks by name and relation using only the compiled workspace's relation and check definitions.
+  The compiled workspace MUST resolve either configured ID to the canonical relation without exposing its lookup table.
+  It MUST expose both directions and their optional descriptions as a read-only mapping keyed by relation ID.
   It combines mode resolution from `depmesh.checks` with relation filtering.
-- `depmesh.scanning` owns the complete [incremental scan](../behavior/scanning.md) in the active workspace.
-  It combines check mode selection from `depmesh.workspace` with file selection from `depmesh.checks` independently of pair discovery.
+- `depmesh.check_records` owns the check record lifecycle in the active workspace.
+  It combines check and mode selection from `depmesh.workspace` with file selection from `depmesh.checks` independently of pair discovery.
   It MUST resolve selections before requesting records from `depmesh.storage`.
-  It determines which stored pairs and additional paths to examine.
+  Only the [incremental scan](../behavior/check_records.md) discovers pairs and observes file versions.
+  The scan determines which stored pairs and additional paths to examine.
   For each participating check, it combines relation discovery from `depmesh.discovery` with pair matching from `depmesh.checks` using the check's resolved file selection.
   It MUST share one fileset discovery cache across path and pair discovery for all checks in a single selection.
   It coordinates file digest reads across checks and constructs record identities from canonical pairs.
   Pair discovery and file observation MUST remain independent of persistence.
-  Scanning decides which records to invalidate or reuse and which new records to queue in which order.
-  It MUST submit all record changes together and return typed [scan statistics](../behavior/scanning.md#scan-statistics) only after success.
-  It MUST remain independent of command invocation, output and database representation.
+  The scan decides which records to invalidate or reuse and which new records to queue in which order.
+  It MUST submit all record changes together and return typed [scan statistics](../behavior/check_records.md#scan-statistics) only after success.
+  [Record queries](../behavior/check_records.md#record-queries) select visible records, apply any resolved pair selection and determine processing order before limiting the results.
+  The module MUST remain independent of command invocation, output and database representation.
 - `depmesh.storage` owns the [check record database](./storage.md), including cache access and transactions.
   It reads stored pairs and records and applies the record changes requested by its caller.
-  It MUST remain independent of scanning, the active workspace, CLI and output.
-- `depmesh.protocol` owns dependency, relation, fileset, and check scan cells and their application-specific projections.
+  It MUST remain independent of `depmesh.check_records`, the active workspace, CLI and output.
+- `depmesh.protocol` owns dependency, relation, fileset, check scan and check record cells and their application-specific projections.
 - `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.
   It coordinates fileset listing and inspection.
-  It invokes `depmesh.scanning` and prepares the scan summary from the returned statistics.
+  It invokes `depmesh.check_records` and prepares the scan summary from the returned statistics.
+  For record queries it combines stored details with the active check and canonical relation descriptions.
   It MUST NOT access storage directly.
   It MUST NOT parse CLI arguments, select the output protocol, or write output.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.
@@ -99,7 +105,7 @@ Introducing a rich domain entity or converting a DTO into one MUST have explicit
 
 Every declared module MAY contain files with the Public, Private, and Tests roles.
 
-- `checks`, `cli`, `domain`, `discovery`, `filesets`, `scanning`, `storage`, `workspace`, and `skills` MAY also use Entities.
+- `check_records`, `checks`, `cli`, `domain`, `discovery`, `filesets`, `storage`, `workspace`, and `skills` MAY also use Entities.
 - `checks`, `core`, `discovery`, `domain`, `filesets`, and `storage` MAY also use Errors.
 - `storage` MAY also use Database Access.
 
@@ -148,7 +154,7 @@ The following kinds are ordered from the highest to the lowest dependency layer.
 - Edge — `depmesh.cli`.
 - Coordination — `depmesh.runtime`.
 - Projection — `depmesh.protocol`.
-- Domain-level — `depmesh.workspace`, `depmesh.scanning`, `depmesh.storage`, `depmesh.discovery`, `depmesh.checks`, `depmesh.expressions`, and `depmesh.filesets`.
+- Domain-level — `depmesh.workspace`, `depmesh.check_records`, `depmesh.storage`, `depmesh.discovery`, `depmesh.checks`, `depmesh.expressions`, and `depmesh.filesets`.
 - Foundational — `depmesh.domain`, `depmesh.skills`, and `depmesh.core`.
 
 The root startup module `depmesh` is outside the declared kinds and follows the explicit startup dependency rule below.
@@ -183,12 +189,12 @@ Storage MUST use the active project root to acquire its entry in the shared invo
 Depmesh supplies the identity, document definitions, schema, and template defined by its own specifications.
 
 Command-facing runtime operations MUST submit complete logic cells directly to shared output and return `Result[None]` when no other value is useful.
-Internal discovery, scanning, and workspace APIs MAY return typed data.
+Internal discovery, check record and workspace APIs MAY return typed data.
 CLI code MUST NOT query rules, aggregate results, inspect cell payloads or warning storage, or assemble domain payloads.
 
 Logic cells MUST carry projection data without runtime-state reads or output writes.
 Prepared content with identical payloads across protocols, including relation cells, MUST use shared content cells that prohibit journaling.
-Dependency-result and check scan cells MUST prohibit journal delivery in their types and construction and MUST NOT implement journal record conversion.
+Dependency-result, check scan and check record cells MUST prohibit journal delivery in their types and construction and MUST NOT implement journal record conversion.
 Only `depmesh.protocol` and `depmesh.cli` MAY depend on protocol-specific formatter implementations; constructing typed logic cells is not such formatting.
 
 Tests of output-producing domain code MUST use a fresh function-scoped collecting emitter and restore the previous emitter scope.

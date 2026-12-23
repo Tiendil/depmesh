@@ -7,6 +7,7 @@ from llm_tool_cli.paths import PathInput, ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from pytest_mock import MockerFixture
 
+from depmesh.check_records import query
 from depmesh.checks import FileSelectorCache, file_selector_cache
 from depmesh.checks.entities import CheckFileSelection, CheckName, ModeName, PairSelectionPolicy, RecordIdentity
 from depmesh.checks.errors import FileSelectorFailed, MissingCheckMode
@@ -14,7 +15,6 @@ from depmesh.discovery.entities import RelationPair
 from depmesh.domain.entities import FileDigest, RelationId
 from depmesh.filesets import FilesetDiscovery, GlobSelection
 from depmesh.filesets.errors import FileReadFailed
-from depmesh.scanning import query
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 from depmesh.workspace.tests.fixtures import project, workspace_scope
 
