@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from enum import StrEnum
 from functools import cached_property
 from types import MappingProxyType
@@ -13,7 +13,14 @@ from llm_tool_cli.core.errors import EnvironmentErrors
 from llm_tool_cli.core.result import Err, Ok, Result
 
 from depmesh.checks import resolve_check_modes
-from depmesh.checks.entities import CheckDefinitions, CheckMode, CheckName, FileSelectorDefinitions, ModeName
+from depmesh.checks.entities import (
+    CheckDefinitions,
+    CheckMode,
+    CheckName,
+    CheckRecordContext,
+    FileSelectorDefinitions,
+    ModeName,
+)
 from depmesh.checks.errors import UnknownCheck, UnknownRelationFilter
 from depmesh.discovery.entities import Relation, Rule, RuleExpressionText
 from depmesh.domain.entities import RelationDescription, RelationDirection, RelationId
@@ -118,6 +125,17 @@ class Workspace(BaseEntity):
     def get_relation(self, relation_id: RelationId) -> Relation:
         """Return the canonical relation for either of its configured IDs."""
         return self._relations_by_id[relation_id]
+
+    def check_record_contexts(self, names: Iterable[CheckName]) -> dict[CheckName, CheckRecordContext]:
+        """Resolve the current descriptions and canonical direction once per distinct check."""
+        contexts = {}
+        for name in dict.fromkeys(names):
+            check = self.checks[name]
+            relation = self.get_relation(check.relation)
+            contexts[name] = CheckRecordContext(
+                description=check.description, relation=self.directions_by_id[relation.id]
+            )
+        return contexts
 
     @cached_property
     def _directions_by_id(self) -> dict[RelationId, RelationDirection]:

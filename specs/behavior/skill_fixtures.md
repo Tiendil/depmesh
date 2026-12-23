@@ -42,6 +42,7 @@ Usage MUST describe:
 - how to distinguish scan scope from invalidation across configured checks.
 - how to summarize current records across scans, narrow the counts with record filters and interpret zero counts.
 - how to query current records across scans, apply an explicit mode, and request a limited batch in queue order.
+- how to [select and order query fields](./cli.md#query-fields), including how to order by an omitted field and interpret a limited result in each protocol.
 - how to [select stored records directly](./cli.md#direct-file-selection) by paths, directory, named selector or standard input and choose a policy for canonical endpoints.
 - which base directory applies to each input, how missing paths and empty file lists affect matches, and when standard input can supply a report.
 - how to request the [frontier](./check_records.md#frontier), choose which records count as unresolved and interpret dependencies through nonmatching records.

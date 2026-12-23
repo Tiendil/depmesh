@@ -41,6 +41,7 @@ from depmesh.checks.entities import (
     FileSelectorName,
     ModeName,
     PairSelectionPolicy,
+    RecordField,
     RecordId,
 )
 from depmesh.checks.errors import (
@@ -54,6 +55,7 @@ from depmesh.checks.errors import (
 from depmesh.cli.application import (
     _read_file_list,
     _read_report,
+    _record_fields,
     _record_selection,
     _validate_config,
     app,
@@ -2126,6 +2128,8 @@ class TestScanChecks:
         [
             ["--all"],
             ["--frontier"],
+            ["--fields", "check"],
+            ["--order-by", "target"],
             ["--outdated"],
             ["--older-than", "1d"],
             ["--selector", "changes"],
@@ -2524,6 +2528,8 @@ class TestSummarizeChecks:
             ["--selector", "2_bad"],
             ["--limit", "1"],
             ["--frontier"],
+            ["--fields", "check"],
+            ["--order-by", "target"],
             ["--outdated"],
             ["--report", "details"],
             ["--all"],
@@ -2642,7 +2648,105 @@ class TestSummarizeChecks:
         assert expected.format_message() in str(error["content"])
 
 
+class TestRecordFields:
+    @pytest.mark.parametrize("values", [None, []])
+    def test_omitted_option_preserves_the_default(self, values: list[str] | None) -> None:
+        assert _record_fields("--fields", values).unwrap() is None
+
+    def test_trims_names_without_reordering_them(self) -> None:
+        result = _record_fields("--fields", [" report , record_id, target_state "])
+
+        assert result.unwrap() == (RecordField.report, RecordField.record_id, RecordField.target_state)
+
+    @pytest.mark.parametrize(
+        "values",
+        [
+            [" "],
+            [",check"],
+            ["check,"],
+            ["check,,status"],
+            ["status, status"],
+            ["check", "status"],
+            ["type"],
+            ["Check"],
+        ],
+    )
+    def test_rejects_the_whole_option(self, values: list[str]) -> None:
+        (error,) = _record_fields("--order-by", values).unwrap_err()
+
+        assert isinstance(error, cli_errors.InvalidArguments)
+        assert "--order-by" in error.reason
+
+
 class TestQueryChecks:
+    def test_order_by_alone_keeps_full_records_and_breaks_ties_in_queue_order(self, scanned: list[str]) -> None:
+        audit_a, audit_b, review_a, review_b = check_payloads(scanned, "query")
+        check_payloads(scanned, "mark", "passed", "--check", "audit")
+        check_payloads(scanned, "mark", "pending", "--check", "audit")
+
+        rows = check_payloads(scanned, "query", "--order-by", "target")
+
+        assert rows == [review_a, audit_a, review_b, audit_b]
+
+    def test_orders_pending_records_by_omitted_fields_before_limiting(self, scanned: list[str]) -> None:
+        before = check_payloads(scanned, "query")
+        options = ["--status", "pending", "--fields", "check, relation, report", "--order-by", "target, check"]
+
+        rows = check_payloads(scanned, "query", *options, "--limit", "2")
+
+        assert rows == [
+            {"type": "check_record", "check": name, "relation": "tests", "report": None, "content": None}
+            for name in ("audit", "review")
+        ]
+        assert check_payloads(scanned, "query") == before
+
+    @pytest.mark.parametrize("protocol", ["human", "llm"])
+    def test_text_shows_only_requested_columns_in_order(self, scanned: list[str], protocol: str) -> None:
+        args = [*scanned, "-p", protocol, "checks", "query", "--fields", "target,check", "--mode", "feature"]
+
+        result = CliRunner().invoke(app, args)
+
+        assert result.exit_code == 0, result.exception
+        assert not result.stderr
+        lines = result.stdout.splitlines()
+        if protocol == "llm":
+            assert "type=check_records" in lines
+            lines = lines[lines.index("") + 1 : -1]
+        assert [line.split() for line in lines if line] == [["target", "check"], ["@/tests/test_b.py", "audit"]]
+
+    @pytest.mark.parametrize("option", ["--fields", "--order-by"])
+    @pytest.mark.parametrize(
+        "values", [[""], ["check, ,status"], ["check, check"], ["Target"], ["id"], ["check", "target"]]
+    )
+    def test_rejects_invalid_field_lists_before_reading_stdin(
+        self, tmp_path: Path, option: str, values: list[str]
+    ) -> None:
+        write_project(tmp_path)
+        options = ["--config", str(tmp_path / "depmesh.toml"), "-p", "automation"]
+        fields = [part for value in values for part in (option, value)]
+        args = [*options, "checks", "query", "--files-from", "-", "--match", "either", *fields]
+
+        result = CliRunner().invoke(app, args, input=b"\xff")
+
+        assert result.exit_code == 1
+        assert not result.stderr
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert (error["type"], error["code"]) == ("error", "invalid_arguments")
+        assert option in str(error["content"])
+
+    def test_rejects_invalid_fields_before_running_a_selector(self, tmp_path: Path, scanned: list[str]) -> None:
+        path = tmp_path / "depmesh.toml"
+        path.write_text(path.read_text().replace("print('src/b.py')", "from pathlib import Path; Path('ran').touch()"))
+        args = [*scanned, "-p", "automation", "checks", "query", "--selector", "changes", "--match", "source"]
+
+        result = CliRunner().invoke(app, [*args, "--fields", "unknown"])
+
+        assert result.exit_code == 1
+        assert not (tmp_path / "ran").exists()
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert error["code"] == "invalid_arguments"
+        assert "unknown" in str(error["content"])
+
     @pytest.mark.parametrize(
         ("policy", "indices"),
         [("source", [0, 2]), ("target", [1, 3]), ("either", [0, 1, 2, 3]), ("both", [])],
@@ -3066,6 +3170,8 @@ class TestMarkChecks:
             ["passed", "--status", ""],
             ["passed", "--all", "--limit", "1"],
             ["passed", "--all", "--frontier"],
+            ["passed", "--all", "--fields", "check"],
+            ["passed", "--all", "--order-by", "target"],
             ["passed", "--all", "--outdated"],
             ["passed", "--match", "any"],
         ],
@@ -3283,6 +3389,8 @@ class TestDeleteChecks:
             ["--selector", "2_bad"],
             ["--limit", "1"],
             ["--frontier"],
+            ["--fields", "check"],
+            ["--order-by", "target"],
             ["--report", "details"],
             ["--record", "0"],
             ["--older-than", "0s"],

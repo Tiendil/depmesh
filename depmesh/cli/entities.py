@@ -7,7 +7,7 @@ import durationpy
 import typer
 from llm_tool_cli.core.entities import Identifier
 
-from depmesh.checks.entities import CheckName, FileSelectorName, ModeName, PairSelectionPolicy
+from depmesh.checks.entities import CheckName, FileSelectorName, ModeName, PairSelectionPolicy, RecordField
 from depmesh.domain.entities import ArtifactId, RelationId
 
 _DURATION_HINT = "Use a positive duration such as 1d12h or 2w. The suffix m means minutes and mm means 30-day months."
@@ -226,6 +226,31 @@ FrontierOption = Annotated[
     typer.Option(
         "--frontier",
         help="Show which matches can run first, before --limit. Use --status pending to consider only pending work.",
+    ),
+]
+
+FieldsOption = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--fields",
+        metavar="FIELD,...",
+        help=(
+            "Supply one comma-separated list of fields to show. Omit for full records. "
+            f"Choose from {', '.join(RecordField)}."
+        ),
+    ),
+]
+
+OrderByOption = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--order-by",
+        metavar="FIELD,...",
+        help=(
+            "Sort ascending before --limit. Use any fields listed under --fields, even if omitted from the output. "
+            "Earlier fields take priority. Record IDs sort numerically and other fields by exact text. "
+            "Nulls come last. Ties keep the default order."
+        ),
     ),
 ]
 

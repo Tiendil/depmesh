@@ -29,6 +29,7 @@ from depmesh.checks.entities import (
     DirectorySelection,
     ModeName,
     PairSelectionPolicy,
+    RecordField,
     RecordFilters,
     RecordId,
     RecordLimit,
@@ -43,7 +44,6 @@ from depmesh.domain.entities import ArtifactId, RelationDirection, RelationId
 from depmesh.filesets import FilesetDiscovery, FilesetMatcher, file_state
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
 from depmesh.protocol.cells import (
-    CheckRecordContext,
     CheckRecordsCell,
     CheckScanCell,
     CheckSummaryCell,
@@ -155,6 +155,8 @@ def query_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint nor
     record_ids: Sequence[RecordId] = (),
     older_than: timedelta | None = None,
     scope: RecordQueryScope = RecordQueryScope.current,
+    fields: tuple[RecordField, ...] | None = None,
+    order_by: tuple[RecordField, ...] | None = None,
     limit: RecordLimit | None = None,
 ) -> Result[None]:
     """Normalize endpoint filters and describe each stored record using the active configuration."""
@@ -174,16 +176,11 @@ def query_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint nor
         relation_filters=relation_filters,
         filters=filters,
         scope=scope,
+        order_by=order_by,
         limit=limit,
     ).unwrap()
-    checks = {}
-    for name in dict.fromkeys(record.check for record in records):
-        check = project.checks[name]
-        relation = project.get_relation(check.relation)
-        checks[name] = CheckRecordContext(
-            description=check.description, relation=project.directions_by_id[relation.id]
-        )
-    return output.get().emit([CheckRecordsCell(records=tuple(records), checks=checks)])
+    checks = project.check_record_contexts(record.check for record in records)
+    return output.get().emit([CheckRecordsCell(records=tuple(records), checks=checks, fields=fields)])
 
 
 @unwrap_to_error

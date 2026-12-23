@@ -20,6 +20,8 @@ from depmesh.checks.entities import (
     RecordCount,
     RecordCounts,
     RecordDetails,
+    RecordField,
+    RecordFieldValue,
     RecordFileSelection,
     RecordFilters,
     RecordLimit,
@@ -83,16 +85,17 @@ def summarize_records(
 
 
 @unwrap_to_error
-def query_records(
+def query_records(  # noqa: CFQ002 - Keep scope, ordering and limit separate from shared record filters.
     *,
     selection: RecordSelection | None = None,
     check_names: Sequence[CheckName] = (),
     relation_filters: Sequence[RelationId] = (),
     filters: RecordFilters = RecordFilters(),
     scope: RecordQueryScope = RecordQueryScope.current,
+    order_by: tuple[RecordField, ...] | None = None,
     limit: RecordLimit | None = None,
 ) -> Result[list[RecordDetails]]:
-    """Return visible records in processing order, applying any limit last."""
+    """Restrict the matches to any requested frontier, then order and limit them."""
     frontier = scope == RecordQueryScope.frontier
     records = _select_records(
         selection=selection,
@@ -100,10 +103,11 @@ def query_records(
         relation_filters=relation_filters,
         filters=filters,
         obsolete=scope == RecordQueryScope.obsolete,
-        storage_limit=None if frontier else limit,
+        storage_limit=None if frontier or order_by else limit,
     ).unwrap()
 
-    checks = workspace.get().checks
+    project = workspace.get()
+    checks = project.checks
     if frontier and len(records) > 1:
         # A nonmatching record can still connect two matches, even across checks.
         pairs = storage.current_record_pairs(checks).unwrap()
@@ -111,6 +115,16 @@ def query_records(
         records = [record for record in records if record.record_id in ready]
 
     _order_records(records, checks)
+    if order_by:
+        contexts = project.check_record_contexts(record.check for record in records)
+
+        def sort_key(record: RecordDetails) -> tuple[tuple[bool, RecordFieldValue], ...]:
+            context = contexts[record.check]
+            values = (record.field_value(field, context) for field in order_by)
+            return tuple((value is None, value) for value in values)
+
+        # A stable sort preserves the default processing order when all requested fields tie.
+        records.sort(key=sort_key)
     return Ok(records if limit is None else records[:limit])
 
 

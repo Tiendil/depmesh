@@ -32,6 +32,7 @@ from depmesh.checks.entities import (
     FileSelectorName,
     ModeName,
     PairSelectionPolicy,
+    RecordField,
     RecordId,
     RecordLimit,
     RecordQueryScope,
@@ -42,12 +43,14 @@ from depmesh.cli.entities import (
     ArtifactsArgument,
     CheckOption,
     DirectoryOption,
+    FieldsOption,
     FilesFromOption,
     FrontierOption,
     LimitOption,
     MatchOption,
     ModeOption,
     OlderThanOption,
+    OrderByOption,
     OutdatedOption,
     RecordArtifactsArgument,
     RecordModeOption,
@@ -233,6 +236,8 @@ def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
     older_than: OlderThanOption = None,
     outdated: OutdatedOption = False,
     frontier: FrontierOption = False,
+    fields: FieldsOption = None,
+    order_by: OrderByOption = None,
     limit: LimitOption = None,
 ) -> None:
     """Show current or obsolete records of configured checks without changing the queue.
@@ -242,10 +247,13 @@ def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
     A query with no matches succeeds and prints nothing.
     Use --status pending --limit 10 for the first ten pending records in queue order.
     Add --frontier for current records that can run first. Records in a cycle can run together.
+    Use --order-by target --fields record_id,target for IDs and paths in target order.
     """
     with _workspace_command_context(context) as cwd:
         if outdated and frontier:
             Err([cli_errors.InvalidArguments(reason="--outdated and --frontier cannot be used together.")]).unwrap()
+        selected_fields = _record_fields("--fields", fields).unwrap()
+        ordering = _record_fields("--order-by", order_by).unwrap()
         scope = RecordQueryScope.current
         if outdated:
             scope = RecordQueryScope.obsolete
@@ -271,8 +279,33 @@ def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
             record_ids=[RecordId(value) for value in record or ()],
             older_than=older_than,
             scope=scope,
+            fields=selected_fields,
+            order_by=ordering,
             limit=RecordLimit(limit) if limit is not None else None,
         ).unwrap()
+
+
+def _record_fields(option: str, values: list[str] | None) -> Result[tuple[RecordField, ...] | None]:
+    """Parse one ordered list of distinct field names before consuming selection input."""
+    if not values:
+        return Ok(None)
+    if len(values) != 1:
+        return Err([cli_errors.InvalidArguments(reason=f"Use {option} once with a comma-separated list of fields.")])
+    fields: list[RecordField] = []
+    for item in values[0].split(","):
+        name = item.strip()
+        if not name:
+            reason = f"Empty field name in {option}. Use one comma-separated list such as record_id,target."
+            return Err([cli_errors.InvalidArguments(reason=reason)])
+        try:
+            field = RecordField(name)
+        except ValueError:
+            reason = f"Unknown field {name!r} in {option}. Choose from {', '.join(RecordField)}."
+            return Err([cli_errors.InvalidArguments(reason=reason)])
+        if field in fields:
+            return Err([cli_errors.InvalidArguments(reason=f"Duplicate field {name!r} in {option}.")])
+        fields.append(field)
+    return Ok(tuple(fields))
 
 
 @checks_app.command("mark")

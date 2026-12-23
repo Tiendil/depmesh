@@ -155,9 +155,9 @@ Both relation IDs select the same records. The `source` and `target` always foll
 
 Omit `--mode` to include work across modes. Supply a single mode such as `--mode feature` to apply each check's current file selection and pair policy to stored endpoints. A query never discovers new pairs.
 
-When all matches are pending, the oldest queued records come first. Otherwise, each status takes its position in its check's configured list. Removed statuses remain searchable and come last. The limit applies after ordering. With `--older-than`, a later query can return a different batch as more results cross the age threshold.
+By default, when all matches are pending, the oldest queued records come first. Otherwise, each status takes its position in its check's configured list. Removed statuses remain searchable and come last in this default order. The limit applies after ordering. With `--older-than`, a later query can return a different batch as more results cross the age threshold.
 
-In `human` and `llm`, one `check_records` cell lists the matches in processing order. Each check names its canonical relation above the table. Descriptions appear once per check and relation. A ` (missing)` suffix marks a file that was missing at scan time. Each report appears indented below its row.
+In `human` and `llm`, one `check_records` cell lists the matches in processing order. In the full output, each check names its canonical relation above the table. Descriptions appear once per check and relation. A ` (missing)` suffix marks a file that was missing at scan time. Each report appears indented below its row.
 
 For the example pair above, `depmesh -p llm checks query --status pending --limit 10` can show this table.
 
@@ -176,6 +176,33 @@ Automation emits one `check_record` per match. For example, `depmesh -p automati
 ```
 
 Use the numeric `ID` from the table or `record_id` from automation with `--record`. The generated `id` identifies only the output cell. Querying the same record again produces a new cell ID.
+
+### Choose Query Fields and Order
+
+Use `--fields` to choose which values to show and `--order-by` to sort the matches. Each takes one comma-separated list. Both accept these names.
+
+- `record_id`, `check`, `relation`, `status`
+- `source`, `source_state`, `target`, `target_state`
+- `check_description`, `relation_description`, `report`
+
+For example, get up to ten pending records that can run first, ordered by target path and then by check name. The table shows only the ID and target, even though the query also uses the status and check name.
+
+```bash
+depmesh -p llm checks query --status pending --frontier --order-by target,check --limit 10 --fields record_id,target
+```
+
+For the single pair above, the table contains one row.
+
+```text
+record_id  target
+1          @/src/app.py
+```
+
+Depmesh applies filters and the frontier before sorting, then takes the limit. Sorts are ascending. IDs sort numerically and other fields sort by exact text, including `--order-by status`. Absent values come last. Ties keep the default order.
+
+With `--fields`, human and LLM tables use the requested column order. Request file states separately to see whether paths were missing. Absent text appears as `null`, an empty report as `""` and literal null text as `"null"`. Multiline text uses JSON escapes on one line.
+
+Automation includes the requested fields plus `type`, `id` and null `content` in each JSON record. Include `record_id` if you need to mark or delete the returned records.
 
 ### Select Records by File
 
@@ -211,7 +238,7 @@ Within a check, its configured relation direction sets precedence. Across checks
 
 Suppose a check follows `a → b → c → d` in that direction. The first and last pairs are pending and the middle pair has passed. The pending frontier contains only `(a, b)`. The middle record still connects the two matches. If `(b, c)` has no current record, both pending pairs can run.
 
-Depmesh applies the usual order and limit after finding the frontier. The query leaves the queue unchanged. To mark only the returned records, repeat `--record` with their IDs.
+Depmesh applies the requested or default order and the limit after finding the frontier. The query leaves the queue unchanged. To mark only the returned records, repeat `--record` with their IDs.
 
 ## Record a Result or Requeue Work
 
@@ -230,7 +257,7 @@ depmesh -p automation checks mark failed --record 1 --status pending --report "M
 
 `records_changed` counts records whose status or report changed. Repeating this command returns zero because the record is no longer pending. Repeating an identical result also leaves its age unchanged.
 
-Use the same filters as a query of current records. The options `--frontier` and `--limit` apply only to `checks query`. To update just the records you reviewed, repeat `--record` with their IDs.
+Use the same filters as a query of current records. The options `--frontier`, `--order-by`, `--limit` and `--fields` apply only to `checks query`. To update just the records you reviewed, repeat `--record` with their IDs.
 
 **Batch records that share a result.** Repeat `--record` in one command so the CLI starts only once. In one benchmark, marking ten IDs together was about 10× faster than running ten commands. This example marks two reviewed records that both passed.
 

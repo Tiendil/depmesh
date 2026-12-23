@@ -379,37 +379,64 @@ The optional `--limit N` MUST accept a positive integer and apply after [process
 
 No matches MUST produce no cells.
 The command MUST succeed regardless of the statuses returned.
-All protocols MUST preserve processing order across checks.
+All protocols MUST preserve the resulting order across checks.
+
+#### Query fields
+
+`checks query` MUST accept `--order-by FIELD,...` for [explicit ordering](./check_records.md#processing-order) and `--fields FIELD,...` for [field selection](./check_records.md#record-contents).
+Both options MUST accept the same record fields for current and obsolete records.
+
+- `record_id` is the numeric record ID.
+- `check`, `relation` and `status` are the check name, canonical relation ID and stored status.
+- `source` and `target` are the root-anchored paths in canonical order.
+- `source_state` and `target_state` are the [file states](#file-state) at scan time.
+- `check_description`, `relation_description` and `report` contain their exact text or null when absent.
+
+Each option MUST take one comma-separated list of distinct, case-sensitive names.
+The command MUST ignore surrounding whitespace on each name.
+It MUST reject repeated options, empty names and unknown or duplicate names within a list as argument errors before reading standard input or starting a selector.
+The protocol fields `id`, `type` and `content` MUST NOT be accepted in either list.
+Omitting `--order-by` MUST preserve the default processing order.
+Omitting `--fields` MUST return full records.
+
+#### Human and LLM query output
 
 For a nonempty result, human and LLM output MUST emit one Markdown cell of kind and type `check_records`.
-Before the rows, the cell MUST identify each returned check and its canonical relation ID.
+With `--fields`, the cell MUST show only the requested columns in the supplied order, using the field names as headers and one line per record.
+It MUST show descriptions, reports and file states only in their own requested columns.
+It MUST show absent values as `null` and quote ambiguous text as JSON strings, including empty strings, the literal text `null` and multiline values.
+
+Without `--fields`, the cell MUST identify each returned check and its canonical relation ID before the rows.
 It MUST show each available check description once per check and each available canonical relation description once per relation.
 Checks and relations MUST appear in order of first occurrence in the result.
 
-The cell MUST show a header and one line per record with these columns in order.
+The full table MUST show a header and one line per record with these columns in order.
 
 - `ID` — the numeric record ID.
 - `Status` — the stored status.
 - `Check` — the check name.
 - `Source` and `Target` — the root-anchored paths in canonical order.
 
-The cell MUST append ` (missing)` to each path whose file was missing at scan time and leave present files unmarked.
+The full table MUST append ` (missing)` to each path whose file was missing at scan time and leave present files unmarked.
 The cell MUST distinguish a literal path ending in that suffix from a missing file.
-Each report, when present, MUST appear immediately below its row with the label `Report` and all its lines indented.
+In the full table, each report MUST appear immediately below its row with the label `Report` and all its lines indented.
 
-Automation MUST emit one cell of kind and type `check_record` per match with these fields.
+#### Automation query output
 
-- The numeric `record_id`, distinct from the generated cell `id`.
-- The `check` name, canonical `relation` ID and stored `status`.
-- The root-anchored `source` and `target` paths.
-- The [file states](#file-state) at scan time in `source_state` and `target_state`.
-- `check_description`, `relation_description` and `report` with their exact text or null when absent.
-- Null `content`.
+Automation MUST emit one cell of kind and type `check_record` per returned record.
+Each cell MUST include the generated `id`, `type` and null `content` alongside exactly the [record fields](#query-fields) selected for output.
+The generated cell `id` MUST remain distinct from the numeric `record_id`.
 
 For example, `depmesh -p automation checks query --status pending --limit 1` can return this record.
 
 ```jsonl
 {"check":"review","check_description":null,"content":null,"id":"<id-1>","record_id":17,"relation":"governs","relation_description":null,"report":null,"source":"@/rules.md","source_state":"present","status":"pending","target":"@/app.py","target_state":"missing","type":"check_record"}
+```
+
+With `--fields record_id,target`, the same query returns only the two requested record fields alongside the protocol fields.
+
+```jsonl
+{"content":null,"id":"<id-2>","record_id":17,"target":"@/app.py","type":"check_record"}
 ```
 
 ### Mark check records

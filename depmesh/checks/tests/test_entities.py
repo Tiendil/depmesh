@@ -9,16 +9,23 @@ from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.checks.entities import (
     CheckDefinition,
+    CheckDescription,
     CheckFileSelection,
     CheckMode,
     CheckName,
+    CheckRecordContext,
+    CheckReport,
+    CheckStatus,
     FileSelectorDefinitions,
     FileSelectorName,
     ModeName,
     PairSelectionPolicy,
+    RecordDetails,
+    RecordField,
+    RecordId,
     RecordIdentity,
 )
-from depmesh.domain.entities import RelationId
+from depmesh.domain.entities import FileState, RelationDescription, RelationDirection, RelationId
 
 EMPTY_FILE_DIGEST = hashlib.sha256(b"").digest()
 
@@ -227,6 +234,57 @@ class TestRecordIdentity:
             RecordIdentity.model_validate({"check": "audit", "source": "@/z", "target": "@/a", **digests})
 
         assert {error["loc"] for error in caught.value.errors()} == {("source_digest",), ("target_digest",)}
+
+
+class TestRecordDetails:
+    @pytest.fixture
+    def record(self) -> RecordDetails:
+        return RecordDetails(
+            record_id=RecordId(12),
+            check=CheckName("review"),
+            source=ProjectPathId("@/src.py"),
+            source_state=FileState.present,
+            target=ProjectPathId("@/test.py"),
+            target_state=FileState.missing,
+            status=CheckStatus(" Needs review "),
+            report=CheckReport("first\nsecond\n"),
+        )
+
+    @pytest.mark.parametrize(
+        ("field", "expected"),
+        [
+            (RecordField.record_id, 12),
+            (RecordField.check, "review"),
+            (RecordField.relation, "tests"),
+            (RecordField.source, "@/src.py"),
+            (RecordField.source_state, "present"),
+            (RecordField.target, "@/test.py"),
+            (RecordField.target_state, "missing"),
+            (RecordField.status, " Needs review "),
+            (RecordField.report, "first\nsecond\n"),
+            (RecordField.check_description, " Check tests. "),
+            (RecordField.relation_description, "Related tests."),
+        ],
+    )
+    def test_field_value__reads_unformatted_record_and_context_values(
+        self, record: RecordDetails, field: RecordField, expected: str | int
+    ) -> None:
+        context = CheckRecordContext(
+            description=CheckDescription(" Check tests. "),
+            relation=RelationDirection(id=RelationId("tests"), description=RelationDescription("Related tests.")),
+        )
+
+        assert record.field_value(field, context) == expected
+
+    @pytest.mark.parametrize(
+        "field", [RecordField.check_description, RecordField.relation_description, RecordField.report]
+    )
+    def test_field_value__preserves_absence(self, record: RecordDetails, field: RecordField) -> None:
+        context = CheckRecordContext(
+            description=None, relation=RelationDirection(id=RelationId("tests"), description=None)
+        )
+
+        assert record.replace(report=None).field_value(field, context) is None
 
 
 class TestCheckDescription:

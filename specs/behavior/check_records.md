@@ -152,7 +152,8 @@ The summary MUST leave records, reports and queue order unchanged.
 
 ## Record queries
 
-A query MUST return the [selected records](#record-selection) in processing order, restricted to the [frontier](#frontier) only when requested.
+A query MUST return the [selected records](#record-selection), restricted to the [frontier](#frontier) only when requested.
+It MUST apply [ordering and the limit](#processing-order) before [field selection](#record-contents).
 It MUST leave the records, reports and queue order unchanged.
 Only a query of current records MAY request the frontier.
 
@@ -185,19 +186,31 @@ If the middle pair has no current record, both pending records are on the fronti
 
 ### Processing order
 
-When all records remaining after selection and any frontier restriction are pending, the query MUST return them in [queue order](#matching-and-reuse) across checks, regardless of the position of `pending` in each check's status list.
-Otherwise, the query MUST order records by the position of their status in their own check's [configured statuses](./config.md#check-definitions), earliest first.
+The default processing order depends on the records remaining after selection and any frontier restriction.
+When all remaining records are pending, the default MUST be [queue order](#matching-and-reuse) across checks, regardless of the position of `pending` in each check's status list.
+Otherwise, the default MUST order records by the position of their status in their own check's [configured statuses](./config.md#check-definitions), earliest first.
 All records with removed statuses MUST form a final group after every configured position.
 Within each position and within the final group, earlier updates MUST come first, with ascending record ID breaking ties.
 This preserves queue order for pending records at the same position.
-A limit MUST take the first requested number of records after filtering and ordering.
+
+An explicit ordering MUST compare [record fields](#record-contents) in the requested sequence, using each successive field only to break ties.
+It MUST compare record IDs numerically.
+It MUST compare all other values lexicographically by their exact text, including status names and file states.
+Each field MUST sort in ascending order with absent values last.
+An empty report MUST compare as an empty string.
+Records equal on all requested fields MUST retain their default processing order.
+A limit MUST take the first requested number of records in the resulting order.
 
 ### Record contents
 
-Each record MUST identify its check, record ID and canonical relation ID.
+Each full record MUST identify its check, record ID and canonical relation ID.
 It MUST include both canonical endpoint paths with their file states at scan time, its stored status and any report.
 The query MUST use the active configuration for the check description and the canonical relation description, keeping the two descriptions separate.
 File edits alone MUST NOT change the stored file states returned by a query.
+
+When the caller selects fields, each returned record MUST include exactly those record fields.
+The query MUST preserve every matching row within the limit, even when several rows have identical selected values.
+Omitting a field from the output MUST NOT prevent filtering or ordering by that field.
 
 ## Recording results
 

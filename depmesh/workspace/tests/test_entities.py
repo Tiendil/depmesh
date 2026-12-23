@@ -7,15 +7,17 @@ from llm_tool_cli.paths import ProjectPathId
 from depmesh.checks import errors as check_errors
 from depmesh.checks.entities import (
     CheckDefinition,
+    CheckDescription,
     CheckMode,
     CheckName,
+    CheckRecordContext,
     FileSelectorName,
     ModeName,
     PairSelectionPolicy,
 )
 from depmesh.discovery.entities import Relation, Rule, RuleExpressionText
 from depmesh.discovery.tests.make import make_relation
-from depmesh.domain.entities import RelationDescription, RelationId
+from depmesh.domain.entities import RelationDescription, RelationDirection, RelationId
 from depmesh.filesets import ExactPathSelection, PropertySelection
 from depmesh.filesets.entities import (
     MISSING,
@@ -428,6 +430,35 @@ class TestWorkspace:
         for relation in compiled.relations:
             assert compiled.get_relation(relation.id) == relation
             assert compiled.get_relation(relation.reverse_id) == relation
+
+    def test_check_record_contexts__resolves_only_requested_checks_in_the_canonical_direction(self) -> None:
+        review, audit = CheckName("review"), CheckName("audit")
+        relation = Relation(
+            id=RelationId("tests"),
+            reverse_id=RelationId("tested_by"),
+            description=RelationDescription("Related tests."),
+            reverse_description=RelationDescription("Tested modules."),
+        )
+        compiled = Workspace(
+            catalog=make_catalog(),
+            relations=(relation,),
+            checks={
+                review: CheckDefinition(relation=relation.reverse_id, description=CheckDescription("Check coverage.")),
+                audit: CheckDefinition(relation=relation.id),
+                CheckName("other"): CheckDefinition(relation=relation.id),
+            },
+        )
+
+        contexts = compiled.check_record_contexts(iter([review, audit, review]))
+
+        direction = RelationDirection(id=relation.id, description=relation.description)
+        assert contexts == {
+            review: CheckRecordContext(description=CheckDescription("Check coverage."), relation=direction),
+            audit: CheckRecordContext(description=None, relation=direction),
+        }
+
+    def test_check_record_contexts__empty_request(self, compiled: Workspace) -> None:
+        assert compiled.check_record_contexts(()) == {}
 
     def test_directions_by_id__exposes_a_read_only_mapping_of_all_directions(self, compiled: Workspace) -> None:
         directions = compiled.directions_by_id

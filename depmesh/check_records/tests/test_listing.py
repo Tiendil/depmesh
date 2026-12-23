@@ -23,6 +23,7 @@ from depmesh.check_records.tests.helpers import queue
 from depmesh.checks import FileSelectorCache, file_selector_cache
 from depmesh.checks.entities import (
     PENDING,
+    CheckDescription,
     CheckFileSelection,
     CheckMode,
     CheckName,
@@ -31,6 +32,7 @@ from depmesh.checks.entities import (
     FileSelectorName,
     ModeName,
     PairSelectionPolicy,
+    RecordField,
     RecordFileSelection,
     RecordFilters,
     RecordId,
@@ -183,7 +185,78 @@ class TestSummarizeRecords:
 
 
 class TestQueryRecords:
-    def test_orders_only_visible_obsolete_results_before_limiting(self) -> None:
+    def test_orders_numeric_ids_across_statuses(self) -> None:
+        records = queue(*[("documentation", f"@/{index}", "@/doc") for index in range(10)])
+        seed_completed_result(records[-1].id, "passed", None)
+
+        rows = query_records(order_by=(RecordField.record_id,)).unwrap()
+
+        assert [row.record_id for row in rows] == [record.id for record in records]
+
+    def test_orders_raw_reports_then_paths_with_processing_order_for_ties(self) -> None:
+        removed, failed, passed, empty, upper, lower = queue(
+            ("review", "@/A", "@/removed"),
+            ("review", "@/a", "@/failed"),
+            ("review", "@/a", "@/passed"),
+            ("review", "@/z", "@/empty"),
+            ("review", "@/z", "@/upper"),
+            ("review", "@/a", "@/lower"),
+        )
+        seed_completed_result(removed.id, "old", None)
+        seed_completed_result(failed.id, "failed", None)
+        seed_completed_result(passed.id, "passed", None)
+        seed_completed_result(empty.id, "passed", "")
+        seed_completed_result(upper.id, "failed", "Z\nreport")
+        seed_completed_result(lower.id, "passed", "a")
+        before = read_records()
+
+        rows = query_records(order_by=(RecordField.report, RecordField.source)).unwrap()
+
+        assert [row.record_id for row in rows] == [empty.id, upper.id, lower.id, removed.id, passed.id, failed.id]
+        assert read_records() == before
+
+    @pytest.mark.parametrize(
+        ("field", "expected"),
+        [
+            (RecordField.relation, ["review", "documentation", "coverage"]),
+            (RecordField.relation_description, ["coverage", "review", "documentation"]),
+            (RecordField.check_description, ["documentation", "review", "coverage"]),
+        ],
+    )
+    def test_orders_by_active_context_for_both_relation_directions(
+        self, field: RecordField, expected: list[str]
+    ) -> None:
+        queue(("review", "@/a", "@/doc"), ("coverage", "@/a", "@/test"), ("documentation", "@/a", "@/doc"))
+        active = workspace.get()
+        checks = dict(active.checks)
+        docs = CheckName("documentation")
+        checks[docs] = checks[docs].replace(description=CheckDescription("Check the docs."))
+
+        with workspace.scope(active.replace(checks=checks)):
+            rows = query_records(order_by=(field,)).unwrap()
+
+        assert [row.check for row in rows] == expected
+
+    def test_limits_only_after_ordering_ready_pending_records(self) -> None:
+        _, _, selected = queue(
+            ("documentation", "@/z", "@/a"),
+            ("documentation", "@/a", "@/b"),
+            ("documentation", "@/x", "@/y"),
+        )
+
+        rows = query_records(
+            scope=RecordQueryScope.frontier,
+            filters=RecordFilters(statuses=frozenset({PENDING})),
+            order_by=(RecordField.source,),
+            limit=RecordLimit(1),
+        ).unwrap()
+
+        assert [row.record_id for row in rows] == [selected.id]
+
+    @pytest.mark.parametrize("order_by", [None, (RecordField.status,)])
+    def test_orders_only_visible_obsolete_results_before_limiting(
+        self, order_by: tuple[RecordField, ...] | None
+    ) -> None:
         hidden, removed, failed, passed, _ = queue(
             ("hidden", "@/a", "@/doc"),
             ("documentation", "@/a", "@/doc"),
@@ -197,14 +270,17 @@ class TestQueryRecords:
         storage.apply(delete=(), deactivate=[RecordId(row.id) for row in obsolete], reactivate=(), enqueue=()).unwrap()
         before = read_records()
 
-        rows = query_records(scope=RecordQueryScope.obsolete).unwrap()
+        rows = query_records(scope=RecordQueryScope.obsolete, order_by=order_by).unwrap()
 
-        assert [(row.record_id, row.status, row.report) for row in rows] == [
-            (passed.id, "passed", "coverage"),
-            (failed.id, "failed", "review"),
-            (removed.id, " old ", "documentation"),
-        ]
-        assert query_records(scope=RecordQueryScope.obsolete, limit=RecordLimit(1)).unwrap() == rows[:1]
+        expected = [passed, failed, removed] if order_by is None else [removed, failed, passed]
+        assert [row.record_id for row in rows] == [record.id for record in expected]
+        assert {row.record_id: (row.status, row.report) for row in rows} == {
+            passed.id: ("passed", "coverage"),
+            failed.id: ("failed", "review"),
+            removed.id: (" old ", "documentation"),
+        }
+        limited = query_records(scope=RecordQueryScope.obsolete, order_by=order_by, limit=RecordLimit(1)).unwrap()
+        assert limited == rows[:1]
         assert read_records() == before
 
     def test_fetches_mode_matches_before_ranking_across_checks_and_limiting(
@@ -250,8 +326,9 @@ class TestQueryRecords:
         assert not collected_output.cells
 
     @pytest.mark.parametrize("explicit", [True, False], ids=["status-filter", "only-pending-match"])
+    @pytest.mark.parametrize("order_by", [None, (RecordField.target,)])
     def test_pending_matches_keep_fifo_across_status_positions_before_limit(
-        self, status_order: None, explicit: bool
+        self, status_order: None, explicit: bool, order_by: tuple[RecordField, ...] | None
     ) -> None:
         pending = queue(("review", "@/a", "@/doc"), ("audit", "@/a", "@/doc"), ("review", "@/b", "@/doc"))
         seed_completed_result(pending[2].id, "passed", None)
@@ -261,7 +338,7 @@ class TestQueryRecords:
             else RecordFilters(sources=frozenset({ProjectPathId("@/a")}))
         )
 
-        rows = query_records(filters=filters, limit=RecordLimit(1)).unwrap()
+        rows = query_records(filters=filters, order_by=order_by, limit=RecordLimit(1)).unwrap()
 
         assert [row.record_id for row in rows] == [pending[0].id]
 

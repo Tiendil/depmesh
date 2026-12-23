@@ -25,6 +25,7 @@ from depmesh.checks.entities import (
     DirectorySelection,
     ModeName,
     PairSelectionPolicy,
+    RecordField,
     RecordFilters,
     RecordId,
     RecordLimit,
@@ -275,6 +276,24 @@ class TestSummarizeChecks:
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestQueryChecks:
+    def test_passes_selected_fields_independently_of_order_and_limit(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        _, selected = queue(("coverage", "@/a", "@/z"), ("review", "@/b", "@/doc"))
+        fields = (RecordField.relation, RecordField.source)
+
+        commands.query_checks(
+            cwd=project, fields=fields, order_by=(RecordField.target,), limit=RecordLimit(1)
+        ).unwrap()
+
+        (cell,) = collected_output.cells
+        assert isinstance(cell, CheckRecordsCell)
+        assert cell.fields == fields
+        (record,) = cell.records
+        assert record.record_id == selected.id
+        assert set(cell.checks) == {"review"}
+        assert cell.checks[record.check].relation.id == "docs"
+
     def test_emits_the_retained_version_with_active_check_context(
         self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:

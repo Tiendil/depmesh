@@ -14,10 +14,13 @@ from depmesh.checks.entities import (
     PENDING,
     CheckDescription,
     CheckName,
+    CheckRecordContext,
     CheckReport,
     CheckStatus,
     RecordCount,
     RecordDetails,
+    RecordField,
+    RecordFieldValue,
     RecordId,
 )
 from depmesh.discovery.entities import QueryResult
@@ -32,7 +35,6 @@ from depmesh.domain.entities import (
 from depmesh.filesets import PropertyTemplate
 from depmesh.filesets.entities import DeclaredPropertyName, FilesetName, PropertyValue
 from depmesh.protocol.cells import (
-    CheckRecordContext,
     CheckRecordsCell,
     CheckScanCell,
     CheckSummaryCell,
@@ -41,6 +43,7 @@ from depmesh.protocol.cells import (
     FilesetMembershipsCell,
     _display_detail,
     _display_name,
+    _display_record_value,
     _display_statuses,
     check_delete_cell,
     check_mark_cell,
@@ -79,6 +82,24 @@ class TestDisplayName:
     )
     def test_quotes_ambiguous_names_as_json_strings(self, name: str) -> None:
         assert _display_name(name) == json.dumps(name)
+
+
+class TestDisplayRecordValue:
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (None, "null"),
+            (RecordId(12), "12"),
+            (FileState.missing, "missing"),
+            (CheckReport("two words"), "two words"),
+        ],
+    )
+    def test_displays_unambiguous_values(self, value: RecordFieldValue, expected: str) -> None:
+        assert _display_record_value(value, "  ") == expected
+
+    @pytest.mark.parametrize("value", ["", "null", " padded ", "two  words", "a\r\nb\n", "a\tb", "a\x1bb"])
+    def test_quotes_ambiguous_values_without_losing_text(self, value: str) -> None:
+        assert _display_record_value(CheckReport(value), "  ") == json.dumps(value)
 
 
 class TestDisplayDetail:
@@ -486,8 +507,75 @@ class TestCheckRecordsCell:
             CheckRecordsCell.model_validate({**cell.model_dump(), "is_journal": True})
 
     @pytest.mark.parametrize("protocol", list(Protocol))
-    def test_render__empty_result(self, protocol: Protocol) -> None:
-        assert CheckRecordsCell(records=(), checks={}).render(protocol) == []
+    @pytest.mark.parametrize("fields", [None, (RecordField.check,)])
+    def test_render__empty_result(self, protocol: Protocol, fields: tuple[RecordField, ...] | None) -> None:
+        assert CheckRecordsCell(records=(), checks={}, fields=fields).render(protocol) == []
+
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__projects_only_requested_columns_and_preserves_duplicate_rows(
+        self, cell: CheckRecordsCell, protocol: Protocol
+    ) -> None:
+        projected = CheckRecordsCell(
+            records=cell.records, checks=cell.checks, fields=(RecordField.target, RecordField.source_state)
+        )
+
+        (output,) = projected.render(protocol)
+
+        assert output.content is not None
+        assert [line.split() for line in output.content.splitlines()] == [
+            ["target", "source_state"],
+            ["@/missing.py", "present"],
+            ["@/missing.py", "present"],
+            ["@/app.py", "missing"],
+            ["@/missing.py", "present"],
+        ]
+
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__projects_descriptions_and_reports_in_their_own_rows(
+        self, cell: CheckRecordsCell, protocol: Protocol
+    ) -> None:
+        fields = (RecordField.report, RecordField.check_description, RecordField.relation_description)
+        projected = CheckRecordsCell(records=cell.records, checks=cell.checks, fields=fields)
+
+        (output,) = projected.render(protocol)
+
+        assert output.content is not None
+        assert [" ".join(line.split()) for line in output.content.splitlines()] == [
+            "report check_description relation_description",
+            "null Check rules. Governed artifacts.",
+            r'"Check the first line.\nSee the next line." Audit code. Governed artifacts.',
+            "null Check rules. Governed artifacts.",
+            "null null Covered artifacts.",
+        ]
+
+    @pytest.mark.parametrize("report", [None, "", "null", "line one\r\nline two\n"])
+    def test_render__automation_keeps_exact_selected_values_and_omits_all_other_fields(
+        self, record: RecordDetails, report: str | None
+    ) -> None:
+        completed = record.replace(
+            status=CheckStatus("failed"), report=CheckReport(report) if report is not None else None
+        )
+        projected = CheckRecordsCell(
+            records=(completed,),
+            checks={record.check: CheckRecordContext(description=None, relation=direction("governs"))},
+            fields=(
+                RecordField.report,
+                RecordField.target_state,
+                RecordField.record_id,
+                RecordField.relation_description,
+            ),
+        )
+
+        assert cell_payloads([json.loads(render_one(projected, Protocol.automation))]) == [
+            {
+                "type": "check_record",
+                "report": report,
+                "target_state": "missing",
+                "record_id": 17,
+                "relation_description": None,
+                "content": None,
+            }
+        ]
 
     @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
     def test_render__shares_descriptions_in_first_appearance_order(

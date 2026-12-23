@@ -8,7 +8,7 @@ import pydantic
 from llm_tool_cli.core.entities import BaseEntity, Identifier
 from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.domain.entities import FileDigest, FileState, RelationId
+from depmesh.domain.entities import FileDigest, FileState, RelationDescription, RelationDirection, RelationId
 
 _CheckDescription = NewType("_CheckDescription", str)
 _CheckStatus = NewType("_CheckStatus", str)
@@ -127,6 +127,43 @@ class RecordQueryScope(StrEnum):
     obsolete = "obsolete"
 
 
+class RecordField(StrEnum):
+    """Fields available for both ordering and selecting query output."""
+
+    record_id = "record_id"
+    check = "check"
+    relation = "relation"
+    source = "source"
+    source_state = "source_state"
+    target = "target"
+    target_state = "target_state"
+    status = "status"
+    check_description = "check_description"
+    relation_description = "relation_description"
+    report = "report"
+
+
+type RecordFieldValue = (
+    RecordId
+    | CheckName
+    | RelationId
+    | ProjectPathId
+    | FileState
+    | CheckStatus
+    | CheckDescription
+    | RelationDescription
+    | CheckReport
+    | None
+)
+
+
+class CheckRecordContext(BaseEntity):
+    """The check description and canonical relation shared by its records."""
+
+    description: CheckDescription | None
+    relation: RelationDirection
+
+
 class RecordIdentity(BaseEntity):
     """Inputs that identify an assessment, with endpoints in canonical rule order."""
 
@@ -161,6 +198,33 @@ class RecordDetails(BaseEntity):
     target_state: FileState
     status: CheckStatus
     report: CheckReport | None
+
+    def field_value(self, field: RecordField, context: CheckRecordContext) -> RecordFieldValue:
+        """Read the same unformatted value for ordering and output."""
+        match field:
+            case RecordField.record_id:
+                return self.record_id
+            case RecordField.check:
+                return self.check
+            case RecordField.relation:
+                return context.relation.id
+            case RecordField.source:
+                return self.source
+            case RecordField.source_state:
+                return self.source_state
+            case RecordField.target:
+                return self.target
+            case RecordField.target_state:
+                return self.target_state
+            case RecordField.status:
+                return self.status
+            case RecordField.check_description:
+                return context.description
+            case RecordField.relation_description:
+                return context.relation.description
+            case RecordField.report:
+                return self.report
+        assert_never(field)
 
 
 class CheckDefinition(BaseEntity):

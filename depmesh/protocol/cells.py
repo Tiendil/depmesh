@@ -6,14 +6,21 @@ from collections.abc import Mapping
 from typing import ClassVar, Literal
 
 import pydantic
-from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.protocol.logic_cells import ContentCell
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
 from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutputCell, LLMOutputCell
 from llm_tool_cli.protocol.output_cells.base import OutputCell
 
-from depmesh.checks.entities import CheckDescription, CheckName, CheckStatus, RecordCount, RecordDetails
+from depmesh.checks.entities import (
+    CheckName,
+    CheckRecordContext,
+    CheckStatus,
+    RecordCount,
+    RecordDetails,
+    RecordField,
+    RecordFieldValue,
+)
 from depmesh.discovery.entities import QueryResult
 from depmesh.domain.entities import FileState, RelationDescription, RelationDirection, RelationId
 from depmesh.filesets import PropertyDefinitions
@@ -230,19 +237,13 @@ def check_delete_cell(records_removed: RecordCount) -> ContentCell:
     return ContentCell(kind="check_delete", meta={"type": "check_delete", "records_removed": records_removed})
 
 
-class CheckRecordContext(BaseEntity):
-    """The check description and canonical relation shared by its records."""
-
-    description: CheckDescription | None
-    relation: RelationDirection
-
-
 class CheckRecordsCell(LogicCell):
     _kind: ClassVar[str] = "check_records"
 
     is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
     records: tuple[RecordDetails, ...]
     checks: Mapping[CheckName, CheckRecordContext]
+    fields: tuple[RecordField, ...] | None = None
 
     def render_human(self) -> list[OutputCell]:
         return self._render_text(HumanOutputCell)
@@ -255,27 +256,41 @@ class CheckRecordsCell(LogicCell):
             return []
 
         separator = "  "
-        header = ("ID", "Status", "Check", "Source", "Target")
-        rows = [
-            (
-                str(record.record_id),
-                _display_name(record.status, separator=separator),
-                record.check,
-                _display_file(record.source, record.source_state, separator=separator),
-                _display_file(record.target, record.target_state, separator=separator),
-            )
-            for record in self.records
-        ]
+        header: tuple[str, ...]
+        rows: list[tuple[str, ...]]
+        if self.fields is None:
+            lines = [*self._descriptions(), ""]
+            header = ("ID", "Status", "Check", "Source", "Target")
+            rows = [
+                (
+                    str(record.record_id),
+                    _display_name(record.status, separator=separator),
+                    record.check,
+                    _display_file(record.source, record.source_state, separator=separator),
+                    _display_file(record.target, record.target_state, separator=separator),
+                )
+                for record in self.records
+            ]
+        else:
+            lines = []
+            header = tuple(field.value for field in self.fields)
+            rows = [
+                tuple(
+                    _display_record_value(record.field_value(field, self.checks[record.check]), separator)
+                    for field in self.fields
+                )
+                for record in self.records
+            ]
         # Limit padding so one long value cannot widen every row. Never truncate values.
         widths = [min(40, max(map(len, column))) for column in zip(header, *rows, strict=True)]
 
         def display_row(row: tuple[str, ...]) -> str:
             return separator.join(value.ljust(width) for value, width in zip(row, widths, strict=True)).rstrip()
 
-        lines = [*self._descriptions(), "", display_row(header)]
+        lines.append(display_row(header))
         for record, row in zip(self.records, rows, strict=True):
             lines.append(display_row(row))
-            if record.report is not None:
+            if self.fields is None and record.report is not None:
                 lines.append(f"    Report: {_display_detail(record.report)}")
         return [cell_type.build_markdown(kind=self._kind, type=self._kind, content="\n".join(lines))]
 
@@ -295,20 +310,24 @@ class CheckRecordsCell(LogicCell):
         return lines
 
     def render_automation(self) -> list[OutputCell]:
+        fields = self.fields if self.fields is not None else tuple(RecordField)
         cells: list[OutputCell] = []
         for record in self.records:
             check = self.checks[record.check]
-            cells.append(
-                AutomationOutputCell.build_meta(
-                    kind="check_record",
-                    type="check_record",
-                    **record.model_dump(mode="json"),
-                    relation=check.relation.id,
-                    check_description=check.description,
-                    relation_description=check.relation.description,
-                )
-            )
+            values = {field.value: record.field_value(field, check) for field in fields}
+            cells.append(AutomationOutputCell.build_meta(kind="check_record", type="check_record", **values))
         return cells
+
+
+def _display_record_value(value: RecordFieldValue, separator: str) -> str:
+    """Keep projected values on one line and distinguish absent text from an empty or literal value."""
+    if value is None:
+        return "null"
+    if isinstance(value, int):
+        return str(value)
+    if value in ("", "null"):
+        return json.dumps(value)
+    return _display_name(value, separator=separator)
 
 
 def _display_detail(text: str) -> str:
