@@ -16,6 +16,7 @@ import sys
 import time
 import tomllib
 from collections import defaultdict
+from collections.abc import Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from enum import IntEnum, StrEnum
@@ -100,14 +101,18 @@ class Run:
 
 
 @dataclass(frozen=True, slots=True)
-class Record:
+class ScannedRecord:
     record_id: int
     source: str
     target: str
+    status: Status
+
+
+@dataclass(frozen=True, slots=True)
+class Record(ScannedRecord):
     relation: str
     relation_description: str
     check_description: str
-    status: Status
     report: str | None
 
 
@@ -245,16 +250,17 @@ def checks(run: Run, operation: str, *args: str, report: str | None = None) -> l
     return cells
 
 
-def scan_records(run: Run) -> list[Record]:
+def scan_records(run: Run) -> list[ScannedRecord]:
+    """Verify the entire scan before excluding pairs with missing files."""
     summary = checks(run, "scan")[0]
-    cells = checks(run, "query")
+    cells = checks(run, "query", "--fields", "check,record_id,source,source_state,target,target_state,status")
     if summary.get("pairs") != len(cells):
         raise CheckerFailure("The scan and query disagree on the number of records. Check the shared cache.")
-    return parse_records(run, cells)
+    return [record for record, _ in present_records(run, cells)]
 
 
-def parse_records(run: Run, cells: list[dict[str, Any]]) -> list[Record]:
-    records = []
+def present_records(run: Run, cells: list[dict[str, Any]]) -> Iterator[tuple[ScannedRecord, dict[str, Any]]]:
+    """Validate the fields shared by the scan projection and the full frontier."""
     seen = set()
     for cell in cells:
         try:
@@ -269,24 +275,12 @@ def parse_records(run: Run, cells: list[dict[str, Any]]) -> list[Record]:
                 continue
             if any(not cell[name].startswith("@/") or artifact(cell[name]) != cell[name] for name in ("source", "target")):
                 raise CheckerFailure(f"Invalid source or target in record {record_id}")
-            records.append(
-                Record(
-                    record_id=record_id,
-                    source=cell["source"],
-                    target=cell["target"],
-                    relation=cell["relation"],
-                    relation_description=cell["relation_description"] or "",
-                    check_description=cell["check_description"] or "",
-                    status=Status(cell["status"]),
-                    report=cell["report"],
-                )
-            )
+            yield ScannedRecord(record_id, cell["source"], cell["target"], Status(cell["status"])), cell
         except (AttributeError, KeyError, TypeError, ValueError) as error:
             raise CheckerFailure(f"Invalid Depmesh check record: {cell!r}") from error
-    return records
 
 
-def record_filter(records: list[Record]) -> list[str]:
+def record_filter(records: Sequence[ScannedRecord]) -> list[str]:
     # Omitting all --record arguments would select the entire check.
     if not records:
         raise CheckerFailure("Cannot select an empty batch by record ID")
@@ -302,7 +296,7 @@ def mark(run: Run, records: list[Record], decision: Decision) -> bool:
     return count == len(records)
 
 
-def select_targets(run: Run, records: list[Record], *, remember: bool, extra: tuple[str, ...] = ()) -> set[str]:
+def select_targets(run: Run, records: list[ScannedRecord], *, remember: bool, extra: tuple[str, ...] = ()) -> set[str]:
     eligible = {record.target for record in records}
     selected = set() if extra else changed_targets(run.merge_base) & eligible
     if run.config.mode == Mode.INCREMENTAL:
@@ -331,7 +325,7 @@ def select_targets(run: Run, records: list[Record], *, remember: bool, extra: tu
     return targets
 
 
-def frontier(run: Run, records: list[Record], targets: set[str]) -> list[Record]:
+def frontier(run: Run, records: list[ScannedRecord], targets: set[str]) -> list[Record]:
     """Let Depmesh find the ready records among the selected targets with present endpoints."""
     eligible = [record for record in records if record.target in targets]
     if not eligible:
@@ -340,9 +334,26 @@ def frontier(run: Run, records: list[Record], targets: set[str]) -> list[Record]
         run, "query", "--frontier", "--status", Status.PENDING, "--status", Status.INCONSISTENT,
         *record_filter(eligible),
     )
-    ready = parse_records(run, cells)
-    if not set(ready).issubset(eligible):
-        raise CheckerFailure("The frontier contains a record outside the scanned selection.")
+    expected = set(eligible)
+    ready = []
+    for record, cell in present_records(run, cells):
+        if record not in expected:
+            raise CheckerFailure("The frontier contains a record outside the scanned selection.")
+        try:
+            ready.append(
+                Record(
+                    record_id=record.record_id,
+                    source=record.source,
+                    target=record.target,
+                    status=record.status,
+                    relation=cell["relation"],
+                    relation_description=cell["relation_description"] or "",
+                    check_description=cell["check_description"] or "",
+                    report=cell["report"],
+                )
+            )
+        except KeyError as error:
+            raise CheckerFailure(f"Invalid Depmesh check record: {cell!r}") from error
     return ready
 
 
@@ -694,10 +705,15 @@ def self_check() -> ExitCode:
             reviewer=simulated(strict.reviewer, "review_status", "confirmed", "## Confirmed"),
         )
         run = Run(config, comparison_base(config))
-        sample = Record(7, "@/a", "@/b", "governs", "rule", "check", Status.PENDING, None)
+        sample = Record(7, "@/a", "@/b", Status.PENDING, "governs", "rule", "check", None)
 
-        def record_cell(record: Record) -> dict[str, Any]:
-            return dict(asdict(record), check=run.check, source_state="present", target_state="present")
+        def projection(record: Record) -> ScannedRecord:
+            return ScannedRecord(record.record_id, record.source, record.target, record.status)
+
+        scanned = projection(sample)
+
+        def record_cell(record: ScannedRecord, *, check: str = run.check) -> dict[str, Any]:
+            return dict(asdict(record), check=check, source_state="present", target_state="present")
 
         class CoordinatorTests(TestCase):
             def test_modes_and_prompts(self) -> None:
@@ -727,15 +743,25 @@ def self_check() -> ExitCode:
                 plain = parse_response('{"check_status":"consistent","report":""}', reviewer=False)
                 self.assertEqual(plain, Decision(Status.CONSISTENT, ""))
 
-            def test_parse_records_excludes_missing_endpoints(self) -> None:
-                missing = record_cell(replace(sample, record_id=8))
-                for endpoint in ("source_state", "target_state"):
-                    cells = [record_cell(sample), {**missing, endpoint: "missing"}]
-                    self.assertEqual(parse_records(run, cells), [sample])
+            def test_scan_counts_missing_endpoints_before_excluding_them(self) -> None:
+                cells = [
+                    record_cell(scanned),
+                    dict(record_cell(replace(scanned, record_id=8, source="@/gone")), source_state="missing"),
+                    dict(record_cell(replace(scanned, record_id=9, target="@/gone")), target_state="missing"),
+                ]
+                with mock.patch.object(module, "checks", side_effect=[[{"pairs": 3}], cells]):
+                    self.assertEqual(scan_records(run), [scanned])
 
-            def test_parse_records_rejects_duplicate_ids(self) -> None:
-                with self.assertRaisesRegex(CheckerFailure, "duplicate record ID"):
-                    parse_records(run, [record_cell(sample), record_cell(sample)])
+            def test_scan_rejects_mismatched_count(self) -> None:
+                with mock.patch.object(module, "checks", side_effect=[[{"pairs": 1}], []]):
+                    with self.assertRaisesRegex(CheckerFailure, "scan and query disagree"):
+                        scan_records(run)
+
+            def test_scan_rejects_duplicate_ids(self) -> None:
+                cells = [record_cell(scanned), record_cell(scanned)]
+                with mock.patch.object(module, "checks", side_effect=[[{"pairs": 2}], cells]):
+                    with self.assertRaisesRegex(CheckerFailure, "duplicate record ID"):
+                        scan_records(run)
 
             def test_record_filter(self) -> None:
                 records = [sample, replace(sample, record_id=8)]
@@ -759,7 +785,7 @@ outside = "@/outside"
 missing = "@/missing"
 [relations.governs]
 reverse_id = "governed_by"
-rules = ["a => b", "b => bridge", "bridge => c", "x => c", "outside => x", "missing => c"]
+rules = ["a => b", "b => bridge", "bridge => c", "x => c", "outside => x", "missing => a"]
 [checks.strict_consistency]
 relation = "governs"
 statuses = ["inconsistent", "pending", "consistent"]
@@ -768,41 +794,59 @@ statuses = ["inconsistent", "pending", "consistent"]
                 )
                 for name in ("a", "b", "c", "x", "bridge", "outside"):
                     (project / name).touch()
-                with mock.patch.object(module, "DEPMESH", (*DEPMESH, "--config", str(path))):
+                with (
+                    mock.patch.object(module, "DEPMESH", (*DEPMESH, "--config", str(path))),
+                    mock.patch.object(module, "command", wraps=command) as invoke,
+                ):
                     records = scan_records(run)
-                    ready = frontier(run, records, {"@/b", "@/c"})
+                    ready = frontier(run, records, {"@/a", "@/b", "@/c"})
 
-                # The unselected bridge still carries precedence. Only one assessment of c can run.
+                selection, details = [call.args for call in invoke.call_args_list if "query" in call.args]
+                self.assertCountEqual(
+                    selection[selection.index("--fields") + 1].split(","),
+                    ["check", "record_id", "source", "source_state", "target", "target_state", "status"],
+                )
+                self.assertIn("--frontier", details)
+                self.assertNotIn("--fields", details)
+                # The missing predecessor must not block a -> b. The unselected bridge still carries precedence.
                 self.assertEqual([(r.source, r.target) for r in ready], [("@/a", "@/b"), ("@/x", "@/c")])
 
             def test_empty_target_selection_never_queries_the_whole_check(self) -> None:
                 with mock.patch.object(module, "checks") as query:
-                    self.assertEqual(frontier(run, [sample], set()), [])
+                    self.assertEqual(frontier(run, [scanned], set()), [])
                     query.assert_not_called()
 
             def test_frontier_rejects_a_record_outside_the_scanned_selection(self) -> None:
-                cell = record_cell(replace(sample, target="@/other"))
-                with mock.patch.object(module, "checks", return_value=[cell]):
-                    with self.assertRaisesRegex(CheckerFailure, "outside the scanned selection"):
-                        frontier(run, [sample], {sample.target})
+                for replacement in (
+                    replace(sample, record_id=8),
+                    replace(sample, source="@/other"),
+                    replace(sample, target="@/other"),
+                    replace(sample, status=Status.INCONSISTENT),
+                ):
+                    with (
+                        self.subTest(record=replacement),
+                        mock.patch.object(module, "checks", return_value=[record_cell(replacement)]),
+                    ):
+                        with self.assertRaisesRegex(CheckerFailure, "outside the scanned selection"):
+                            frontier(run, [scanned], {scanned.target})
 
             def test_selection(self) -> None:
                 local = replace(run, config=replace(config, runtime_dir=root / "selection"))
-                other = replace(sample, record_id=8, target="@/other")
-                records = [sample, other]
-                with mock.patch.object(module, "changed_targets", return_value={sample.target}) as changed:
-                    self.assertEqual(select_targets(local, records, remember=False), {sample.target})
+                other = replace(scanned, record_id=8, target="@/other")
+                records = [scanned, other]
+                with mock.patch.object(module, "changed_targets", return_value={scanned.target}) as changed:
+                    self.assertEqual(select_targets(local, records, remember=False), {scanned.target})
                     changed.return_value = set()
                     self.assertEqual(select_targets(local, records, remember=False), set())
                     select_targets(local, records, remember=True, extra=("other",))
                     self.assertEqual(select_targets(local, records, remember=False), {other.target})
-                    changed.return_value = {sample.target}
+                    changed.return_value = {scanned.target}
                     select_targets(local, records, remember=True)
                     changed.return_value = set()
-                    self.assertEqual(select_targets(local, [sample], remember=False), {sample.target})
-                    self.assertEqual(select_targets(local, records, remember=False), {sample.target, other.target})
-                    self.assertEqual(select_targets(local, [sample], remember=True), {sample.target})
-                    self.assertEqual(select_targets(local, records, remember=False), {sample.target})
+                    self.assertEqual(select_targets(local, [scanned], remember=False), {scanned.target})
+                    self.assertEqual(select_targets(local, records, remember=False), {scanned.target, other.target})
+                    self.assertEqual(select_targets(local, [scanned], remember=True), {scanned.target})
+                    self.assertEqual(select_targets(local, records, remember=False), {scanned.target})
 
             def test_stale_dismissals(self) -> None:
                 branch = Run(replace(config, mode=Mode.INCREMENTAL), run.merge_base)
@@ -814,30 +858,28 @@ statuses = ["inconsistent", "pending", "consistent"]
                 with (
                     mock.patch.object(module, "load_config", return_value=branch.config),
                     mock.patch.object(module, "comparison_base", return_value=branch.merge_base),
-                    mock.patch.object(module, "changed_targets", return_value={sample.target}) as changed,
-                    mock.patch.object(module, "scan_records", return_value=[finding]) as scan,
-                    mock.patch.object(
-                        module, "frontier", side_effect=lambda _, rows, targets: [r for r in rows if r.target in targets]
-                    ),
+                    mock.patch.object(module, "changed_targets", return_value={sample.target, "@/different"}) as changed,
+                    mock.patch.object(module, "checks") as query,
                     mock.patch.object(module, "mark") as update,
                     redirect_stdout(StringIO()),
                 ):
                     old_cache = replace(branch, merge_base="prior").cache_dir
                     self.assertEqual(execute([*args, str(old_cache)]), ExitCode.SUCCESS)
-                    scan.assert_not_called()
-                    scan.return_value = [replace(finding, record_id=8)]
-                    self.assertEqual(execute([*args, str(branch.cache_dir)]), ExitCode.SUCCESS)
-                    scan.return_value = [sample]
-                    self.assertEqual(execute([*args, str(branch.cache_dir)]), ExitCode.SUCCESS)
-                    changed.return_value = {sample.target, "@/different"}
+                    query.assert_not_called()
                     for replacement in (
+                        replace(finding, record_id=8),
+                        sample,
                         replace(finding, report="## Updated"),
                         replace(finding, source="@/different"),
                         replace(finding, target="@/different"),
                     ):
-                        scan.return_value = [replacement]
+                        query.side_effect = [
+                            [{"pairs": 1}],
+                            [record_cell(projection(replacement), check=branch.check)],
+                            [record_cell(replacement, check=branch.check)],
+                        ]
                         self.assertEqual(execute([*args, str(branch.cache_dir)]), ExitCode.SUCCESS)
-                    scan.return_value = [finding]
+                    query.side_effect = [[{"pairs": 1}], [record_cell(projection(finding), check=branch.check)]]
                     changed.return_value = set()
                     self.assertEqual(execute([*args, str(branch.cache_dir)]), ExitCode.SUCCESS)
                     update.assert_not_called()
@@ -847,7 +889,7 @@ statuses = ["inconsistent", "pending", "consistent"]
                 stale = replace(sample, record_id=9)
                 decision = Decision(Status.CONSISTENT, "")
                 with (
-                    mock.patch.object(module, "scan_records", return_value=[sample, second]),
+                    mock.patch.object(module, "scan_records", return_value=[scanned, projection(second)]),
                     mock.patch.object(module, "select_targets", return_value={sample.target}),
                     mock.patch.object(module, "frontier", return_value=[sample, second]),
                     mock.patch.object(module, "mark", return_value=True) as update,
@@ -855,18 +897,29 @@ statuses = ["inconsistent", "pending", "consistent"]
                     self.assertFalse(record_decisions(run, {sample: decision, stale: decision, second: decision}))
                     update.assert_called_once_with(run, [sample, second], decision)
 
+            def test_changed_check_description_prevents_marking_same_id(self) -> None:
+                updated = replace(sample, check_description="New assessment")
+                with (
+                    mock.patch.object(module, "scan_records", return_value=[scanned]),
+                    mock.patch.object(module, "select_targets", return_value={scanned.target}),
+                    mock.patch.object(module, "checks", return_value=[record_cell(updated)]),
+                    mock.patch.object(module, "mark") as update,
+                ):
+                    self.assertFalse(record_decisions(run, {sample: Decision(Status.CONSISTENT, "")}))
+                    update.assert_not_called()
+
             def test_upstream_change(self) -> None:
                 upstream = replace(sample, record_id=8, source="@/rule", target=sample.source)
                 with (
                     mock.patch.object(module, "assess", return_value=Decision(Status.CONSISTENT, "")),
-                    mock.patch.object(module, "scan_records", return_value=[sample, upstream]),
+                    mock.patch.object(module, "scan_records", return_value=[scanned, projection(upstream)]),
                     mock.patch.object(module, "select_targets", return_value={sample.source, sample.target}),
                     mock.patch.object(module, "frontier", return_value=[upstream]) as refresh,
                     mock.patch.object(module, "mark") as update,
                     redirect_stdout(StringIO()),
                 ):
                     self.assertEqual(process_frontier(run, [sample], 1), ExitCode.CONTINUE_CYCLE)
-                    refresh.assert_called_once_with(run, [sample, upstream], {sample.source, sample.target})
+                    refresh.assert_called_once_with(run, [scanned, projection(upstream)], {sample.source, sample.target})
                     update.assert_not_called()
 
             def test_launch_window(self) -> None:
@@ -897,7 +950,8 @@ statuses = ["inconsistent", "pending", "consistent"]
                 # Use one real pair, independent of which targets changed on this branch.
                 records = scan_records(run)
                 counts = Counter(item.target for item in records)
-                pair = next(item for item in records if counts[item.target] == 1)
+                target = next(item.target for item in records if counts[item.target] == 1)
+                pair, = frontier(run, records, {target})
                 rejected = simulated(config.reviewer, "review_status", "rejected", "## Rejected")
                 check = replace(run, config=replace(config, reviewer=rejected))
                 result = assess(check, pair, Event())
