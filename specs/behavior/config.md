@@ -52,7 +52,7 @@ rules = [
 [checks.conformance]
 relation = "governed_by"
 description = "Check that each Python file follows its specification."
-statuses = ["inconsistent", "pending", "consistent"]
+statuses = ["needs_changes", "pending", "approved"]
 ```
 
 ## Identifier syntax

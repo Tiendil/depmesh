@@ -36,10 +36,23 @@ The [inconsistency checker](../bin/inconsistency-check.py), its [configuration](
 The [`check:consistency` mise task](../.mise/tasks/checks.toml) runs the checker on the host.
 The checker MUST invoke Depmesh through `mise run depmesh:cli --` so it uses the working tree in the development container.
 
+The checker is a temporary external consumer of Depmesh.
+Keep the script, its configuration and its behavior out of `./specs/`.
+If Depmesh takes over a responsibility, specify the resulting Depmesh behavior independently of this integration.
+
 While developing Depmesh, contributors MUST keep the script, configuration and workflow in sync with the working tree.
 Each change that affects these tools MUST include the corresponding updates to them.
 As the CLI takes over discovery, queue management and result storage, the checker MUST use the available commands and retire the corresponding local logic.
 The script continues to coordinate external agents and Donna manages the loop for resolving findings and checking the changes again.
+
+### Next integration step
+
+After each full scan, use `checks query --fields` to retrieve only the values needed to verify the scan and select eligible records.
+Keep target selection and the exclusion of pairs with missing endpoints in the coordinator.
+Apply both restrictions before requesting the frontier of pending and inconsistent records.
+Fetch full records and reports only for that frontier.
+Update the coordinator's self-checks to verify that the same records remain eligible and stale results are skipped.
+This step uses the existing Depmesh CLI and requires no changes to Depmesh specifications.
 
 ## CLI
 
