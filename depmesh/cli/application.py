@@ -21,7 +21,15 @@ from llm_tool_cli.core.result import Err, Ok, Result
 from llm_tool_cli.paths import PathInput
 
 from depmesh.checks import FileSelectorCache, file_selector_cache
-from depmesh.checks.entities import DEFAULT_MODE_NAME, PENDING, CheckReport, CheckStatus, RecordId, RecordLimit
+from depmesh.checks.entities import (
+    DEFAULT_MODE_NAME,
+    PENDING,
+    CheckReport,
+    CheckStatus,
+    RecordId,
+    RecordLimit,
+    RecordQueryScope,
+)
 from depmesh.cli.entities import (
     AllRecordsOption,
     ArtifactsArgument,
@@ -29,6 +37,7 @@ from depmesh.cli.entities import (
     FrontierOption,
     LimitOption,
     ModeOption,
+    OutdatedOption,
     RecordModeOption,
     RecordOption,
     RelationOption,
@@ -37,6 +46,7 @@ from depmesh.cli.entities import (
     StatusArgument,
     StatusOption,
     TargetOption,
+    UnconfiguredOption,
 )
 from depmesh.cli.errors import ReportReadFailed
 from depmesh.protocol import SkillDocument
@@ -158,7 +168,7 @@ def summarize_checks(  # noqa: CFQ002 - Typer needs a separate parameter for eac
 ) -> None:
     """Count current records across scans by check and status without changing the queue.
 
-    Use the same filters as checks query. Each check counts its own pairs.
+    Use the same filters as a query of current records. Each check counts its own pairs.
     A check with zero pairs participated but had no matching records.
     Use --status pending to count all pending work, including records waiting on other checks.
     """
@@ -185,17 +195,26 @@ def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
     source: SourceOption = None,
     target: TargetOption = None,
     record: RecordOption = None,
+    outdated: OutdatedOption = False,
     frontier: FrontierOption = False,
     limit: LimitOption = None,
 ) -> None:
-    """Show current records of configured checks across scans without changing the queue.
+    """Show current or obsolete records of configured checks without changing the queue.
 
-    File states reflect the last scan of each pair. Combine filters to narrow the results.
+    By default, show current records. Use --outdated to preview obsolete results before deletion.
+    File states reflect the scan that matched each record. Combine filters to narrow the results.
     A query with no matches succeeds and prints nothing.
     Use --status pending --limit 10 for the first ten pending records in queue order.
-    Add --frontier to skip records that depend on other matches. Records in a cycle can run together.
+    Add --frontier for current records that can run first. Records in a cycle can run together.
     """
     with _workspace_command_context(context) as cwd:
+        if outdated and frontier:
+            Err([cli_errors.InvalidArguments(reason="--outdated and --frontier cannot be used together.")]).unwrap()
+        scope = RecordQueryScope.current
+        if outdated:
+            scope = RecordQueryScope.obsolete
+        elif frontier:
+            scope = RecordQueryScope.frontier
         commands.query_checks(
             cwd=cwd,
             mode=mode,
@@ -205,7 +224,7 @@ def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
             sources=source or (),
             targets=target or (),
             record_ids=[RecordId(value) for value in record or ()],
-            frontier=frontier,
+            scope=scope,
             limit=RecordLimit(limit) if limit is not None else None,
         ).unwrap()
 
@@ -253,6 +272,56 @@ def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
             sources=source or (),
             targets=target or (),
             record_ids=[RecordId(value) for value in record or ()],
+        ).unwrap()
+
+
+@checks_app.command("delete")
+def delete_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
+    context: typer.Context,
+    mode: RecordModeOption = None,
+    check: CheckOption = None,
+    relation: RelationOption = None,
+    status: StatusOption = None,
+    source: SourceOption = None,
+    target: TargetOption = None,
+    record: RecordOption = None,
+    all_records: AllRecordsOption = False,
+    outdated: OutdatedOption = False,
+    unconfigured: UnconfiguredOption = False,
+) -> None:
+    """Permanently delete check records and their reports without confirmation.
+
+    For configured checks, preview with checks query using the same filters, omitting --all.
+    Repeat --record to delete just the IDs you reviewed. IDs outside the selection are skipped.
+    Use --all for all current records of configured checks or --outdated for their obsolete results.
+    Use --unconfigured alone to delete all records of absent checks, even temporarily removed ones.
+    These records are hidden from checks query.
+    If no checks are configured, --unconfigured deletes every record in this project's cache.
+    """
+    with _workspace_command_context(context) as cwd:
+        selected = any((mode, check, relation, status, source, target, record, all_records, outdated))
+        if unconfigured:
+            if selected:
+                reason = "Use --unconfigured alone, without record filters or --all."
+                Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
+            commands.delete_unconfigured_checks().unwrap()
+            return
+
+        if not selected:
+            reason = "checks delete requires a record filter, --all or --unconfigured."
+            Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
+        if all_records and mode is not None:
+            Err([cli_errors.InvalidArguments(reason="--all and --mode cannot be used together.")]).unwrap()
+        commands.delete_checks(
+            cwd=cwd,
+            mode=mode,
+            check_names=check or (),
+            relation_filters=relation or (),
+            statuses=[CheckStatus(name) for name in status or ()],
+            sources=source or (),
+            targets=target or (),
+            record_ids=[RecordId(value) for value in record or ()],
+            obsolete=outdated,
         ).unwrap()
 
 

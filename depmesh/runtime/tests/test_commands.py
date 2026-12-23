@@ -10,7 +10,7 @@ from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
 from pytest_mock import MockerFixture
 
-from depmesh.check_records import scan
+from depmesh.check_records import mark_records, scan
 from depmesh.check_records.entities import FileCount, ScanResult
 from depmesh.check_records.tests.helpers import queue
 from depmesh.checks import FileSelectorCache, file_selector_cache
@@ -23,6 +23,7 @@ from depmesh.checks.entities import (
     RecordFilters,
     RecordId,
     RecordLimit,
+    RecordQueryScope,
 )
 from depmesh.checks.errors import MissingCheckMode
 from depmesh.discovery.errors import UnknownRelationFilter
@@ -37,6 +38,7 @@ from depmesh.protocol.cells import (
     FilesetMembershipsCell,
 )
 from depmesh.runtime import commands
+from depmesh.storage.errors import CheckDatabaseError
 from depmesh.storage.tests.helpers import read_records, storage_scope
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 from depmesh.workspace.tests.fixtures import project, workspace_scope
@@ -250,12 +252,35 @@ class TestSummarizeChecks:
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestQueryChecks:
+    def test_emits_the_retained_version_with_active_check_context(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        (project / "src").mkdir()
+        source = project / "src/a.py"
+        source.touch()
+        checks = [CheckName("documentation")]
+        scan(ModeName("default"), check_names=checks).unwrap()
+        (original,) = read_records()
+        mark_records(CheckStatus("failed"), report=CheckReport("details")).unwrap()
+        source.write_text("changed")
+        scan(ModeName("default"), check_names=checks).unwrap()
+
+        commands.query_checks(cwd=project, scope=RecordQueryScope.obsolete).unwrap()
+
+        (cell,) = collected_output.cells
+        assert isinstance(cell, CheckRecordsCell)
+        (record,) = cell.records
+        assert (record.record_id, record.status, record.report) == (original.id, "failed", "details")
+        assert cell.checks[record.check].relation.id == "docs"
+
     def test_frontier_uses_check_direction_and_emits_only_ready_record_context(
         self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:
         _, ready = queue(("review", "@/a", "@/b"), ("review", "@/b", "@/c"))
 
-        commands.query_checks(cwd=project, relation_filters=[RelationId("docs")], frontier=True).unwrap()
+        commands.query_checks(
+            cwd=project, relation_filters=[RelationId("docs")], scope=RecordQueryScope.frontier
+        ).unwrap()
 
         (cell,) = collected_output.cells
         assert isinstance(cell, CheckRecordsCell)
@@ -321,11 +346,11 @@ class TestQueryChecks:
             "coverage": "tests",
         }
 
-    @pytest.mark.parametrize("frontier", [False, True])
+    @pytest.mark.parametrize("scope", list(RecordQueryScope))
     def test_no_matches_submit_an_empty_result(
-        self, project: PathInput, collected_output: CollectingEmitter, frontier: bool
+        self, project: PathInput, collected_output: CollectingEmitter, scope: RecordQueryScope
     ) -> None:
-        commands.query_checks(cwd=project, frontier=frontier).unwrap()
+        commands.query_checks(cwd=project, scope=scope).unwrap()
 
         (cell,) = collected_output.cells
         assert isinstance(cell, CheckRecordsCell)
@@ -442,6 +467,72 @@ class TestMarkChecks:
 
         assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
         assert not collected_output.cells
+
+
+@pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
+class TestDeleteChecks:
+    def test_normalizes_both_endpoints_and_reports_only_committed_removals(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        _, survivor = queue(("coverage", "@/src/a.py", "@/tests/a.py"), ("coverage", "@/src/a.py", "@/tests/b.py"))
+
+        commands.delete_checks(
+            cwd=PathInput(project / "tests"),
+            sources=[ArtifactId("../src/a.py")],
+            targets=[ArtifactId("a.py"), ArtifactId("@/tests/a.py")],
+            relation_filters=[RelationId("tested_by")],
+        ).unwrap()
+
+        (cell,) = collected_output.cells
+        assert cell.model_dump()["meta"] == {"type": "check_delete", "records_removed": 1}
+        assert read_records() == [survivor]
+
+    def test_invalid_path_leaves_records_intact_and_suppresses_count(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        before = queue(("review", "@/a", "@/doc"))
+
+        result = commands.delete_checks(cwd=project, targets=[ArtifactId("@/../outside")])
+
+        assert result.is_err(InvalidArguments)
+        assert not collected_output.cells
+        assert read_records() == before
+
+    def test_selection_error_suppresses_count(self, project: PathInput, collected_output: CollectingEmitter) -> None:
+        mode, check = ModeName("feature"), CheckName("review")
+        before = queue((check, "@/a", "@/doc"))
+
+        result = commands.delete_checks(cwd=project, mode=mode, check_names=[check])
+
+        assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
+        assert not collected_output.cells
+        assert read_records() == before
+
+
+@pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
+class TestDeleteUnconfiguredChecks:
+    def test_reports_removals_and_empty_retries(self, collected_output: CollectingEmitter) -> None:
+        survivor, _ = queue(("review", "@/a", "@/doc"), ("hidden", "@/a", "@/doc"))
+
+        commands.delete_unconfigured_checks().unwrap()
+        commands.delete_unconfigured_checks().unwrap()
+
+        assert [cell.model_dump()["meta"] for cell in collected_output.cells] == [
+            {"type": "check_delete", "records_removed": 1},
+            {"type": "check_delete", "records_removed": 0},
+        ]
+        assert read_records() == [survivor]
+
+    def test_failed_cleanup_suppresses_count(
+        self, collected_output: CollectingEmitter, project: PathInput, mocker: MockerFixture
+    ) -> None:
+        before = queue(("hidden", "@/a", "@/doc"))
+        failure = CheckDatabaseError(path=project / "db.sqlite3", reason="write failed")
+        mocker.patch.object(commands, "delete_unconfigured_records", return_value=Err([failure]))
+
+        assert commands.delete_unconfigured_checks().unwrap_err() == [failure]
+        assert not collected_output.cells
+        assert read_records() == before
 
 
 @pytest.mark.usefixtures("workspace_scope")

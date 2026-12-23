@@ -42,6 +42,7 @@ from depmesh.protocol.cells import (
     _display_detail,
     _display_name,
     _display_statuses,
+    check_delete_cell,
     check_mark_cell,
     relation_cells,
 )
@@ -412,6 +413,23 @@ class TestCheckMarkCell:
                 "media_type": None,
                 "content": None,
                 "meta": {"type": "check_mark", "records_changed": count},
+            }
+        ]
+
+
+class TestCheckDeleteCell:
+    @pytest.mark.parametrize("count", [0, 3])
+    @pytest.mark.parametrize("protocol", list(Protocol))
+    def test_delivers_a_metadata_only_count_in_all_protocols(self, protocol: Protocol, count: int) -> None:
+        cell = check_delete_cell(RecordCount(count))
+
+        assert not cell.is_journal
+        assert payloads(cell.render(protocol)) == [
+            {
+                "kind": "check_delete",
+                "media_type": None,
+                "content": None,
+                "meta": {"type": "check_delete", "records_removed": count},
             }
         ]
 

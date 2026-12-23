@@ -11,8 +11,24 @@ from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, normal
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
 
-from depmesh.check_records import mark_records, query_records, scan, summarize_records
-from depmesh.checks.entities import CheckName, CheckReport, CheckStatus, ModeName, RecordFilters, RecordId, RecordLimit
+from depmesh.check_records import (
+    delete_records,
+    delete_unconfigured_records,
+    mark_records,
+    query_records,
+    scan,
+    summarize_records,
+)
+from depmesh.checks.entities import (
+    CheckName,
+    CheckReport,
+    CheckStatus,
+    ModeName,
+    RecordFilters,
+    RecordId,
+    RecordLimit,
+    RecordQueryScope,
+)
 from depmesh.discovery.entities import DependencyMatches
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.discovery.query import collect_dependency_matches, resolve_dependency_matches
@@ -27,6 +43,7 @@ from depmesh.protocol.cells import (
     DependenciesCell,
     FilesetCell,
     FilesetMembershipsCell,
+    check_delete_cell,
     check_mark_cell,
     relation_cells,
 )
@@ -122,7 +139,7 @@ def query_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint nor
     targets: Sequence[ArtifactId] = (),
     statuses: Sequence[CheckStatus] = (),
     record_ids: Sequence[RecordId] = (),
-    frontier: bool = False,
+    scope: RecordQueryScope = RecordQueryScope.current,
     limit: RecordLimit | None = None,
 ) -> Result[None]:
     """Normalize endpoint filters and describe each stored record using the active configuration."""
@@ -135,7 +152,7 @@ def query_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint nor
         check_names=check_names,
         relation_filters=relation_filters,
         filters=filters,
-        frontier=frontier,
+        scope=scope,
         limit=limit,
     ).unwrap()
     checks = {}
@@ -174,6 +191,37 @@ def mark_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint norm
 
 
 @unwrap_to_error
+def delete_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds RecordFilters.
+    *,
+    cwd: PathInput,
+    mode: ModeName | None = None,
+    check_names: Sequence[CheckName] = (),
+    relation_filters: Sequence[RelationId] = (),
+    sources: Sequence[ArtifactId] = (),
+    targets: Sequence[ArtifactId] = (),
+    statuses: Sequence[CheckStatus] = (),
+    record_ids: Sequence[RecordId] = (),
+    obsolete: bool = False,
+) -> Result[None]:
+    """Apply the same filters as the query preview and report committed deletions."""
+    _, root = _artifact_query_context().unwrap()
+    filters = normalize_record_filters(
+        root=root, cwd=cwd, sources=sources, targets=targets, statuses=statuses, record_ids=record_ids
+    ).unwrap()
+    removed = delete_records(
+        mode=mode, check_names=check_names, relation_filters=relation_filters, filters=filters, obsolete=obsolete
+    ).unwrap()
+    return output.get().emit([check_delete_cell(removed)])
+
+
+@unwrap_to_error
+def delete_unconfigured_checks() -> Result[None]:
+    """Report removals for check names absent from the active configuration."""
+    removed = delete_unconfigured_records().unwrap()
+    return output.get().emit([check_delete_cell(removed)])
+
+
+@unwrap_to_error
 def normalize_record_filters(
     *,
     root: ProjectRootPath,
@@ -183,7 +231,7 @@ def normalize_record_filters(
     statuses: Sequence[CheckStatus],
     record_ids: Sequence[RecordId],
 ) -> Result[RecordFilters]:
-    """Match stored values identically for summaries, queries and updates."""
+    """Match stored values identically for all commands that filter records."""
     return Ok(
         RecordFilters(
             sources=frozenset(normalize_input_artifacts(sources, root, cwd=cwd).unwrap()),

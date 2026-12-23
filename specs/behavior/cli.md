@@ -39,8 +39,9 @@ Each command MUST have a single accepted name.
 - `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
 - `checks scan [--mode NAME] [--check NAME]... [--relation ID]...` — Reconcile selected pairs with cached check records.
 - `checks summary [OPTIONS]` — Count current records across scans by check and status.
-- `checks query [OPTIONS]` — Read current records of configured checks across scans.
+- `checks query [OPTIONS]` — Read current or obsolete records of configured checks across scans.
 - `checks mark STATUS [OPTIONS]` — Record a result or return selected records to the queue.
+- `checks delete [OPTIONS]` — Remove selected records or all records of unconfigured checks.
 - `cache clean [--global | --all]` — Clear the current project's cache by default.
 - `skill [DOCUMENT]` — Read built-in documentation.
 - `init` — Create a starter configuration.
@@ -294,7 +295,13 @@ For example, two checks that select the same single pair of distinct paths in an
 
 ### Check record filters
 
-`checks summary`, `checks query` and `checks mark` MUST apply the same [record selection](./check_records.md#record-selection) in the selected project's cache.
+The following commands MUST apply the same [record filters](./check_records.md#record-selection) in the selected project's cache.
+
+- `checks summary`
+- `checks query`
+- `checks mark`
+- `checks delete` without `--unconfigured`
+
 Each command MUST accept the following repeatable filters.
 
 - `--check NAME` selects a configured check.
@@ -305,6 +312,12 @@ Each command MUST accept the following repeatable filters.
 
 The optional `--mode NAME` MUST apply the named mode to stored endpoints.
 Omitting it MUST leave the selection unrestricted by mode, including for checks without a default mode.
+
+`checks query` and `checks delete` MUST accept `--outdated`.
+By default, both commands MUST select visible current records.
+With `--outdated`, both commands MUST select only visible obsolete results.
+The other filters MUST apply to the selected records in either case.
+`checks summary` and `checks mark` MUST reject `--outdated`.
 
 ### Summarize check records
 
@@ -326,9 +339,10 @@ When no checks participate, the summary MUST contain no check entries, zero pair
 
 ### Query check records
 
-`checks query` MUST return [matching current records](./check_records.md#record-queries) for the supplied [filters](#check-record-filters).
+`checks query` MUST return [matching records](./check_records.md#record-queries) for the supplied [filters](#check-record-filters).
 The query-only flag `--frontier` MUST restrict matches to the [frontier](./check_records.md#frontier) before ordering and limiting them.
-Without the flag, precedence MUST NOT restrict the results.
+The command MUST reject `--frontier` with `--outdated` as an argument error.
+Without `--frontier`, precedence MUST NOT restrict the results.
 The check's declared relation ID MUST determine precedence within the check regardless of which ID the caller uses to filter records.
 The optional `--limit N` MUST accept a positive integer and apply after [processing order](./check_records.md#processing-order).
 The command MUST reject positional arguments.
@@ -394,6 +408,26 @@ Repeating the command returns `records_changed` equal to zero because the record
 
 ```jsonl
 {"content":null,"id":"<id-1>","records_changed":1,"type":"check_mark"}
+```
+
+### Delete check records
+
+`checks delete` MUST [delete records](./check_records.md#deleting-records) from the selected project's cache without confirmation.
+For visible records, the command MUST require at least one [record filter](#check-record-filters) or `--all`.
+Either `--mode NAME` or `--outdated` alone MUST count as a filter.
+`--all` MUST select all visible current records by default or all visible obsolete records with `--outdated`, subject to any other filters.
+The command MUST reject `--all` with `--mode`.
+It MUST reject positional arguments and query-only or mark-only options.
+
+`checks delete --unconfigured` MUST delete all records of checks absent from the loaded configuration.
+The command MUST reject `--unconfigured` with any record filter or `--all`.
+Invalid selections MUST be argument errors.
+
+On success, every protocol MUST emit one metadata-only cell of kind and type `check_delete`.
+Its `records_removed` field MUST count the records deleted, including zero when no records matched.
+
+```jsonl
+{"content":null,"id":"<id-1>","records_removed":1,"type":"check_delete"}
 ```
 
 ## Cache Command

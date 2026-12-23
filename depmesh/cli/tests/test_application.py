@@ -159,6 +159,7 @@ class TestCommandContext:
             ["checks", "summary"],
             ["checks", "query"],
             ["checks", "mark", "pending", "--all"],
+            ["checks", "delete", "--all"],
             ["cache", "clean"],
             ["cache", "clean", "--global"],
             ["cache", "clean", "--all"],
@@ -2101,6 +2102,7 @@ class TestScanChecks:
         [
             ["--all"],
             ["--frontier"],
+            ["--outdated"],
             ["--selector", "changes"],
             ["--match", "both"],
             ["--policy", "both"],
@@ -2403,6 +2405,7 @@ class TestSummarizeChecks:
             ["42"],
             ["--limit", "1"],
             ["--frontier"],
+            ["--outdated"],
             ["--report", "details"],
             ["--all"],
             ["--record", "0"],
@@ -2492,6 +2495,16 @@ class TestSummarizeChecks:
 
 
 class TestQueryChecks:
+    def test_outdated_rejects_frontier_even_when_no_records_are_obsolete(self, scanned: list[str]) -> None:
+        result = CliRunner().invoke(app, [*scanned, "-p", "automation", "checks", "query", "--outdated", "--frontier"])
+
+        assert result.exit_code == 1
+        assert not result.stderr
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert (error["type"], error["code"]) == ("error", "invalid_arguments")
+        assert "--outdated" in str(error["content"])
+        assert "--frontier" in str(error["content"])
+
     def test_frontier_applies_active_prerequisites_before_the_pending_limit(self, dependent_checks: list[str]) -> None:
         audit_a, audit_b, review_a, review_b = check_payloads(dependent_checks, "query")
 
@@ -2539,12 +2552,13 @@ class TestQueryChecks:
         assert not result.stdout
         assert option in result.stderr
 
-    def test_rejects_positional_arguments(self) -> None:
-        result = CliRunner().invoke(app, ["-p", "automation", "checks", "query", "42"])
+    @pytest.mark.parametrize("argument", ["42", "--unconfigured"])
+    def test_rejects_unsupported_arguments(self, argument: str) -> None:
+        result = CliRunner().invoke(app, ["-p", "automation", "checks", "query", argument])
 
         assert result.exit_code == 2
         assert not result.stdout
-        assert "42" in result.stderr
+        assert argument in result.stderr
 
     def test_reports_stored_endpoints_and_current_descriptions_for_a_reverse_check(
         self, tmp_path: Path, scanned: list[str], monkeypatch: pytest.MonkeyPatch
@@ -2776,6 +2790,7 @@ class TestMarkChecks:
             ["passed", "--status", ""],
             ["passed", "--all", "--limit", "1"],
             ["passed", "--all", "--frontier"],
+            ["passed", "--all", "--outdated"],
             ["passed", "--all", "extra"],
         ],
     )
@@ -2940,6 +2955,185 @@ class TestMarkChecks:
         source.write_text("")
         check_payloads(scanned, "scan", "--mode", "feature")
         assert check_payloads(scanned, "query", "--mode", "feature") == [expected]
+
+
+class TestDeleteChecks:
+    def test_group_help_lists_delete(self) -> None:
+        result = CliRunner().invoke(app, ["checks", "--help"])
+
+        assert result.exit_code == 0
+        assert "delete" in result.stdout.partition("Commands")[2].split()
+
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            ["42"],
+            ["--limit", "1"],
+            ["--frontier"],
+            ["--report", "details"],
+            ["--record", "0"],
+            ["--status", ""],
+            ["--mode", "2_bad"],
+            ["--check", "2_bad"],
+            ["--relation", "2_bad"],
+        ],
+    )
+    def test_rejects_malformed_filters_and_unsupported_arguments(self, arguments: list[str]) -> None:
+        result = CliRunner().invoke(app, ["-p", "automation", "checks", "delete", *arguments])
+
+        assert result.exit_code == 2
+        assert not result.stdout
+        assert arguments[0] in result.stderr
+
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            [],
+            ["--all", "--mode", "full"],
+            ["--unconfigured", "--all"],
+            ["--unconfigured", "--outdated"],
+            ["--unconfigured", "--mode", "feature"],
+            ["--unconfigured", "--check", "audit"],
+            ["--unconfigured", "-r", "tests"],
+            ["--unconfigured", "--record", "1"],
+            ["--unconfigured", "--source", "@/src/a.py"],
+            ["--unconfigured", "--target", "@/tests/test_a.py"],
+            ["--unconfigured", "--status", "pending"],
+        ],
+    )
+    def test_rejects_unsafe_combinations_before_deletion(
+        self, scanned: list[str], tmp_path: Path, arguments: list[str]
+    ) -> None:
+        before = check_payloads(scanned, "query")
+        path = tmp_path / "depmesh.toml"
+        original = path.read_text()
+        path.write_text(original.partition("[checks.review]")[0])
+
+        result = CliRunner().invoke(app, [*scanned, "-p", "automation", "checks", "delete", *arguments])
+
+        assert result.exit_code == 1
+        assert not result.stderr
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert (error["type"], error["code"]) == ("error", "invalid_arguments")
+        path.write_text(original)
+        assert check_payloads(scanned, "query") == before
+
+    @pytest.mark.parametrize(
+        ("filters", "indices"),
+        [
+            (["--all"], [0, 1, 2, 3]),
+            (["--all", "--check", "review"], [2, 3]),
+            (["--status", "failed"], []),
+            (["--mode", "feature"], [1]),
+            (["--relation", "links"], []),
+            (["-r", "tested_by", "--relation", "links"], [0, 1, 2, 3]),
+            (["--source", "a.py"], [0, 2]),
+            (["--target", "../tests/test_b.py"], [1, 3]),
+            (["--check", "audit", "--source", "@/src/b.py", "--status", "failed", "--status", "pending"], [1]),
+        ],
+    )
+    def test_deletes_only_current_matches_and_preserves_surviving_queue_order(
+        self,
+        scanned: list[str],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        filters: list[str],
+        indices: list[int],
+    ) -> None:
+        monkeypatch.chdir(tmp_path / "src")
+        rows = check_payloads(scanned, "query")
+
+        deleted = check_payloads(scanned, "delete", *filters)
+
+        assert deleted == [{"type": "check_delete", "records_removed": len(indices), "content": None}]
+        assert check_payloads(scanned, "query") == [row for i, row in enumerate(rows) if i not in indices]
+
+    def test_deleting_one_previewed_result_prevents_reuse_only_for_that_check_on_revert(
+        self, scanned: list[str], tmp_path: Path
+    ) -> None:
+        source = tmp_path / "src/b.py"
+        check_payloads(scanned, "mark", "failed", "--source", "@/src/b.py", "--report", "details")
+        audit, review = check_payloads(scanned, "query", "--status", "failed")
+        source.write_text("changed")
+        check_payloads(scanned, "scan", "--mode", "full")
+        current = check_payloads(scanned, "query")
+        filters = ["--outdated", "--mode", "feature", "--status", "failed", "-r", "tested_by"]
+
+        assert check_payloads(scanned, "query", "--outdated") == [audit, review]
+        assert check_payloads(scanned, "query", *filters) == [audit]
+        assert check_payloads(scanned, "delete", *filters) == [
+            {"type": "check_delete", "records_removed": 1, "content": None}
+        ]
+        assert check_payloads(scanned, "query", "--outdated") == [review]
+        assert check_payloads(scanned, "query") == current
+
+        source.write_text("")
+        check_payloads(scanned, "scan", "--mode", "full")
+        restored, fresh = check_payloads(scanned, "query", "--source", "@/src/b.py")
+        assert restored == review
+        assert fresh["record_id"] != audit["record_id"]
+        assert fresh == {**audit, "record_id": fresh["record_id"], "status": "pending", "report": None}
+
+    @pytest.mark.parametrize("flags", [["--all"], ["--outdated"], ["--outdated", "--all"]])
+    def test_explicit_scope_removes_only_the_selected_versions(
+        self, scanned: list[str], tmp_path: Path, flags: list[str]
+    ) -> None:
+        check_payloads(scanned, "mark", "passed", "--source", "@/src/a.py", "--report", "assessed")
+        (tmp_path / "src/a.py").write_text("changed")
+        check_payloads(scanned, "scan", "--mode", "full")
+        current = check_payloads(scanned, "query")
+        obsolete = check_payloads(scanned, "query", "--outdated")
+        outdated = "--outdated" in flags
+
+        assert check_payloads(scanned, "delete", *flags) == [
+            {"type": "check_delete", "records_removed": 2 if outdated else 4, "content": None}
+        ]
+        assert check_payloads(scanned, "query") == (current if outdated else [])
+        assert check_payloads(scanned, "query", "--outdated") == ([] if outdated else obsolete)
+
+    def test_record_ids_select_matches_once_and_ignore_unavailable_ids(self, scanned: list[str]) -> None:
+        first, *others = check_payloads(scanned, "query")
+        ids = ["--record", str(first["record_id"])] * 2 + ["--record", "999"]
+
+        for expected in [1, 0]:
+            assert check_payloads(scanned, "delete", *ids) == [
+                {"type": "check_delete", "records_removed": expected, "content": None}
+            ]
+            assert check_payloads(scanned, "query") == others
+
+    def test_unconfigured_removes_all_hidden_versions_without_affecting_configured_checks(
+        self, scanned: list[str], tmp_path: Path
+    ) -> None:
+        check_payloads(scanned, "mark", "failed", "--all", "--report", "details")
+        (tmp_path / "src/a.py").write_text("changed")
+        check_payloads(scanned, "scan", "--mode", "full")
+        path = tmp_path / "depmesh.toml"
+        original = path.read_text()
+        path.write_text(original.partition("[checks.review]")[0])
+        current = check_payloads(scanned, "query")
+        obsolete = check_payloads(scanned, "query", "--outdated")
+        assert len(current) == 2 and len(obsolete) == 1
+
+        for expected in [3, 0]:
+            assert check_payloads(scanned, "delete", "--unconfigured") == [
+                {"type": "check_delete", "records_removed": expected, "content": None}
+            ]
+
+        path.write_text(original)
+        assert check_payloads(scanned, "query") == current
+        assert check_payloads(scanned, "query", "--outdated") == obsolete
+
+    @pytest.mark.parametrize(("protocol", "separator"), [("human", ": "), ("llm", "=")])
+    def test_shows_removed_count_even_after_retry(self, scanned: list[str], protocol: str, separator: str) -> None:
+        for expected in [2, 0]:
+            result = CliRunner().invoke(app, [*scanned, "-p", protocol, "checks", "delete", "--check", "audit"])
+            assert result.exit_code == 0, result.stdout
+            assert not result.stderr
+            assert f"records_removed{separator}{expected}" in result.stdout.splitlines()
+            if protocol == "llm":
+                assert result.stdout.count(" BEGIN--\n") == 1
+                assert "type=check_delete" in result.stdout.splitlines()
+        assert check_payloads(scanned, "query", "--check", "audit") == []
 
 
 class TestCacheClean:
@@ -3133,7 +3327,8 @@ class TestSkill:
         (expected,) = [record for record in records if record["type"] == "check_scan"]
         del expected["id"]
 
-        options = ["--config", str(path), "--cache-dir", str(tmp_path / "cache"), "-p", "automation"]
+        check_options = ["--config", str(path), "--cache-dir", str(tmp_path / "cache")]
+        options = [*check_options, "-p", "automation"]
         result = CliRunner().invoke(app, [*options, "checks", "scan", "--check", "strict_consistency"])
 
         assert result.exit_code == 0, result.stdout
@@ -3175,6 +3370,14 @@ class TestSkill:
         )
         assert marked.exit_code == 0, marked.stdout
         assert cell_payloads(json_lines(marked.stdout)) == [expected_mark]
+
+        (expected_delete,) = [record for record in records if record["type"] == "check_delete"]
+        del expected_delete["id"]
+        (tmp_path / "src/app.py").write_text("changed")
+        selected = ["--check", "strict_consistency"]
+        check_payloads(check_options, "scan", *selected)
+        assert check_payloads(check_options, "delete", "--outdated", *selected) == [expected_delete]
+        assert check_payloads(check_options, "query", "--outdated", *selected) == []
 
     def test_migrations_lists_every_step_to_the_supported_version(self) -> None:
         starter = resources.files("depmesh.workspace").joinpath("fixtures", "base_config.toml")

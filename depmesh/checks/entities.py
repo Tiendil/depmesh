@@ -106,6 +106,14 @@ type RecordCounts = dict[CheckName, dict[CheckStatus, RecordCount]]
 CheckReport = NewType("CheckReport", str)
 
 
+class RecordQueryScope(StrEnum):
+    """Which records a query can return after applying its filters."""
+
+    current = "current"
+    frontier = "frontier"
+    obsolete = "obsolete"
+
+
 class RecordIdentity(BaseEntity):
     """Inputs that identify an assessment, with endpoints in canonical rule order."""
 

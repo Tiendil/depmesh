@@ -1,4 +1,4 @@
-"""Select stored check records without discovering pairs or observing files."""
+"""Select or delete stored check records without discovering pairs or observing files."""
 
 from collections.abc import Sequence
 
@@ -13,10 +13,12 @@ from depmesh.checks.entities import (
     CheckDefinitions,
     CheckName,
     ModeName,
+    RecordCount,
     RecordCounts,
     RecordDetails,
     RecordFilters,
     RecordLimit,
+    RecordQueryScope,
 )
 from depmesh.domain.entities import RelationId
 from depmesh.workspace import workspace
@@ -65,15 +67,17 @@ def query_records(
     check_names: Sequence[CheckName] = (),
     relation_filters: Sequence[RelationId] = (),
     filters: RecordFilters = RecordFilters(),
-    frontier: bool = False,
+    scope: RecordQueryScope = RecordQueryScope.current,
     limit: RecordLimit | None = None,
 ) -> Result[list[RecordDetails]]:
-    """Return visible current records in processing order, applying any limit last."""
+    """Return visible records in processing order, applying any limit last."""
+    frontier = scope == RecordQueryScope.frontier
     records = _select_records(
         mode=mode,
         check_names=check_names,
         relation_filters=relation_filters,
         filters=filters,
+        obsolete=scope == RecordQueryScope.obsolete,
         storage_limit=None if frontier else limit,
     ).unwrap()
 
@@ -96,6 +100,7 @@ def _select_records(
     relation_filters: Sequence[RelationId],
     filters: RecordFilters,
     storage_limit: RecordLimit | None,
+    obsolete: bool = False,
 ) -> Result[list[RecordDetails]]:
     """Select matching records in storage order, limiting the read only when safe."""
     checks, selections = _resolve_record_selection(
@@ -104,20 +109,37 @@ def _select_records(
     if not checks:
         return Ok([])
 
-    # A storage limit requires final queue order and no further pair filtering.
-    if filters.statuses == {PENDING} and (
-        selections is None or all(selections[name].paths is None for name in checks)
+    # Limit an unrestricted pending query in storage because its order is already final.
+    if filters.statuses != {PENDING} or (
+        selections is not None and any(selections[name].paths is not None for name in checks)
     ):
-        return storage.current_record_details(checks, filters=filters, limit=storage_limit)
+        storage_limit = None
+    return storage.record_details(
+        checks, filters=filters, selections=selections, obsolete=obsolete, limit=storage_limit
+    )
 
-    records = storage.current_record_details(checks, filters=filters, selections=selections).unwrap()
-    if selections is not None:
-        records = [
-            record
-            for record in records
-            if selections[record.check].matches_pair(source=record.source, target=record.target)
-        ]
-    return Ok(records)
+
+@unwrap_to_error
+def delete_records(
+    *,
+    mode: ModeName | None = None,
+    check_names: Sequence[CheckName] = (),
+    relation_filters: Sequence[RelationId] = (),
+    filters: RecordFilters = RecordFilters(),
+    obsolete: bool = False,
+) -> Result[RecordCount]:
+    """Remove exactly the visible matches, treating record IDs as ordinary filters."""
+    checks, selections = _resolve_record_selection(
+        mode=mode, check_names=check_names, relation_filters=relation_filters
+    ).unwrap()
+    if not checks:
+        return Ok(RecordCount(0))
+    return storage.delete_records(checks, filters=filters, selections=selections, obsolete=obsolete)
+
+
+def delete_unconfigured_records() -> Result[RecordCount]:
+    """Preserve every check in the active configuration, independent of modes and filters."""
+    return storage.delete_records_except(workspace.get().checks.keys())
 
 
 def _order_records(records: list[RecordDetails], checks: CheckDefinitions) -> None:

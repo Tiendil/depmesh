@@ -13,12 +13,23 @@ from depmesh.check_records.listing import (
     _order_records,
     _resolve_record_selection,
     _select_records,
+    delete_records,
+    delete_unconfigured_records,
     query_records,
     summarize_records,
 )
 from depmesh.check_records.tests.helpers import queue
 from depmesh.checks import FileSelectorCache, file_selector_cache
-from depmesh.checks.entities import PENDING, CheckName, CheckStatus, ModeName, RecordFilters, RecordId, RecordLimit
+from depmesh.checks.entities import (
+    PENDING,
+    CheckName,
+    CheckStatus,
+    ModeName,
+    RecordFilters,
+    RecordId,
+    RecordLimit,
+    RecordQueryScope,
+)
 from depmesh.checks.errors import FileSelectorFailed, MissingCheckMode, UnknownCheck, UnknownRelationFilter
 from depmesh.domain.entities import RelationId
 from depmesh.storage.errors import CheckDatabaseError
@@ -126,6 +137,30 @@ class TestSummarizeRecords:
 
 
 class TestQueryRecords:
+    def test_orders_only_visible_obsolete_results_before_limiting(self) -> None:
+        hidden, removed, failed, passed, _ = queue(
+            ("hidden", "@/a", "@/doc"),
+            ("documentation", "@/a", "@/doc"),
+            ("review", "@/a", "@/doc"),
+            ("coverage", "@/a", "@/test"),
+            ("coverage", "@/b", "@/test"),
+        )
+        obsolete = [hidden, removed, failed, passed]
+        for row, status in zip(obsolete, ["passed", " old ", "failed", "passed"], strict=True):
+            seed_completed_result(row.id, status, row.check)
+        storage.apply(delete=(), deactivate=[RecordId(row.id) for row in obsolete], reactivate=(), enqueue=()).unwrap()
+        before = read_records()
+
+        rows = query_records(scope=RecordQueryScope.obsolete).unwrap()
+
+        assert [(row.record_id, row.status, row.report) for row in rows] == [
+            (passed.id, "passed", "coverage"),
+            (failed.id, "failed", "review"),
+            (removed.id, " old ", "documentation"),
+        ]
+        assert query_records(scope=RecordQueryScope.obsolete, limit=RecordLimit(1)).unwrap() == rows[:1]
+        assert read_records() == before
+
     def test_fetches_mode_matches_before_ranking_across_checks_and_limiting(
         self, project: PathInput, mocker: MockerFixture
     ) -> None:
@@ -137,12 +172,14 @@ class TestQueryRecords:
         )
         seed_completed_result(coverage.id, "passed", "details")
         (project / "changes.py").write_text('print("src/a.py")\nprint("README.md")')
-        fetched = mocker.spy(storage, "current_record_details")
+        fetched = mocker.spy(storage, "record_details")
 
         with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
             rows = query_records(mode=ModeName("default"), limit=RecordLimit(2)).unwrap()
 
-        assert [row.record_id for row in fetched.spy_return.unwrap()] == [docs.id, review.id, coverage.id]
+        assert sorted(row.record_id for row in fetched.spy_return.unwrap()) == sorted(
+            [docs.id, review.id, coverage.id]
+        )
         assert [row.record_id for row in rows] == [coverage.id, docs.id]
 
     def test_selects_configured_checks_without_running_selectors_or_discovering_pairs(
@@ -194,8 +231,8 @@ class TestQueryRecords:
         before = read_records()
         filters = RecordFilters(statuses=frozenset({PENDING}))
 
-        rows = query_records(filters=filters, frontier=True).unwrap()
-        limited = query_records(filters=filters, frontier=True, limit=RecordLimit(1)).unwrap()
+        rows = query_records(filters=filters, scope=RecordQueryScope.frontier).unwrap()
+        limited = query_records(filters=filters, scope=RecordQueryScope.frontier, limit=RecordLimit(1)).unwrap()
 
         expected = [upstream.id] if bridge == "current" else [downstream.id, upstream.id]
         assert [row.record_id for row in rows] == expected
@@ -212,7 +249,9 @@ class TestQueryRecords:
         (project / "changes.py").write_text("print('a')\nprint('c')")
 
         with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            rows = query_records(mode=ModeName("default"), check_names=[CheckName("coverage")], frontier=True).unwrap()
+            rows = query_records(
+                mode=ModeName("default"), check_names=[CheckName("coverage")], scope=RecordQueryScope.frontier
+            ).unwrap()
 
         assert [row.record_id for row in rows] == [selected.id]
 
@@ -225,7 +264,7 @@ class TestQueryRecords:
         first, _, _ = queue((docs, "@/a", "@/b"), (review, "@/b", "@/c"), (coverage, "@/c", "@/d"))
 
         with workspace.scope(active.replace(checks=checks)):
-            rows = query_records(check_names=[docs, coverage], frontier=True).unwrap()
+            rows = query_records(check_names=[docs, coverage], scope=RecordQueryScope.frontier).unwrap()
 
         assert [row.record_id for row in rows] == [first.id]
 
@@ -233,7 +272,7 @@ class TestQueryRecords:
         oldest, newer, blocked = queue(("review", "@/a", "@/b"), ("audit", "@/x", "@/y"), ("review", "@/z", "@/a"))
         seed_completed_result(blocked.id, "passed", None)
 
-        rows = query_records(frontier=True).unwrap()
+        rows = query_records(scope=RecordQueryScope.frontier).unwrap()
 
         assert [row.record_id for row in rows] == [oldest.id, newer.id]
 
@@ -242,7 +281,7 @@ class TestQueryRecords:
         failure = CheckDatabaseError(path=project / "db.sqlite3", reason="unreadable")
         mocker.patch.object(storage, "current_record_pairs", return_value=Err([failure]))
 
-        assert query_records(frontier=True).unwrap_err() == [failure]
+        assert query_records(scope=RecordQueryScope.frontier).unwrap_err() == [failure]
         assert read_records() == before
 
     def test_empty_check_selection_leaves_cache_untouched(self) -> None:
@@ -274,12 +313,117 @@ class TestQueryRecords:
 
     def test_propagates_database_failure(self, project: PathInput, mocker: MockerFixture) -> None:
         failure = CheckDatabaseError(path=project / "db.sqlite3", reason="unreadable")
-        mocker.patch.object(storage, "current_record_details", return_value=Err([failure]))
+        mocker.patch.object(storage, "record_details", return_value=Err([failure]))
 
         assert query_records().unwrap_err() == [failure]
 
 
+class TestDeleteRecords:
+    @pytest.mark.parametrize("obsolete", [False, True])
+    def test_ignores_hidden_missing_and_wrong_scope_ids_without_changing_survivors(self, obsolete: bool) -> None:
+        current, previous, hidden, hidden_previous, _ = queue(
+            ("review", "@/a", "@/doc"),
+            ("review", "@/b", "@/doc"),
+            ("hidden", "@/a", "@/doc"),
+            ("hidden", "@/b", "@/doc"),
+            ("documentation", "@/b", "@/doc"),
+        )
+        for record in (previous, hidden_previous):
+            seed_completed_result(record.id, "retired", "retained")
+        inactive = [RecordId(previous.id), RecordId(hidden_previous.id)]
+        storage.apply(delete=(), deactivate=inactive, reactivate=(), enqueue=()).unwrap()
+        before = read_records()
+        ids = frozenset([RecordId(current.id), RecordId(hidden.id), RecordId(10**30), *inactive])
+        filters = RecordFilters(record_ids=ids)
+        selected = previous if obsolete else current
+
+        for expected in [1, 0]:
+            assert delete_records(filters=filters, obsolete=obsolete).unwrap() == expected
+            assert read_records() == [row for row in before if row.id != selected.id]
+
+    def test_intersects_checks_and_each_mode_policy_with_stored_filters(self, project: PathInput) -> None:
+        _, selected, _, _ = queue(
+            ("review", "@/a", "@/doc"),
+            ("documentation", "@/a", "@/doc"),
+            ("documentation", "@/b", "@/doc"),
+            ("coverage", "@/a", "@/test"),
+        )
+        before = read_records()
+        (project / "changes.py").write_text("print('a')")
+        filters = RecordFilters(sources=frozenset({ProjectPathId("@/a")}))
+
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            count = delete_records(
+                mode=ModeName("default"), relation_filters=[RelationId("docs_for")], filters=filters
+            ).unwrap()
+
+        assert count == 1
+        assert read_records() == [row for row in before if row.id != selected.id]
+
+    def test_empty_selection_matches_nothing_without_opening_storage(self, project: PathInput) -> None:
+        (project / "changes.py").touch()
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            assert delete_records(mode=ModeName("feature")).unwrap() == 0
+
+        assert not runtime_config.get().cache_dir.exists()
+
+    def test_selector_failure_leaves_every_check_intact(self, project: PathInput) -> None:
+        before = queue(("documentation", "@/a", "@/doc"), ("review", "@/a", "@/doc"))
+        (project / "changes.py").write_text("raise SystemExit(7)")
+
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            result = delete_records(mode=ModeName("default"))
+
+        assert result.is_err(FileSelectorFailed)
+        assert read_records() == before
+
+    def test_failed_write_returns_no_count(self, project: PathInput, mocker: MockerFixture) -> None:
+        before = queue(("documentation", "@/a", "@/doc"))
+        failure = CheckDatabaseError(path=project / "db.sqlite3", reason="write failed")
+        mocker.patch.object(storage, "delete_records", return_value=Err([failure]))
+
+        assert delete_records().unwrap_err() == [failure]
+        assert read_records() == before
+
+
+class TestDeleteUnconfiguredRecords:
+    def test_preserves_configured_checks_even_when_their_stored_status_was_removed(self) -> None:
+        hidden, configured, _ = queue(
+            ("hidden", "@/a", "@/doc"), ("review", "@/a", "@/doc"), ("coverage", "@/b", "@/test")
+        )
+        seed_completed_result(configured.id, "retired", "details")
+        before = read_records()
+
+        assert delete_unconfigured_records().unwrap() == 1
+        assert read_records() == [row for row in before if row.id != hidden.id]
+
+    def test_no_configured_checks_removes_every_record(self) -> None:
+        queue(("review", "@/a", "@/doc"), ("coverage", "@/b", "@/test"))
+
+        with workspace.scope(construct_workspace(Config(version=3))):
+            assert delete_unconfigured_records().unwrap() == 2
+        assert read_records() == []
+
+
 class TestSelectRecords:
+    def test_pending_filter_cannot_match_an_obsolete_result(self) -> None:
+        _, obsolete = queue(("review", "@/a", "@/doc"), ("review", "@/b", "@/doc"))
+        seed_completed_result(obsolete.id, "passed", None)
+        storage.apply(delete=(), deactivate=[RecordId(obsolete.id)], reactivate=(), enqueue=()).unwrap()
+        before = read_records()
+
+        rows = _select_records(
+            mode=None,
+            check_names=(),
+            relation_filters=(),
+            filters=RecordFilters(statuses=frozenset({PENDING})),
+            storage_limit=RecordLimit(1),
+            obsolete=True,
+        ).unwrap()
+
+        assert rows == []
+        assert read_records() == before
+
     @pytest.mark.parametrize(
         ("mode", "paths", "expected"),
         [
@@ -336,7 +480,7 @@ class TestOrderRecords:
     def test_pending_records_keep_queue_order_across_checks(self) -> None:
         pending = queue(("review", "@/a", "@/doc"), ("audit", "@/a", "@/doc"))
         checks = workspace.get().checks
-        rows = storage.current_record_details(checks).unwrap()
+        rows = storage.record_details(checks).unwrap()
 
         _order_records(rows, checks)
 
@@ -359,7 +503,7 @@ class TestOrderRecords:
                 seed_completed_result(row.id, status, None)
         before = read_records()
         checks = workspace.get().checks
-        rows = storage.current_record_details(checks).unwrap()
+        rows = storage.record_details(checks).unwrap()
 
         _order_records(rows, checks)
 

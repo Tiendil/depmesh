@@ -32,7 +32,7 @@ The following modules are its direct children.
   Callers MUST be able to share the fileset discovery cache between these operations within a single selection.
 - `depmesh.checks` owns file selector definitions, check definitions, and check mode resolution.
   It MUST represent the immutable record identity and the integer record ID as distinct types.
-  It owns the shared types for stored record details and filters on stored values.
+  It owns the shared types for record query scope, stored record details and filters on stored values.
   It validates each check's references to relations, other checks, and file selectors.
   It resolves a requested mode across the supplied checks.
   Mode resolution MUST remain independent of the active workspace and file selector cache.
@@ -73,9 +73,12 @@ The following modules are its direct children.
   [Result updates](../behavior/check_records.md#recording-results) MUST share record selection with queries.
   The module MUST validate explicit record IDs and allowed statuses, determine which statuses or reports change and submit only those changes together.
   It MUST return the changed record count only after the changes succeed.
+  [Filtered deletion](../behavior/check_records.md#deleting-records) MUST share check and mode selection with queries and request the same current or obsolete records.
+  For deletion of hidden records, the module MUST supply the complete set of configured check names to preserve.
   The module MUST remain independent of command invocation, output and database representation.
 - `depmesh.storage` owns the [check record database](./storage.md), including cache access and transactions.
   It reads stored pairs and records and applies the record changes requested by its caller.
+  It deletes matching records or records outside a supplied set of checks and returns the committed removal count.
   It counts matching current records by check and status.
   It supplies current record IDs and canonical endpoints by check without storing or computing precedence.
   It MUST remain independent of `depmesh.check_records`, the active workspace, CLI and output.
@@ -84,7 +87,7 @@ The following modules are its direct children.
   It coordinates fileset listing and inspection.
   It invokes `depmesh.check_records` and orders statuses for both scan statistics and record summaries.
   For record queries it combines stored details with the active check and canonical relation descriptions.
-  It normalizes the same record filters for summaries, queries and updates and submits the result update acknowledgement.
+  It normalizes the shared record filters and submits acknowledgements for result updates and deletions.
   It MUST NOT access storage directly.
   It MUST NOT parse CLI arguments, select the output protocol, or write output.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.

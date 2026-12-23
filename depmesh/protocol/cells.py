@@ -226,6 +226,10 @@ def check_mark_cell(records_changed: RecordCount) -> ContentCell:
     return ContentCell(kind="check_mark", meta={"type": "check_mark", "records_changed": records_changed})
 
 
+def check_delete_cell(records_removed: RecordCount) -> ContentCell:
+    return ContentCell(kind="check_delete", meta={"type": "check_delete", "records_removed": records_removed})
+
+
 class CheckRecordContext(BaseEntity):
     """The check description and canonical relation shared by its records."""
 

@@ -125,24 +125,39 @@ def _selection_parameters(selections: Mapping[CheckName, CheckFileSelection] | N
     }
 
 
-def _matching_current_records(
+def _matching_records(
     checks: Collection[CheckName],
     filters: RecordFilters,
     selections: Mapping[CheckName, CheckFileSelection] | None,
     *,
+    obsolete: bool,
     select: LiteralString,
 ) -> tuple[str, dict[str, str | None]]:
-    """Apply a fixed SELECT to the same filtered records for detail reads and grouped counts."""
+    """Share the exact set of matches between record details, counts and deletion."""
     query = ["""
         WITH selected_paths AS (
             SELECT CAST(s.key AS INTEGER) AS check_id, p.value AS path_id
             FROM json_each(:mode_paths) AS s, json_each(s.value) AS p
-        ), matches AS (
-            SELECT r.*
+        ), eligible AS (
+        """]
+    if obsolete:
+        query.append("""
+            SELECT * FROM check_records
+            WHERE id NOT IN (SELECT record_id FROM current_records)
+            """)
+    else:
+        # Use the current mapping's indexes even when a pair has many retained versions.
+        query.append("""
+            SELECT c.record_id AS id, c.check_id, c.source_id, c.target_id,
+                   r.source_digest, r.target_digest, r.status_id, r.updated_at
             FROM current_records AS c
             JOIN check_records AS r ON r.id = c.record_id
+            """)
+    query.append("""
+        ), matches AS (
+            SELECT * FROM eligible AS c
             WHERE c.check_id IN (SELECT value FROM json_each(:checks))
-        """]
+        """)
     # Direct predicates let SQLite use the record ID and endpoint indexes.
     parameters = _selection_parameters(selections)
     parameters["checks"] = _catalog_ids(checks)
@@ -153,10 +168,10 @@ def _matching_current_records(
         query.append("AND c.target_id IN (SELECT value FROM json_each(:targets))")
         parameters["targets"] = _catalog_ids(filters.targets)
     if filters.statuses:
-        query.append("AND r.status_id IN (SELECT value FROM json_each(:statuses))")
+        query.append("AND c.status_id IN (SELECT value FROM json_each(:statuses))")
         parameters["statuses"] = _catalog_ids(filters.statuses)
     if filters.record_ids:
-        query.append("AND c.record_id IN (SELECT value FROM json_each(:records))")
+        query.append("AND c.id IN (SELECT value FROM json_each(:records))")
         parameters["records"] = json.dumps(list(filters.record_ids))
     query.append("""
               AND (
@@ -185,10 +200,11 @@ def current_record_counts(
     """Count matching current records by check and stored status, omitting empty groups."""
     db = get_database().unwrap()
     try:
-        query, parameters = _matching_current_records(
+        query, parameters = _matching_records(
             checks,
             filters,
             selections,
+            obsolete=False,
             select="SELECT check_id, status_id, count(*) FROM matches GROUP BY check_id, status_id",
         )
         rows = db.execute(query, parameters)
@@ -203,21 +219,23 @@ def current_record_counts(
 
 
 @unwrap_to_error
-def current_record_details(
+def record_details(
     checks: Collection[CheckName],
     *,
     filters: RecordFilters = RecordFilters(),
     selections: Mapping[CheckName, CheckFileSelection] | None = None,
+    obsolete: bool = False,
     limit: RecordLimit | None = None,
 ) -> Result[list[RecordDetails]]:
-    """Read current records in queue order. Checks without a selection have no mode restriction."""
+    """Read current or obsolete records in update time and record ID order."""
     db = get_database().unwrap()
     try:
         words = get_catalog().words
-        query, parameters = _matching_current_records(
+        query, parameters = _matching_records(
             checks,
             filters,
             selections,
+            obsolete=obsolete,
             select="""
             SELECT r.id, r.check_id, r.source_id, r.source_digest IS NULL,
                    r.target_id, r.target_digest IS NULL, r.status_id, p.report
@@ -391,6 +409,44 @@ def apply(
     return _write(write)
 
 
+def delete_records(
+    checks: Collection[CheckName],
+    *,
+    filters: RecordFilters = RecordFilters(),
+    selections: Mapping[CheckName, CheckFileSelection] | None = None,
+    obsolete: bool = False,
+) -> Result[RecordCount]:
+    """Delete the matching versions and let their mappings and reports cascade."""
+
+    def write(db: Database) -> RecordCount:
+        query, parameters = _matching_records(
+            checks,
+            filters,
+            selections,
+            obsolete=obsolete,
+            select="DELETE FROM check_records WHERE id IN (SELECT id FROM matches)",
+        )
+        db.execute(query, parameters)
+        # A statement starting with WITH has no cursor row count. Exclude cascaded deletions.
+        (removed,) = db.execute("SELECT changes()").fetchone()
+        return RecordCount(removed)
+
+    return _write(write)
+
+
+def delete_records_except(checks: Collection[CheckName]) -> Result[RecordCount]:
+    """Keep all versions for the supplied check names and delete every other record."""
+
+    def write(db: Database) -> RecordCount:
+        cursor = db.execute(
+            "DELETE FROM check_records WHERE check_id NOT IN (SELECT value FROM json_each(:checks))",
+            {"checks": _catalog_ids(checks)},
+        )
+        return RecordCount(cursor.rowcount)
+
+    return _write(write)
+
+
 def update_results(status: CheckStatus, reports: Mapping[RecordId, CheckReport | None]) -> Result[None]:
     """Apply the new status and final reports for the records that changed."""
     if not reports:
@@ -419,18 +475,18 @@ def update_results(status: CheckStatus, reports: Mapping[RecordId, CheckReport |
 
 
 @unwrap_to_error
-def _write(operation: Callable[[Database], None]) -> Result[None]:
+def _write[T](operation: Callable[[Database], T]) -> Result[T]:
     """Discard cached catalog IDs on rollback, including after an unexpected failure."""
     db = get_database().unwrap()
     try:
         with db.atomic():
-            operation(db)
+            result = operation(db)
     except BaseException as error:
         storage.get().catalog = None
         if not isinstance(error, sqlite3.DatabaseError):
             raise
         return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
-    return Ok(None)
+    return Ok(result)
 
 
 def _queue_timestamp(pending: int, requeued: Collection[RecordId] = ()) -> int:

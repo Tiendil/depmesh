@@ -16,7 +16,7 @@ Changing either root MUST select independent records and a separate queue.
 
 Only records whose check name appears in the active configuration are visible.
 A scan MUST leave hidden records unchanged, including their queue positions.
-Restoring a check definition MUST make its records visible again.
+Restoring a check definition MUST make its retained records visible again.
 Filtering out a configured check or selecting a mode it lacks MUST NOT hide its records.
 
 For each check name and ordered pair of paths, at most one record MAY be current.
@@ -86,7 +86,10 @@ Making a result obsolete or current MUST NOT count as a removal or creation.
 
 ## Record selection
 
-Summaries, queries and result updates MUST select each matching [visible current record](#visibility-and-currency) once, including records from earlier scans.
+Record filters MUST select each matching [visible record](#visibility-and-currency) once, including records from earlier scans.
+Summaries and result updates MUST select only current records.
+Queries and filtered deletions MUST select current records by default and only obsolete records when explicitly requested.
+An obsolete selection MAY match several completed records for the same check and canonical pair, each with a different record identity.
 Selection MUST NOT discover relation pairs, observe file versions or run checkers.
 
 Without a mode, Depmesh MUST [filter configured checks by name and relation](./config.md#filtering-checks-by-name-and-relation) without resolving modes or running file selectors.
@@ -120,6 +123,7 @@ The summary MUST leave records, reports and queue order unchanged.
 
 A query MUST return the [selected records](#record-selection) in processing order, restricted to the [frontier](#frontier) only when requested.
 It MUST leave the records, reports and queue order unchanged.
+Only a query of current records MAY request the frontier.
 
 ### Frontier
 
@@ -189,3 +193,23 @@ If selection, validation or persistence fails, the records, reports and queue or
 **Example:** Records 1 and 2 have results and records 3 and 4 are pending in that order.
 Marking records 2, 3 and 1 as pending changes two records and produces the queue 3, 4, 1, 2.
 Repeating the update changes zero records.
+
+## Deleting records
+
+Filtered deletion MUST remove exactly the records a query with the same [record filters](#record-selection) would select at the time of deletion.
+An explicit record ID that is absent, hidden or outside the selected set MUST match nothing without preventing other matches.
+Deleting a current record MUST leave any obsolete results for the same pair unchanged.
+Deleting an obsolete record MUST leave the current record unchanged.
+
+A separate request to delete records of unconfigured checks MUST remove every record whose check name is absent from the active configuration.
+It MUST include hidden pending records and both current and obsolete results.
+It MUST preserve every record of configured checks, including results with removed statuses.
+
+Either operation MUST remove each selected record together with its report and any place in the queue.
+It MUST preserve all other records and the relative order of surviving pending records.
+All removals MUST take effect together.
+If selection or persistence fails, the records, reports and queue order MUST remain unchanged.
+On success, the operation MUST return the number of records removed, including zero when nothing matched.
+
+If a later scan discovers a deleted [record identity](./config.md#check-record-identity), it MUST queue a new pending record with a fresh record ID.
+It MUST NOT reuse the deleted result.

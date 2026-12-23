@@ -41,7 +41,7 @@ def mark_records(
     # A current record may have been excluded by another filter, such as --status pending on a retry.
     missing = filters.record_ids.difference(record.record_id for record in records)
     if missing and checks:
-        visible = storage.current_record_details(checks, filters=RecordFilters(record_ids=missing)).unwrap()
+        visible = storage.record_details(checks, filters=RecordFilters(record_ids=missing)).unwrap()
         missing = missing.difference(record.record_id for record in visible)
     errors: EnvironmentErrors = [RecordNotCurrent(record_id=record_id) for record_id in sorted(missing)]
     for name in dict.fromkeys(record.check for record in records):

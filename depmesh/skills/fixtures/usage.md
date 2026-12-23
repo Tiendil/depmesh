@@ -119,7 +119,7 @@ Repeat the scan with unchanged inputs and the same cache. The pair stays pending
 
 ## Summarize Check Records
 
-`checks summary` counts current records of configured checks across scans in the selected cache. It leaves the queue unchanged. Use the same filters as `checks query` to count the records you would see before applying `--frontier` or `--limit`.
+`checks summary` counts current records of configured checks across scans in the selected cache. It leaves the queue unchanged. Use the same filters as a query of current records to count the matches before applying `--frontier` or `--limit`.
 
 ```bash
 depmesh -p llm checks summary
@@ -141,7 +141,7 @@ For the single pending pair in the scan example, the last command with `-p autom
 
 ## Query Check Records
 
-`checks query` reads current records for configured checks across all scans in the selected cache. It leaves the queue unchanged. File states reflect the last scan of each pair. A file edit alone does not update a record.
+`checks query` reads current records for configured checks across all scans in the selected cache by default. It leaves the queue unchanged. File states reflect the scan that matched each record. A file edit alone does not update a record.
 
 ```bash
 depmesh -p llm checks query --status pending --limit 10
@@ -209,7 +209,7 @@ depmesh -p automation checks mark failed --record 1 --status pending --report "M
 
 `records_changed` counts records whose status or report changed. Repeating this command returns zero because the record is no longer pending. Repeating an identical result also leaves its age unchanged.
 
-Use the same filters as `checks query`. The options `--frontier` and `--limit` apply only to `checks query`. To update just the records you reviewed, repeat `--record` with their IDs.
+Use the same filters as a query of current records. The options `--frontier` and `--limit` apply only to `checks query`. To update just the records you reviewed, repeat `--record` with their IDs.
 
 **Batch records that share a result.** Repeat `--record` in one command so the CLI starts only once. In one benchmark, marking ten IDs together was about 10× faster than running ten commands. This example marks two reviewed records that both passed.
 
@@ -230,6 +230,42 @@ depmesh -p llm checks mark pending --record 1
 ```
 
 Requeued records go to the end of the queue in ascending record ID order. Already pending records keep their positions.
+
+## Preview and Delete Check Records
+
+`checks delete` permanently removes matching records and their reports **without confirmation**. For configured checks, preview the selection with `checks query` in the same project and cache. Use the same filters and omit `--all` from the query. Each command evaluates its filters independently, including any mode selectors.
+
+To delete only reviewed records, repeat `--record` with their IDs. Depmesh skips missing, hidden or otherwise excluded IDs and still deletes every matching record. The query options `--limit` and `--frontier` cannot restrict a deletion.
+
+By default, both commands select current records of configured checks. For example, to clear pending work while keeping completed results, use these commands.
+
+```bash
+depmesh -p llm checks query --status pending
+depmesh -p llm checks delete --status pending
+```
+
+Add `--outdated` to both commands to select only obsolete results retained for reuse. Several versions of the same pair can have different record IDs. Summaries, marking and the frontier cover only current records.
+
+For a separate example, start with record 1 still marked `failed`. Edit `src/app.py` and scan again. Record 1 becomes obsolete. Preview it and remove it while keeping its replacement.
+
+```bash
+depmesh -p llm checks query --outdated --record 1
+depmesh -p automation checks delete --outdated --record 1
+```
+
+```jsonl
+{"content":null,"id":"<id>","records_removed":1,"type":"check_delete"}
+```
+
+`records_removed` counts deleted records. Repeating the deletion returns zero. If a later scan finds the deleted inputs again, it queues a fresh pending record with a new ID.
+
+To invalidate a checker's results after changing the checker, mark its current records pending and delete its obsolete results. Use the same `--check` filter for both commands.
+
+Supply a filter or `--all`. A mode alone counts as a filter. Use `--all` without a mode to remove all visible current records, or `--outdated` alone to remove all visible obsolete results. Other filters narrow either selection. If selection or deletion fails, the entire batch stays unchanged.
+
+**Hidden records** belong to checks absent from the selected configuration. Ordinary queries and deletions skip them. Restoring a check makes its retained records visible again.
+
+`depmesh -p llm checks delete --unconfigured` removes every hidden record, including pending work and obsolete results, even for temporarily absent checks. Use `--unconfigured` alone. With no checks configured, it deletes every check record in the selected project and cache.
 
 ## Clean the Cache
 

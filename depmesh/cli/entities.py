@@ -95,7 +95,23 @@ AllRecordsOption = Annotated[
     bool,
     typer.Option(
         "--all",
-        help="Select all visible current records subject to other filters. Cannot be combined with --mode.",
+        help="Select all visible records in this scope. Other filters still apply. Cannot be combined with --mode.",
+    ),
+]
+
+OutdatedOption = Annotated[
+    bool,
+    typer.Option(
+        "--outdated",
+        help="Select only obsolete results retained for configured checks. Omit to select current records.",
+    ),
+]
+
+UnconfiguredOption = Annotated[
+    bool,
+    typer.Option(
+        "--unconfigured",
+        help="Use alone to delete all records of checks absent from this configuration, including pending work.",
     ),
 ]
 

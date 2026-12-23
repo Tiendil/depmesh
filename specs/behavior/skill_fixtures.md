@@ -45,6 +45,8 @@ Usage MUST describe:
 - how to request the [frontier](./check_records.md#frontier), choose which records count as unresolved and interpret dependencies through nonmatching records.
 - how to interpret canonical endpoints, stored file states and record IDs in query results.
 - how to preview a selection, mark results with optional reports, interpret the changed count and return records to the queue.
+- how to preview and delete current or obsolete records, interpret the removal count and prevent reuse of a deleted result.
+- which records `checks delete --unconfigured` removes, including when a check is temporarily absent.
 - how project roots and `--cache-dir` select queues.
 - what `cache clean` removes by default, with `--global` and with `--all`.
 - missing dependency markers in text output and file state in automation records.

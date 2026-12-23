@@ -34,20 +34,22 @@ from depmesh.storage.records import (
     _catalog_ids,
     _enqueue,
     _id_for,
-    _matching_current_records,
+    _matching_records,
     _queue_timestamp,
     _read_current_records,
     _selection_parameters,
     _write,
     apply,
     current_record_counts,
-    current_record_details,
     current_record_pairs,
     current_records,
+    delete_records,
+    delete_records_except,
     differing_current_records,
     find,
     get_catalog,
     known_pairs,
+    record_details,
     update_results,
 )
 from depmesh.storage.tests.helpers import database_path, read_records, seed_completed_result, storage_scope
@@ -233,15 +235,15 @@ class TestSelectionParameters:
         assert json.loads(parameters["target_only"] or "null") == [ids[REVIEW]]
 
 
-class TestMatchingCurrentRecords:
+class TestMatchingRecords:
     def test_intersects_checks_with_filters_and_each_checks_selection(self) -> None:
         queue(FIRST, SECOND, FIRST.replace(source=ProjectPathId("@/other")), FIRST.replace(check=AUDIT))
         first = read_records()[0]
         selection = CheckFileSelection(paths=frozenset({FIRST.target}), policy=PairSelectionPolicy.target)
         filters = RecordFilters(sources=frozenset({FIRST.source}))
 
-        query, parameters = _matching_current_records(
-            [REVIEW], filters, {REVIEW: selection}, select="SELECT id FROM matches"
+        query, parameters = _matching_records(
+            [REVIEW], filters, {REVIEW: selection}, obsolete=False, select="SELECT id FROM matches"
         )
 
         assert list(get_database().unwrap().execute(query, parameters)) == [(first.id,)]
@@ -291,11 +293,15 @@ class TestCurrentRecordCounts:
         assert isinstance(error.cause, sqlite3.DatabaseError)
 
 
-class TestCurrentRecordDetails:
+class TestRecordDetails:
+    @pytest.mark.parametrize("obsolete", [False, True])
     @pytest.mark.parametrize("lookup", ["record", "source", "target"])
-    def test_selective_lookup_skips_unrelated_pairs_in_the_same_check(self, lookup: str) -> None:
+    def test_selective_lookup_skips_unrelated_pairs_in_the_same_check(self, lookup: str, obsolete: bool) -> None:
         queue(FIRST)
         (first,) = read_records()
+        if obsolete:
+            seed_completed_result(first.id, "failed", "details")
+            apply(delete=(), deactivate=[RecordId(first.id)], reactivate=(), enqueue=()).unwrap()
         filters = {
             "record": RecordFilters(record_ids=frozenset({RecordId(first.id)})),
             "source": RecordFilters(sources=frozenset({FIRST.source})),
@@ -313,7 +319,7 @@ class TestCurrentRecordDetails:
 
             connection.set_progress_handler(count_step, 1)
             try:
-                (row,) = current_record_details([REVIEW], filters=filters).unwrap()
+                (row,) = record_details([REVIEW], filters=filters, obsolete=obsolete).unwrap()
             finally:
                 connection.set_progress_handler(None, 0)
             assert row.record_id == first.id
@@ -349,7 +355,7 @@ class TestCurrentRecordDetails:
         selection = CheckFileSelection(paths=frozenset({FIRST.source, FIRST.target}), policy=policy)
         fetched = mocker.patch.object(get_database().unwrap().conn, "row_factory", side_effect=lambda _, row: row)
 
-        rows = current_record_details([REVIEW, REVIEW], selections={REVIEW: selection}).unwrap()
+        rows = record_details([REVIEW, REVIEW], selections={REVIEW: selection}).unwrap()
 
         assert [row.record_id for row in rows] == [before[i].id for i in indices]
         assert fetched.call_count == len(indices)
@@ -364,7 +370,7 @@ class TestCurrentRecordDetails:
             AUDIT: CheckFileSelection(paths=None, policy=PairSelectionPolicy.both),
         }
 
-        rows = current_record_details([third, REVIEW, AUDIT], selections=selections).unwrap()
+        rows = record_details([third, REVIEW, AUDIT], selections=selections).unwrap()
 
         assert [row.check for row in rows] == [AUDIT, third]
 
@@ -381,9 +387,7 @@ class TestCurrentRecordDetails:
         filters = RecordFilters(sources=frozenset({FIRST.source}), statuses=frozenset({PENDING}))
         fetched = mocker.patch.object(get_database().unwrap().conn, "row_factory", side_effect=lambda _, row: row)
 
-        rows = current_record_details(
-            [AUDIT, REVIEW], selections=selections, filters=filters, limit=RecordLimit(3)
-        ).unwrap()
+        rows = record_details([AUDIT, REVIEW], selections=selections, filters=filters, limit=RecordLimit(3)).unwrap()
 
         assert [row.record_id for row in rows] == [before[1].id, before[4].id]
         assert fetched.call_count == 2
@@ -397,7 +401,7 @@ class TestCurrentRecordDetails:
         filters = RecordFilters(statuses=frozenset({PENDING}), targets=frozenset({SECOND.target}))
         fetched = mocker.patch.object(get_database().unwrap().conn, "row_factory", side_effect=lambda _, row: row)
 
-        rows = current_record_details([AUDIT, REVIEW], filters=filters, limit=RecordLimit(limit)).unwrap()
+        rows = record_details([AUDIT, REVIEW], filters=filters, limit=RecordLimit(limit)).unwrap()
 
         assert [(row.check, row.target) for row in rows] == [(check, SECOND.target) for check in expected]
         assert fetched.call_count == len(expected)
@@ -411,7 +415,7 @@ class TestCurrentRecordDetails:
         seed_completed_result(first.id, " needs review ", report)
         before = read_records()
 
-        rows = current_record_details([AUDIT, REVIEW, AUDIT, CheckName("unknown")]).unwrap()
+        rows = record_details([AUDIT, REVIEW, AUDIT, CheckName("unknown")]).unwrap()
 
         assert rows == [
             RecordDetails(
@@ -447,7 +451,7 @@ class TestCurrentRecordDetails:
         ]
         assert read_records() == before
 
-    def test_excludes_obsolete_results_and_other_checks_even_for_explicit_ids(self) -> None:
+    def test_selects_only_requested_checks_and_versions_even_for_explicit_ids(self) -> None:
         queue(FIRST, FIRST.replace(check=AUDIT))
         first, second = read_records()
         seed_completed_result(first.id, "failed", "retained")
@@ -457,9 +461,12 @@ class TestCurrentRecordDetails:
         filters = RecordFilters(record_ids=frozenset({RecordId(first.id), RecordId(second.id)}))
         before = read_records()
 
-        assert current_record_details([]).unwrap() == []
-        assert current_record_details([REVIEW], filters=filters).unwrap() == []
-        (replacement,) = current_record_details([REVIEW]).unwrap()
+        assert record_details([]).unwrap() == []
+        assert record_details([REVIEW], filters=filters).unwrap() == []
+        (obsolete,) = record_details([REVIEW], filters=filters, obsolete=True).unwrap()
+        assert (obsolete.record_id, obsolete.status, obsolete.report) == (first.id, "failed", "retained")
+        assert (obsolete.source_state, obsolete.target_state) == (FileState.missing, FileState.present)
+        (replacement,) = record_details([REVIEW]).unwrap()
         assert replacement.record_id not in {first.id, second.id}
         assert replacement.status == PENDING
         assert replacement.report is None
@@ -478,7 +485,7 @@ class TestCurrentRecordDetails:
         before = read_records()
 
         def ids(selected: RecordFilters) -> list[int]:
-            return [row.record_id for row in current_record_details([REVIEW, AUDIT], filters=selected).unwrap()]
+            return [row.record_id for row in record_details([REVIEW, AUDIT], filters=selected).unwrap()]
 
         assert ids(filters) == [second.id, first.id]
         assert ids(filters.replace(statuses=frozenset({PENDING}))) == [second.id]
@@ -494,7 +501,7 @@ class TestCurrentRecordDetails:
         assert read_records() == before
 
     def test_reports_read_failure(self, unreadable_database: None) -> None:
-        (error,) = current_record_details([REVIEW]).unwrap_err()
+        (error,) = record_details([REVIEW]).unwrap_err()
 
         assert isinstance(error, CheckDatabaseError)
         assert error.path == database_path()
@@ -741,6 +748,106 @@ class TestApply:
         assert read_records() == []
         assert get_catalog().ids == {}
         assert get_catalog().words == {}
+
+
+class TestDeleteRecords:
+    def test_counts_only_matching_records_and_removes_their_reports_and_mappings(self) -> None:
+        queue(FIRST, SECOND, FIRST.replace(check=AUDIT), FIRST.replace(source=ProjectPathId("@/another")))
+        first, _, _, _ = read_records()
+        seed_completed_result(first.id, "failed", "details")
+        before = read_records()
+        selection = CheckFileSelection(
+            paths=frozenset({FIRST.source, FIRST.target}), policy=PairSelectionPolicy.source
+        )
+        filters = RecordFilters(targets=frozenset({FIRST.target}))
+
+        assert delete_records([REVIEW, REVIEW], selections={REVIEW: selection}, filters=filters).unwrap() == 1
+
+        assert read_records() == [row for row in before if row.id != first.id]
+        with closing(sqlite3.connect(database_path())) as connection:
+            assert connection.execute("SELECT record_id FROM check_reports").fetchall() == []
+            mapping = connection.execute("SELECT * FROM current_records WHERE record_id = ?", (first.id,)).fetchone()
+            assert mapping is None
+
+    def test_deletes_multiple_obsolete_versions_for_one_pair_without_removing_the_replacement(self) -> None:
+        queue(FIRST, SECOND)
+        versions: list[RecordId] = []
+        for replacement in [FIRST.replace(target_digest=None), FIRST.replace(source_digest=EMPTY)]:
+            (record,) = current_records([REVIEW], paths=[FIRST.target]).unwrap().values()
+            record_id = record.id
+            versions.append(record_id)
+            seed_completed_result(record_id, " retired ", "details")
+            apply(delete=(), deactivate=[record_id], reactivate=(), enqueue=[replacement]).unwrap()
+        before = read_records()
+        filters = RecordFilters(statuses=frozenset({CheckStatus(" retired ")}))
+
+        assert [row.record_id for row in record_details([REVIEW], obsolete=True).unwrap()] == versions
+        assert delete_records([REVIEW], filters=filters, obsolete=True).unwrap() == 2
+        assert delete_records([REVIEW], filters=filters, obsolete=True).unwrap() == 0
+        assert read_records() == [row for row in before if row.id not in versions]
+
+    @pytest.mark.parametrize(
+        "filters",
+        [
+            RecordFilters(statuses=frozenset({CheckStatus("unknown")})),
+            RecordFilters(sources=frozenset({ProjectPathId("@/unknown")})),
+            RecordFilters(targets=frozenset({ProjectPathId("@/unknown")})),
+        ],
+    )
+    def test_unknown_values_do_not_widen_a_selection(self, filters: RecordFilters) -> None:
+        queue(FIRST)
+        before = read_records()
+
+        assert delete_records([REVIEW], filters=filters).unwrap() == 0
+        assert read_records() == before
+
+    def test_interrupted_deletion_rolls_back_changes_and_can_be_retried(self) -> None:
+        queue(FIRST, SECOND)
+        seed_completed_result(read_records()[0].id, "failed", "details")
+        before = read_records()
+        connection = get_database().unwrap().conn
+        initial = connection.total_changes
+        connection.set_progress_handler(lambda: int(connection.total_changes > initial), 1)
+        try:
+            result = delete_records([REVIEW])
+        finally:
+            connection.set_progress_handler(None, 0)
+
+        (error,) = result.unwrap_err()
+        assert isinstance(error, CheckDatabaseError)
+        assert error.path == database_path()
+        assert isinstance(error.cause, sqlite3.DatabaseError)
+        assert read_records() == before
+        assert delete_records([REVIEW]).unwrap() == 2
+        assert read_records() == []
+
+
+class TestDeleteRecordsExcept:
+    def test_removes_current_and_obsolete_records_only_for_checks_outside_the_set(self) -> None:
+        queue(FIRST, SECOND, FIRST.replace(check=AUDIT), SECOND.replace(check=AUDIT))
+        obsolete, completed, retained, _ = read_records()
+        for row in [obsolete, completed, retained]:
+            seed_completed_result(row.id, "failed", "details")
+        apply(
+            delete=(),
+            deactivate=[RecordId(obsolete.id), RecordId(retained.id)],
+            reactivate=(),
+            enqueue=[FIRST.replace(target_digest=None)],
+        ).unwrap()
+        before = read_records()
+
+        assert delete_records_except([AUDIT, CheckName("unknown")]).unwrap() == 3
+        assert read_records() == [row for row in before if row.check == AUDIT]
+        assert delete_records_except([]).unwrap() == 2
+        assert read_records() == []
+        assert delete_records_except([]).unwrap() == 0
+
+    def test_reports_database_failure(self, unreadable_database: None) -> None:
+        (error,) = delete_records_except([]).unwrap_err()
+
+        assert isinstance(error, CheckDatabaseError)
+        assert error.path == database_path()
+        assert isinstance(error.cause, sqlite3.DatabaseError)
 
 
 class TestWrite:
