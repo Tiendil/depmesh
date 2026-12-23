@@ -2,18 +2,17 @@
 
 ```toml donna
 kind = "donna.lib.workflow"
-start_operation_id = "intro"
+start = "run_autoflake_script()"
+hints = ["intro"]
 ```
 
 Format Depmesh’s Python code, check formatting, module boundaries, spelling, code conventions and types, then run the tests.
 
-## Introduction
+## Repair conventions
 
 ```toml donna
 id = "intro"
-kind = "donna.lib.output"
-fsm_mode = "start"
-next_operation_id = "run_autoflake_script"
+kind = "donna.lib.hint"
 ```
 
 {{ donna.lib.include("@/.harness/workflows/polish/conventions.md") }}
@@ -23,9 +22,8 @@ next_operation_id = "run_autoflake_script"
 ```toml donna
 id = "run_autoflake_script"
 kind = "donna.lib.run_script"
-save_stdout_to = "autoflake_output"
-goto_on_success = "run_isort_script"
-goto_on_failure = "fix_autoflake"
+on_success = "run_isort_script()"
+on_failure = "fix_autoflake(output=stdout)"
 ```
 
 ```bash donna script
@@ -39,22 +37,21 @@ mise run format:depmesh:autoflake 2>&1
 ```toml donna
 id = "fix_autoflake"
 kind = "donna.lib.request_action"
+vars.output.type = "string"
+contract.inputs = ["output"]
 ```
 
-```
-{{ donna.lib.task_variable("autoflake_output") }}
-```
+{{ donna.lib.task_variable("output") | quote("md_fence", "text") }}
 
-{{ donna.lib.goto("run_autoflake_script") }}
+Fix the Autoflake issues, then choose the completion command for `{{ donna.lib.goto("run_autoflake_script") }}` to rerun the checks.
 
 ## Run isort
 
 ```toml donna
 id = "run_isort_script"
 kind = "donna.lib.run_script"
-save_stdout_to = "isort_output"
-goto_on_success = "run_black_script"
-goto_on_failure = "fix_isort"
+on_success = "run_black_script()"
+on_failure = "fix_isort(output=stdout)"
 ```
 
 ```bash donna script
@@ -68,22 +65,21 @@ mise run format:depmesh:isort 2>&1
 ```toml donna
 id = "fix_isort"
 kind = "donna.lib.request_action"
+vars.output.type = "string"
+contract.inputs = ["output"]
 ```
 
-```
-{{ donna.lib.task_variable("isort_output") }}
-```
+{{ donna.lib.task_variable("output") | quote("md_fence", "text") }}
 
-{{ donna.lib.goto("run_autoflake_script") }}
+Fix the import order reported by isort, then choose the completion command for `{{ donna.lib.goto("run_autoflake_script") }}` to rerun the checks.
 
 ## Run Black
 
 ```toml donna
 id = "run_black_script"
 kind = "donna.lib.run_script"
-save_stdout_to = "black_output"
-goto_on_success = "check_format_script"
-goto_on_failure = "fix_black"
+on_success = "check_format_script()"
+on_failure = "fix_black(output=stdout)"
 ```
 
 ```bash donna script
@@ -97,22 +93,21 @@ mise run format:depmesh:black 2>&1
 ```toml donna
 id = "fix_black"
 kind = "donna.lib.request_action"
+vars.output.type = "string"
+contract.inputs = ["output"]
 ```
 
-```
-{{ donna.lib.task_variable("black_output") }}
-```
+{{ donna.lib.task_variable("output") | quote("md_fence", "text") }}
 
-{{ donna.lib.goto("run_autoflake_script") }}
+Fix the Black formatting issues, then choose the completion command for `{{ donna.lib.goto("run_autoflake_script") }}` to rerun the checks.
 
 ## Check formatting
 
 ```toml donna
 id = "check_format_script"
 kind = "donna.lib.run_script"
-save_stdout_to = "format_output"
-goto_on_success = "run_tach_script"
-goto_on_failure = "fix_format"
+on_success = "run_tach_script()"
+on_failure = "fix_format(output=stdout)"
 ```
 
 ```bash donna script
@@ -126,22 +121,21 @@ mise run check:format 2>&1
 ```toml donna
 id = "fix_format"
 kind = "donna.lib.request_action"
+vars.output.type = "string"
+contract.inputs = ["output"]
 ```
 
-```
-{{ donna.lib.task_variable("format_output") }}
-```
+{{ donna.lib.task_variable("output") | quote("md_fence", "text") }}
 
-{{ donna.lib.goto("run_autoflake_script") }}
+Fix the formatting issues, then choose the completion command for `{{ donna.lib.goto("run_autoflake_script") }}` to rerun the checks.
 
 ## Run Tach
 
 ```toml donna
 id = "run_tach_script"
 kind = "donna.lib.run_script"
-save_stdout_to = "tach_output"
-goto_on_success = "check_autoflake_script"
-goto_on_failure = "fix_tach"
+on_success = "check_autoflake_script()"
+on_failure = "fix_tach(output=stdout)"
 ```
 
 ```bash donna script
@@ -155,24 +149,23 @@ mise run check:depmesh:tach 2>&1
 ```toml donna
 id = "fix_tach"
 kind = "donna.lib.request_action"
+vars.output.type = "string"
+contract.inputs = ["output"]
 ```
 
-```
-{{ donna.lib.task_variable("tach_output") }}
-```
+{{ donna.lib.task_variable("output") | quote("md_fence", "text") }}
 
 {{ donna.lib.include("@/.harness/workflows/polish/python/tach.md") }}
 
-{{ donna.lib.goto("run_autoflake_script") }}
+Fix the module boundary violations, then choose the completion command for `{{ donna.lib.goto("run_autoflake_script") }}` to rerun the checks.
 
 ## Check unused imports and variables with Autoflake
 
 ```toml donna
 id = "check_autoflake_script"
 kind = "donna.lib.run_script"
-save_stdout_to = "autoflake_output"
-goto_on_success = "run_codespell_script"
-goto_on_failure = "fix_autoflake"
+on_success = "run_codespell_script()"
+on_failure = "fix_autoflake(output=stdout)"
 ```
 
 ```bash donna script
@@ -186,9 +179,8 @@ mise run check:depmesh:autoflake 2>&1
 ```toml donna
 id = "run_codespell_script"
 kind = "donna.lib.run_script"
-save_stdout_to = "codespell_output"
-goto_on_success = "run_flake8_script"
-goto_on_failure = "fix_codespell"
+on_success = "run_flake8_script()"
+on_failure = "fix_codespell(output=stdout)"
 ```
 
 ```bash donna script
@@ -202,24 +194,23 @@ mise run check:spelling 2>&1
 ```toml donna
 id = "fix_codespell"
 kind = "donna.lib.request_action"
+vars.output.type = "string"
+contract.inputs = ["output"]
 ```
 
-```
-{{ donna.lib.task_variable("codespell_output") }}
-```
+{{ donna.lib.task_variable("output") | quote("md_fence", "text") }}
 
 {{ donna.lib.include("@/.harness/workflows/polish/codespell.md") }}
 
-{{ donna.lib.goto("run_autoflake_script") }}
+Fix the spelling issues, then choose the completion command for `{{ donna.lib.goto("run_autoflake_script") }}` to rerun the checks.
 
 ## Run Flake8
 
 ```toml donna
 id = "run_flake8_script"
 kind = "donna.lib.run_script"
-save_stdout_to = "flake8_output"
-goto_on_success = "run_mypy_script"
-goto_on_failure = "fix_flake8"
+on_success = "run_mypy_script()"
+on_failure = "fix_flake8(output=stdout)"
 ```
 
 ```bash donna script
@@ -233,24 +224,23 @@ mise run check:depmesh:flake8 2>&1
 ```toml donna
 id = "fix_flake8"
 kind = "donna.lib.request_action"
+vars.output.type = "string"
+contract.inputs = ["output"]
 ```
 
-```
-{{ donna.lib.task_variable("flake8_output") }}
-```
+{{ donna.lib.task_variable("output") | quote("md_fence", "text") }}
 
 {{ donna.lib.include("@/.harness/workflows/polish/python/flake8.md") }}
 
-{{ donna.lib.goto("run_autoflake_script") }}
+Fix the Flake8 issues, then choose the completion command for `{{ donna.lib.goto("run_autoflake_script") }}` to rerun the checks.
 
 ## Run Mypy
 
 ```toml donna
 id = "run_mypy_script"
 kind = "donna.lib.run_script"
-save_stdout_to = "mypy_output"
-goto_on_success = "run_tests_script"
-goto_on_failure = "fix_mypy"
+on_success = "run_tests_script()"
+on_failure = "fix_mypy(output=stdout)"
 ```
 
 ```bash donna script
@@ -264,24 +254,23 @@ mise run check:depmesh:mypy 2>&1
 ```toml donna
 id = "fix_mypy"
 kind = "donna.lib.request_action"
+vars.output.type = "string"
+contract.inputs = ["output"]
 ```
 
-```
-{{ donna.lib.task_variable("mypy_output") }}
-```
+{{ donna.lib.task_variable("output") | quote("md_fence", "text") }}
 
 {{ donna.lib.include("@/.harness/workflows/polish/python/mypy.md") }}
 
-{{ donna.lib.goto("run_autoflake_script") }}
+Fix the type errors, then choose the completion command for `{{ donna.lib.goto("run_autoflake_script") }}` to rerun the checks.
 
 ## Run Tests
 
 ```toml donna
 id = "run_tests_script"
 kind = "donna.lib.run_script"
-save_stdout_to = "tests_output"
-goto_on_success = "finish"
-goto_on_failure = "fix_tests"
+on_success = "finish()"
+on_failure = "fix_tests(output=stdout)"
 ```
 
 ```bash donna script
@@ -295,13 +284,13 @@ mise run depmesh:test 2>&1
 ```toml donna
 id = "fix_tests"
 kind = "donna.lib.request_action"
+vars.output.type = "string"
+contract.inputs = ["output"]
 ```
 
-```
-{{ donna.lib.task_variable("tests_output") }}
-```
+{{ donna.lib.task_variable("output") | quote("md_fence", "text") }}
 
-{{ donna.lib.goto("run_autoflake_script") }}
+Fix the test failures, then choose the completion command for `{{ donna.lib.goto("run_autoflake_script") }}` to rerun the checks.
 
 ## Finish
 
