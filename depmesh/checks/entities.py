@@ -101,6 +101,7 @@ class CheckName(Identifier):
 
 RecordId = NewType("RecordId", int)
 RecordLimit = NewType("RecordLimit", int)
+RecordCount = NewType("RecordCount", int)
 CheckReport = NewType("CheckReport", str)
 
 

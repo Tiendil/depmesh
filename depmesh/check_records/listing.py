@@ -43,7 +43,7 @@ def query_records(
     ):
         return storage.current_record_details(checks, filters=filters, limit=limit)
 
-    records = storage.current_record_details(checks, filters=filters).unwrap()
+    records = storage.current_record_details(checks, filters=filters, selections=selections).unwrap()
     if selections is not None:
         records = [
             record

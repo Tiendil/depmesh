@@ -9,9 +9,9 @@ from llm_tool_cli.config.project import project_config
 from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.paths import path_hash
 
+from depmesh.checks.entities import CheckReport, CheckStatus, RecordId
 from depmesh.storage import Storage, storage
-from depmesh.storage.database import get_database
-from depmesh.storage.records import _id_for
+from depmesh.storage.records import update_results
 
 
 @pytest.fixture
@@ -57,13 +57,6 @@ def read_records() -> list[StoredRecord]:
 
 
 def seed_completed_result(record_id: int, status: str, report: str | None) -> None:
-    # Approved fixture for completed assessments. Scan can only create pending records
-    # until the mark operation is implemented.
-    database = get_database().unwrap()
-    with database.atomic():
-        database.execute(
-            "UPDATE check_records SET status_id = ?, updated_at = updated_at + 1 WHERE id = ?",
-            (_id_for(status), record_id),
-        )
-        if report is not None:
-            database.execute("INSERT INTO check_reports(record_id, report) VALUES (?, ?)", (record_id, report))
+    """Prepare a result, including one whose status the active configuration no longer accepts."""
+    result = CheckReport(report) if report is not None else None
+    update_results(CheckStatus(status), {RecordId(record_id): result}).unwrap()

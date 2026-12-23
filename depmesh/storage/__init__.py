@@ -8,6 +8,7 @@ from depmesh.storage.records import (
     differing_current_records,
     find,
     known_pairs,
+    update_results,
 )
 
 __all__ = [
@@ -20,4 +21,5 @@ __all__ = [
     "known_pairs",
     "selected_cache",
     "storage",
+    "update_results",
 ]

@@ -10,12 +10,15 @@ import pytest
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.paths import ProjectPathId
 from pytest_mock import MockerFixture
+from sqlite_utils import Database
 
 from depmesh.checks.entities import (
     PENDING,
+    CheckFileSelection,
     CheckName,
     CheckReport,
     CheckStatus,
+    PairSelectionPolicy,
     RecordDetails,
     RecordFilters,
     RecordId,
@@ -31,7 +34,10 @@ from depmesh.storage.records import (
     _catalog_ids,
     _enqueue,
     _id_for,
+    _queue_timestamp,
     _read_current_records,
+    _selection_parameters,
+    _write,
     apply,
     current_record_details,
     current_records,
@@ -39,6 +45,7 @@ from depmesh.storage.records import (
     find,
     get_catalog,
     known_pairs,
+    update_results,
 )
 from depmesh.storage.tests.helpers import database_path, read_records, seed_completed_result, storage_scope
 
@@ -167,7 +174,133 @@ class TestCurrentRecords:
         assert isinstance(error.cause, sqlite3.DatabaseError)
 
 
+class TestSelectionParameters:
+    def test_omits_unrestricted_and_unknown_checks(self) -> None:
+        queue(FIRST)
+        selections = {
+            REVIEW: CheckFileSelection(paths=None, policy=PairSelectionPolicy.both),
+            AUDIT: CheckFileSelection(paths=frozenset({FIRST.source}), policy=PairSelectionPolicy.either),
+        }
+
+        assert _selection_parameters(selections) == _selection_parameters(None)
+
+    def test_keeps_empty_selections_distinct_from_unrestricted_checks(self) -> None:
+        queue(FIRST, FIRST.replace(check=AUDIT))
+        ids = get_catalog().ids
+        selections = {
+            REVIEW: CheckFileSelection(paths=frozenset({FIRST.target}), policy=PairSelectionPolicy.target),
+            AUDIT: CheckFileSelection(
+                paths=frozenset({ProjectPathId("@/unknown")}), policy=PairSelectionPolicy.source
+            ),
+        }
+
+        parameters = _selection_parameters(selections)
+
+        assert json.loads(parameters["mode_paths"] or "null") == {
+            str(ids[REVIEW]): [ids[FIRST.target]],
+            str(ids[AUDIT]): [],
+        }
+        assert json.loads(parameters["source_only"] or "null") == [ids[AUDIT]]
+        assert json.loads(parameters["target_only"] or "null") == [ids[REVIEW]]
+
+
 class TestCurrentRecordDetails:
+    @pytest.mark.parametrize("lookup", ["record", "source", "target"])
+    def test_selective_lookup_skips_unrelated_pairs_in_the_same_check(self, lookup: str) -> None:
+        queue(FIRST)
+        (first,) = read_records()
+        filters = {
+            "record": RecordFilters(record_ids=frozenset({RecordId(first.id)})),
+            "source": RecordFilters(sources=frozenset({FIRST.source})),
+            "target": RecordFilters(targets=frozenset({FIRST.target})),
+        }[lookup]
+        connection = get_database().unwrap().conn
+
+        def lookup_steps() -> int:
+            steps = 0
+
+            def count_step() -> int:
+                nonlocal steps
+                steps += 1
+                return 0
+
+            connection.set_progress_handler(count_step, 1)
+            try:
+                (row,) = current_record_details([REVIEW], filters=filters).unwrap()
+            finally:
+                connection.set_progress_handler(None, 0)
+            assert row.record_id == first.id
+            return steps
+
+        baseline = lookup_steps()
+        queue(
+            *(
+                FIRST.replace(source=ProjectPathId(f"@/docs/{i}"), target=ProjectPathId(f"@/src/{i}"))
+                for i in range(256)
+            )
+        )
+
+        # A scan grows with every pair. Allow extra SQLite instructions for an indexed lookup.
+        assert lookup_steps() < 2 * baseline
+
+    @pytest.mark.parametrize(
+        ("policy", "indices"),
+        [
+            (PairSelectionPolicy.source, [0, 1, 4]),
+            (PairSelectionPolicy.target, [0, 2, 4]),
+            (PairSelectionPolicy.both, [0, 4]),
+            (PairSelectionPolicy.either, [0, 1, 2, 4]),
+        ],
+    )
+    def test_fetches_only_matching_pairs_once_per_record(
+        self, policy: PairSelectionPolicy, indices: list[int], mocker: MockerFixture
+    ) -> None:
+        other = ProjectPathId("@/other.md")
+        same = FIRST.replace(target=FIRST.source, target_digest=None)
+        queue(FIRST, SECOND, FIRST.replace(source=other), SECOND.replace(source=other), same)
+        before = read_records()
+        selection = CheckFileSelection(paths=frozenset({FIRST.source, FIRST.target}), policy=policy)
+        fetched = mocker.patch.object(get_database().unwrap().conn, "row_factory", side_effect=lambda _, row: row)
+
+        rows = current_record_details([REVIEW, REVIEW], selections={REVIEW: selection}).unwrap()
+
+        assert [row.record_id for row in rows] == [before[i].id for i in indices]
+        assert fetched.call_count == len(indices)
+        assert read_records() == before
+
+    @pytest.mark.parametrize("paths", [frozenset(), frozenset({ProjectPathId("@/unknown")})])
+    def test_empty_or_unknown_paths_restrict_only_their_own_check(self, paths: frozenset[ProjectPathId]) -> None:
+        third = CheckName("third")
+        queue(FIRST, FIRST.replace(check=AUDIT), FIRST.replace(check=third))
+        selections = {
+            REVIEW: CheckFileSelection(paths=paths, policy=PairSelectionPolicy.either),
+            AUDIT: CheckFileSelection(paths=None, policy=PairSelectionPolicy.both),
+        }
+
+        rows = current_record_details([third, REVIEW, AUDIT], selections=selections).unwrap()
+
+        assert [row.check for row in rows] == [AUDIT, third]
+
+    def test_intersects_each_checks_paths_with_explicit_filters_before_the_queue_limit(
+        self, mocker: MockerFixture
+    ) -> None:
+        audit = FIRST.replace(check=AUDIT)
+        queue(FIRST, SECOND, SECOND.replace(source=ProjectPathId("@/other")), SECOND.replace(check=AUDIT), audit)
+        before = read_records()
+        selections = {
+            REVIEW: CheckFileSelection(paths=frozenset({SECOND.target}), policy=PairSelectionPolicy.target),
+            AUDIT: CheckFileSelection(paths=frozenset({FIRST.source, FIRST.target}), policy=PairSelectionPolicy.both),
+        }
+        filters = RecordFilters(sources=frozenset({FIRST.source}), statuses=frozenset({PENDING}))
+        fetched = mocker.patch.object(get_database().unwrap().conn, "row_factory", side_effect=lambda _, row: row)
+
+        rows = current_record_details(
+            [AUDIT, REVIEW], selections=selections, filters=filters, limit=RecordLimit(3)
+        ).unwrap()
+
+        assert [row.record_id for row in rows] == [before[1].id, before[4].id]
+        assert fetched.call_count == 2
+
     @pytest.mark.parametrize(("limit", "expected"), [(1, [REVIEW]), (2**64, [REVIEW, AUDIT])])
     def test_fetches_only_the_first_matching_records_in_queue_order(
         self, limit: int, expected: list[CheckName], mocker: MockerFixture
@@ -266,6 +399,8 @@ class TestCurrentRecordDetails:
         assert ids(filters.replace(targets=frozenset({FIRST.target}))) == [first.id]
         assert ids(filters.replace(sources=frozenset({ProjectPathId(other.source)}))) == [other.id]
         assert ids(filters.replace(sources=frozenset({FIRST.target}))) == []
+        assert ids(filters.replace(sources=frozenset({ProjectPathId("@/unknown")}))) == []
+        assert ids(filters.replace(targets=frozenset({ProjectPathId("@/unknown")}))) == []
         assert ids(filters.replace(targets=frozenset({FIRST.source}))) == []
         assert ids(filters.replace(record_ids=frozenset({RecordId(audit.id)}))) == [audit.id]
         assert ids(filters.replace(record_ids=frozenset({RecordId(10**30)}))) == []
@@ -519,6 +654,149 @@ class TestApply:
         assert read_records() == []
         assert get_catalog().ids == {}
         assert get_catalog().words == {}
+
+
+class TestWrite:
+    def test_commits_new_catalog_entries(self) -> None:
+        def remember(db: Database) -> None:
+            _id_for("result")
+
+        _write(remember).unwrap()
+
+        with closing(sqlite3.connect(database_path())) as connection:
+            assert dict(connection.execute("SELECT word, id FROM catalog")) == get_catalog().ids
+        assert "result" in get_catalog().ids
+
+    @pytest.mark.parametrize("unexpected", [False, True])
+    def test_rolls_back_uncommitted_catalog_entries(self, unexpected: bool) -> None:
+        def interrupted(db: Database) -> None:
+            _id_for("unsaved")
+            if unexpected:
+                raise RuntimeError("interrupted")
+            raise sqlite3.DatabaseError("write rejected")
+
+        if unexpected:
+            with pytest.raises(RuntimeError, match="interrupted"):
+                _write(interrupted)
+        else:
+            (error,) = _write(interrupted).unwrap_err()
+            assert isinstance(error, CheckDatabaseError)
+            assert error.reason == "write rejected"
+        assert not get_catalog().ids
+        with closing(sqlite3.connect(database_path())) as connection:
+            assert not list(connection.execute("SELECT word FROM catalog"))
+
+
+class TestQueueTimestamp:
+    def test_uses_the_current_time_when_it_is_after_pending_work(self, mocker: MockerFixture) -> None:
+        queue(FIRST)
+        (pending,) = read_records()
+        now = pending.updated_at + 10
+        mocker.patch("depmesh.storage.records.time.time_ns", return_value=now * 1000)
+
+        assert _queue_timestamp(get_catalog().ids[PENDING]) == now
+
+    def test_accounts_for_a_later_result_only_when_requeued(self, mocker: MockerFixture) -> None:
+        queue(FIRST, SECOND)
+        first, second = read_records()
+        clock = mocker.patch("depmesh.storage.records.time.time_ns", return_value=(second.updated_at + 10) * 1000)
+        seed_completed_result(first.id, "passed", None)
+        completed = read_records()[-1]
+        clock.return_value = (second.updated_at - 1) * 1000
+        pending = get_catalog().ids[PENDING]
+
+        assert _queue_timestamp(pending) > second.updated_at
+        assert _queue_timestamp(pending, [RecordId(completed.id)]) > completed.updated_at
+
+
+class TestUpdateResults:
+    def test_empty_batch_leaves_storage_unopened(self) -> None:
+        update_results(PENDING, {}).unwrap()
+
+        assert not database_path().exists()
+
+    def test_persists_each_report_and_preserves_input_versions_and_creation_times(self) -> None:
+        queue(FIRST, SECOND)
+        first, second = read_records()
+        reports = {RecordId(first.id): CheckReport(""), RecordId(second.id): CheckReport(" first\nsecond\n")}
+
+        update_results(CheckStatus(" needs review "), reports).unwrap()
+
+        stored = {row.id: row for row in read_records()}
+        assert stored.keys() == reports.keys()
+        for original in (first, second):
+            row = stored[original.id]
+            assert row.updated_at > original.updated_at
+            assert row == original._replace(
+                status=" needs review ", report=reports[RecordId(row.id)], updated_at=row.updated_at
+            )
+
+    def test_replaces_a_report_and_advances_the_timestamp_even_if_the_clock_moves_back(
+        self, mocker: MockerFixture
+    ) -> None:
+        queue(FIRST)
+        (pending,) = read_records()
+        seed_completed_result(pending.id, "failed", "original")
+        (before,) = read_records()
+        mocker.patch("depmesh.storage.records.time.time_ns", return_value=(before.updated_at - 1) * 1000)
+
+        update_results(CheckStatus("failed"), {RecordId(before.id): CheckReport("new")}).unwrap()
+
+        (after,) = read_records()
+        assert after.updated_at > before.updated_at
+        assert after == before._replace(report="new", updated_at=after.updated_at)
+
+    def test_requeues_in_id_order_after_all_survivors_even_when_the_clock_moves_back(
+        self, mocker: MockerFixture
+    ) -> None:
+        queue(FIRST, SECOND)
+        first, second = read_records()
+        seed_completed_result(second.id, "failed", None)
+        seed_completed_result(first.id, "passed", "details")
+        queue(FIRST.replace(check=AUDIT), SECOND.replace(check=CheckName("hidden")))
+        before = {row.id: row for row in read_records()}
+        survivors = [row for row in before.values() if row.status == PENDING]
+        mocker.patch("depmesh.storage.records.time.time_ns", return_value=(first.created_at - 1) * 1000)
+
+        update_results(PENDING, {RecordId(second.id): None, RecordId(first.id): None}).unwrap()
+
+        rows = read_records()
+        assert rows[:2] == survivors
+        assert rows[2].updated_at == rows[3].updated_at > survivors[-1].updated_at
+        for original, row in zip((first, second), rows[2:], strict=True):
+            assert row.updated_at > before[original.id].updated_at
+            assert row == original._replace(updated_at=row.updated_at)
+
+    def test_rolls_back_results_reports_and_catalog_on_failure_and_can_retry(self) -> None:
+        queue(FIRST, SECOND)
+        before = read_records()
+        status = CheckStatus("waived")
+        reports = {RecordId(before[0].id): None, RecordId(before[1].id): CheckReport("details")}
+        connection = get_database().unwrap().conn
+        connection.set_authorizer(
+            lambda action, table, *_: (
+                sqlite3.SQLITE_DENY
+                if action == sqlite3.SQLITE_INSERT and table == "check_reports"
+                else sqlite3.SQLITE_OK
+            )
+        )
+        try:
+            result = update_results(status, reports)
+        finally:
+            connection.set_authorizer(None)
+
+        (error,) = result.unwrap_err()
+        assert isinstance(error, CheckDatabaseError)
+        assert error.path == database_path()
+        assert isinstance(error.cause, sqlite3.DatabaseError)
+        assert read_records() == before
+        assert status not in get_catalog().ids
+        assert status not in get_catalog().words.values()
+        update_results(status, reports).unwrap()
+        assert {row.id: (row.status, row.report) for row in read_records()} == {
+            before[0].id: (status, None),
+            before[1].id: (status, "details"),
+        }
 
 
 class TestEnqueue:

@@ -86,6 +86,7 @@ layer = "project"
 path = "depmesh.check_records"
 depends_on = [
     "depmesh.checks",
+    "depmesh.core",
     "depmesh.discovery",
     "depmesh.domain",
     "depmesh.filesets",

@@ -13,7 +13,16 @@ from pytest_mock import MockerFixture
 from depmesh.check_records import scan
 from depmesh.check_records.entities import FileCount, ScanResult
 from depmesh.checks import FileSelectorCache, file_selector_cache
-from depmesh.checks.entities import PENDING, CheckName, CheckStatus, ModeName, RecordId, RecordLimit
+from depmesh.checks.entities import (
+    PENDING,
+    CheckName,
+    CheckReport,
+    CheckStatus,
+    ModeName,
+    RecordFilters,
+    RecordId,
+    RecordLimit,
+)
 from depmesh.checks.errors import MissingCheckMode
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
@@ -272,6 +281,94 @@ class TestQueryChecks:
 
         assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path=invalid).format_message())]
         assert collected_output.cells == []
+
+
+class TestNormalizeRecordFilters:
+    def test_normalizes_and_deduplicates_endpoints_and_preserves_exact_statuses(self, tmp_path: Path) -> None:
+        root = ProjectRootPath(tmp_path.resolve())
+        status = CheckStatus(" needs review ")
+        filters = commands.normalize_record_filters(
+            root=root,
+            cwd=PathInput(root / "src"),
+            sources=[ArtifactId("a.py"), ArtifactId("@/src/./a.py")],
+            targets=[ArtifactId("../README.md"), ArtifactId(str(root / "README.md"))],
+            statuses=[PENDING, status, status],
+            record_ids=[RecordId(7), RecordId(7)],
+        ).unwrap()
+
+        assert filters == RecordFilters(
+            sources=frozenset({ProjectPathId("@/src/a.py")}),
+            targets=frozenset({ProjectPathId("@/README.md")}),
+            statuses=frozenset({PENDING, status}),
+            record_ids=frozenset({RecordId(7)}),
+        )
+
+    @pytest.mark.parametrize("endpoint", ["source", "target"])
+    def test_rejects_invalid_endpoints(self, tmp_path: Path, endpoint: str) -> None:
+        invalid = ArtifactId("@/../outside")
+        result = commands.normalize_record_filters(
+            root=ProjectRootPath(tmp_path.resolve()),
+            cwd=PathInput(tmp_path),
+            sources=[invalid] if endpoint == "source" else [],
+            targets=[invalid] if endpoint == "target" else [],
+            statuses=[],
+            record_ids=[],
+        )
+
+        assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path=invalid).format_message())]
+
+
+@pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
+class TestMarkChecks:
+    def test_marks_normalized_matches_and_emits_the_committed_count(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        source = project / "src"
+        source.mkdir()
+        (source / "a.py").touch()
+        (source / "b.py").touch()
+        check = CheckName("documentation")
+        scan(ModeName("default"), check_names=[check]).unwrap()
+
+        commands.mark_checks(
+            CheckStatus("failed"),
+            cwd=PathInput(source),
+            report=CheckReport("details"),
+            check_names=[check],
+            relation_filters=[RelationId("docs_for")],
+            sources=[ArtifactId("b.py")],
+            targets=[ArtifactId("../README.md")],
+            statuses=[PENDING],
+        ).unwrap()
+
+        (cell,) = collected_output.cells
+        assert cell.model_dump()["meta"] == {"type": "check_mark", "records_changed": 1}
+        assert [(row.source, row.status, row.report) for row in read_records()] == [
+            ("@/src/a.py", PENDING, None),
+            ("@/src/b.py", "failed", "details"),
+        ]
+
+    def test_no_matches_emit_a_zero_count(self, project: PathInput, collected_output: CollectingEmitter) -> None:
+        commands.mark_checks(PENDING, cwd=project).unwrap()
+
+        (cell,) = collected_output.cells
+        assert cell.model_dump()["meta"] == {"type": "check_mark", "records_changed": 0}
+
+    def test_invalid_filter_suppresses_summary(self, project: PathInput, collected_output: CollectingEmitter) -> None:
+        invalid = ArtifactId("@/../outside")
+        result = commands.mark_checks(PENDING, cwd=project, targets=[invalid])
+
+        assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path=invalid).format_message())]
+        assert not collected_output.cells
+
+    def test_selection_failure_suppresses_summary(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        mode, check = ModeName("feature"), CheckName("review")
+        result = commands.mark_checks(PENDING, cwd=project, mode=mode, check_names=[check])
+
+        assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
+        assert not collected_output.cells
 
 
 @pytest.mark.usefixtures("workspace_scope")

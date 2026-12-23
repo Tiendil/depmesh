@@ -13,7 +13,7 @@ from llm_tool_cli.protocol.logic_cells.base import LogicCell
 from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutputCell, LLMOutputCell
 from llm_tool_cli.protocol.output_cells.base import OutputCell
 
-from depmesh.checks.entities import CheckDescription, CheckName, CheckStatus, RecordDetails
+from depmesh.checks.entities import CheckDescription, CheckName, CheckStatus, RecordCount, RecordDetails
 from depmesh.discovery.entities import QueryResult
 from depmesh.domain.entities import FileState, RelationDescription, RelationDirection, RelationId
 from depmesh.filesets import PropertyDefinitions
@@ -206,6 +206,10 @@ class CheckScanCell(LogicCell):
                 },
             )
         ]
+
+
+def check_mark_cell(records_changed: RecordCount) -> ContentCell:
+    return ContentCell(kind="check_mark", meta={"type": "check_mark", "records_changed": records_changed})
 
 
 class CheckRecordContext(BaseEntity):

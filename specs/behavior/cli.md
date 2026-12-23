@@ -39,6 +39,7 @@ Each command MUST have a single accepted name.
 - `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
 - `checks scan [--mode NAME] [--check NAME]... [--relation ID]...` — Reconcile selected pairs with cached check records.
 - `checks query [OPTIONS]` — Read current records of configured checks across scans.
+- `checks mark STATUS [OPTIONS]` — Record a result or return selected records to the queue.
 - `cache clean [--global | --all]` — Clear the current project's cache by default.
 - `skill [DOCUMENT]` — Read built-in documentation.
 - `init` — Create a starter configuration.
@@ -66,7 +67,7 @@ Callers that need to attribute results to an input SHOULD query each input separ
 Ordinary output MUST appear only after successful command completion.
 Fatal failures MUST suppress pending ordinary results.
 Collected non-fatal problems SHOULD use warning cells.
-Dependency, fileset, check scan and check record cells MUST be delivered only as ordinary output.
+Dependency, fileset and check cells MUST be delivered only as ordinary output.
 
 ### File state
 
@@ -290,10 +291,10 @@ For example, two checks that select the same single pair of distinct paths in an
 {"checks":[{"check":"review","pairs":1,"statuses":{"pending":1}},{"check":"audit","pairs":1,"statuses":{"pending":1}}],"content":null,"files_examined":2,"id":"<id-1>","pairs":2,"records_created":2,"records_removed":0,"statuses":{"pending":2},"type":"check_scan"}
 ```
 
-### Query check records
+### Check record filters
 
-`checks query` MUST return [matching current records](./check_records.md#record-queries) in the selected project's cache.
-It MUST accept the following repeatable filters.
+`checks query` and `checks mark` MUST apply the same [record selection](./check_records.md#record-selection) in the selected project's cache.
+Both MUST accept the following repeatable filters.
 
 - `--check NAME` selects a configured check.
 - `--relation ID` or `-r ID` selects checks for either direction of a configured relation.
@@ -303,6 +304,10 @@ It MUST accept the following repeatable filters.
 
 The optional `--mode NAME` MUST apply the named mode to stored endpoints.
 Omitting it MUST leave the selection unrestricted by mode, including for checks without a default mode.
+
+### Query check records
+
+`checks query` MUST return [matching current records](./check_records.md#record-queries) for the supplied [filters](#check-record-filters).
 The optional `--limit N` MUST accept a positive integer and apply after [processing order](./check_records.md#processing-order).
 The command MUST reject positional arguments.
 
@@ -339,6 +344,32 @@ For example, `depmesh -p automation checks query --status pending --limit 1` can
 
 ```jsonl
 {"check":"review","check_description":null,"content":null,"id":"<id-1>","record_id":17,"relation":"governs","relation_description":null,"report":null,"source":"@/rules.md","source_state":"present","status":"pending","target":"@/app.py","target_state":"missing","type":"check_record"}
+```
+
+### Mark check records
+
+`checks mark STATUS` MUST [update results](./check_records.md#recording-results) for visible current records.
+The positional `STATUS` MUST be a nonempty new status.
+The `--status` filter MUST match the stored status before the update.
+The command MUST require at least one [record filter](#check-record-filters) or `--all`.
+An explicit mode alone MUST count as a filter.
+`--all` MUST select all visible current records subject to any other supplied filters.
+The command MUST reject `--all` with `--mode` and MUST NOT accept `--limit`.
+
+`--report TEXT` MUST supply the same text to every matching record.
+`--report -` MUST read standard input once as UTF-8 and preserve the text, including line endings.
+The command MUST reject any report for `pending`.
+Invalid selections and disallowed status assignments MUST be argument errors.
+A report read or decoding failure MUST be an environment error.
+
+On success, every protocol MUST emit one metadata-only cell of kind and type `check_mark`.
+Its `records_changed` field MUST count the records whose status or report changed, including zero for an empty selection or an unchanged result.
+
+**Example:** If record 17 is pending and its check allows `failed`, `depmesh -p automation checks mark failed --record 17 --status pending --report "Missing validation"` returns the following acknowledgement.
+Repeating the command returns `records_changed` equal to zero because the record is now failed.
+
+```jsonl
+{"content":null,"id":"<id-1>","records_changed":1,"type":"check_mark"}
 ```
 
 ## Cache Command

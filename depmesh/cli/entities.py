@@ -67,13 +67,35 @@ ModeOption = Annotated[
     ),
 ]
 
-QueryModeOption = Annotated[
+RecordModeOption = Annotated[
     ModeName | None,
     typer.Option(
         "--mode",
         metavar="NAME",
         parser=lambda value: _parse_identifier(ModeName, value),
         help="Run the mode's selectors and match stored endpoints. Omit to include records across modes.",
+    ),
+]
+
+StatusArgument = Annotated[
+    str,
+    typer.Argument(metavar="STATUS", parser=_parse_status),
+]
+
+ReportOption = Annotated[
+    str | None,
+    typer.Option(
+        "--report",
+        metavar="TEXT",
+        help="For completed results, omit to keep each report. Supply text or use - to read UTF-8 from stdin.",
+    ),
+]
+
+AllRecordsOption = Annotated[
+    bool,
+    typer.Option(
+        "--all",
+        help="Select all visible current records subject to other filters. Cannot be combined with --mode.",
     ),
 ]
 

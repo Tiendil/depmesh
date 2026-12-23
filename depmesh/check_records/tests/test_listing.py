@@ -10,35 +10,40 @@ from pytest_mock import MockerFixture
 
 from depmesh import storage
 from depmesh.check_records.listing import query_records
+from depmesh.check_records.tests.helpers import queue
 from depmesh.checks import FileSelectorCache, file_selector_cache
-from depmesh.checks.entities import PENDING, CheckName, ModeName, RecordFilters, RecordId, RecordIdentity, RecordLimit
+from depmesh.checks.entities import PENDING, CheckName, ModeName, RecordFilters, RecordId, RecordLimit
 from depmesh.checks.errors import FileSelectorFailed, MissingCheckMode, UnknownCheck, UnknownRelationFilter
 from depmesh.domain.entities import RelationId
 from depmesh.storage.errors import CheckDatabaseError
-from depmesh.storage.tests.helpers import StoredRecord, read_records, seed_completed_result, storage_scope
+from depmesh.storage.tests.helpers import read_records, seed_completed_result, storage_scope
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 from depmesh.workspace.tests.fixtures import project, workspace_scope
 
 __all__ = ["project", "runtime_settings", "storage_scope", "workspace_scope"]
 
 
-def queue(*pairs: tuple[str, str, str]) -> list[StoredRecord]:
-    records = [
-        RecordIdentity(
-            check=CheckName(check),
-            source=ProjectPathId(source),
-            target=ProjectPathId(target),
-            source_digest=None,
-            target_digest=None,
-        )
-        for check, source, target in pairs
-    ]
-    storage.apply(delete=(), deactivate=(), reactivate=(), enqueue=records).unwrap()
-    return read_records()
-
-
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestQueryRecords:
+    def test_fetches_mode_matches_before_ranking_across_checks_and_limiting(
+        self, project: PathInput, mocker: MockerFixture
+    ) -> None:
+        _, docs, review, coverage = queue(
+            ("coverage", "@/src/b.py", "@/tests/b.py"),
+            ("documentation", "@/src/b.py", "@/README.md"),
+            ("review", "@/src/a.py", "@/README.md"),
+            ("coverage", "@/src/a.py", "@/tests/a.py"),
+        )
+        seed_completed_result(coverage.id, "passed", "details")
+        (project / "changes.py").write_text('print("src/a.py")\nprint("README.md")')
+        fetched = mocker.spy(storage, "current_record_details")
+
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            rows = query_records(mode=ModeName("default"), limit=RecordLimit(2)).unwrap()
+
+        assert [row.record_id for row in fetched.spy_return.unwrap()] == [docs.id, review.id, coverage.id]
+        assert [row.record_id for row in rows] == [coverage.id, docs.id]
+
     def test_selects_configured_checks_without_running_selectors_or_discovering_pairs(
         self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:

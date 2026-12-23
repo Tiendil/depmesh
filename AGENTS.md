@@ -275,7 +275,7 @@ This index lists the available specifications and their goals.
 - `specs/architecture/errors.md` — the architecture of failure handling.
 - `specs/architecture/modules_and_roles.md` — Depmesh's package layout, roles, and dependency rules.
 - `specs/architecture/storage.md` — the storage architecture for persistent check records.
-- `specs/behavior/check_records.md` — how Depmesh reconciles check records with observed file versions and queries those records across scans.
+- `specs/behavior/check_records.md` — how Depmesh maintains check records and their results across scans.
 - `specs/behavior/cli.md` — Depmesh's command-line interface.
 - `specs/behavior/config.md` — Depmesh configuration and the rules that establish relations between members of named filesets.
 - `specs/behavior/expressions.md` — how Depmesh expressions select files, bind values, and define rule endpoints.
@@ -965,19 +965,23 @@ The following modules are its direct children.
   The scan decides which records to invalidate or reuse and which new records to queue in which order.
   It MUST submit all record changes together and return typed [scan statistics](../behavior/check_records.md#scan-statistics) only after success.
   [Record queries](../behavior/check_records.md#record-queries) select visible records, apply any resolved pair selection and determine processing order before limiting the results.
+  [Result updates](../behavior/check_records.md#recording-results) MUST share record selection with queries.
+  The module MUST validate explicit record IDs and allowed statuses, determine which statuses or reports change and submit only those changes together.
+  It MUST return the changed record count only after the changes succeed.
   The module MUST remain independent of command invocation, output and database representation.
 - `depmesh.storage` owns the [check record database](./storage.md), including cache access and transactions.
   It reads stored pairs and records and applies the record changes requested by its caller.
   It MUST remain independent of `depmesh.check_records`, the active workspace, CLI and output.
-- `depmesh.protocol` owns dependency, relation, fileset, check scan and check record cells and their application-specific projections.
+- `depmesh.protocol` owns dependency, relation, fileset and check cells and their application-specific projections.
 - `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.
   It coordinates fileset listing and inspection.
   It invokes `depmesh.check_records` and prepares the scan summary from the returned statistics.
   For record queries it combines stored details with the active check and canonical relation descriptions.
+  It normalizes the same record filters for queries and updates and submits the result update acknowledgement.
   It MUST NOT access storage directly.
   It MUST NOT parse CLI arguments, select the output protocol, or write output.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.
-- `depmesh.cli` owns argument parsing, runtime invocation, and integration with shared output and error handling.
+- `depmesh.cli` owns argument parsing, reading reports from standard input, runtime invocation, and integration with shared output and error handling.
 
 The `depmesh.filesets.selections` package is an internal component family owned directly by `depmesh.filesets`, not a separate architectural module.
 
@@ -1005,7 +1009,7 @@ Introducing a rich domain entity or converting a DTO into one MUST have explicit
 Every declared module MAY contain files with the Public, Private, and Tests roles.
 
 - `check_records`, `checks`, `cli`, `domain`, `discovery`, `filesets`, `storage`, `workspace`, and `skills` MAY also use Entities.
-- `checks`, `core`, `discovery`, `domain`, `filesets`, and `storage` MAY also use Errors.
+- `check_records`, `checks`, `cli`, `core`, `discovery`, `domain`, `filesets`, and `storage` MAY also use Errors.
 - `storage` MAY also use Database Access.
 
 ## Dependencies and public interfaces
@@ -1093,7 +1097,7 @@ CLI code MUST NOT query rules, aggregate results, inspect cell payloads or warni
 
 Logic cells MUST carry projection data without runtime-state reads or output writes.
 Prepared content with identical payloads across protocols, including relation cells, MUST use shared content cells that prohibit journaling.
-Dependency-result, check scan and check record cells MUST prohibit journal delivery in their types and construction and MUST NOT implement journal record conversion.
+Dependency-result and check cells MUST prohibit journal delivery in their types and construction and MUST NOT implement journal record conversion.
 Only `depmesh.protocol` and `depmesh.cli` MAY depend on protocol-specific formatter implementations; constructing typed logic cells is not such formatting.
 
 Tests of output-producing domain code MUST use a fresh function-scoped collecting emitter and restore the previous emitter scope.

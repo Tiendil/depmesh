@@ -11,8 +11,8 @@ from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, normal
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
 
-from depmesh.check_records import query_records, scan
-from depmesh.checks.entities import CheckName, CheckStatus, ModeName, RecordFilters, RecordId, RecordLimit
+from depmesh.check_records import mark_records, query_records, scan
+from depmesh.checks.entities import CheckName, CheckReport, CheckStatus, ModeName, RecordFilters, RecordId, RecordLimit
 from depmesh.discovery.entities import DependencyMatches
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.discovery.query import collect_dependency_matches, resolve_dependency_matches
@@ -26,6 +26,7 @@ from depmesh.protocol.cells import (
     DependenciesCell,
     FilesetCell,
     FilesetMembershipsCell,
+    check_mark_cell,
     relation_cells,
 )
 from depmesh.workspace import Workspace, workspace
@@ -94,12 +95,9 @@ def query_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint nor
 ) -> Result[None]:
     """Normalize endpoint filters and describe each stored record using the active configuration."""
     project, root = _artifact_query_context().unwrap()
-    filters = RecordFilters(
-        sources=frozenset(normalize_input_artifacts(sources, root, cwd=cwd).unwrap()),
-        targets=frozenset(normalize_input_artifacts(targets, root, cwd=cwd).unwrap()),
-        statuses=frozenset(statuses),
-        record_ids=frozenset(record_ids),
-    )
+    filters = normalize_record_filters(
+        root=root, cwd=cwd, sources=sources, targets=targets, statuses=statuses, record_ids=record_ids
+    ).unwrap()
     records = query_records(
         mode=mode, check_names=check_names, relation_filters=relation_filters, filters=filters, limit=limit
     ).unwrap()
@@ -111,6 +109,52 @@ def query_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint nor
             description=check.description, relation=project.directions_by_id[relation.id]
         )
     return output.get().emit([CheckRecordsCell(records=tuple(records), checks=checks)])
+
+
+@unwrap_to_error
+def mark_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds RecordFilters.
+    status: CheckStatus,
+    *,
+    cwd: PathInput,
+    report: CheckReport | None = None,
+    mode: ModeName | None = None,
+    check_names: Sequence[CheckName] = (),
+    relation_filters: Sequence[RelationId] = (),
+    sources: Sequence[ArtifactId] = (),
+    targets: Sequence[ArtifactId] = (),
+    statuses: Sequence[CheckStatus] = (),
+    record_ids: Sequence[RecordId] = (),
+) -> Result[None]:
+    """Report only the changes committed for this selection."""
+    _, root = _artifact_query_context().unwrap()
+    filters = normalize_record_filters(
+        root=root, cwd=cwd, sources=sources, targets=targets, statuses=statuses, record_ids=record_ids
+    ).unwrap()
+    changed = mark_records(
+        status, report=report, mode=mode, check_names=check_names, relation_filters=relation_filters, filters=filters
+    ).unwrap()
+    return output.get().emit([check_mark_cell(changed)])
+
+
+@unwrap_to_error
+def normalize_record_filters(
+    *,
+    root: ProjectRootPath,
+    cwd: PathInput,
+    sources: Sequence[ArtifactId],
+    targets: Sequence[ArtifactId],
+    statuses: Sequence[CheckStatus],
+    record_ids: Sequence[RecordId],
+) -> Result[RecordFilters]:
+    """Match stored values identically when previewing and marking records."""
+    return Ok(
+        RecordFilters(
+            sources=frozenset(normalize_input_artifacts(sources, root, cwd=cwd).unwrap()),
+            targets=frozenset(normalize_input_artifacts(targets, root, cwd=cwd).unwrap()),
+            statuses=frozenset(statuses),
+            record_ids=frozenset(record_ids),
+        )
+    )
 
 
 def relations() -> Result[None]:

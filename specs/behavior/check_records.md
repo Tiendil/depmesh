@@ -2,12 +2,12 @@
 
 ## Goal of the document
 
-This document describes how Depmesh reconciles check records with observed file versions and queries those records across scans.
+This document describes how Depmesh maintains check records and their results across scans.
 
 ## Scope
 
-This specification covers changes to the selected project's cache during a scan and the records that a query returns from that cache.
-Running checkers and assigning completed results are out of scope.
+This specification covers the lifecycle and selection of check records in the selected project's cache.
+Running checkers and deciding the outcome of an assessment are out of scope.
 
 ## Visibility and currency
 
@@ -84,20 +84,16 @@ It MUST count each distinct path examined for its version once across all checks
 It MUST report the number of new records and the number of pending records deleted across the entire scan, including invalidations outside its scope.
 Making a result obsolete or current MUST NOT count as a removal or creation.
 
-## Record queries
+## Record selection
 
-A query MUST consider only [visible current records](#visibility-and-currency), including records from earlier scans.
-It MUST return each matching record once.
-It MUST leave the records, reports and queue order unchanged.
-Reading records MUST NOT discover relation pairs, observe file versions or run checkers.
+Queries and result updates MUST select each matching [visible current record](#visibility-and-currency) once, including records from earlier scans.
+Selection MUST NOT discover relation pairs, observe file versions or run checkers.
 
-### Record selection
-
-Without a mode, a query MUST [filter configured checks by name and relation](./config.md#filtering-checks-by-name-and-relation) without resolving modes or running file selectors.
+Without a mode, Depmesh MUST [filter configured checks by name and relation](./config.md#filtering-checks-by-name-and-relation) without resolving modes or running file selectors.
 It MUST NOT inherit a scan's file selection.
-With an explicit mode, the query MUST [resolve file selections](./config.md#resolving-file-selections) before accessing records.
+With an explicit mode, Depmesh MUST [resolve file selections](./config.md#resolving-file-selections) before accessing records.
 It MUST match the stored endpoints against [each check's own selection](./config.md#matching-a-pair-against-a-file-selection).
-If selection or a database read fails, the query MUST propagate the failure without returning partial results.
+If selection or a database read fails, Depmesh MUST propagate the failure without returning partial results.
 
 Each supplied filter MUST match.
 A repeated filter MUST match when any of its values matches.
@@ -105,7 +101,12 @@ The source and target filters MUST compare normalized paths in canonical rule or
 The record ID filter MUST match the database-assigned [record ID](./config.md#check-record-identity).
 The status filter MUST compare the exact stored status, including case and surrounding whitespace.
 Results with statuses removed from the check definition MUST remain visible and filterable.
-A valid filter that matches no records MUST yield an empty result.
+A valid filter that matches no records MUST select no records.
+
+## Record queries
+
+A query MUST return the [selected records](#record-selection) in processing order.
+It MUST leave the records, reports and queue order unchanged.
 
 For example, one scan queues 500 records and a second scan in `feature` mode matches 20 of them without observing any changes.
 A query for pending records returns all 500.
@@ -126,3 +127,29 @@ Each record MUST identify its check, record ID and canonical relation ID.
 It MUST include both canonical endpoint paths with their file states at scan time, its stored status and any report.
 The query MUST use the active configuration for the check description and the canonical relation description, keeping the two descriptions separate.
 File edits alone MUST NOT change the stored file states returned by a query.
+
+## Recording results
+
+A result update MUST apply one requested status to all [selected records](#record-selection).
+It MUST determine the matches using the stored values before the update.
+Every explicitly requested record ID MUST identify a visible current record, even when other filters exclude it.
+The requested status MUST belong to the [configured statuses](./config.md#check-definitions) of every check with a matching record.
+An invalid ID or disallowed status MUST fail the entire update.
+
+For a completed assessment, a supplied report MUST replace the report on every match, including when the supplied text is empty.
+Omitting the report MUST preserve each record's own report, even when the status changes.
+The record MUST leave the queue when it receives a result.
+Replacing a result MUST NOT retain the previous result for the same record.
+
+Setting a completed record to `pending` MUST withdraw its result and report.
+The update MUST append these records in ascending record ID order after all pending records, including hidden ones.
+Records already pending MUST keep their positions relative to one another.
+
+An update MUST preserve record identities, record IDs and creation times.
+An update MUST advance the record's update time and count the record as changed if and only if its status or report changes.
+All changes MUST take effect together.
+If selection, validation or persistence fails, the records, reports and queue order MUST remain unchanged.
+
+**Example:** Records 1 and 2 have results and records 3 and 4 are pending in that order.
+Marking records 2, 3 and 1 as pending changes two records and produces the queue 3, 4, 1, 2.
+Repeating the update changes zero records.

@@ -16,6 +16,7 @@ from depmesh.checks.entities import (
     CheckName,
     CheckReport,
     CheckStatus,
+    RecordCount,
     RecordDetails,
     RecordId,
 )
@@ -40,6 +41,7 @@ from depmesh.protocol.cells import (
     _display_detail,
     _display_name,
     _display_statuses,
+    check_mark_cell,
     relation_cells,
 )
 
@@ -332,6 +334,23 @@ class TestCheckScanCell:
         assert ["Files", "examined", "0"] in lines
         assert ["Records", "created", "0"] in lines
         assert ["Records", "removed", "0"] in lines
+
+
+class TestCheckMarkCell:
+    @pytest.mark.parametrize("count", [0, 3])
+    @pytest.mark.parametrize("protocol", list(Protocol))
+    def test_delivers_a_metadata_only_count_in_all_protocols(self, protocol: Protocol, count: int) -> None:
+        cell = check_mark_cell(RecordCount(count))
+
+        assert not cell.is_journal
+        assert payloads(cell.render(protocol)) == [
+            {
+                "kind": "check_mark",
+                "media_type": None,
+                "content": None,
+                "meta": {"type": "check_mark", "records_changed": count},
+            }
+        ]
 
 
 class TestCheckRecordsCell:

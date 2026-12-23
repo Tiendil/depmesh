@@ -42,12 +42,16 @@ Usage MUST describe:
 - how to distinguish scan scope from invalidation across configured checks.
 - how to query current records across scans, apply an explicit mode, and request a limited batch in queue order.
 - how to interpret canonical endpoints, stored file states and record IDs in query results.
+- how to preview a selection, mark results with optional reports, interpret the changed count and return records to the queue.
 - how project roots and `--cache-dir` select queues.
 - what `cache clean` removes by default, with `--global` and with `--all`.
 - missing dependency markers in text output and file state in automation records.
 - root discovery and `--config`.
 - root-anchored project artifact ids.
 - access to other skills.
+
+Usage MUST recommend repeating `--record` in one `checks mark` command to avoid repeated startup costs when reviewed records share a new status.
+It MUST explain that a supplied report applies to every match and that a failed update leaves the entire batch unchanged.
 
 ## Configuration fixture
 

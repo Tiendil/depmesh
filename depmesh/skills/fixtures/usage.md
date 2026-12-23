@@ -155,6 +155,45 @@ Automation emits one `check_record` per match. For example, `depmesh -p automati
 
 Use the numeric `ID` from the table or `record_id` from automation with `--record`. The generated `id` identifies only the output cell. Querying the same record again produces a new cell ID.
 
+## Record a Result or Requeue Work
+
+Use `checks mark` after a checker completes an assessment. Supply the new status after `mark`. Use `--status` to restrict the update to records with a particular previous status.
+
+For example, suppose the checker found missing validation for record 1 above and the check allows `failed`. Preview the selection, then record the finding in the same project and cache.
+
+```bash
+depmesh -p llm checks query --record 1 --status pending
+depmesh -p automation checks mark failed --record 1 --status pending --report "Missing validation"
+```
+
+```jsonl
+{"content":null,"id":"<id>","records_changed":1,"type":"check_mark"}
+```
+
+`records_changed` counts records whose status or report changed. Repeating this command returns zero because the record is no longer pending. Repeating an identical result also leaves its age unchanged.
+
+Use the same filters as `checks query`. A query limit applies only to the preview. To update just the records you reviewed, use their IDs.
+
+**Batch records that share a result.** Repeat `--record` in one command so the CLI starts only once. In one benchmark, marking ten IDs together was about 10× faster than running ten commands. This example marks two reviewed records that both passed.
+
+```bash
+depmesh -p llm checks mark passed --record 2 --record 3 --status pending
+```
+
+With `--status pending`, Depmesh skips current records that already have results. Every supplied ID must still be visible and current, and every matching check must allow the new status. Otherwise the update fails and the entire batch stays unchanged.
+
+Supply at least one filter or use `--all` for all visible current records. Other filters still narrow `--all`. Use `--mode` on its own or with filters other than `--all`. Marking uses stored file versions without scanning.
+
+One supplied report applies to every match. Use separate commands for different statuses or different new reports. For a completed result, omit `--report` to keep each record's report, even when changing its status. Use `--report -` to read a UTF-8 report from standard input.
+
+To withdraw a result and remove its report, mark the record pending without `--report`.
+
+```bash
+depmesh -p llm checks mark pending --record 1
+```
+
+Requeued records go to the end of the queue in ascending record ID order. Already pending records keep their positions.
+
 ## Clean the Cache
 
 `cache clean` deletes the current project's queue and retained results **without confirmation**. It locates the configuration file without reading its contents. Use the same `--cache-dir` as the scan if you selected a custom cache.

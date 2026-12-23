@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 import pydantic
 import typer
+from llm_tool_cli.cli import errors as cli_errors
 from llm_tool_cli.cli.application import create_app
 from llm_tool_cli.cli.commands.cache import register_cache_clean_command
 from llm_tool_cli.cli.commands.initialization import register_init_command
@@ -15,23 +17,27 @@ from llm_tool_cli.cli.context import command_context
 from llm_tool_cli.config import load_project_config, project_context
 from llm_tool_cli.core import settings
 from llm_tool_cli.core.entities import ToolName
-from llm_tool_cli.core.result import Ok, Result
+from llm_tool_cli.core.result import Err, Ok, Result
 from llm_tool_cli.paths import PathInput
 
 from depmesh.checks import FileSelectorCache, file_selector_cache
-from depmesh.checks.entities import DEFAULT_MODE_NAME, CheckStatus, RecordId, RecordLimit
+from depmesh.checks.entities import DEFAULT_MODE_NAME, PENDING, CheckReport, CheckStatus, RecordId, RecordLimit
 from depmesh.cli.entities import (
+    AllRecordsOption,
     ArtifactsArgument,
     CheckOption,
     LimitOption,
     ModeOption,
-    QueryModeOption,
+    RecordModeOption,
     RecordOption,
     RelationOption,
+    ReportOption,
     SourceOption,
+    StatusArgument,
     StatusOption,
     TargetOption,
 )
+from depmesh.cli.errors import ReportReadFailed
 from depmesh.protocol import SkillDocument
 from depmesh.runtime import commands
 from depmesh.storage import Storage, selected_cache, storage
@@ -141,7 +147,7 @@ def scan_checks(
 @checks_app.command("query")
 def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
     context: typer.Context,
-    mode: QueryModeOption = None,
+    mode: RecordModeOption = None,
     check: CheckOption = None,
     relation: RelationOption = None,
     status: StatusOption = None,
@@ -168,3 +174,59 @@ def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
             record_ids=[RecordId(value) for value in record or ()],
             limit=RecordLimit(limit) if limit is not None else None,
         ).unwrap()
+
+
+@checks_app.command("mark")
+def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
+    context: typer.Context,
+    new_status: StatusArgument,
+    mode: RecordModeOption = None,
+    check: CheckOption = None,
+    relation: RelationOption = None,
+    status: StatusOption = None,
+    source: SourceOption = None,
+    target: TargetOption = None,
+    record: RecordOption = None,
+    all_records: AllRecordsOption = False,
+    report: ReportOption = None,
+) -> None:
+    """Record a result or requeue current records without scanning files.
+
+    Supply a filter or --all. Preview matches with checks query using the same filters.
+    Every matching check must allow the new STATUS. --status filters by the previous status.
+    Use pending to requeue completed records and remove their reports.
+    Each --record ID must still be visible and current. All changes succeed or fail together.
+    """
+    with _workspace_command_context(context) as cwd:
+        if not any((mode, check, relation, status, source, target, record, all_records)):
+            Err([cli_errors.InvalidArguments(reason="checks mark requires a record filter or --all.")]).unwrap()
+        if all_records and mode is not None:
+            Err([cli_errors.InvalidArguments(reason="--all and --mode cannot be used together.")]).unwrap()
+        if new_status == PENDING and report is not None:
+            Err([cli_errors.InvalidArguments(reason="A pending record cannot have a report. Omit --report.")]).unwrap()
+
+        result_report = None
+        if report is not None:
+            result_report = _read_report().unwrap() if report == "-" else CheckReport(report)
+        commands.mark_checks(
+            CheckStatus(new_status),
+            cwd=cwd,
+            report=result_report,
+            mode=mode,
+            check_names=check or (),
+            relation_filters=relation or (),
+            statuses=[CheckStatus(name) for name in status or ()],
+            sources=source or (),
+            targets=target or (),
+            record_ids=[RecordId(value) for value in record or ()],
+        ).unwrap()
+
+
+def _read_report() -> Result[CheckReport]:
+    """Read the whole report without translating line endings or stripping whitespace."""
+    if sys.stdin is None:
+        return Err([ReportReadFailed(reason="standard input is unavailable")])
+    try:
+        return Ok(CheckReport(sys.stdin.buffer.read().decode("utf-8")))
+    except (OSError, ValueError) as error:
+        return Err([ReportReadFailed(reason=str(error)).with_cause(error)])

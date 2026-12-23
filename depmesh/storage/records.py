@@ -3,15 +3,19 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 
 import pydantic
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
+from sqlite_utils import Database
 
 from depmesh.checks.entities import (
     PENDING,
+    CheckFileSelection,
     CheckName,
+    CheckReport,
+    CheckStatus,
     RecordDetails,
     RecordFilters,
     RecordId,
@@ -70,35 +74,85 @@ def current_records(
     return _read_current_records(checks, None if paths is None else dict.fromkeys(paths))
 
 
+def _selection_parameters(selections: Mapping[CheckName, CheckFileSelection] | None) -> dict[str, str | None]:
+    """Bind path IDs per restricted check and identify when a single endpoint suffices."""
+    ids = get_catalog().ids
+    paths: dict[int, list[int]] = {}
+    source_only = []
+    target_only = []
+    for name, selection in (selections or {}).items():
+        if selection.paths is None or name not in ids:
+            continue
+        check = ids[name]
+        paths[check] = [ids[path] for path in selection.paths if path in ids]
+        if selection.policy.matches(source_selected=True, target_selected=False):
+            source_only.append(check)
+        if selection.policy.matches(source_selected=False, target_selected=True):
+            target_only.append(check)
+    return {
+        "mode_paths": json.dumps(paths) if paths else None,
+        "source_only": json.dumps(source_only),
+        "target_only": json.dumps(target_only),
+    }
+
+
 @unwrap_to_error
 def current_record_details(
-    checks: Collection[CheckName], *, filters: RecordFilters = RecordFilters(), limit: RecordLimit | None = None
+    checks: Collection[CheckName],
+    *,
+    filters: RecordFilters = RecordFilters(),
+    selections: Mapping[CheckName, CheckFileSelection] | None = None,
+    limit: RecordLimit | None = None,
 ) -> Result[list[RecordDetails]]:
-    """Read matching current records in queue order, including reports and stored file states."""
+    """Read current records in queue order. Checks without a selection have no mode restriction."""
     db = get_database().unwrap()
     try:
         words = get_catalog().words
-        rows = db.execute(
-            """
+        query = ["""
+            WITH selected_paths AS (
+                SELECT CAST(s.key AS INTEGER) AS check_id, p.value AS path_id
+                FROM json_each(:mode_paths) AS s, json_each(s.value) AS p
+            )
             SELECT r.id, c.check_id, c.source_id, r.source_digest IS NULL,
                    c.target_id, r.target_digest IS NULL, r.status_id, p.report
             FROM current_records AS c
             JOIN check_records AS r ON r.id = c.record_id
             LEFT JOIN check_reports AS p ON p.record_id = r.id
             WHERE c.check_id IN (SELECT value FROM json_each(:checks))
-              AND (:sources IS NULL OR c.source_id IN (SELECT value FROM json_each(:sources)))
-              AND (:targets IS NULL OR c.target_id IN (SELECT value FROM json_each(:targets)))
-              AND (:statuses IS NULL OR r.status_id IN (SELECT value FROM json_each(:statuses)))
-              AND (:records IS NULL OR c.record_id IN (SELECT value FROM json_each(:records)))
+            """]
+        # Direct predicates let SQLite use the record ID and endpoint indexes.
+        parameters = _selection_parameters(selections)
+        parameters["checks"] = _catalog_ids(checks)
+        if filters.sources:
+            query.append("AND c.source_id IN (SELECT value FROM json_each(:sources))")
+            parameters["sources"] = _catalog_ids(filters.sources)
+        if filters.targets:
+            query.append("AND c.target_id IN (SELECT value FROM json_each(:targets))")
+            parameters["targets"] = _catalog_ids(filters.targets)
+        if filters.statuses:
+            query.append("AND r.status_id IN (SELECT value FROM json_each(:statuses))")
+            parameters["statuses"] = _catalog_ids(filters.statuses)
+        if filters.record_ids:
+            query.append("AND c.record_id IN (SELECT value FROM json_each(:records))")
+            parameters["records"] = json.dumps(list(filters.record_ids))
+        query.append("""
+              AND (
+                  :mode_paths IS NULL
+                  OR c.check_id NOT IN (SELECT CAST(key AS INTEGER) FROM json_each(:mode_paths))
+                  OR ((c.check_id, c.source_id) IN selected_paths
+                      AND (c.check_id, c.target_id) IN selected_paths)
+                  OR (c.check_id IN (SELECT value FROM json_each(:source_only))
+                      AND (c.check_id, c.source_id) IN selected_paths)
+                  OR (c.check_id IN (SELECT value FROM json_each(:target_only))
+                      AND (c.check_id, c.target_id) IN selected_paths)
+              )
             ORDER BY r.updated_at, r.id
             LIMIT :limit
-            """,
+            """)
+        rows = db.execute(
+            "\n".join(query),
             {
-                "checks": _catalog_ids(checks),
-                "sources": _catalog_ids(filters.sources or None),
-                "targets": _catalog_ids(filters.targets or None),
-                "statuses": _catalog_ids(filters.statuses or None),
-                "records": json.dumps(list(filters.record_ids)) if filters.record_ids else None,
+                **parameters,
                 # SQLite binds signed 64-bit integers. A negative LIMIT means no bound.
                 "limit": -1 if limit is None else min(limit, 2**63 - 1),
             },
@@ -234,7 +288,6 @@ def find(identity: RecordIdentity) -> Result[StoredRecord | None]:
         return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
 
 
-@unwrap_to_error
 def apply(
     *,
     delete: Sequence[RecordId],
@@ -243,20 +296,57 @@ def apply(
     enqueue: Sequence[RecordIdentity],
 ) -> Result[None]:
     """Commit explicit record changes together, freeing current mappings before replacing them."""
+
+    def write(db: Database) -> None:
+        db.conn.executemany("DELETE FROM current_records WHERE record_id = ?", ((i,) for i in deactivate))
+        db.conn.executemany("DELETE FROM check_records WHERE id = ?", ((i,) for i in delete))
+        db.conn.executemany(
+            """
+            INSERT INTO current_records (check_id, source_id, target_id, record_id)
+            SELECT check_id, source_id, target_id, id FROM check_records WHERE id = ?
+            """,
+            ((i,) for i in reactivate),
+        )
+        if enqueue:
+            _enqueue(enqueue)
+
+    return _write(write)
+
+
+def update_results(status: CheckStatus, reports: Mapping[RecordId, CheckReport | None]) -> Result[None]:
+    """Apply the new status and final reports for the records that changed."""
+    if not reports:
+        return Ok(None)
+
+    def write(db: Database) -> None:
+        status_id = _id_for(status)
+        timestamp = _queue_timestamp(status_id, reports.keys()) if status == PENDING else time.time_ns() // 1000
+        db.conn.executemany(
+            "UPDATE check_records SET status_id = ?, updated_at = max(updated_at + 1, ?) WHERE id = ?",
+            ((status_id, timestamp, record_id) for record_id in reports),
+        )
+        db.conn.executemany(
+            "DELETE FROM check_reports WHERE record_id = ?",
+            ((record_id,) for record_id, report in reports.items() if report is None),
+        )
+        db.conn.executemany(
+            """
+            INSERT INTO check_reports (record_id, report) VALUES (?, ?)
+            ON CONFLICT (record_id) DO UPDATE SET report = excluded.report
+            """,
+            ((record_id, report) for record_id, report in reports.items() if report is not None),
+        )
+
+    return _write(write)
+
+
+@unwrap_to_error
+def _write(operation: Callable[[Database], None]) -> Result[None]:
+    """Discard cached catalog IDs on rollback, including after an unexpected failure."""
     db = get_database().unwrap()
     try:
         with db.atomic():
-            db.conn.executemany("DELETE FROM current_records WHERE record_id = ?", ((i,) for i in deactivate))
-            db.conn.executemany("DELETE FROM check_records WHERE id = ?", ((i,) for i in delete))
-            db.conn.executemany(
-                """
-                INSERT INTO current_records (check_id, source_id, target_id, record_id)
-                SELECT check_id, source_id, target_id, id FROM check_records WHERE id = ?
-                """,
-                ((i,) for i in reactivate),
-            )
-            if enqueue:
-                _enqueue(enqueue)
+            operation(db)
     except BaseException as error:
         storage.get().catalog = None
         if not isinstance(error, sqlite3.DatabaseError):
@@ -265,18 +355,24 @@ def apply(
     return Ok(None)
 
 
+def _queue_timestamp(pending: int, requeued: Collection[RecordId] = ()) -> int:
+    """Append after hidden work too, using one timestamp so even old IDs break ties in order."""
+    db = get_database().unwrap()
+    (latest,) = db.execute(
+        """
+        SELECT max(updated_at) FROM check_records
+        WHERE status_id = ? OR id IN (SELECT value FROM json_each(?))
+        """,
+        (pending, json.dumps(list(requeued))),
+    ).fetchone()
+    return max(time.time_ns() // 1000, (latest or 0) + 1)
+
+
 def _enqueue(identities: Sequence[RecordIdentity]) -> None:
     """Encode append order as the batch timestamp followed by the assigned record IDs."""
     db = get_database().unwrap()
     pending = _id_for(PENDING)
-    (latest,) = db.execute(
-        """
-        SELECT max(updated_at) FROM check_records
-        WHERE status_id = ?
-        """,
-        (pending,),
-    ).fetchone()
-    timestamp = max(time.time_ns() // 1000, (latest or 0) + 1)
+    timestamp = _queue_timestamp(pending)
     for identity in identities:
         pair = (_id_for(identity.check), _id_for(identity.source), _id_for(identity.target))
         (record_id,) = db.execute(
