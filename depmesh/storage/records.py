@@ -132,7 +132,7 @@ def _matching_records(
     *,
     obsolete: bool,
     select: LiteralString,
-) -> tuple[str, dict[str, str | None]]:
+) -> tuple[str, dict[str, str | int | None]]:
     """Share the exact set of matches between record details, counts and deletion."""
     query = ["""
         WITH selected_paths AS (
@@ -159,8 +159,7 @@ def _matching_records(
             WHERE c.check_id IN (SELECT value FROM json_each(:checks))
         """)
     # Direct predicates let SQLite use the record ID and endpoint indexes.
-    parameters = _selection_parameters(selections)
-    parameters["checks"] = _catalog_ids(checks)
+    parameters: dict[str, str | int | None] = {**_selection_parameters(selections), "checks": _catalog_ids(checks)}
     if filters.sources:
         query.append("AND c.source_id IN (SELECT value FROM json_each(:sources))")
         parameters["sources"] = _catalog_ids(filters.sources)
@@ -173,6 +172,11 @@ def _matching_records(
     if filters.record_ids:
         query.append("AND c.id IN (SELECT value FROM json_each(:records))")
         parameters["records"] = json.dumps(list(filters.record_ids))
+    if filters.updated_before is not None:
+        query.append("AND c.status_id IS NOT :pending AND c.updated_at < :updated_before")
+        parameters["pending"] = get_catalog().ids.get(PENDING)
+        # A cutoff below SQLite's signed integer range also excludes every stored timestamp.
+        parameters["updated_before"] = max(filters.updated_before, -(2**63))
     query.append("""
               AND (
                   :mode_paths IS NULL

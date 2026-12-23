@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import time
 import tomllib
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -2103,6 +2104,7 @@ class TestScanChecks:
             ["--all"],
             ["--frontier"],
             ["--outdated"],
+            ["--older-than", "1d"],
             ["--selector", "changes"],
             ["--match", "both"],
             ["--policy", "both"],
@@ -2392,6 +2394,18 @@ def dependent_checks(tmp_path: Path, scanned: list[str]) -> list[str]:
     return scanned
 
 
+def advance_two_days(mocker: MockerFixture) -> None:
+    mocker.patch.object(time, "time_ns", return_value=time.time_ns() + 2 * 86_400 * 1_000_000_000)
+
+
+@pytest.fixture
+def aged_results(scanned: list[str], mocker: MockerFixture) -> list[str]:
+    """Both checks failed for a.py two days ago. Both b.py records are still pending."""
+    check_payloads(scanned, "mark", "failed", "--source", "@/src/a.py", "--report", "initial")
+    advance_two_days(mocker)
+    return scanned
+
+
 class TestSummarizeChecks:
     def test_group_help_lists_summary(self) -> None:
         result = CliRunner().invoke(app, ["checks", "--help"])
@@ -2409,6 +2423,7 @@ class TestSummarizeChecks:
             ["--report", "details"],
             ["--all"],
             ["--record", "0"],
+            ["--older-than", "0s"],
             ["--status", ""],
             ["--mode", "2_bad"],
             ["--check", "2_bad"],
@@ -2474,6 +2489,21 @@ class TestSummarizeChecks:
             }
         ]
 
+    def test_age_counts_only_unchanged_results(self, aged_results: list[str]) -> None:
+        check_payloads(aged_results, "mark", "failed", "--status", "failed", "--report", "initial")
+        check_payloads(
+            aged_results, "mark", "failed", "--status", "failed", "--check", "review", "--report", "revised"
+        )
+
+        (summary,) = check_payloads(aged_results, "summary", "--older-than", "1d12h")
+
+        assert summary["checks"] == [
+            {"check": "audit", "pairs": 1, "statuses": {"failed": 1}},
+            {"check": "review", "pairs": 0, "statuses": {}},
+        ]
+        assert summary["pairs"] == 1
+        assert summary["statuses"] == {"failed": 1}
+
     def test_repeated_record_ids_match_once_and_intersect_with_other_filters(self, scanned: list[str]) -> None:
         first, _, review, _ = check_payloads(scanned, "query")
         ids = ["--record", str(first["record_id"])] * 2 + ["--record", str(review["record_id"])]
@@ -2524,6 +2554,34 @@ class TestQueryChecks:
         assert check_payloads(dependent_checks, "query", "--frontier", *statuses) == [failed, review_b]
         assert check_payloads(dependent_checks, "query", "--frontier") == [failed, review_b]
 
+    @pytest.mark.usefixtures("dependent_checks")
+    def test_applies_age_before_frontier_and_limit(self, aged_results: list[str]) -> None:
+        (audit,) = check_payloads(aged_results, "query", "--check", "audit", "--status", "failed")
+        check_payloads(aged_results, "mark", "passed", "--check", "review")
+
+        assert check_payloads(aged_results, "query", "--older-than", "1d", "--frontier", "--limit", "1") == [audit]
+
+    def test_fractional_duration_matches_only_after_the_threshold(
+        self, scanned: list[str], mocker: MockerFixture
+    ) -> None:
+        clock = mocker.patch.object(time, "time_ns", return_value=time.time_ns() + 1000)
+        check_payloads(scanned, "mark", "passed", "--check", "audit")
+        completed = check_payloads(scanned, "query", "--status", "passed")
+        assert len(completed) == 2
+
+        clock.return_value += 90 * 60 * 1_000_000_000
+        assert check_payloads(scanned, "query", "--older-than", "1.5h") == []
+        clock.return_value += 1000
+        assert check_payloads(scanned, "query", "--older-than", "1.5h") == completed
+
+    @pytest.mark.parametrize(
+        "filters",
+        [["--older-than", "200000000d"], ["--older-than", "1d", "--status", "pending"]],
+        ids=["large-age", "pending"],
+    )
+    def test_age_filters_with_no_matches_succeed(self, aged_results: list[str], filters: list[str]) -> None:
+        assert check_payloads(aged_results, "query", *filters) == []
+
     def test_group_help_lists_query(self) -> None:
         result = CliRunner().invoke(app, ["checks", "--help"])
 
@@ -2539,6 +2597,12 @@ class TestQueryChecks:
             ("--record", "0"),
             ("--record", "-1"),
             ("--record", "one"),
+            ("--older-than-days", "1"),
+            ("--older-than", "30"),
+            ("--older-than", "-1h"),
+            ("--older-than", "1ns"),
+            ("--older-than", "one"),
+            ("--older-than", "1000000000d"),
             ("--limit", "0"),
             ("--limit", "-1"),
             ("--limit", "1.5"),
@@ -2787,6 +2851,7 @@ class TestMarkChecks:
             ["--all"],
             ["", "--all"],
             ["passed", "--record", "0"],
+            ["passed", "--older-than", "0s"],
             ["passed", "--status", ""],
             ["passed", "--all", "--limit", "1"],
             ["passed", "--all", "--frontier"],
@@ -2934,8 +2999,21 @@ class TestMarkChecks:
         check_payloads(scanned, "mark", "pending", "--status", "failed")
         assert check_payloads(scanned, "query") == [*rows[2:], *rows[:2]]
 
+    def test_age_alone_requeues_old_results_after_pending_work(self, aged_results: list[str]) -> None:
+        check_payloads(aged_results, "mark", "passed", "--check", "audit", "--status", "failed")
+        recent, old, *pending = check_payloads(aged_results, "query")
+
+        (marked,) = check_payloads(aged_results, "mark", "pending", "--older-than", "12h")
+
+        assert marked["records_changed"] == 1
+        assert check_payloads(aged_results, "query") == [
+            recent,
+            *pending,
+            {**old, "status": "pending", "report": None},
+        ]
+
     def test_rescan_reuses_the_original_result_and_report_after_a_revert(
-        self, scanned: list[str], tmp_path: Path
+        self, scanned: list[str], tmp_path: Path, mocker: MockerFixture
     ) -> None:
         (row,) = check_payloads(scanned, "query", "--mode", "feature")
         record = ["--record", str(row["record_id"])]
@@ -2943,6 +3021,7 @@ class TestMarkChecks:
         expected = {**row, "status": "failed", "report": "Review the implementation."}
         assert check_payloads(scanned, "query", *record) == [expected]
 
+        advance_two_days(mocker)
         source = tmp_path / "src/b.py"
         source.write_text("changed")
         check_payloads(scanned, "scan", "--mode", "feature")
@@ -2955,6 +3034,7 @@ class TestMarkChecks:
         source.write_text("")
         check_payloads(scanned, "scan", "--mode", "feature")
         assert check_payloads(scanned, "query", "--mode", "feature") == [expected]
+        assert check_payloads(scanned, "query", "--mode", "feature", "--older-than", "1d") == [expected]
 
 
 class TestDeleteChecks:
@@ -2972,6 +3052,7 @@ class TestDeleteChecks:
             ["--frontier"],
             ["--report", "details"],
             ["--record", "0"],
+            ["--older-than", "0s"],
             ["--status", ""],
             ["--mode", "2_bad"],
             ["--check", "2_bad"],
@@ -2999,6 +3080,7 @@ class TestDeleteChecks:
             ["--unconfigured", "--source", "@/src/a.py"],
             ["--unconfigured", "--target", "@/tests/test_a.py"],
             ["--unconfigured", "--status", "pending"],
+            ["--unconfigured", "--older-than", "1d"],
         ],
     )
     def test_rejects_unsafe_combinations_before_deletion(
@@ -3047,6 +3129,28 @@ class TestDeleteChecks:
 
         assert deleted == [{"type": "check_delete", "records_removed": len(indices), "content": None}]
         assert check_payloads(scanned, "query") == [row for i, row in enumerate(rows) if i not in indices]
+
+    @pytest.mark.parametrize("scope", [[], ["--outdated"]], ids=["current", "obsolete"])
+    def test_age_deletes_only_previewed_visible_results(
+        self, aged_results: list[str], tmp_path: Path, scope: list[str]
+    ) -> None:
+        check_payloads(aged_results, "mark", "failed", "--source", "@/src/b.py")
+        if scope:
+            for name in ("a.py", "b.py"):
+                (tmp_path / "src" / name).write_text("changed")
+            check_payloads(aged_results, "scan", "--mode", "full")
+        audit, *survivors = check_payloads(aged_results, "query", *scope)
+        path = tmp_path / "depmesh.toml"
+        original = path.read_text()
+        path.write_text(original.partition("[checks.review]")[0])
+        filters = [*scope, "--older-than", "1d"]
+
+        assert check_payloads(aged_results, "query", *filters) == [audit]
+        (deleted,) = check_payloads(aged_results, "delete", *filters)
+
+        assert deleted["records_removed"] == 1
+        path.write_text(original)
+        assert check_payloads(aged_results, "query", *scope) == survivors
 
     def test_deleting_one_previewed_result_prevents_reuse_only_for_that_check_on_revert(
         self, scanned: list[str], tmp_path: Path

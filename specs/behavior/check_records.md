@@ -111,6 +111,16 @@ The second scan reports 20 pending records.
 An unfiltered summary counts all 500 and an unfiltered query returns all 500.
 Adding the `feature` mode to either command selects 20 if the selector still supplies the same paths.
 
+### Result age
+
+An age filter MUST match a completed record exactly when the time elapsed since its [status or report last changed](#recording-results) exceeds the supplied duration.
+Depmesh MUST use one reference time for all records in an invocation.
+Pending records MUST NOT match an age filter.
+
+A scan MUST preserve the age of a retained result, including when it becomes obsolete or current again.
+An identical result update MUST preserve its age.
+The passage of time MUST NOT change records or queue order.
+
 ## Record summaries
 
 A summary MUST count the [selected records](#record-selection) by check and stored status, including statuses removed from the check definition.

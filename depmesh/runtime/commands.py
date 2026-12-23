@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping, Sequence
+from datetime import timedelta
 
 from llm_tool_cli.cli import errors as cli_errors
 from llm_tool_cli.config.project import project_config
@@ -28,6 +30,7 @@ from depmesh.checks.entities import (
     RecordId,
     RecordLimit,
     RecordQueryScope,
+    ResultCutoff,
 )
 from depmesh.discovery.entities import DependencyMatches
 from depmesh.discovery.errors import UnknownRelationFilter
@@ -103,11 +106,18 @@ def summarize_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint
     targets: Sequence[ArtifactId] = (),
     statuses: Sequence[CheckStatus] = (),
     record_ids: Sequence[RecordId] = (),
+    older_than: timedelta | None = None,
 ) -> Result[None]:
     """Present current record counts across scans, including an empty selection."""
     _, root = _artifact_query_context().unwrap()
     filters = normalize_record_filters(
-        root=root, cwd=cwd, sources=sources, targets=targets, statuses=statuses, record_ids=record_ids
+        root=root,
+        cwd=cwd,
+        sources=sources,
+        targets=targets,
+        statuses=statuses,
+        record_ids=record_ids,
+        older_than=older_than,
     ).unwrap()
     counts = summarize_records(
         mode=mode, check_names=check_names, relation_filters=relation_filters, filters=filters
@@ -139,13 +149,20 @@ def query_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint nor
     targets: Sequence[ArtifactId] = (),
     statuses: Sequence[CheckStatus] = (),
     record_ids: Sequence[RecordId] = (),
+    older_than: timedelta | None = None,
     scope: RecordQueryScope = RecordQueryScope.current,
     limit: RecordLimit | None = None,
 ) -> Result[None]:
     """Normalize endpoint filters and describe each stored record using the active configuration."""
     project, root = _artifact_query_context().unwrap()
     filters = normalize_record_filters(
-        root=root, cwd=cwd, sources=sources, targets=targets, statuses=statuses, record_ids=record_ids
+        root=root,
+        cwd=cwd,
+        sources=sources,
+        targets=targets,
+        statuses=statuses,
+        record_ids=record_ids,
+        older_than=older_than,
     ).unwrap()
     records = query_records(
         mode=mode,
@@ -178,11 +195,18 @@ def mark_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint norm
     targets: Sequence[ArtifactId] = (),
     statuses: Sequence[CheckStatus] = (),
     record_ids: Sequence[RecordId] = (),
+    older_than: timedelta | None = None,
 ) -> Result[None]:
     """Report only the changes committed for this selection."""
     _, root = _artifact_query_context().unwrap()
     filters = normalize_record_filters(
-        root=root, cwd=cwd, sources=sources, targets=targets, statuses=statuses, record_ids=record_ids
+        root=root,
+        cwd=cwd,
+        sources=sources,
+        targets=targets,
+        statuses=statuses,
+        record_ids=record_ids,
+        older_than=older_than,
     ).unwrap()
     changed = mark_records(
         status, report=report, mode=mode, check_names=check_names, relation_filters=relation_filters, filters=filters
@@ -201,12 +225,19 @@ def delete_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint no
     targets: Sequence[ArtifactId] = (),
     statuses: Sequence[CheckStatus] = (),
     record_ids: Sequence[RecordId] = (),
+    older_than: timedelta | None = None,
     obsolete: bool = False,
 ) -> Result[None]:
     """Apply the same filters as the query preview and report committed deletions."""
     _, root = _artifact_query_context().unwrap()
     filters = normalize_record_filters(
-        root=root, cwd=cwd, sources=sources, targets=targets, statuses=statuses, record_ids=record_ids
+        root=root,
+        cwd=cwd,
+        sources=sources,
+        targets=targets,
+        statuses=statuses,
+        record_ids=record_ids,
+        older_than=older_than,
     ).unwrap()
     removed = delete_records(
         mode=mode, check_names=check_names, relation_filters=relation_filters, filters=filters, obsolete=obsolete
@@ -222,7 +253,7 @@ def delete_unconfigured_checks() -> Result[None]:
 
 
 @unwrap_to_error
-def normalize_record_filters(
+def normalize_record_filters(  # noqa: CFQ002 - Path resolution needs both root and cwd alongside the five filters.
     *,
     root: ProjectRootPath,
     cwd: PathInput,
@@ -230,14 +261,20 @@ def normalize_record_filters(
     targets: Sequence[ArtifactId],
     statuses: Sequence[CheckStatus],
     record_ids: Sequence[RecordId],
+    older_than: timedelta | None,
 ) -> Result[RecordFilters]:
     """Match stored values identically for all commands that filter records."""
+    updated_before = None
+    if older_than is not None:
+        age_us = older_than // timedelta(microseconds=1)
+        updated_before = ResultCutoff(time.time_ns() // 1000 - age_us)
     return Ok(
         RecordFilters(
             sources=frozenset(normalize_input_artifacts(sources, root, cwd=cwd).unwrap()),
             targets=frozenset(normalize_input_artifacts(targets, root, cwd=cwd).unwrap()),
             statuses=frozenset(statuses),
             record_ids=frozenset(record_ids),
+            updated_before=updated_before,
         )
     )
 

@@ -37,6 +37,7 @@ from depmesh.cli.entities import (
     FrontierOption,
     LimitOption,
     ModeOption,
+    OlderThanOption,
     OutdatedOption,
     RecordModeOption,
     RecordOption,
@@ -165,6 +166,7 @@ def summarize_checks(  # noqa: CFQ002 - Typer needs a separate parameter for eac
     source: SourceOption = None,
     target: TargetOption = None,
     record: RecordOption = None,
+    older_than: OlderThanOption = None,
 ) -> None:
     """Count current records across scans by check and status without changing the queue.
 
@@ -182,6 +184,7 @@ def summarize_checks(  # noqa: CFQ002 - Typer needs a separate parameter for eac
             sources=source or (),
             targets=target or (),
             record_ids=[RecordId(value) for value in record or ()],
+            older_than=older_than,
         ).unwrap()
 
 
@@ -195,6 +198,7 @@ def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
     source: SourceOption = None,
     target: TargetOption = None,
     record: RecordOption = None,
+    older_than: OlderThanOption = None,
     outdated: OutdatedOption = False,
     frontier: FrontierOption = False,
     limit: LimitOption = None,
@@ -224,6 +228,7 @@ def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
             sources=source or (),
             targets=target or (),
             record_ids=[RecordId(value) for value in record or ()],
+            older_than=older_than,
             scope=scope,
             limit=RecordLimit(limit) if limit is not None else None,
         ).unwrap()
@@ -240,6 +245,7 @@ def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
     source: SourceOption = None,
     target: TargetOption = None,
     record: RecordOption = None,
+    older_than: OlderThanOption = None,
     all_records: AllRecordsOption = False,
     report: ReportOption = None,
 ) -> None:
@@ -251,7 +257,7 @@ def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
     Each --record ID must still be visible and current. All changes succeed or fail together.
     """
     with _workspace_command_context(context) as cwd:
-        if not any((mode, check, relation, status, source, target, record, all_records)):
+        if not any((mode, check, relation, status, source, target, record, older_than, all_records)):
             Err([cli_errors.InvalidArguments(reason="checks mark requires a record filter or --all.")]).unwrap()
         if all_records and mode is not None:
             Err([cli_errors.InvalidArguments(reason="--all and --mode cannot be used together.")]).unwrap()
@@ -272,6 +278,7 @@ def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
             sources=source or (),
             targets=target or (),
             record_ids=[RecordId(value) for value in record or ()],
+            older_than=older_than,
         ).unwrap()
 
 
@@ -285,6 +292,7 @@ def delete_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
     source: SourceOption = None,
     target: TargetOption = None,
     record: RecordOption = None,
+    older_than: OlderThanOption = None,
     all_records: AllRecordsOption = False,
     outdated: OutdatedOption = False,
     unconfigured: UnconfiguredOption = False,
@@ -299,7 +307,7 @@ def delete_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
     If no checks are configured, --unconfigured deletes every record in this project's cache.
     """
     with _workspace_command_context(context) as cwd:
-        selected = any((mode, check, relation, status, source, target, record, all_records, outdated))
+        selected = any((mode, check, relation, status, source, target, record, older_than, all_records, outdated))
         if unconfigured:
             if selected:
                 reason = "Use --unconfigured alone, without record filters or --all."
@@ -321,6 +329,7 @@ def delete_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
             sources=source or (),
             targets=target or (),
             record_ids=[RecordId(value) for value in record or ()],
+            older_than=older_than,
             obsolete=outdated,
         ).unwrap()
 

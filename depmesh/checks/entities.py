@@ -102,6 +102,7 @@ class CheckName(Identifier):
 RecordId = NewType("RecordId", int)
 RecordLimit = NewType("RecordLimit", int)
 RecordCount = NewType("RecordCount", int)
+ResultCutoff = NewType("ResultCutoff", int)
 type RecordCounts = dict[CheckName, dict[CheckStatus, RecordCount]]
 CheckReport = NewType("CheckReport", str)
 
@@ -125,12 +126,16 @@ class RecordIdentity(BaseEntity):
 
 
 class RecordFilters(BaseEntity):
-    """Match stored values exactly. An empty set leaves that field unrestricted."""
+    """Match stored values exactly. An empty set leaves that field unrestricted.
+
+    The optional cutoff selects only results updated before that time, in microseconds since the Unix epoch.
+    """
 
     record_ids: frozenset[RecordId] = frozenset()
     statuses: frozenset[CheckStatus] = frozenset()
     sources: frozenset[ProjectPathId] = frozenset()
     targets: frozenset[ProjectPathId] = frozenset()
+    updated_before: ResultCutoff | None = None
 
 
 class RecordDetails(BaseEntity):

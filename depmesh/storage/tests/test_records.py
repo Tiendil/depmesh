@@ -24,6 +24,7 @@ from depmesh.checks.entities import (
     RecordId,
     RecordIdentity,
     RecordLimit,
+    ResultCutoff,
 )
 from depmesh.discovery.entities import RelationPair
 from depmesh.domain.entities import FileDigest, FileState
@@ -236,6 +237,25 @@ class TestSelectionParameters:
 
 
 class TestMatchingRecords:
+    def test_only_completed_results_strictly_before_the_cutoff_match(self, mocker: MockerFixture) -> None:
+        queue(FIRST, SECOND, FIRST.replace(check=AUDIT), SECOND.replace(check=AUDIT))
+        older, equal, newer, pending = read_records()
+        cutoff = ResultCutoff(pending.updated_at + 10)
+        clock = mocker.patch("depmesh.storage.records.time.time_ns")
+        for row, offset in [(older, -1), (equal, 0), (newer, 1)]:
+            clock.return_value = (cutoff + offset) * 1000
+            seed_completed_result(row.id, " retired ", None)
+
+        query, parameters = _matching_records(
+            [REVIEW, AUDIT],
+            RecordFilters(updated_before=cutoff),
+            None,
+            obsolete=False,
+            select="SELECT id FROM matches",
+        )
+
+        assert list(get_database().unwrap().execute(query, parameters)) == [(older.id,)]
+
     def test_intersects_checks_with_filters_and_each_checks_selection(self) -> None:
         queue(FIRST, SECOND, FIRST.replace(source=ProjectPathId("@/other")), FIRST.replace(check=AUDIT))
         first = read_records()[0]

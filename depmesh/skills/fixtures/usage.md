@@ -155,7 +155,7 @@ Both relation IDs select the same records. The `source` and `target` always foll
 
 Omit `--mode` to include work from earlier scans without running selectors. Supply a single mode such as `--mode feature` to apply its current file selection and pair policy to stored endpoints. A query never discovers new pairs.
 
-When all matches are pending, the oldest queued records come first. Otherwise, each status takes its position in its check's configured list. Removed statuses remain searchable and come last. The limit applies after ordering. Repeating a query with unchanged inputs and records returns the same batch.
+When all matches are pending, the oldest queued records come first. Otherwise, each status takes its position in its check's configured list. Removed statuses remain searchable and come last. The limit applies after ordering. With `--older-than`, a later query can return a different batch as more results cross the age threshold.
 
 In `human` and `llm`, one `check_records` cell lists the matches in processing order. Each check names its canonical relation above the table. Descriptions appear once per check and relation. A ` (missing)` suffix marks a file that was missing at scan time. Each report appears indented below its row.
 
@@ -266,6 +266,23 @@ Supply a filter or `--all`. A mode alone counts as a filter. Use `--all` without
 **Hidden records** belong to checks absent from the selected configuration. Ordinary queries and deletions skip them. Restoring a check makes its retained records visible again.
 
 `depmesh -p llm checks delete --unconfigured` removes every hidden record, including pending work and obsolete results, even for temporarily absent checks. Use `--unconfigured` alone. With no checks configured, it deletes every check record in the selected project and cache.
+
+## Filter by Result Age
+
+Use `--older-than DURATION` with `checks summary`, `checks query`, `checks mark` or `checks delete`. A result matches only when the time since its status or report last changed exceeds the duration. Pending records never match.
+
+Supply a positive duration such as `30m`, `1.5h`, `1d12h`, `2w` or `3y`. Use `m` for minutes and `mm` for months. A day is 24 hours, a week is 7 days, a month is 30 days and a year is 365 days.
+
+Repeating an identical result or scanning again preserves its age. Suppose you recorded a result 40 days ago and a scan made it obsolete today. It already matches `--outdated --older-than 30d`.
+
+To preview and then delete obsolete results older than 30 days, keep `--outdated` on both commands. Omitting it selects current results.
+
+```bash
+depmesh -p llm checks query --outdated --older-than 30d
+depmesh -p llm checks delete --outdated --older-than 30d
+```
+
+Each command evaluates age independently. More results can cross the threshold after the preview. To delete only reviewed results, add their IDs with `--record` to the deletion command.
 
 ## Clean the Cache
 

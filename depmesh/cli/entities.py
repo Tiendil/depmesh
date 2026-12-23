@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Annotated
 
+import durationpy
 import typer
 from llm_tool_cli.core.entities import Identifier
 
 from depmesh.checks.entities import CheckName, ModeName
 from depmesh.domain.entities import ArtifactId, RelationId
+
+_DURATION_HINT = "Use a positive duration such as 1d12h or 2w. The suffix m means minutes and mm means 30-day months."
 
 
 def _parse_artifact(value: str) -> ArtifactId:
@@ -17,6 +21,16 @@ def _parse_status(value: str) -> str:
     if not value:
         raise typer.BadParameter("A status must be nonempty.")
     return value
+
+
+def _parse_duration(value: str) -> timedelta:
+    try:
+        duration = durationpy.from_str(value)
+    except durationpy.DurationError as error:
+        raise typer.BadParameter(f"{error}. {_DURATION_HINT}") from error
+    if duration <= timedelta():
+        raise typer.BadParameter("The duration must be positive at microsecond precision.")
+    return duration
 
 
 def _parse_identifier[T: Identifier](kind: type[T], value: str) -> T:
@@ -142,6 +156,16 @@ TargetOption = Annotated[
 RecordOption = Annotated[
     list[int] | None,
     typer.Option("--record", metavar="RECORD_ID", min=1, help="Match a numeric record_id. Repeat for alternatives."),
+]
+
+OlderThanOption = Annotated[
+    timedelta | None,
+    typer.Option(
+        "--older-than",
+        metavar="DURATION",
+        parser=_parse_duration,
+        help=f"Match completed results whose status or report last changed more than DURATION ago. {_DURATION_HINT}",
+    ),
 ]
 
 FrontierOption = Annotated[

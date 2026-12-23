@@ -1,3 +1,5 @@
+import time
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -24,6 +26,7 @@ from depmesh.checks.entities import (
     RecordId,
     RecordLimit,
     RecordQueryScope,
+    ResultCutoff,
 )
 from depmesh.checks.errors import MissingCheckMode
 from depmesh.discovery.errors import UnknownRelationFilter
@@ -382,6 +385,25 @@ class TestQueryChecks:
 
 
 class TestNormalizeRecordFilters:
+    def test_age_uses_one_reference_time_and_preserves_microseconds(
+        self, tmp_path: Path, mocker: MockerFixture
+    ) -> None:
+        now = time.time_ns() // 1000
+        clock = mocker.patch.object(time, "time_ns", return_value=now * 1000 + 999)
+
+        filters = commands.normalize_record_filters(
+            root=ProjectRootPath(tmp_path.resolve()),
+            cwd=PathInput(tmp_path),
+            sources=[],
+            targets=[],
+            statuses=[],
+            record_ids=[],
+            older_than=timedelta(days=200_000, seconds=17, microseconds=1),
+        ).unwrap()
+
+        clock.assert_called_once_with()
+        assert filters.updated_before == ResultCutoff(now - (200_000 * 86_400 + 17) * 1_000_000 - 1)
+
     def test_normalizes_and_deduplicates_endpoints_and_preserves_exact_statuses(self, tmp_path: Path) -> None:
         root = ProjectRootPath(tmp_path.resolve())
         status = CheckStatus(" needs review ")
@@ -392,6 +414,7 @@ class TestNormalizeRecordFilters:
             targets=[ArtifactId("../README.md"), ArtifactId(str(root / "README.md"))],
             statuses=[PENDING, status, status],
             record_ids=[RecordId(7), RecordId(7)],
+            older_than=None,
         ).unwrap()
 
         assert filters == RecordFilters(
@@ -411,6 +434,7 @@ class TestNormalizeRecordFilters:
             targets=[invalid] if endpoint == "target" else [],
             statuses=[],
             record_ids=[],
+            older_than=None,
         )
 
         assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path=invalid).format_message())]

@@ -24,6 +24,7 @@ Help MUST use plain text.
 Framework parsing MAY use ordinary non-JSON stderr diagnostics even under automation.
 
 For a fixed configuration, filesystem state and initial cache contents, the same arguments, working directory, and invocation environment MUST produce the same payloads and order.
+For commands that filter by [result age](./check_records.md#result-age), the invocation environment includes the reference time for that filter.
 Cell IDs MUST follow `specs/behavior/protocol.md` in `llm-tool-cli` and MAY vary per invocation.
 Configuration-dependent commands MUST select and validate the configuration before performing their requested work.
 Skill, init, version and cache cleanup MUST NOT read existing configuration contents.
@@ -312,6 +313,13 @@ Each command MUST accept the following repeatable filters.
 
 The optional `--mode NAME` MUST apply the named mode to stored endpoints.
 Omitting it MUST leave the selection unrestricted by mode, including for checks without a default mode.
+
+Each command MUST accept `--older-than DURATION` to filter by [result age](./check_records.md#result-age).
+The duration MUST follow the [durationpy syntax](https://github.com/icholy/durationpy#parse), including fractional values and adjacent components such as `1d12h`.
+A day MUST equal 24 hours and a week MUST equal 7 days.
+A month (`mm`) MUST equal 30 days and a year (`y`) MUST equal 365 days.
+The command MUST report an argument error if the duration is invalid, out of range or nonpositive at microsecond precision.
+This option alone MUST satisfy the filter requirement for `checks mark` and `checks delete`.
 
 `checks query` and `checks delete` MUST accept `--outdated`.
 By default, both commands MUST select visible current records.

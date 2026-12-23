@@ -30,6 +30,7 @@ Storage MUST enforce foreign keys.
 It MUST provide typed access to current and obsolete records, previously stored pairs and individual record identities.
 For [record selection](../behavior/check_records.md#record-selection), storage MUST apply the same filters to record details, current record counts and filtered deletions.
 It MUST restrict matches to the supplied checks and apply the supplied ID, status and endpoint filters.
+For a [result age](../behavior/check_records.md#result-age) filter, storage MUST select only completed records whose `updated_at` is strictly earlier than the cutoff supplied by the caller.
 Storage MUST support indexed lookups by record ID and by either canonical endpoint within a check so that a narrow selection does not require scanning all of that check's records.
 A supplied status or endpoint filter with no values in the [catalog](#catalog) MUST match no records.
 When the caller supplies [resolved file selections](../behavior/config.md#resolving-file-selections), storage MUST restrict the rows to matches for each check's own selection before counting, constructing record details or deleting records.

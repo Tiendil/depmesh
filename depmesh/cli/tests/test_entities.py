@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 import typer
 from llm_tool_cli.core.entities import Identifier
 
 from depmesh.checks.entities import CheckName, ModeName
-from depmesh.cli.entities import _parse_artifact, _parse_identifier, _parse_status
+from depmesh.cli.entities import _parse_artifact, _parse_duration, _parse_identifier, _parse_status
 from depmesh.domain.entities import ArtifactId, RelationId
 
 
@@ -22,6 +24,29 @@ class TestParseStatus:
     def test_rejects_empty_text(self) -> None:
         with pytest.raises(typer.BadParameter):
             _parse_status("")
+
+
+class TestParseDuration:
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ("1d", timedelta(days=1)),
+            ("2w", timedelta(days=14)),
+            ("3y", timedelta(days=1095)),
+            ("1d12h", timedelta(hours=36)),
+            ("1.5h", timedelta(minutes=90)),
+            ("1m", timedelta(minutes=1)),
+            ("1mm", timedelta(days=30)),
+            ("1us", timedelta(microseconds=1)),
+        ],
+    )
+    def test_parses_fixed_durations(self, value: str, expected: timedelta) -> None:
+        assert _parse_duration(value) == expected
+
+    @pytest.mark.parametrize("value", ["", "30", "1bad", "1000000000d", "0s", "-1d", "1ns"])
+    def test_rejects_invalid_or_nonpositive_durations(self, value: str) -> None:
+        with pytest.raises(typer.BadParameter):
+            _parse_duration(value)
 
 
 @pytest.mark.parametrize("kind", [RelationId, CheckName, ModeName])

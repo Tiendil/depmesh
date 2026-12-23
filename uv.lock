@@ -215,6 +215,7 @@ name = "depmesh"
 version = "0.3.0"
 source = { editable = "." }
 dependencies = [
+    { name = "durationpy" },
     { name = "llm-tool-cli" },
     { name = "sqlite-utils" },
 ]
@@ -244,6 +245,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "durationpy", specifier = "==0.12" },
     { name = "llm-tool-cli", specifier = "==0.3.14" },
     { name = "sqlite-utils", specifier = "==4.4" },
 ]
@@ -269,6 +271,15 @@ dev = [
     { name = "pytest", specifier = "==9.1.*" },
     { name = "pytest-mock", specifier = "==3.17.*" },
     { name = "tach", specifier = "==0.35.*" },
+]
+
+[[package]]
+name = "durationpy"
+version = "0.12"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/5a/c2/f7e7778c832bddb241ca96fccc711dee013ec2e2ac9ef36e98fc117c48e6/durationpy-0.12.tar.gz", hash = "sha256:03e8223034b4a874c1c0022672aead4e6d7ed792bb418be3c5616f6494eb14cc", size = 3666, upload-time = "2026-11-24T14:05:21.6Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/0b/ed/5481140d7cdb857b9c87c3792878fb6fe8997aa454724b376f14895ae99e/durationpy-0.12-py3-none-any.whl", hash = "sha256:a102cfd01a9881dc2c9c91c061e9ad22953623ddc95c329d837a44e0c335e796", size = 4360, upload-time = "2026-11-24T14:05:22.434Z" },
 ]
 
 [[package]]
