@@ -32,6 +32,10 @@ timeout = 7800
 mise run check:consistency -- run-cycle
 ```
 
+Each cycle uses the mode in `consistency.toml`. A `--mode strict enqueue` command remembers targets for strict runs only.
+Preview them with `mise run check:consistency -- --mode strict frontier`. A preview refreshes the selected cache without starting agents.
+When the launch window closes, the checker finishes active jobs and returns control to Donna for a fresh scan.
+
 ## Resolve a Reported Issue
 
 ```toml donna
@@ -39,8 +43,8 @@ id = "fix_first_inconsistency"
 kind = "donna.lib.request_action"
 ```
 
-Verify the reported contradiction before deciding whether to change the project.
-Treat the report as evidence and follow the project instructions in `AGENTS.md`.
+Review every claim in the report before deciding whether to change the project.
+Follow `AGENTS.md` and treat the report as evidence. Use the record details and dismissal command from the checker header above the report.
 
 ### Checker output
 
@@ -52,43 +56,37 @@ Treat the report as evidence and follow the project instructions in `AGENTS.md`.
 
 ### Verify the finding
 
-Use the values printed for `changed file`, `related file` and `relation` in place of the placeholders below.
-Keep the `@/` prefix and quote each path as a single argument.
-
-Query the dependencies of both artifacts before reviewing them.
+The source is the governing specification. The target is the artifact under review.
+Query both paths before reviewing the files. Keep the `@/` prefix and quote each path as a single argument.
 
 ```sh
-mise run depmesh:cli -- -p llm dependencies '<changed>' '<related>'
+mise run depmesh:cli -- -p llm dependencies '<source>' '<target>'
 ```
 
-Read both artifacts and inspect the relevant Git changes.
-Check the reported conflict against the active mode in `consistency.toml`, the applicable specifications and the surrounding design.
+Read both artifacts in full. Verify which cited requirements apply to the target.
+Use the mode and comparison base reported by the checker.
 
-### If the finding is valid
+- In `incremental` mode, use difft to verify that a changed hunk in the target introduced the contradiction relative to that base.
+  If Git shows the whole file as added, check the project-wide name-status diff with `--find-renames`. For a rename, include both paths in the Git diff and verify what the move or edits introduced.
+- In `strict` mode, a pre-existing contradiction can also be valid.
 
-Make the smallest coherent correction and verify it under the project's validation rules.
-Check the updated pair with `mise run depmesh:cli -- -p llm dependencies -r '<relation>' '<changed>'`.
-If both files and their relation still exist, request a fresh check of the updated versions.
-Leave the consistency decision to the checker.
+If the files or the applicable relation have changed since the report, return to the cycle for a fresh scan.
 
-```sh
-mise run check:consistency -- mark-unchecked --changed '<changed>' --related '<related>' --relation '<relation>'
-```
+### If any claim is valid
 
-### If the finding is incorrect or outside the active scope
+Address the valid claims and verify the corrections under the project's validation rules.
+Leave the reported record unchanged. The next cycle rescans the files and lets Depmesh queue new versions or reuse a result for the same versions.
 
-Journal the reason for dismissing it.
-Check that the reported pair key still appears in `mise run check:consistency -- list-pairs --current --all`.
-If the pair has changed or disappeared, skip the mark and return to discovery.
-Otherwise, dismiss just the reported pair.
+### If every claim is incorrect or outside the active scope
 
-```sh
-mise run check:consistency -- mark-consistent --changed '<changed>' --related '<related>' --relation '<relation>'
-```
+Dismissal marks the entire record consistent and replaces its report. Journal the reason for dismissal.
+Copy the `dismiss` command from the checker header, including the mode, record ID, cache directory and `--finding` value.
+Append `--reason '<explanation>'` to record the reason with the result.
+The command rescans and checks that the same report is still eligible. If it skips a stale finding, return to the cycle without marking a replacement.
 
 ### Continue or stop
 
-- After a fix, a dismissal or a change to the reported pair, choose the completion command for `{{ donna.lib.goto("run_consistency_cycle") }}`.
+- After a fix, a dismissal or a change to the reported pair, choose the completion command for `{{ donna.lib.goto("run_consistency_cycle") }}`. Each cycle refreshes the selected check before starting any agents.
 - If you cannot resolve the finding or complete the required checks, record the blocker and choose the completion command for `{{ donna.lib.goto("finish_blocked") }}`.
 
 ## Handle Checker Failure
@@ -110,7 +108,8 @@ Leave the assessment unchanged while diagnosing the failure.
 {{ donna.lib.task_variable("consistency_check_stderr") | quote("md_fence", "text") }}
 
 1. Identify the failing command and its direct cause.
-   For dependency discovery errors, reproduce the query using `mise run depmesh:cli -- -p llm dependencies '<artifact>'` from the project root.
+   For scan or query errors, inspect the reported check and cache directory. Use the same values when reproducing the error with `mise run depmesh:cli -- -p llm --cache-dir '<cache>' checks scan --check '<check>'` or `checks query --check '<check>'`.
+   If a result update failed, check the current status before retrying the cycle. Leave assessments without a valid result pending.
 2. Fix the evidenced problem within the project's permissions.
    Preserve unrelated files and cached results.
 3. If the repair succeeds, choose the completion command for `{{ donna.lib.goto("run_consistency_cycle") }}`.
