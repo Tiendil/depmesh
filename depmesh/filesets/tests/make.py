@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import AbstractContextManager
+from datetime import timedelta
 from pathlib import Path
 
 from llm_tool_cli.paths import ProjectPathId
@@ -114,7 +115,11 @@ def make_files(root: Path, *filenames: str) -> None:
 
 
 def workspace_scope(catalog: FilesetCatalog | None = None) -> AbstractContextManager[None]:
-    compiled_workspace = Workspace(catalog=FilesetCatalog() if catalog is None else catalog, relations=())
+    compiled_workspace = Workspace(
+        catalog=FilesetCatalog() if catalog is None else catalog,
+        relations=(),
+        obsolete_pending_retention=timedelta(days=1),
+    )
     return workspace.scope(compiled_workspace)
 
 

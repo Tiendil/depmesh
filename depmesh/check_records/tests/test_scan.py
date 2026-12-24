@@ -1,4 +1,6 @@
 import hashlib
+import time
+from datetime import timedelta
 from pathlib import Path
 from typing import IO, Any
 
@@ -16,7 +18,7 @@ from depmesh.check_records import scan
 from depmesh.check_records.entities import ScanObservations
 from depmesh.check_records.scan import _reconcile
 from depmesh.checks import FileSelectorCache, file_selector_cache
-from depmesh.checks.entities import CheckName, ModeName
+from depmesh.checks.entities import CheckName, ModeName, RecordCutoff
 from depmesh.checks.errors import FileSelectorFailed
 from depmesh.discovery.entities import RelationPair
 from depmesh.domain.entities import FileDigest, RelationId
@@ -153,7 +155,12 @@ class TestScan:
 
         assert first.statuses_by_check == second.statuses_by_check == {documentation: {"pending": 1}}
         assert second.files_examined == 2
-        assert second.records_created == second.records_removed == 1
+        assert second.records_created == 1
+        assert second.records_removed == 0
+        assert {(row.current, row.source_digest) for row in read_records()} == {
+            (False, hashlib.sha256(b"").digest()),
+            (True, None),
+        }
 
     @pytest.mark.parametrize("check", ["documentation", "review"], ids=["unrestricted", "target_only"])
     def test_directory_replacing_a_source_invalidates_both_checks_when_only_one_is_scanned(
@@ -177,9 +184,9 @@ class TestScan:
 
         assert summary.statuses_by_check == {check: {}}
         assert summary.files_examined == 2
-        assert summary.records_removed == 2
+        assert summary.records_removed == 0
         assert summary.records_created == 0
-        assert read_records() == []
+        assert {(row.check, row.current) for row in read_records()} == {(name, False) for name in checks}
 
     def test_selected_source_can_invalidate_another_check_even_when_no_pair_is_selected(
         self, project: PathInput
@@ -200,9 +207,10 @@ class TestScan:
 
         assert result.statuses_by_check == {review: {}}
         assert result.files_examined == 1
-        assert result.records_removed == 1
+        assert result.records_removed == 0
         assert result.records_created == 0
-        assert read_records() == []
+        (obsolete,) = read_records()
+        assert obsolete == original._replace(current=False, queued_at=None)
 
     @pytest.mark.parametrize("lost", [False, True], ids=["new-pair", "lost-pair"])
     def test_changed_counterpart_invalidates_filtered_checks_without_reading_their_other_endpoints(
@@ -229,16 +237,17 @@ class TestScan:
 
         assert result.files_examined == 2
         assert not any(project / "tests" in call.args[0].parents for call in opened.call_args_list)
+        assert result.records_removed == 0
+        rows = read_records()
+        assert [row.check for row in rows if not row.current] == ([review] if lost else []) + [coverage, coverage]
         if lost:
             assert result.statuses_by_check == {review: {}}
-            assert result.records_removed == 3
             assert result.records_created == 0
-            assert read_records() == []
+            assert not any(row.current for row in rows)
         else:
             assert result.statuses_by_check == {review: {"pending": 1}}
-            assert result.records_removed == 2
             assert result.records_created == 1
-            (row,) = read_records()
+            (row,) = [row for row in rows if row.current]
             assert (row.check, row.source, row.target) == (review, "@/src/a.py", "@/README.md")
 
     def test_digest_failure_preserves_records_without_emitting_output(
@@ -298,9 +307,94 @@ class TestScan:
         revert = scan(ModeName("default"), check_names=[check]).unwrap()
 
         assert revert.records_created == 0
-        assert revert.records_removed == 1
+        assert revert.records_removed == 0
         assert revert.statuses_by_check == {check: {" needs review ": 1}}
-        assert read_records() == [original]
+        restored, obsolete = read_records()
+        assert restored == original
+        assert obsolete == replacement._replace(current=False, queued_at=None)
+
+    @pytest.mark.parametrize("retention", [timedelta(days=1), timedelta(minutes=90)])
+    def test_cleanup_is_strictly_after_retention_since_the_last_record_update(
+        self, project: PathInput, mocker: MockerFixture, retention: timedelta
+    ) -> None:
+        (project / "src").mkdir()
+        source = project / "src/a.py"
+        source.touch()
+        checks = [CheckName("documentation")]
+        mode = ModeName("default")
+        clock = mocker.patch.object(time, "time_ns", return_value=time.time_ns())
+        with workspace.scope(workspace.get().replace(obsolete_pending_retention=retention)):
+            scan(mode, check_names=checks).unwrap()
+            (original,) = read_records()
+            clock.return_value += (retention // timedelta(microseconds=1)) * 1000
+            source.write_text("changed")
+            assert scan(mode, check_names=checks).unwrap().records_removed == 0
+            obsolete, replacement = read_records()
+            assert obsolete == original._replace(current=False, queued_at=None)
+            assert replacement.current
+
+            clock.return_value += 1000
+            result = scan(mode, check_names=checks).unwrap()
+
+        assert result.records_removed == 1
+        assert result.records_created == 0
+        assert read_records() == [replacement]
+
+    def test_reactivates_expired_pending_records_after_survivors_and_before_new_work(
+        self, project: PathInput, mocker: MockerFixture
+    ) -> None:
+        (project / "src").mkdir()
+        source = project / "src/a.py"
+        source.touch()
+        (project / "src/b.py").touch()
+        checks = [CheckName("documentation")]
+        mode = ModeName("default")
+        scan(mode, check_names=checks).unwrap()
+        original, survivor = read_records()
+        source.write_text("changed")
+        scan(mode, check_names=checks).unwrap()
+        mocker.patch.object(time, "time_ns", return_value=time.time_ns() + 2 * 86_400 * 1_000_000_000)
+        source.write_text("")
+        (project / "src/c.py").touch()
+
+        result = scan(mode, check_names=checks).unwrap()
+
+        assert result.records_removed == 1
+        assert result.records_created == 1
+        assert result.statuses_by_check == {"documentation": {"pending": 3}}
+        restored, first, fresh = read_records()
+        assert first == survivor
+        assert restored == original._replace(queued_at=restored.queued_at)
+        assert fresh.source == "@/src/c.py"
+        assert [row.record_id for row in storage.record_details(checks).unwrap()] == [
+            survivor.id,
+            original.id,
+            fresh.id,
+        ]
+
+    def test_cleanup_includes_unselected_configured_checks_and_skips_hidden_checks(
+        self, project: PathInput, mocker: MockerFixture
+    ) -> None:
+        (project / "src").mkdir()
+        source = project / "src/a.py"
+        source.touch()
+        (project / "changes.py").write_text("print('README.md')")
+        docs, review = CheckName("documentation"), CheckName("review")
+        mode = ModeName("default")
+        active = workspace.get()
+        with file_selector_cache.scope(FileSelectorCache(active.file_selectors)):
+            scan(mode, check_names=[docs, review]).unwrap()
+        source.write_text("changed")
+        scan(mode, check_names=[docs]).unwrap()
+        obsolete = {row.check: row for row in read_records() if not row.current}
+        assert set(obsolete) == {docs, review}
+        mocker.patch.object(time, "time_ns", return_value=time.time_ns() + 2 * 86_400 * 1_000_000_000)
+
+        with workspace.scope(active.replace(checks={docs: active.checks[docs]})):
+            assert scan(mode, check_names=[docs]).unwrap().records_removed == 1
+        assert [row for row in read_records() if not row.current] == [obsolete[review]]
+        assert scan(mode, check_names=[docs]).unwrap().records_removed == 1
+        assert all(row.current for row in read_records())
 
     def test_leaves_hidden_queue_positions_untouched_until_the_check_returns(self, project: PathInput) -> None:
         (project / "src").mkdir()
@@ -328,7 +422,8 @@ class TestScan:
         hidden, latest = read_records()
         assert hidden == original
         assert latest.check == "audit"
-        assert latest.updated_at > hidden.updated_at
+        assert hidden.queued_at is not None and latest.queued_at is not None
+        assert latest.queued_at > hidden.queued_at
         source.write_bytes(b"")
         restored = scan(ModeName("default"), check_names=[check]).unwrap()
         assert restored.records_removed == restored.records_created == 0
@@ -347,9 +442,10 @@ class TestScan:
             scan(ModeName("default"), check_names=[check]).unwrap()
             source.unlink()
             scan(ModeName("default"), check_names=[check]).unwrap()
-        (pending,) = read_records()
+        previous, pending = read_records()
+        assert not previous.current and pending.current
         seed_completed_result(pending.id, "failed", "details")
-        (original,) = read_records()
+        _, original = read_records()
         config = Config.model_validate(
             {
                 "version": 3,
@@ -365,14 +461,14 @@ class TestScan:
         assert removed.statuses_by_check == {check: {}}
         assert removed.files_examined == 2
         assert removed.records_created == removed.records_removed == 0
-        assert read_records() == [original._replace(current=False)]
+        assert read_records() == [previous, original._replace(current=False)]
 
         with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
             restored = scan(ModeName("default"), check_names=[check]).unwrap()
 
         assert restored.statuses_by_check == {check: {"failed": 1}}
         assert restored.records_created == restored.records_removed == 0
-        assert read_records() == [original]
+        assert read_records() == [previous, original]
 
     def test_failed_write_preserves_the_previous_queue_and_returns_no_statistics(
         self, project: PathInput, mocker: MockerFixture
@@ -405,7 +501,7 @@ class TestReconcile:
             pairs_by_check=pairs, digests={path: None for pair in pairs[review] for path in pair}
         )
 
-        result = _reconcile({}, set(), observations).unwrap()
+        result = _reconcile({}, set(), observations, checks=[review, audit], cutoff=RecordCutoff(0)).unwrap()
 
         assert result.records_created == 4
         assert result.records_removed == 0
@@ -422,7 +518,7 @@ class TestReconcile:
         )
         current = storage.current_records([review, audit]).unwrap()
         scope = {identity for identity in current if identity.target == second.target}
-        unchanged = _reconcile(current, scope, overlap).unwrap()
+        unchanged = _reconcile(current, scope, overlap, checks=[review, audit], cutoff=RecordCutoff(0)).unwrap()
 
         assert unchanged.records_created == unchanged.records_removed == 0
         assert unchanged.statuses_by_check == {review: {"pending": 1}}
@@ -437,7 +533,7 @@ class TestReconcile:
             pairs_by_check={review: frozenset({first, second}), audit: frozenset({reverse})},
             digests={first.source: None, first.target: None, second.target: None},
         )
-        _reconcile({}, set(), original).unwrap()
+        _reconcile({}, set(), original, checks=[review, audit], cutoff=RecordCutoff(0)).unwrap()
         before = read_records()
         digest = FileDigest(hashlib.sha256(b"").digest())
         observed = ScanObservations(
@@ -446,12 +542,14 @@ class TestReconcile:
 
         current = storage.current_records([review, audit]).unwrap()
         scope = {identity for identity in current if identity.target == first.target}
-        result = _reconcile(current, scope, observed).unwrap()
+        result = _reconcile(current, scope, observed, checks=[review, audit], cutoff=RecordCutoff(0)).unwrap()
 
-        assert result.records_removed == 3
+        assert result.records_removed == 0
         assert result.records_created == 1
         assert result.statuses_by_check == {review: {"pending": 1}}
-        (replacement,) = read_records()
+        rows = read_records()
+        assert {row.id for row in rows if not row.current} == {row.id for row in before}
+        (replacement,) = [row for row in rows if row.current]
         assert replacement.id not in {row.id for row in before}
         assert replacement.check == review
         assert replacement.source_digest == digest

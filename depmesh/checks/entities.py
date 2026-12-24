@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import timedelta
 from enum import StrEnum
 from typing import Annotated, NewType, assert_never
 
+import durationpy
 import pydantic
 from llm_tool_cli.core.entities import BaseEntity, Identifier
 from llm_tool_cli.paths import ProjectPathId
@@ -114,9 +116,24 @@ class CheckName(Identifier):
 RecordId = NewType("RecordId", int)
 RecordLimit = NewType("RecordLimit", int)
 RecordCount = NewType("RecordCount", int)
-ResultCutoff = NewType("ResultCutoff", int)
+RecordCutoff = NewType("RecordCutoff", int)
 type RecordCounts = dict[CheckName, dict[CheckStatus, RecordCount]]
 CheckReport = NewType("CheckReport", str)
+
+
+def _duration_input(value: object) -> timedelta:
+    if isinstance(value, str):
+        return durationpy.from_str(value)
+    if isinstance(value, timedelta):
+        return value
+    raise ValueError('Expected a duration string such as "1h"')
+
+
+PositiveDuration = Annotated[
+    timedelta,
+    pydantic.Field(strict=True, ge=timedelta.resolution),
+    pydantic.BeforeValidator(_duration_input),
+]
 
 
 class RecordQueryScope(StrEnum):
@@ -184,7 +201,7 @@ class RecordFilters(BaseEntity):
     statuses: frozenset[CheckStatus] = frozenset()
     sources: frozenset[ProjectPathId] = frozenset()
     targets: frozenset[ProjectPathId] = frozenset()
-    updated_before: ResultCutoff | None = None
+    updated_before: RecordCutoff | None = None
 
 
 class RecordDetails(BaseEntity):

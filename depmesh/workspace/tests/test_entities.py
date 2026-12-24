@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pydantic
 import pytest
 from llm_tool_cli.paths import ProjectPathId
@@ -101,6 +103,14 @@ class TestRelationInput:
 
 
 class TestConfig:
+    @pytest.mark.parametrize("value", [None, 1, True, "1", "0s", "1ns", "P1D", "12:00:00"])
+    def test_model_validate__rejects_invalid_retention_durations(self, value: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            Config.model_validate({"version": 3, "obsolete_pending_retention": value})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("obsolete_pending_retention",)
+
     def test_model_validate__constructs_typed_identifier_keys_and_references(self) -> None:
         config = Config.model_validate(
             {
@@ -402,6 +412,7 @@ class TestWorkspace:
         source = CheckMode(files=changes, policy=PairSelectionPolicy.source)
         return Workspace(
             catalog=make_catalog(),
+            obsolete_pending_retention=timedelta(days=1),
             relations=(
                 make_relation("governs", "governed_by"),
                 make_relation("tested_by", "tests"),
@@ -441,6 +452,7 @@ class TestWorkspace:
         )
         compiled = Workspace(
             catalog=make_catalog(),
+            obsolete_pending_retention=timedelta(days=1),
             relations=(relation,),
             checks={
                 review: CheckDefinition(relation=relation.reverse_id, description=CheckDescription("Check coverage.")),
@@ -531,7 +543,7 @@ class TestWorkspace:
         ]
 
     def test_select_checks__rejects_unknown_relation_ids_even_without_checks(self) -> None:
-        compiled = Workspace(catalog=make_catalog(), relations=())
+        compiled = Workspace(catalog=make_catalog(), relations=(), obsolete_pending_retention=timedelta(days=1))
         unknown = RelationId("unknown")
 
         assert compiled.select_checks(relation_filters=[unknown]).unwrap_err() == [

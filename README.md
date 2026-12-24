@@ -105,10 +105,13 @@ depmesh checks scan
 ```
 
 The scan reports counts by check and status, files examined, and records created and removed. It does not run checkers.
+If the files change during a check, the checker can report a result for the versions it assessed using `checks mark` with the original `--record` ID until that record is deleted.
+By default, scans delete obsolete pending records last updated more than one day ago. This can happen in the scan that makes them obsolete.
+Set `obsolete_pending_retention` at the top of `depmesh.toml` to change the age threshold.
 Each project root has its own queue. To keep a second queue for the same project, use `depmesh --cache-dir DIRECTORY checks scan`.
 Keep that directory outside scanned filesets and repeat the option to reuse the queue.
 
-`depmesh cache clean` deletes the current project's queue and retained results **without confirmation**.
+`depmesh cache clean` deletes all current and obsolete check records for the current project **without confirmation**.
 Use `--global` for shared data only or `--all` for shared data and every project in the selected cache.
 
 Initialize a starter configuration:

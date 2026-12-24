@@ -5,6 +5,7 @@
 `depmesh.toml` describes project files, their relationships, and optional checks.
 
 - `version` selects the configuration format.
+- `obsolete_pending_retention` sets the age threshold for deleting obsolete pending records during scans.
 - `filesets` defines named groups of files and optional properties for their members.
 - `relations` names both query directions for each relationship. Each relation's `rules` determine which pairs of files it connects.
 - `file_selectors` names commands that supply project paths for checks.
@@ -243,6 +244,23 @@ Use distinct, nonempty strings. Depmesh preserves their order, case, and whitesp
 
 Scans reuse records by check name, canonical source and target paths, and both file versions. Changing the description, mode or direction of the same relation preserves matching records. Removing a check hides its records until you restore its name. Use distinct names for independent assessments.
 
+### Keep Pending Records for Late Results
+
+When a scan makes a pending record obsolete, the record leaves the queue. Until deletion, a checker that assessed those versions can record its result with `checks mark` and the original `--record` ID.
+
+By default, scans delete obsolete pending records last updated more than one day (`"1d"`) ago. To change the age threshold for all checks, set `obsolete_pending_retention` next to `version`, before the first TOML table.
+
+```toml
+version = 3
+obsolete_pending_retention = "1d12h"
+```
+
+Use a positive duration such as `30m`, `1.5h` or `2w`. A day is 24 hours and a week is 7 days. Use `m` for minutes, `mm` for 30-day months and `y` for 365-day years.
+
+Age starts at creation or when you reset a result to `pending`. Leaving or reentering the queue during a scan preserves that age. With the example setting, a record pending for more than 36 hours is deleted in the scan that makes it obsolete.
+
+Scans reuse matching records before cleanup. They keep current records and completed results regardless of age.
+
 ### Declare Prerequisites
 
 Use `prerequisites` to declare which checks should come first when two assessments share a file. This example uses the `tested_by` relation and the `strict_consistency` check defined above.
@@ -299,7 +317,7 @@ depmesh -p llm checks scan --check incremental_consistency --mode grooming
 
 Depmesh looks for pairs in both directions from each path the selector lists. If `branch_changes` lists only `@/src/app.py`, finding `@/specs/python.md` does not bring in other modules governed by that specification. If the selector lists both paths, the pair `(@/specs/python.md, @/src/app.py)` appears only once.
 
-If only the specification changes and the selector lists just that file, `feature` selects zero pairs. The scan still examines the specification when a current record of a configured check refers to it. It removes pending records for the old version without queuing replacements.
+If only the specification changes and the selector lists just that file, `feature` selects zero pairs. The scan still examines the specification when a current record of a configured check refers to it. Records for the old version become obsolete and the scan queues no replacements.
 
 If a check omits `modes` or leaves it empty, its only mode is an implicit `default` with `files = "all"` and `policy = "either"`. Once you declare any modes, the check supports only the names you declare.
 

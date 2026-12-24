@@ -1397,6 +1397,7 @@ target = 'glob("~/tests/*.py")'
         ("text", "reason"),
         [
             ('version = 3\n[filesets]\na = "source | )"\n', "line 1, column 10"),
+            ('version = 3\nobsolete_pending_retention = "0s"\n', "obsolete_pending_retention"),
             (
                 'version = 3\n[relations."tested_by "]\nreverse_id = "tests"\n',
                 "Invalid RelationId 'tested_by '",
@@ -2290,7 +2291,12 @@ relation = "tested_by"
         assert summary["checks"] == [{"check": "review", "pairs": 0, "statuses": {}}]
         assert summary["files_examined"] == 1
         assert summary["records_created"] == 0
-        assert summary["records_removed"] == 2
+        assert summary["records_removed"] == 0
+        pending = check_payloads(options, "query", "--outdated", "--status", "pending")
+        assert [(row["check"], row["source"]) for row in pending] == [
+            ("review", "@/src/a.py"),
+            ("audit", "@/src/a.py"),
+        ]
         restored = CliRunner().invoke(app, args)
         assert restored.exit_code == 0, restored.stdout
         assert json.loads(restored.stdout)["records_created"] == 2
@@ -3146,6 +3152,48 @@ class TestReadReport:
 
 
 class TestMarkChecks:
+    def test_late_result_stays_with_its_file_version_until_a_revert(
+        self, scanned: list[str], tmp_path: Path, mocker: MockerFixture
+    ) -> None:
+        selection = ["--mode", "feature"]
+        (original,) = check_payloads(scanned, "query", *selection)
+        record = ["--record", str(original["record_id"])]
+        source = tmp_path / "src/b.py"
+        source.write_text("changed")
+        check_payloads(scanned, "scan", *selection)
+        (replacement,) = check_payloads(scanned, "query", *selection)
+        assert replacement["record_id"] != original["record_id"]
+        assert replacement["status"] == "pending"
+        assert check_payloads(scanned, "query", "--outdated", *record) == [original]
+        assert check_payloads(scanned, "query", "--frontier", *selection) == [replacement]
+        (summary,) = check_payloads(scanned, "summary", *selection)
+        assert summary["statuses"] == {"pending": 1}
+
+        advance_two_days(mocker)
+        assert check_payloads(scanned, "query", "--outdated", "--older-than", "1d") == []
+        mark = ["mark", "failed", *record, "--status", "pending", "--report", "details"]
+        (marked,) = check_payloads(scanned, *mark)
+
+        assert marked["records_changed"] == 1
+        retry = CliRunner().invoke(app, [*scanned, "-p", "automation", "checks", *mark])
+        assert retry.exit_code == 1
+        (error,) = cell_payloads(json_lines(retry.stdout))
+        assert (error["code"], error["record_id"]) == ("record_not_current", original["record_id"])
+        assert f"depmesh checks query --record {original['record_id']}" in str(error["content"])
+        assert f"depmesh checks query --outdated --record {original['record_id']}" in str(error["content"])
+        expected = {**original, "status": "failed", "report": "details"}
+        assert check_payloads(scanned, "query", "--outdated", *record) == [expected]
+        assert check_payloads(scanned, "query", *selection) == [replacement]
+        (pending,) = check_payloads(scanned, "query", "--outdated", "--status", "pending")
+        assert pending["check"] == "review"
+
+        source.write_text("")
+        (scan,) = check_payloads(scanned, "scan", *selection)
+        assert scan["records_created"] == 0
+        assert scan["records_removed"] == 2
+        assert check_payloads(scanned, "query", *selection) == [expected]
+        assert check_payloads(scanned, "query", "--outdated") == []
+
     def test_updates_all_matches_including_records_that_are_blocked(self, dependent_checks: list[str]) -> None:
         before = check_payloads(dependent_checks, "query")
 
@@ -3377,6 +3425,21 @@ class TestMarkChecks:
 
 
 class TestDeleteChecks:
+    def test_deletes_only_outdated_pending_versions(self, scanned: list[str], tmp_path: Path) -> None:
+        check_payloads(scanned, "mark", "passed", "--mode", "feature")
+        completed, pending = check_payloads(scanned, "query", "--source", "@/src/b.py")
+        (tmp_path / "src/b.py").write_text("changed")
+        check_payloads(scanned, "scan", "--mode", "full")
+        current = check_payloads(scanned, "query")
+        filters = ["--outdated", "--status", "pending"]
+
+        assert check_payloads(scanned, "query", *filters) == [pending]
+        (deleted,) = check_payloads(scanned, "delete", *filters)
+
+        assert deleted["records_removed"] == 1
+        assert check_payloads(scanned, "query", "--outdated") == [completed]
+        assert check_payloads(scanned, "query") == current
+
     def test_group_help_lists_delete(self) -> None:
         result = CliRunner().invoke(app, ["checks", "--help"])
 

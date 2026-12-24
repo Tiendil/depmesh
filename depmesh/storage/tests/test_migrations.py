@@ -4,7 +4,7 @@ import pytest
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.checks.entities import CheckName, RecordIdentity
+from depmesh.checks.entities import CheckName, RecordCutoff, RecordIdentity
 from depmesh.domain.entities import FileDigest
 from depmesh.storage.database import get_database
 from depmesh.storage.errors import CheckDatabaseError
@@ -30,13 +30,13 @@ class TestCreateCheckRecords:
             target=ProjectPathId("@/dst"),
             target_digest=target_digest,
         )
-        apply(delete=(), deactivate=(), reactivate=(), enqueue=[identity]).unwrap()
+        apply(checks=(), cutoff=RecordCutoff(0), deactivate=(), reactivate=(), enqueue=[identity]).unwrap()
         original = find(identity).unwrap()
         assert original is not None
         before = read_records()
 
         # Release the current mapping so only record identity can reject the duplicate.
-        result = apply(delete=(), deactivate=[original.id], reactivate=(), enqueue=[identity])
+        result = apply(checks=(), cutoff=RecordCutoff(0), deactivate=[original.id], reactivate=(), enqueue=[identity])
 
         (error,) = result.unwrap_err()
         assert isinstance(error, CheckDatabaseError)
@@ -49,3 +49,10 @@ class TestCreateCheckRecords:
 
         for table in ("check_records", "current_records"):
             assert ["check_id", "target_id", "source_id"] in [index.columns for index in database.table(table).indexes]
+
+    def test_current_records_have_a_nullable_queue_timestamp(self) -> None:
+        db = get_database().unwrap()
+
+        assert db.execute("""
+            SELECT type, "notnull" FROM pragma_table_info('current_records') WHERE name = 'queued_at'
+            """).fetchone() == ("INTEGER", 0)

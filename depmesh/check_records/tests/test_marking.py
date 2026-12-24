@@ -8,7 +8,7 @@ from pytest_mock import MockerFixture
 
 from depmesh import storage
 from depmesh.check_records.errors import RecordNotCurrent, StatusNotAllowed
-from depmesh.check_records.marking import mark_records
+from depmesh.check_records.marking import _calculate_result_changes, _resolve_mark_targets, mark_records
 from depmesh.check_records.tests.helpers import queue
 from depmesh.checks import FileSelectorCache, file_selector_cache
 from depmesh.checks.entities import (
@@ -19,13 +19,20 @@ from depmesh.checks.entities import (
     CheckStatus,
     ModeName,
     PairSelectionPolicy,
+    RecordDetails,
     RecordFilters,
     RecordId,
 )
 from depmesh.checks.errors import FileSelectorFailed, MissingCheckMode
-from depmesh.domain.entities import RelationId
+from depmesh.domain.entities import FileState, RelationId
 from depmesh.storage.errors import CheckDatabaseError
-from depmesh.storage.tests.helpers import database_path, read_records, seed_completed_result, storage_scope
+from depmesh.storage.tests.helpers import (
+    database_path,
+    deactivate_records,
+    read_records,
+    seed_completed_result,
+    storage_scope,
+)
 from depmesh.workspace import workspace
 from depmesh.workspace.tests.fixtures import project, workspace_scope
 
@@ -47,13 +54,13 @@ class TestMarkRecords:
         ],
     )
     @pytest.mark.parametrize("obsolete", [False, True])
-    def test_only_a_current_id_can_be_excluded_by_file_selection_without_failing_the_batch(
+    def test_only_a_current_completed_id_can_be_excluded_by_file_selection_without_failing_the_batch(
         self, project: PathInput, obsolete: bool, selection: ModeName | CheckFileSelection
     ) -> None:
         match, excluded = queue(COVERAGE, ("coverage", "@/src/b.py", "@/tests/b.py"))
         seed_completed_result(excluded.id, "failed", "keep")
         if obsolete:
-            storage.apply(delete=(), deactivate=[RecordId(excluded.id)], reactivate=(), enqueue=()).unwrap()
+            deactivate_records(excluded.id)
         before = read_records()
         (project / "changes.py").write_text('print("src/a.py")\nprint("tests/a.py")')
         filters = RecordFilters(record_ids=frozenset({RecordId(match.id), RecordId(excluded.id)}))
@@ -70,13 +77,15 @@ class TestMarkRecords:
             assert by_id[match.id].status == "passed"
             assert by_id[excluded.id] == before[1]
 
+    @pytest.mark.parametrize("completed", [False, True])
     def test_only_updates_visible_current_records_without_running_selectors_or_rediscovering_pairs(
-        self, project: PathInput, collected_output: CollectingEmitter
+        self, project: PathInput, collected_output: CollectingEmitter, completed: bool
     ) -> None:
         (project / "src").symlink_to(project / "tests")
         hidden, obsolete, current = queue(HIDDEN, DOCUMENTATION, REVIEW)
-        seed_completed_result(obsolete.id, "passed", "earlier")
-        storage.apply(delete=(), deactivate=[RecordId(obsolete.id)], reactivate=(), enqueue=()).unwrap()
+        if completed:
+            seed_completed_result(obsolete.id, "passed", "earlier")
+        deactivate_records(obsolete.id)
         before = {row.id: row for row in read_records()}
 
         assert mark_records(CheckStatus("failed"), report=CheckReport("details")).unwrap() == 1
@@ -87,6 +96,43 @@ class TestMarkRecords:
         assert stored[obsolete.id] == before[obsolete.id]
         assert (stored[current.id].status, stored[current.id].report) == ("failed", "details")
         assert not collected_output.cells
+
+    def test_explicit_ids_can_complete_current_and_obsolete_pending_records_together(self) -> None:
+        old, current, other = queue(REVIEW, DOCUMENTATION, COVERAGE)
+        deactivate_records(old.id)
+        filters = RecordFilters(record_ids=frozenset({RecordId(old.id), RecordId(current.id)}))
+
+        changed = mark_records(CheckStatus("failed"), report=CheckReport("details"), filters=filters).unwrap()
+
+        assert changed == 2
+        assert {row.id: (row.current, row.status, row.report) for row in read_records()} == {
+            old.id: (False, "failed", "details"),
+            current.id: (True, "failed", "details"),
+            other.id: (True, PENDING, None),
+        }
+
+    def test_unmatched_filters_skip_an_obsolete_pending_id(self) -> None:
+        (old,) = queue(REVIEW)
+        record = RecordId(old.id)
+        deactivate_records(record)
+        before = read_records()
+        filters = RecordFilters(record_ids=frozenset({record}))
+        failed = CheckStatus("failed")
+
+        assert mark_records(failed, filters=filters.replace(statuses=frozenset({failed}))).unwrap() == 0
+        assert mark_records(failed, filters=filters, check_names=[CheckName("documentation")]).unwrap() == 0
+        assert read_records() == before
+
+    def test_cannot_requeue_an_obsolete_pending_id(self) -> None:
+        (old,) = queue(REVIEW)
+        record = RecordId(old.id)
+        deactivate_records(record)
+        before = read_records()
+
+        result = mark_records(PENDING, filters=RecordFilters(record_ids=frozenset({record})))
+
+        assert result.unwrap_err() == [RecordNotCurrent(record_id=record)]
+        assert read_records() == before
 
     def test_combines_mode_policy_with_canonical_endpoints_and_current_status(self, project: PathInput) -> None:
         review, docs, coverage, other = queue(REVIEW, DOCUMENTATION, COVERAGE, ("review", "@/b", "@/README.md"))
@@ -128,7 +174,7 @@ class TestMarkRecords:
     def test_rejects_an_ineligible_id_without_updating_its_valid_peer(self, kind: str) -> None:
         valid, hidden, obsolete = queue(REVIEW, HIDDEN, DOCUMENTATION)
         seed_completed_result(obsolete.id, "passed", "retained")
-        storage.apply(delete=(), deactivate=[RecordId(obsolete.id)], reactivate=(), enqueue=()).unwrap()
+        deactivate_records(obsolete.id)
         before = read_records()
         invalid = RecordId({"hidden": hidden.id, "obsolete": obsolete.id, "missing": 10**30}[kind])
         filters = RecordFilters(record_ids=frozenset({RecordId(valid.id), invalid}))
@@ -223,8 +269,10 @@ class TestMarkRecords:
         assert mark_records(PENDING).unwrap() == 2
 
         after = read_records()
-        assert after[0] == survivor
-        assert [(row.id, row.status, row.report) for row in after[1:]] == [
+        assert survivor in after
+        queued = storage.record_details(workspace.get().checks).unwrap()
+        assert [row.record_id for row in queued] == [survivor.id, first.id, second.id]
+        assert sorted((row.id, row.status, row.report) for row in after if row.id != survivor.id) == [
             (first.id, PENDING, None),
             (second.id, PENDING, None),
         ]
@@ -265,3 +313,75 @@ class TestMarkRecords:
 
         assert result.unwrap_err() == [error]
         assert read_records() == before
+
+
+@pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
+class TestResolveMarkTargets:
+    def test_selects_current_and_retained_ids_with_the_same_file_filter_without_writing(self) -> None:
+        old, current, excluded = queue(REVIEW, DOCUMENTATION, COVERAGE)
+        seed_completed_result(current.id, "failed", "details")
+        deactivate_records(old.id, excluded.id)
+        before = read_records()
+        selection = CheckFileSelection(
+            paths=frozenset({ProjectPathId("@/README.md")}), policy=PairSelectionPolicy.target
+        )
+        filters = RecordFilters(record_ids=frozenset(RecordId(row.id) for row in before))
+
+        targets = _resolve_mark_targets(
+            CheckStatus("passed"), selection=selection, check_names=(), relation_filters=(), filters=filters
+        ).unwrap()
+
+        assert len(targets) == 2
+        assert {row.record_id: (row.status, row.report) for row in targets} == {
+            current.id: ("failed", "details"),
+            old.id: (PENDING, None),
+        }
+        assert read_records() == before
+
+    def test_reports_ineligible_ids_and_disallowed_statuses_together(self) -> None:
+        old, hidden = queue(REVIEW, HIDDEN)
+        deactivate_records(old.id)
+        before = read_records()
+        filters = RecordFilters(record_ids=frozenset({RecordId(old.id), RecordId(hidden.id)}))
+        invalid = CheckStatus("unknown")
+
+        result = _resolve_mark_targets(invalid, selection=None, check_names=(), relation_filters=(), filters=filters)
+
+        assert result.unwrap_err() == [
+            RecordNotCurrent(record_id=RecordId(hidden.id)),
+            StatusNotAllowed(check=CheckName("review"), status=invalid),
+        ]
+        assert read_records() == before
+
+
+class TestCalculateResultChanges:
+    @pytest.mark.parametrize(
+        ("status", "report", "expected"),
+        [
+            (CheckStatus("failed"), None, {2: None}),
+            (CheckStatus("passed"), None, {1: "details", 2: None}),
+            (CheckStatus("failed"), CheckReport(""), {1: "", 2: ""}),
+            (PENDING, None, {1: None}),
+        ],
+    )
+    def test_returns_only_changes_with_their_final_reports(
+        self, status: CheckStatus, report: CheckReport | None, expected: dict[int, str | None]
+    ) -> None:
+        failed = RecordDetails(
+            record_id=RecordId(1),
+            check=CheckName("review"),
+            source=ProjectPathId("@/src/a.py"),
+            target=ProjectPathId("@/README.md"),
+            source_state=FileState.present,
+            target_state=FileState.present,
+            status=CheckStatus("failed"),
+            report=CheckReport("details"),
+        )
+        pending = failed.replace(
+            record_id=RecordId(2), source=ProjectPathId("@/src/b.py"), status=PENDING, report=None
+        )
+
+        assert _calculate_result_changes([failed, pending], status=status, report=report) == expected
+
+    def test_no_targets(self) -> None:
+        assert _calculate_result_changes([], status=CheckStatus("passed"), report=None) == {}

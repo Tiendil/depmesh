@@ -29,4 +29,5 @@ def construct_workspace(config: Config) -> Workspace:
         relations=config.declared_relations,
         file_selectors=config.file_selectors,
         checks=config.checks,
+        obsolete_pending_retention=config.obsolete_pending_retention,
     )

@@ -29,13 +29,13 @@ from depmesh.checks.entities import (
     DirectorySelection,
     ModeName,
     PairSelectionPolicy,
+    RecordCutoff,
     RecordField,
     RecordFilters,
     RecordId,
     RecordLimit,
     RecordQueryScope,
     RecordSelection,
-    ResultCutoff,
 )
 from depmesh.discovery.entities import DependencyMatches
 from depmesh.discovery.errors import UnknownRelationFilter
@@ -298,7 +298,7 @@ def normalize_record_filters(  # noqa: CFQ002 - Path resolution needs both root 
     updated_before = None
     if older_than is not None:
         age_us = older_than // timedelta(microseconds=1)
-        updated_before = ResultCutoff(time.time_ns() // 1000 - age_us)
+        updated_before = RecordCutoff(time.time_ns() // 1000 - age_us)
     return Ok(
         RecordFilters(
             sources=frozenset(normalize_input_artifacts(sources, root, cwd=cwd).unwrap()),

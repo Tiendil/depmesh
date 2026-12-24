@@ -43,7 +43,7 @@ from depmesh.checks.entities import (
 from depmesh.checks.errors import FileSelectorFailed, MissingCheckMode, UnknownCheck, UnknownRelationFilter
 from depmesh.domain.entities import RelationId
 from depmesh.storage.errors import CheckDatabaseError
-from depmesh.storage.tests.helpers import read_records, seed_completed_result, storage_scope
+from depmesh.storage.tests.helpers import deactivate_records, read_records, seed_completed_result, storage_scope
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 from depmesh.workspace.tests.fixtures import project, workspace_scope
 
@@ -139,7 +139,7 @@ class TestSummarizeRecords:
         )
         seed_completed_result(review.id, " old ", "details")
         seed_completed_result(obsolete.id, "passed", "retained")
-        storage.apply(delete=(), deactivate=[RecordId(obsolete.id)], reactivate=(), enqueue=()).unwrap()
+        deactivate_records(obsolete.id)
         before = read_records()
 
         assert list(summarize_records().unwrap().items()) == [
@@ -353,6 +353,23 @@ class TestQueryRecords:
 
         assert [row.record_id for row in rows] == [selected.id]
 
+    def test_obsolete_pending_matches_use_last_update_then_id_before_the_limit(self) -> None:
+        reset, first, second = queue(
+            ("review", "@/a", "@/doc"), ("review", "@/b", "@/doc"), ("review", "@/c", "@/doc")
+        )
+        seed_completed_result(reset.id, "failed", "details")
+        storage.update_results(PENDING, {RecordId(reset.id): None}).unwrap()
+        deactivate_records(reset.id, second.id)
+        deactivate_records(first.id)
+
+        rows = query_records(
+            scope=RecordQueryScope.obsolete,
+            filters=RecordFilters(statuses=frozenset({PENDING})),
+            limit=RecordLimit(2),
+        ).unwrap()
+
+        assert [row.record_id for row in rows] == [first.id, second.id]
+
     @pytest.mark.parametrize("order_by", [None, (RecordField.status,)])
     def test_orders_only_visible_obsolete_results_before_limiting(
         self, order_by: tuple[RecordField, ...] | None
@@ -367,7 +384,7 @@ class TestQueryRecords:
         obsolete = [hidden, removed, failed, passed]
         for row, status in zip(obsolete, ["passed", " old ", "failed", "passed"], strict=True):
             seed_completed_result(row.id, status, row.check)
-        storage.apply(delete=(), deactivate=[RecordId(row.id) for row in obsolete], reactivate=(), enqueue=()).unwrap()
+        deactivate_records(*(row.id for row in obsolete))
         before = read_records()
 
         rows = query_records(scope=RecordQueryScope.obsolete, order_by=order_by).unwrap()
@@ -450,7 +467,7 @@ class TestQueryRecords:
             *_, middle = queue((check, "@/b", "@/c"))
             seed_completed_result(middle.id, "passed", "details")
             if bridge == "obsolete":
-                storage.apply(delete=(), deactivate=[RecordId(middle.id)], reactivate=(), enqueue=()).unwrap()
+                deactivate_records(middle.id)
         before = read_records()
         filters = RecordFilters(statuses=frozenset({PENDING}))
 
@@ -554,7 +571,7 @@ class TestDeleteRecords:
         for record in (previous, hidden_previous):
             seed_completed_result(record.id, "retired", "retained")
         inactive = [RecordId(previous.id), RecordId(hidden_previous.id)]
-        storage.apply(delete=(), deactivate=inactive, reactivate=(), enqueue=()).unwrap()
+        deactivate_records(*inactive)
         before = read_records()
         ids = frozenset([RecordId(current.id), RecordId(hidden.id), RecordId(10**30), *inactive])
         filters = RecordFilters(record_ids=ids)
@@ -659,7 +676,7 @@ class TestSelectRecords:
     def test_pending_filter_cannot_match_an_obsolete_result(self) -> None:
         _, obsolete = queue(("review", "@/a", "@/doc"), ("review", "@/b", "@/doc"))
         seed_completed_result(obsolete.id, "passed", None)
-        storage.apply(delete=(), deactivate=[RecordId(obsolete.id)], reactivate=(), enqueue=()).unwrap()
+        deactivate_records(obsolete.id)
         before = read_records()
 
         rows = _select_records(

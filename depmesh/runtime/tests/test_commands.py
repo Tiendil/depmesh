@@ -25,12 +25,12 @@ from depmesh.checks.entities import (
     DirectorySelection,
     ModeName,
     PairSelectionPolicy,
+    RecordCutoff,
     RecordField,
     RecordFilters,
     RecordId,
     RecordLimit,
     RecordQueryScope,
-    ResultCutoff,
 )
 from depmesh.checks.errors import MissingCheckMode
 from depmesh.discovery.errors import UnknownRelationFilter
@@ -506,7 +506,7 @@ class TestNormalizeRecordFilters:
         ).unwrap()
 
         clock.assert_called_once_with()
-        assert filters.updated_before == ResultCutoff(now - (200_000 * 86_400 + 17) * 1_000_000 - 1)
+        assert filters.updated_before == RecordCutoff(now - (200_000 * 86_400 + 17) * 1_000_000 - 1)
 
     def test_normalizes_and_deduplicates_endpoints_and_preserves_exact_statuses(self, tmp_path: Path) -> None:
         root = ProjectRootPath(tmp_path.resolve())

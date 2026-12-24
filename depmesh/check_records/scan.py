@@ -1,12 +1,14 @@
+import time
 from collections import Counter
-from collections.abc import Mapping, Sequence, Set
+from collections.abc import Collection, Mapping, Sequence, Set
+from datetime import timedelta
 
 from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
 
 from depmesh import storage
 from depmesh.check_records.entities import FileCount, ScanObservations, ScanResult
 from depmesh.check_records.query import discover_pairs_by_checks, observe_check_pairs, resolve_check_selections
-from depmesh.checks.entities import PENDING, CheckName, CheckStatus, ModeName, RecordId, RecordIdentity
+from depmesh.checks.entities import PENDING, CheckName, CheckStatus, ModeName, RecordCutoff, RecordId, RecordIdentity
 from depmesh.domain.entities import RelationId
 from depmesh.storage.entities import StoredRecord
 from depmesh.workspace import workspace
@@ -35,7 +37,8 @@ def scan(
 
     # Every current pair in scope either belongs to an unrestricted check or
     # touches a selected path. Selected paths can also invalidate filtered checks.
-    remaining = workspace.get().checks.keys() - unrestricted
+    project = workspace.get()
+    remaining = project.checks.keys() - unrestricted
     current = storage.current_records(unrestricted).unwrap() if unrestricted else {}
     if selected and remaining:
         current.update(storage.current_records(remaining, paths=selected).unwrap())
@@ -67,7 +70,9 @@ def scan(
             current.update(
                 storage.differing_current_records(remaining, digests=digests, ineligible=ineligible).unwrap()
             )
-    return _reconcile(current, in_scope, observations)
+    retention_us = project.obsolete_pending_retention // timedelta(microseconds=1)
+    cutoff = RecordCutoff(time.time_ns() // 1000 - retention_us)
+    return _reconcile(current, in_scope, observations, checks=project.checks.keys(), cutoff=cutoff)
 
 
 @unwrap_to_error
@@ -75,15 +80,17 @@ def _reconcile(
     current: Mapping[RecordIdentity, StoredRecord],
     in_scope: Set[RecordIdentity],
     observations: ScanObservations,
+    *,
+    checks: Collection[CheckName],
+    cutoff: RecordCutoff,
 ) -> Result[ScanResult]:
     """Invalidate stale records across checks and match replacements only within the selection."""
     identities = observations.identities_by_check
-    delete: list[RecordId] = []
     deactivate: list[RecordId] = []
     for identity, record in current.items():
         lost = identity in in_scope and identity not in identities[identity.check]
         if lost or observations.has_changed(identity):
-            (delete if record.status == PENDING else deactivate).append(record.id)
+            deactivate.append(record.id)
 
     reactivate: list[RecordId] = []
     enqueue: list[RecordIdentity] = []
@@ -102,12 +109,14 @@ def _reconcile(
                 reactivate.append(retained.id)
                 counts[name][retained.status] += 1
 
-    result = ScanResult(
-        statuses_by_check=counts,
-        files_examined=observations.files_examined,
-        records_created=len(enqueue),
-        records_removed=len(delete),
+    removed = storage.apply(
+        deactivate=deactivate, reactivate=reactivate, enqueue=enqueue, checks=checks, cutoff=cutoff
+    ).unwrap()
+    return Ok(
+        ScanResult(
+            statuses_by_check=counts,
+            files_examined=observations.files_examined,
+            records_created=len(enqueue),
+            records_removed=removed,
+        )
     )
-    if delete or deactivate or reactivate or enqueue:
-        storage.apply(delete=delete, deactivate=deactivate, reactivate=reactivate, enqueue=enqueue).unwrap()
-    return Ok(result)

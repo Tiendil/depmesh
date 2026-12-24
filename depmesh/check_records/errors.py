@@ -22,8 +22,12 @@ class UnknownRecordSelector(EnvironmentError):
 
 class RecordNotCurrent(EnvironmentError):
     code: str = "record_not_current"
-    message: str = "Record {error.record_id} is not a visible current record."
-    ways_to_fix: list[str] = ["Use a record ID from `depmesh checks query` with the same project and cache."]
+    message: str = "Record {error.record_id} is not eligible for this update."
+    ways_to_fix: list[str] = [
+        "Check the original ID in the same project and cache with `depmesh checks query --record {error.record_id}` "
+        "and `depmesh checks query --outdated --record {error.record_id}`.",
+        "Keep the result tied to the ID you assessed. An obsolete record can receive a result only while pending.",
+    ]
     record_id: RecordId
 
 

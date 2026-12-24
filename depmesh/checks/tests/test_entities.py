@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import timedelta
 
 import pydantic
 import pytest
@@ -20,10 +21,12 @@ from depmesh.checks.entities import (
     FileSelectorName,
     ModeName,
     PairSelectionPolicy,
+    PositiveDuration,
     RecordDetails,
     RecordField,
     RecordId,
     RecordIdentity,
+    _duration_input,
 )
 from depmesh.domain.entities import FileState, RelationDescription, RelationDirection, RelationId
 
@@ -188,6 +191,35 @@ class TestCheckName:
     def test_model_validate__rejects_invalid_names(self, value: object) -> None:
         with pytest.raises(pydantic.ValidationError):
             self.Model.model_validate({"value": value})
+
+
+class TestDurationInput:
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [("1d12h", timedelta(hours=36)), ("1.5h", timedelta(minutes=90))],
+    )
+    def test_parses_duration_strings(self, value: str, expected: timedelta) -> None:
+        assert _duration_input(value) == expected
+
+    def test_preserves_a_timedelta(self) -> None:
+        assert _duration_input(timedelta(days=1)) == timedelta(days=1)
+
+    @pytest.mark.parametrize("value", [1, True])
+    def test_rejects_other_types_with_a_quoted_example(self, value: object) -> None:
+        with pytest.raises(ValueError, match='duration string such as "1h"'):
+            _duration_input(value)
+
+
+class TestPositiveDuration:
+    adapter: pydantic.TypeAdapter[timedelta] = pydantic.TypeAdapter(PositiveDuration)
+
+    def test_validate_python__accepts_one_microsecond(self) -> None:
+        assert self.adapter.validate_python("1us") == timedelta(microseconds=1)
+
+    @pytest.mark.parametrize("value", ["", "1", "0s", "-1d", "1ns", "1000000000d", "P1D", "12:00:00", timedelta()])
+    def test_validate_python__rejects_invalid_or_nonpositive_durations(self, value: object) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            self.adapter.validate_python(value)
 
 
 class TestRecordIdentity:

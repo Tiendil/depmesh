@@ -18,7 +18,7 @@ import tomllib
 from collections import defaultdict
 from collections.abc import Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import IntEnum, StrEnum
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -323,11 +323,9 @@ def select_targets(run: Run, *, remember: bool, extra: tuple[str, ...] = ()) -> 
     return targets
 
 
-def frontier(run: Run, targets: set[str]) -> list[Record]:
-    """Ask Depmesh for the full frontier within this run's target selection."""
-    cells = query_targets(run, targets, "--frontier", "--status", Status.PENDING, "--status", Status.INCONSISTENT)
+def unresolved_records(run: Run, cells: list[dict[str, Any]]) -> list[Record]:
     seen = set()
-    ready = []
+    records = []
     for cell in cells:
         try:
             record_id = positive_integer(cell["record_id"], "record_id")
@@ -338,8 +336,8 @@ def frontier(run: Run, targets: set[str]) -> list[Record]:
                 raise CheckerFailure(f"Invalid source or target in record {record_id}")
             status = Status(cell["status"])
             if status not in (Status.PENDING, Status.INCONSISTENT):
-                raise CheckerFailure(f"Unexpected status for frontier record {record_id}: {status}")
-            ready.append(
+                raise CheckerFailure(f"Unexpected status for unresolved record {record_id}: {status}")
+            records.append(
                 Record(
                     record_id=record_id,
                     source=cell["source"],
@@ -355,7 +353,13 @@ def frontier(run: Run, targets: set[str]) -> list[Record]:
             )
         except (AttributeError, KeyError, TypeError, ValueError) as error:
             raise CheckerFailure(f"Invalid Depmesh check record: {cell!r}") from error
-    return ready
+    return records
+
+
+def frontier(run: Run, targets: set[str]) -> list[Record]:
+    """Ask Depmesh for the full frontier within this run's target selection."""
+    cells = query_targets(run, targets, "--frontier", "--status", Status.PENDING, "--status", Status.INCONSISTENT)
+    return unresolved_records(run, cells)
 
 
 def prompt_for(run: Run, record: Record, agent: Agent, candidate: str | None) -> str:
@@ -491,13 +495,15 @@ def record_decisions(run: Run, decisions: dict[Record, Decision]) -> bool:
     if run.config.mode == Mode.INCREMENTAL and comparison_base(run.config) != run.merge_base:
         return False
 
+    # Agents read live files. After an input changes we cannot tell which version they assessed.
+    # A new prerequisite can block presentation without changing the assessed inputs.
     scan_records(run)
-    targets = select_targets(run, remember=False)
-    by_id = {record.record_id: record for record in frontier(run, targets)}
+    cells = checks(run, "query", "--status", Status.PENDING, *record_filter(list(decisions)))
+    pending = set(unresolved_records(run, cells))
     batches: dict[Decision, list[Record]] = defaultdict(list)
     fresh = True
     for record, decision in decisions.items():
-        if by_id.get(record.record_id) == record:
+        if record in pending:
             batches[decision].append(record)
         else:
             fresh = False
@@ -542,7 +548,7 @@ def process_frontier(run: Run, ready: list[Record], jobs: int) -> ExitCode:
     remaining = iter(ready)
     cancelled = Event()
     stale = False
-    findings = {}
+    found = False
     decisions = {}
     active = {}
     with ThreadPoolExecutor(max_workers=jobs) as pool:
@@ -550,7 +556,7 @@ def process_frontier(run: Run, ready: list[Record], jobs: int) -> ExitCode:
         deadline = time.monotonic() + run.config.launch_window_seconds
         try:
             while True:
-                while not (stale or findings) and len(active) < jobs and time.monotonic() < deadline:
+                while not (stale or found) and len(active) < jobs and time.monotonic() < deadline:
                     record = next(remaining, None)
                     if record is None:
                         break
@@ -566,9 +572,9 @@ def process_frontier(run: Run, ready: list[Record], jobs: int) -> ExitCode:
                     else:
                         decisions[record] = decision
                         if decision.status == Status.INCONSISTENT:
-                            findings[record] = decision
+                            found = True
 
-                if decisions and (not active or (not findings and len(decisions) >= jobs)):
+                if decisions and (not active or (not found and len(decisions) >= jobs)):
                     if not record_decisions(run, decisions):
                         stale = True
                     decisions.clear()
@@ -576,12 +582,15 @@ def process_frontier(run: Run, ready: list[Record], jobs: int) -> ExitCode:
             cancelled.set()
 
     if stale:
-        print("The checked records or selection changed. Rescan before continuing.")
-    elif findings:
-        first = next(record for record in ready if record in findings)
-        return show_finding(run, replace(first, status=Status.INCONSISTENT, report=findings[first].report))
-    else:
-        print("Cycle completed. Rescan for unresolved work.")
+        print("The checked records or comparison base changed. Rescan before continuing.")
+        return ExitCode.CONTINUE_CYCLE
+    if found:
+        refreshed = frontier(run, select_targets(run, remember=False))
+        findings = {record.record_id: record for record in refreshed if record.status == Status.INCONSISTENT}
+        for record in ready:
+            if record.record_id in findings:
+                return show_finding(run, findings[record.record_id])
+    print("Cycle completed. Rescan for unresolved work.")
     return ExitCode.CONTINUE_CYCLE
 
 
@@ -691,7 +700,7 @@ def execute(argv: list[str]) -> ExitCode:
 def self_check() -> ExitCode:
     """Exercise the real CLI in a disposable cache. Never start the configured agents."""
     from contextlib import redirect_stdout
-    from dataclasses import asdict
+    from dataclasses import asdict, replace
     from io import StringIO
     from unittest import TestCase, TestLoader, TextTestRunner, mock
 
@@ -968,37 +977,64 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                 skipped = Decision(Status.SKIPPED, "Missing source")
                 with (
                     mock.patch.object(module, "scan_records"),
-                    mock.patch.object(module, "select_targets", return_value={sample.target}),
-                    mock.patch.object(module, "frontier", return_value=[sample, second]),
+                    mock.patch.object(module, "checks", return_value=[record_cell(sample), record_cell(second)]) as query,
                     mock.patch.object(module, "mark", return_value=True) as update,
                 ):
                     self.assertFalse(record_decisions(run, {sample: decision, stale: skipped, second: decision}))
+                    query.assert_called_once_with(
+                        run, "query", "--status", Status.PENDING, "--record", "7", "--record", "9", "--record", "8"
+                    )
                     update.assert_called_once_with(run, [sample, second], decision)
+
+            def test_changed_merge_base_prevents_incremental_marking(self) -> None:
+                branch = Run(replace(config, mode=Mode.INCREMENTAL), run.merge_base)
+                with (
+                    mock.patch.object(module, "comparison_base", return_value="changed"),
+                    mock.patch.object(module, "checks") as invoke,
+                ):
+                    self.assertFalse(record_decisions(branch, {sample: Decision(Status.CONSISTENT, "")}))
+                    invoke.assert_not_called()
 
             def test_changed_check_description_prevents_marking_same_id(self) -> None:
                 updated = replace(sample, check_description="New assessment")
                 with (
                     mock.patch.object(module, "scan_records"),
-                    mock.patch.object(module, "select_targets", return_value={sample.target}),
                     mock.patch.object(module, "checks", return_value=[record_cell(updated)]),
                     mock.patch.object(module, "mark") as update,
                 ):
                     self.assertFalse(record_decisions(run, {sample: Decision(Status.CONSISTENT, "")}))
                     update.assert_not_called()
 
-            def test_upstream_change(self) -> None:
+            def test_new_upstream_record_blocks_presentation_but_preserves_the_result(self) -> None:
                 upstream = replace(sample, record_id=8, source="@/rule", target=sample.source)
+                finding = Decision(Status.INCONSISTENT, "## Finding")
                 with (
-                    mock.patch.object(module, "assess", return_value=Decision(Status.CONSISTENT, "")),
+                    mock.patch.object(module, "assess", return_value=finding),
                     mock.patch.object(module, "scan_records"),
+                    mock.patch.object(module, "checks", return_value=[record_cell(sample)]),
                     mock.patch.object(module, "select_targets", return_value={sample.source, sample.target}),
                     mock.patch.object(module, "frontier", return_value=[upstream]) as refresh,
-                    mock.patch.object(module, "mark") as update,
+                    mock.patch.object(module, "mark", return_value=True) as update,
                     redirect_stdout(StringIO()),
                 ):
                     self.assertEqual(process_frontier(run, [sample], 1), ExitCode.CONTINUE_CYCLE)
+                    update.assert_called_once_with(run, [sample], finding)
                     refresh.assert_called_once_with(run, {sample.source, sample.target})
-                    update.assert_not_called()
+
+            def test_reports_the_first_still_ready_finding_with_its_current_report(self) -> None:
+                second = replace(sample, record_id=8, source="@/other")
+                first_finding = replace(sample, status=Status.INCONSISTENT, report="## Updated report")
+                second_finding = replace(second, status=Status.INCONSISTENT, report="## Other")
+                with (
+                    mock.patch.object(module, "assess", return_value=Decision(Status.INCONSISTENT, "## Original")),
+                    mock.patch.object(module, "record_decisions", return_value=True),
+                    mock.patch.object(module, "select_targets", return_value={sample.target}),
+                    mock.patch.object(module, "frontier", return_value=[second_finding, first_finding]),
+                    redirect_stdout(StringIO()) as output,
+                ):
+                    self.assertEqual(process_frontier(run, [sample, second], 2), ExitCode.INCONSISTENCY_FOUND)
+                self.assertIn("## Updated report", output.getvalue())
+                self.assertNotIn("## Original", output.getvalue())
 
             def test_launch_window(self) -> None:
                 queue = [sample, replace(sample, record_id=8), replace(sample, record_id=9)]

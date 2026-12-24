@@ -40,6 +40,7 @@ Usage MUST describe:
 - scanning check pairs by mode, check name, and relation, including how to interpret the per-check counts and totals.
 - when a scan runs file selectors, queues work and reuses results without running checkers.
 - how to distinguish scan scope from invalidation across configured checks.
+- how scans retain, reactivate and clean up obsolete pending records, including how to interpret the removal count.
 - how to summarize current records across scans, narrow the counts with record filters and interpret zero counts.
 - how to query current records across scans, apply an explicit mode, and request a limited batch in queue order.
 - how to [select and order query fields](./cli.md#query-fields), including how to order by an omitted field and interpret a limited result in each protocol.
@@ -50,6 +51,7 @@ Usage MUST describe:
 - how to interpret canonical endpoints, stored file states and record IDs in query results.
 - how to specify a duration for [result age](./check_records.md#result-age) and preview and delete obsolete results older than that duration.
 - how to preview a selection, mark results with optional reports, interpret the changed count and return records to the queue.
+- how to record a late result by ID and inspect it separately from the current record.
 - how to preview and delete current or obsolete records, interpret the removal count and prevent reuse of a deleted result.
 - which records `checks delete --unconfigured` removes, including when a check is temporarily absent.
 - how project roots and `--cache-dir` select queues.
@@ -70,6 +72,7 @@ It MUST explain the following.
 - Paired relation IDs and rules with shared variables.
 - How to declare file selector commands, the reserved name `all`, and what Depmesh validates without running them.
 - Named check definitions and their choice of relation direction.
+- The project-wide [retention period](./config.md#obsolete-pending-retention), its default, duration syntax and effect on late results.
 - The default check statuses, how to replace them for one check, and the meaning of `pending`.
 - How to name prerequisite checks and when a prerequisite declares precedence between assessments.
 - How to define modes for a check, select files, and declare a `default` mode.

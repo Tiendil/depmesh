@@ -9,9 +9,9 @@ from llm_tool_cli.config.project import project_config
 from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.paths import path_hash
 
-from depmesh.checks.entities import CheckReport, CheckStatus, RecordId
+from depmesh.checks.entities import CheckReport, CheckStatus, RecordCutoff, RecordId
 from depmesh.storage import Storage, storage
-from depmesh.storage.records import update_results
+from depmesh.storage.records import apply, update_results
 
 
 @pytest.fixture
@@ -32,6 +32,7 @@ class StoredRecord(NamedTuple):
     created_at: int
     updated_at: int
     current: bool
+    queued_at: int | None
     report: str | None
 
 
@@ -43,7 +44,7 @@ def read_records() -> list[StoredRecord]:
     with closing(sqlite3.connect(database_path())) as connection:
         rows = connection.execute("""
             SELECT r.id, name.word, src.word, dst.word, r.source_digest, r.target_digest,
-                   status.word, r.created_at, r.updated_at, c.record_id IS NOT NULL, report.report
+                   status.word, r.created_at, r.updated_at, c.record_id IS NOT NULL, c.queued_at, report.report
             FROM check_records AS r
             JOIN catalog AS name ON r.check_id = name.id
             JOIN catalog AS src ON r.source_id = src.id
@@ -54,6 +55,17 @@ def read_records() -> list[StoredRecord]:
             ORDER BY r.updated_at, r.id
             """)
         return [StoredRecord(*row) for row in rows]
+
+
+def deactivate_records(*record_ids: int) -> None:
+    """Keep these records available as obsolete versions without cleaning up any checks."""
+    apply(
+        deactivate=[RecordId(record_id) for record_id in record_ids],
+        reactivate=(),
+        enqueue=(),
+        checks=(),
+        cutoff=RecordCutoff(0),
+    ).unwrap()
 
 
 def seed_completed_result(record_id: int, status: str, report: str | None) -> None:

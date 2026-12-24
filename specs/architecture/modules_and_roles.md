@@ -33,6 +33,7 @@ The following modules are its direct children.
 - `depmesh.checks` owns file selector definitions, check definitions, and check mode resolution.
   It MUST represent the immutable record identity and the integer record ID as distinct types.
   It owns the shared types for record query scope, stored record details and filters on stored values.
+  It defines the positive duration type that the configuration schema and CLI MUST use to validate [obsolete pending retention](../behavior/config.md#obsolete-pending-retention) and [`--older-than`](../behavior/cli.md#check-record-filters).
   It defines the [query fields](../behavior/cli.md#query-fields) and their values for both ordering and projection.
   It validates each check's references to relations, other checks, and file selectors.
   It resolves a requested mode across the supplied checks.
@@ -51,6 +52,7 @@ The following modules are its direct children.
   It MUST check file state without reading file contents.
   It MUST remain independent of relation rules, workspace loading, and CLI and rendering concerns.
 - `depmesh.workspace` owns the configuration schema, workspace compilation, and the starter configuration under `depmesh/workspace/fixtures/`.
+  The compiled workspace MUST supply the project's [retention period](../behavior/config.md#obsolete-pending-retention).
   It filters checks by name and relation using only the compiled workspace's relation and check definitions.
   The compiled workspace MUST resolve either configured ID to the canonical relation without exposing its lookup table.
   It MUST supply each requested check's description and canonical relation direction for record queries.
@@ -67,6 +69,7 @@ The following modules are its direct children.
   It coordinates file digest reads across checks and constructs record identities from canonical pairs.
   Pair discovery and file observation MUST remain independent of persistence.
   The scan decides which records to invalidate or reuse and which new records to queue in which order.
+  It MUST supply the configured check names and the [retention](../behavior/check_records.md#retention-of-obsolete-pending-records) cutoff to storage with the scan changes.
   It MUST submit all record changes together and return typed [scan statistics](../behavior/check_records.md#scan-statistics) only after success.
   [Record summaries](../behavior/check_records.md#record-summaries) MUST share record selection with queries of current records.
   The module MUST preserve the participating checks in declaration order, including those with no matching records.
@@ -77,6 +80,7 @@ The following modules are its direct children.
   Otherwise, it MUST request reports only for completed records remaining after ordering and any limit, and only when output includes `report`.
   It MUST request the needed reports in one batch and reuse them when ordering and output both need them.
   [Result updates](../behavior/check_records.md#recording-results) MUST share record selection with queries.
+  The module MUST restrict late results to explicitly identified obsolete pending records.
   The module MUST validate explicit record IDs and allowed statuses, determine which statuses or reports change and submit only those changes together.
   It MUST return the changed record count only after the changes succeed.
   [Filtered deletion](../behavior/check_records.md#deleting-records) MUST share record selection with queries and request the same current or obsolete records.
@@ -84,6 +88,7 @@ The following modules are its direct children.
   The module MUST remain independent of command invocation, output and database representation.
 - `depmesh.storage` owns the [check record database](./storage.md), including cache access and transactions.
   It reads stored pairs and records and applies the record changes requested by its caller.
+  It cleans up obsolete pending records after applying the scan changes in the same transaction and returns the removal count.
   It supplies reports separately by record ID.
   It deletes matching records or records outside a supplied set of checks and returns the committed removal count.
   It counts matching current records by check and status.

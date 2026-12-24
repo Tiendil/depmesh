@@ -8,6 +8,7 @@ This document describes how Depmesh discovers checks of related artifacts and ex
 
 This session draft covers the first version of relation checks through project configuration, the CLI and the local cache.
 It describes proposed behavior and supersedes the earlier interface sketches in [the discussion record](./relation_states.md).
+For decisions already implemented, follow the working tree and the [check record](../specs/behavior/check_records.md), [configuration](../specs/behavior/config.md), [CLI](../specs/behavior/cli.md) and [storage](../specs/architecture/storage.md) specifications.
 
 Depmesh owns discovery, record identity, result reuse and storage.
 Only individual check records have statuses.
@@ -27,7 +28,7 @@ Check composition, managing child agents, concurrent edits during a check and da
 - `status` — `pending` for a record without a result, or the result status for a completed assessment.
 - `file selector` — a named command that supplies project paths.
 - `mode` — a named file selection and pair selection policy supported by a check.
-- `queue` — the pending records of configured checks in the selected project's database, in processing order.
+- `queue` — the current pending records of configured checks in the selected project's database, in processing order.
 - `frontier` — the matching records that can be processed first according to the dependencies between records.
 
 ## Temporary integration
@@ -55,8 +56,10 @@ Previewing the frontier refreshes the cache without recording results, starting 
 The coordinator marks a pending record `skipped` with an explanation if either file was missing at scan time.
 Both consistency checks declare this custom result status.
 The coordinator runs agents only for pending records with both files present.
-Before recording decisions, rescan and verify that the same records remain pending on the selected frontier.
-If a file disappears during assessment, discard the stale decision and repeat the cycle.
+Agents read live files, so the script cannot tell which versions they assessed if a file changes during the assessment.
+Before recording decisions, the script rescans and checks the pending IDs and assessment inputs, including the comparison base for incremental checks.
+Discard decisions for changed inputs and repeat the cycle.
+A new prerequisite can move an unchanged record off the frontier. Save the result and consult the selected frontier again before presenting a finding.
 
 ## CLI
 
@@ -149,7 +152,7 @@ prerequisites = ["conformance"]
 - `description` explains what the check assesses.
   When present, it MUST be a nonempty string.
   Checker instructions are specified separately.
-- `result_statuses` MAY specify the allowed record statuses and their [default query order](#query).
+- `statuses` MAY specify the allowed record statuses and their [default query order](#query).
 - `modes` MAY define named modes local to this check.
   Each mode MUST supply `files` and `policy`.
   `files` MUST be `"all"` or the name of a configured file selector.
@@ -165,13 +168,13 @@ Every check MUST use the reserved status `pending` for a record without a result
 Projects MUST NOT rename or remove `pending`.
 New records start as `pending`.
 
-The default `result_statuses` list is `["passed", "failed", "pending"]`.
+The default `statuses` list is `["passed", "failed", "pending"]`.
 An explicit list replaces the entire default list for that check.
 It MUST consist of distinct, nonempty strings.
 It MUST contain `pending` exactly once and at least one status for a completed assessment.
 Every value except `pending` is a result status.
 
-For example, `result_statuses = ["inconsistent", "pending", "consistent", "waived"]` places pending work after inconsistencies and before consistent or waived results.
+For example, `statuses = ["inconsistent", "pending", "consistent", "waived"]` places pending work after inconsistencies and before consistent or waived results.
 The position of `pending` affects ordering only.
 The coordinator decides which results need further action.
 
@@ -292,7 +295,7 @@ When a scan matches a retained record, it MUST reuse that record's ID and any re
 If the record was deleted, a new record for the same identity MUST receive a fresh ID.
 Record IDs are local to the selected database.
 The caller MUST be able to select an [eligible record](#record-filters) by its ID with `--record RECORD_ID`.
-`mark` accepts only visible current records.
+`mark` also accepts [late results](#recording-results) by ID for visible obsolete pending records.
 
 Changing only the check description, selection policy, mode or direction of discovery MUST preserve record IDs and cached results.
 Changing `prerequisites` or switching between the two IDs of the same relation MUST also preserve record IDs and results.
@@ -316,13 +319,13 @@ A change between a digest and the [missing value](../specs/behavior/config.md#fi
 
 For each record referencing a different version of the observed file, Depmesh MUST do the following.
 
-- If the record is pending, remove it from the queue and delete the record.
+- If the record is pending, remove it from the queue and make it obsolete. It can receive a late result until deletion.
 - If the record has a result, classify it as obsolete and retain its original file versions, status, report and result age.
 
 Depmesh MUST NOT read the other files of out-of-scope pairs solely to perform this comparison.
 It MUST NOT queue replacements for those pairs.
 An unchanged file version alone MUST NOT affect any record.
-Only a scan covering the check and pair can make a retained obsolete result current again.
+Only a scan covering the check and pair can make a retained obsolete record current again.
 
 ### Reconciling pairs in scope
 
@@ -331,7 +334,8 @@ For each discovered pair in scope, Depmesh MUST match the check name and both en
 
 | Match for the scanned inputs | Required effect |
 |---|---|
-| A pending record | Preserve the record and its queue position. |
+| A current pending record | Preserve the record and its queue position. |
+| An obsolete pending record | Make it current and append it to the queue with its original ID. |
 | A retained result, including one from before a file revert | Make the record current and reuse its result. |
 | No record | Create a pending record at the end of the queue. |
 
@@ -340,12 +344,17 @@ For each participating check that selects all files, Depmesh MUST cover every st
 This applies to modes with `files = "all"`, including the implicit default.
 To establish whether a stored pair still exists, Depmesh MUST consider its paths as explicit inputs.
 A missing path can still match a glob when supplied explicitly even if enumeration omits it.
-If the rules no longer connect the endpoints of a pair in scope, Depmesh MUST delete its pending record and retain any completed records as obsolete.
+If the rules no longer connect the endpoints of a pair in scope, Depmesh MUST make its current record obsolete.
 
 A scan MUST NOT delete a completed record.
 The scan MUST preserve the relative order of pending records that remain valid.
-Repeating a successful scan with unchanged inputs MUST leave the records, results and queue order unchanged.
-After successful [input selection](#file-selectors), a scan that fails during processing MAY leave changes already made.
+Repeating a successful scan with unchanged inputs MUST leave the records, results and queue order unchanged except for cleanup.
+The optional top-level setting `obsolete_pending_retention` defaults to `"1d"` and sets a cleanup threshold measured from the record's last update.
+After matching and reuse, a scan [deletes](../specs/behavior/check_records.md#retention-of-obsolete-pending-records) obsolete pending records older than that threshold across all configured checks.
+Until deletion, an obsolete pending record can still receive a result or become current again.
+For example, with the default threshold, a scan deletes a three-day-old pending record as soon as it becomes obsolete.
+If the scan instead matches an already obsolete pending record of the same age, that record returns to the end of the queue without resetting its age.
+All scan changes take effect together.
 
 Running the checker and choosing when to process the queue belong to the coordinator.
 
@@ -361,11 +370,11 @@ depmesh checks scan --check conformance --mode feature
 
 | Target | Record for version 1 before the scan | Effect of the scan |
 |---|---|---|
-| `app.py` | Pending | Delete the old record and queue a record for version 2. |
-| `worker.py` | Pending | Delete the old record. |
+| `app.py` | Pending | Make the old record obsolete and queue a record for version 2. |
+| `worker.py` | Pending | Make the old record obsolete. |
 | `server.py` | Failed with a report | Retain the obsolete result and its report. |
 
-The scan creates one record and removes two.
+If both pending records are younger than the cleanup threshold, the scan creates one record and removes none.
 If `rules.md` reverts to version 1 and `server.py` is unchanged, a scan covering that pair reuses the failed result and its report.
 
 ### Scan statistics
@@ -376,7 +385,7 @@ The scan MUST also report the following totals.
 
 - Files examined — distinct endpoint paths examined by the scan, including counterparts outside the original file selection.
 - Records created — new records added to the queue.
-- Records removed — all pending records the scan deleted, including those outside its scope invalidated by a changed file.
+- Records removed — obsolete pending records the scan deleted during cleanup across all configured checks.
 
 Retaining an obsolete result for reuse does not count as a removal.
 
@@ -399,9 +408,8 @@ The first query returns all 500 records.
 With the same files selected, the second returns 20.
 Neither query removes or reorders the other 480.
 
-If one of those 20 pairs changes, a scan covering it removes its obsolete pending record and queues the new inputs.
-If the old record had a result, Depmesh retains it instead.
-Restoring the original inputs and scanning again makes that result reusable.
+If one of those 20 pairs changes, a scan covering it makes the previous record obsolete and queues the new inputs.
+Restoring the original inputs and scanning again reuses the retained record and any result.
 
 ## Record filters
 
@@ -412,14 +420,14 @@ The command determines which records are eligible before the filters apply.
 |---|---|---|
 | `summary` | Current | Summarize all current records |
 | `query` | Current by default, obsolete with `--outdated` | Return all eligible records |
-| `mark` | Current only | Reject the command |
+| `mark` | Current, plus obsolete pending records explicitly named by ID for a result | Reject the command |
 | `delete` | Current by default, obsolete with `--outdated` | Reject the command |
 
 - `--check NAME` and `--relation ID` match the check and relation of a record.
 - `--source PATH` and `--target PATH` match the canonical endpoint paths.
 - `--status STATUS` matches the record's existing status.
 - `--record RECORD_ID` selects a particular record.
-- `--older-than-days N` matches results recorded more than `N` periods of 24 hours ago, for a positive integer `N`.
+- `--older-than DURATION` matches results whose ages exceed the supplied duration.
   Pending records have no result and do not match this filter.
 
 The filter `--status pending` matches records without a result across all checks, regardless of their configured result statuses.
@@ -484,10 +492,11 @@ The following options apply only to `query`.
 - `--order-by FIELD,...` orders the matching records by the requested fields.
 - `--limit N` returns the first `N` records after filtering and ordering, for a positive integer `N`.
 
-When the query selects only pending records, the default order MUST be first in, first out (FIFO) across checks.
+When the query selects only current pending records, the default order MUST be first in, first out (FIFO) across checks.
+For obsolete pending records, the default order is by last update, oldest first, with record ID breaking ties.
 If a single `scan` or `mark` appends several records, it MUST append them in a deterministic order.
-For mixed statuses, Depmesh MUST order records by the position of each status in its own check's `result_statuses` list, earlier positions first.
-Pending records at the same position MUST retain FIFO order.
+For mixed statuses, Depmesh MUST order records by the position of each status in its own check's `statuses` list, earlier positions first.
+Current pending records at the same position MUST retain FIFO order.
 Records with removed statuses MUST follow records with configured statuses.
 An explicit `--order-by` overrides the default ordering and MUST leave the queue unchanged.
 Ordering MUST be deterministic, including ties.
@@ -590,7 +599,7 @@ In the last row, the project's database contains no record connecting the two pe
 
 The same gap can occur after a partial scan.
 Suppose all three pairs are pending, then `b` changes and a scan covers only `(a, b)`.
-The scan replaces the record for `(a, b)` and [deletes the stale pending record](#changes-to-file-versions) for `(b, c)`.
+The scan replaces the record for `(a, b)` and [makes the pending record obsolete](#changes-to-file-versions) for `(b, c)`.
 The frontier now includes both `(a, b)` and `(c, d)`.
 If the coordinator needs to preserve this dependency, it can scan both pairs involving `b` before querying the frontier.
 
@@ -601,13 +610,19 @@ Without `--frontier`, dependencies MUST NOT restrict query results.
 
 ## Recording results
 
-`mark` MUST apply the requested status to every matching current record.
+`mark` MUST apply the requested status to every eligible match.
 The positional `STATUS` is the new status.
 The optional `--status` filter selects records by their status before the update.
 Depmesh MUST reject a bare `mark STATUS`, even when a report is supplied.
-An explicitly supplied `--record` ID MUST identify a visible current record or the entire update MUST fail.
+An explicitly supplied `--record` ID MUST identify a visible current record or a visible obsolete pending record receiving a result. Otherwise the entire update fails.
 
-The requested status MUST belong to every matching check's `result_statuses` list.
+Suppose a checker starts assessing record 17.
+Before the checker finishes, a scan retains 17 as obsolete and queues record 18 for new file versions.
+The checker can run `depmesh checks mark passed --record 17 --status pending` as soon as it has the result for the original versions.
+This leaves 17 obsolete and 18 pending. A rollback can reuse the result for 17.
+The checker is responsible for knowing which versions it assessed. Depmesh does not require the record to remain on the frontier.
+
+The requested status MUST belong to every matching check's `statuses` list.
 If any matching check disallows the requested status, Depmesh MUST reject the entire update.
 
 Reports are optional free-form text for every result status.
@@ -628,7 +643,7 @@ Suppose the queue contains A, B, C and D, in that order.
 After A and B receive results, the queue contains C and D.
 Marking A pending again produces C, D, A.
 
-To preview the records that `mark` will update, use `query` with the same filters.
+To preview the current records that `mark` will update, use `query` with the same filters. Use `query --outdated --status pending` to inspect IDs eligible for late results.
 The following commands list failed records and then queue them for reassessment.
 
 ```sh
@@ -650,6 +665,20 @@ It can dismiss a finding using a result status supported by the check, optionall
 After a fix to a file, the coordinator scans the affected pairs again.
 A file edit alone supplies no verdict.
 
+### Rejected optimization — collecting independent results for one CLI call
+
+We considered a `checks submit` command that would accept a list of updates, each with its own record ID, status and optional report.
+The goal was to reduce CLI startup costs when several checkers run in parallel.
+Leave this optimization out of scope, including the equivalent proposal to add batch input to `checks mark`.
+
+Parallel checkers finish independently.
+If record 17 passes while record 18 is still being assessed, the coordinator should record the result for 17 immediately.
+Waiting for 18 delays reuse of the first result and risks losing it if the coordinator stops.
+The [temporary coordinator](../bin/inconsistency-check.py) collects results in batches as an implementation choice specific to that script.
+Do not treat its batching strategy as a requirement for Depmesh.
+
+Keep the existing ability to apply one decision to several records, for example `checks mark passed --record 17 --record 18` when both results are already known.
+
 ## Deleting records
 
 For visible records, `checks delete` MUST remove exactly the records that `query` would return for the same filters at the time of deletion.
@@ -666,8 +695,8 @@ depmesh checks delete --status pending
 To preview and then delete obsolete results older than 30 days, use the same filters for both commands.
 
 ```sh
-depmesh checks query --outdated --older-than-days 30
-depmesh checks delete --outdated --older-than-days 30
+depmesh checks query --outdated --older-than 30d
+depmesh checks delete --outdated --older-than 30d
 ```
 
 Each command evaluates its filters independently.
@@ -736,9 +765,14 @@ Generic SQLite lifecycle and migration behavior belongs in Depmesh initially and
 
 ### Migrations
 
+The `feature/consistency-checks` branch introduces the first version of the check record database.
+While working on this branch, contributors MUST make all schema changes in the existing [`create_check_records` migration](../depmesh/storage/migrations.py).
+They MUST NOT add migrations or backfills for databases created by earlier revisions of this branch.
+For example, define `queued_at` directly in `CREATE TABLE current_records`.
+
 Depmesh MUST use one ordered set of [`sqlite-utils` migrations](https://sqlite-utils.datasette.io/en/latest/migrations.html).
 The set and each migration in it MUST have stable names.
-New migrations MUST append forward steps to the set.
+After the first release of relation checks, schema changes MUST append forward steps to the set.
 
 On first database access in each invocation, Depmesh MUST apply the migration set before using the application tables.
 `sqlite-utils` creates and maintains the `_sqlite_migrations` table as part of this process.
@@ -756,7 +790,7 @@ Depmesh MUST use the following tables for relation checks.
 | `check_names` | `id`, `name` | Primary key `id`, unique check name |
 | `statuses` | `id`, `name` | Primary key `id`, unique status name |
 | `check_records` | `id`, `check_id`, `source_id`, `source_digest`, `target_id`, `target_digest`, `status_id`, `created_at`, `updated_at` | Primary key `id`, unique record identity |
-| `current_records` | `check_id`, `source_id`, `target_id`, `record_id` | Primary key `(check_id, source_id, target_id)`, unique `record_id` |
+| `current_records` | `check_id`, `source_id`, `target_id`, `record_id`, `queued_at` | Primary key `(check_id, source_id, target_id)`, unique `record_id` |
 | `check_reports` | `record_id`, `report` | Primary key `record_id` |
 
 Each `id` is a database-assigned integer key.
@@ -778,11 +812,11 @@ The active configuration determines [check visibility](#record-visibility), allo
 
 A record is current exactly when `current_records` references it.
 The check and both endpoint IDs in each mapping MUST match those of the referenced record.
-Every pending record MUST have a mapping, even while its check is hidden.
+Pending and completed records can each be current or obsolete.
 
-When a scan invalidates a completed assessment, Depmesh MUST remove its mapping and retain its record and report.
-When a scan [reactivates an obsolete result](#reconciling-pairs-in-scope), Depmesh MUST restore the mapping.
-Neither operation changes the assessment.
+When a scan invalidates a record, Depmesh MUST remove only its mapping.
+When a scan [reactivates an obsolete record](#reconciling-pairs-in-scope), Depmesh MUST restore the mapping.
+Recording a result MUST preserve whether the record is current or obsolete.
 An unchanged match MUST leave the mapping in place.
 
 `check_reports` MUST contain one row for each result with a report and no rows for records without a report.
@@ -795,11 +829,13 @@ Depmesh MUST store `created_at` and `updated_at` as integer microseconds since t
 Both timestamps MUST initially equal the record's creation time.
 `created_at` MUST remain unchanged for the lifetime of the record.
 [`mark`](#recording-results) MUST advance `updated_at` if and only if it changes the status or report.
-A scan MUST preserve both timestamps on every retained record, including when it invalidates or reactivates a result.
-For completed records, [`--older-than-days`](#record-filters) MUST measure result age from `updated_at`.
+A scan MUST preserve both timestamps on every retained record, including during invalidation and reactivation.
+For pending records, cleanup measures age from `updated_at`, set at creation or when a result is withdrawn.
+For completed records, [`--older-than`](#record-filters) MUST measure result age from `updated_at`.
 
-Depmesh MUST derive [FIFO order](#query) from `(updated_at, record_id)` in ascending order.
-Each newly queued or requeued record MUST have a later `updated_at` than all records already pending, including those of temporarily hidden checks.
+`current_records.queued_at` records when pending work most recently entered the queue and is NULL for completed records.
+Depmesh MUST derive [FIFO order](#query) from `(queued_at, record_id)` in ascending order.
+Each newly queued or requeued record MUST have a later `queued_at` than all surviving current pending records, including those of temporarily hidden checks.
 Records queued together MAY share a timestamp, with `record_id` breaking ties.
 Marking an already pending record as pending MUST preserve its timestamp and queue position.
 

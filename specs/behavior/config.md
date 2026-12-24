@@ -25,6 +25,7 @@ Configuration failures MUST preserve the diagnostic information specified by the
 The configuration MUST accept these top-level fields.
 
 - `version` — the required integer `3`, validated under the Version contract in `specs/behavior/config.md` in `llm-tool-cli`.
+- `obsolete_pending_retention` — the optional [retention period](#obsolete-pending-retention) for obsolete pending records, defaulting to `"1d"`.
 - `filesets` — a table of named fileset definitions, defaulting to an empty table.
 - `relations` — a table of relation declarations keyed by canonical ID, defaulting to an empty table.
 - `file_selectors` — a table of [file selectors](#file-selectors) keyed by name, defaulting to an empty table.
@@ -54,6 +55,14 @@ relation = "governed_by"
 description = "Check that each Python file follows its specification."
 statuses = ["needs_changes", "pending", "approved"]
 ```
+
+## Obsolete pending retention
+
+The top-level `obsolete_pending_retention` setting MUST apply to [cleanup](./check_records.md#retention-of-obsolete-pending-records) across all configured checks.
+Its value MUST be a string in [durationpy syntax](https://github.com/icholy/durationpy#parse), including fractional values and adjacent components such as `1d12h`.
+A day MUST equal 24 hours and a week MUST equal 7 days.
+A month (`mm`) MUST equal 30 days and a year (`y`) MUST equal 365 days.
+Configuration loading MUST reject invalid durations, values outside the supported range and durations that are nonpositive at microsecond precision.
 
 ## Identifier syntax
 

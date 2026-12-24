@@ -3,13 +3,21 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Annotated
 
-import durationpy
+import pydantic
 import typer
 from llm_tool_cli.core.entities import Identifier
 
-from depmesh.checks.entities import CheckName, FileSelectorName, ModeName, PairSelectionPolicy, RecordField
+from depmesh.checks.entities import (
+    CheckName,
+    FileSelectorName,
+    ModeName,
+    PairSelectionPolicy,
+    PositiveDuration,
+    RecordField,
+)
 from depmesh.domain.entities import ArtifactId, RelationId
 
+_positive_duration = pydantic.TypeAdapter(PositiveDuration)
 _DURATION_HINT = "Use a positive duration such as 1d12h or 2w. The suffix m means minutes and mm means 30-day months."
 
 
@@ -25,12 +33,10 @@ def _parse_status(value: str) -> str:
 
 def _parse_duration(value: str) -> timedelta:
     try:
-        duration = durationpy.from_str(value)
-    except durationpy.DurationError as error:
-        raise typer.BadParameter(f"{error}. {_DURATION_HINT}") from error
-    if duration <= timedelta():
-        raise typer.BadParameter("The duration must be positive at microsecond precision.")
-    return duration
+        return _positive_duration.validate_python(value)
+    except pydantic.ValidationError as error:
+        reason = error.errors()[0]["msg"].removeprefix("Value error, ")
+        raise typer.BadParameter(f"{reason}. {_DURATION_HINT}") from error
 
 
 def _parse_identifier[T: Identifier](kind: type[T], value: str) -> T:
@@ -170,7 +176,7 @@ OutdatedOption = Annotated[
     bool,
     typer.Option(
         "--outdated",
-        help="Select only obsolete results retained for configured checks. Omit to select current records.",
+        help="Select only obsolete records, including pending ones. Omit to select current records.",
     ),
 ]
 

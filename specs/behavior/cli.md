@@ -24,7 +24,7 @@ Help MUST use plain text.
 Framework parsing MAY use ordinary non-JSON stderr diagnostics even under automation.
 
 For a fixed configuration, filesystem state and initial cache contents, the same arguments, working directory, and invocation environment MUST produce the same payloads and order.
-For commands that filter by [result age](./check_records.md#result-age), the invocation environment includes the reference time for that filter.
+For [result age](./check_records.md#result-age) filters and [retention](./check_records.md#retention-of-obsolete-pending-records), the invocation environment includes the reference time.
 Cell IDs MUST follow `specs/behavior/protocol.md` in `llm-tool-cli` and MAY vary per invocation.
 Configuration-dependent commands MUST select and validate the configuration before performing their requested work.
 Skill, init, version and cache cleanup MUST NOT read existing configuration contents.
@@ -276,7 +276,7 @@ On success, the command MUST emit one `check_scan` cell with the following [scan
 - Pairs and counts by status for each participating check in declaration order, including checks with zero pairs.
 - Total pairs and totals by status across the participating checks.
 - Files examined, including eligible missing paths and paths examined solely for invalidation.
-- Records created and records removed.
+- Records created and obsolete pending records deleted during cleanup.
 
 Only statuses with positive counts MUST appear.
 When no checks participate, the command MUST succeed with no per-check entries, no statuses and all totals equal to zero.
@@ -315,15 +315,13 @@ The optional `--mode NAME` MUST apply the named mode to stored endpoints.
 Omitting it MUST leave the selection unrestricted by mode, including for checks without a default mode.
 
 Each command MUST accept `--older-than DURATION` to filter by [result age](./check_records.md#result-age).
-The duration MUST follow the [durationpy syntax](https://github.com/icholy/durationpy#parse), including fractional values and adjacent components such as `1d12h`.
-A day MUST equal 24 hours and a week MUST equal 7 days.
-A month (`mm`) MUST equal 30 days and a year (`y`) MUST equal 365 days.
+The duration MUST use the same syntax, units and precision as [obsolete pending retention](./config.md#obsolete-pending-retention).
 The command MUST report an argument error if the duration is invalid, out of range or nonpositive at microsecond precision.
 This option alone MUST satisfy the filter requirement for `checks mark` and `checks delete`.
 
 `checks query` and `checks delete` MUST accept `--outdated`.
 By default, both commands MUST select visible current records.
-With `--outdated`, both commands MUST select only visible obsolete results.
+With `--outdated`, both commands MUST select only visible obsolete records, including pending records.
 The other filters MUST apply to the selected records in either case.
 `checks summary` and `checks mark` MUST reject `--outdated`.
 
@@ -441,12 +439,15 @@ With `--fields record_id,target`, the same query returns only the two requested 
 
 ### Mark check records
 
-`checks mark STATUS` MUST [update results](./check_records.md#recording-results) for visible current records.
+`checks mark STATUS` MUST [update results](./check_records.md#recording-results) for visible current records and accept late results for visible obsolete pending records by explicit `--record` ID.
+The caller MUST be able to use the same command whether the pending record is current or obsolete.
+The command MUST reject explicitly named obsolete records that already have a result and attempts to requeue obsolete records.
 The positional `STATUS` MUST be a nonempty new status.
 The `--status` filter MUST match the stored status before the update.
 The command MUST require at least one [record filter](#check-record-filters) or `--all`.
 An explicit mode alone MUST count as a filter.
-`--all` MUST select all visible current records subject to any other supplied filters.
+`--all` alone MUST select all visible current records.
+When combined with filters, `--all` MUST leave their selection unchanged, including eligibility for late results by record ID.
 The command MUST reject `--all` with `--mode` and MUST NOT accept `--limit`.
 
 `--report TEXT` MUST supply the same text to every matching record.
@@ -459,8 +460,8 @@ A report read or decoding failure MUST be an environment error.
 On success, every protocol MUST emit one metadata-only cell of kind and type `check_mark`.
 Its `records_changed` field MUST count the records whose status or report changed, including zero for an empty selection or an unchanged result.
 
-**Example:** If record 17 is pending and its check allows `failed`, `depmesh -p automation checks mark failed --record 17 --status pending --report "Missing validation"` returns the following acknowledgement.
-Repeating the command returns `records_changed` equal to zero because the record is now failed.
+**Example:** If record 17 is current and pending and its check allows `failed`, `depmesh -p automation checks mark failed --record 17 --status pending --report "Missing validation"` returns the following acknowledgement.
+Repeating the command while the record is current returns `records_changed` equal to zero because the record is now failed.
 
 ```jsonl
 {"content":null,"id":"<id-1>","records_changed":1,"type":"check_mark"}
@@ -489,7 +490,7 @@ Its `records_removed` field MUST count the records deleted, including zero when 
 ## Cache Command
 
 `cache clean` MUST follow the Cache cleanup command contract in `specs/behavior/cli.md` in `llm-tool-cli`.
-By default it MUST discover the current project and remove only its cache entry, including hidden records and obsolete results.
+By default it MUST discover the current project and remove only its cache entry, including hidden and obsolete records.
 `--global` MUST remove only shared data and `--all` MUST remove shared data and every project's entry.
 Both flags MUST skip project discovery.
 Cleanup MUST report the selected `scope` without opening a check database.

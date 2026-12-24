@@ -164,7 +164,9 @@ def scan_checks(
     """Update cached records for selected pairs without running checkers.
 
     Scan runs the required file selectors and queues new file versions as pending.
-    Observed changes invalidate stale records across all configured checks.
+    Invalidated pending records leave the queue and can receive late results until deletion.
+    After matching, the scan cleans up obsolete pending records across all configured checks.
+    By default, it deletes records last updated more than one day ago, even if they just left the queue.
     Each project has its own queue. Use --cache-dir before checks for a separate queue in the same project.
     By default, include all checks that support the requested mode. Either relation ID selects the same checks.
     """
@@ -242,10 +244,11 @@ def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
 ) -> None:
     """Show current or obsolete records of configured checks without changing the queue.
 
-    By default, show current records. Use --outdated to preview obsolete results before deletion.
+    By default, show current records. Use --outdated to preview obsolete records before deletion.
     File states reflect the scan that matched each record. Combine filters to narrow the results.
     A query with no matches succeeds and prints nothing.
-    Use --status pending --limit 10 for the first ten pending records in queue order.
+    Use --status pending --limit 10 for the first ten current pending records in queue order.
+    Use --outdated --status pending to find IDs that can receive late results, oldest update first.
     Add --frontier for current records that can run first. Records in a cycle can run together.
     Use --order-by target --fields record_id,target for IDs and paths in target order.
     """
@@ -330,10 +333,12 @@ def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
 ) -> None:
     """Record a result or requeue current records without scanning files.
 
-    Supply a filter or --all. Preview matches with checks query using the same filters.
+    Supply a filter or --all. Preview current matches with checks query and the same filters.
     Every matching check must allow the new STATUS. --status filters by the previous status.
     Use pending to requeue completed records and remove their reports.
-    Each --record ID must still be visible and current. All changes succeed or fail together.
+    Only current records can be requeued. Use --record ID to give an obsolete pending record a late result.
+    Preview these records with checks query --outdated --status pending. They stay obsolete after marking.
+    All changes succeed or fail together.
     """
     with _workspace_command_context(context) as cwd:
         if new_status == PENDING and report:
@@ -399,7 +404,8 @@ def delete_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
 
     For configured checks, preview with checks query using the same filters, omitting --all.
     Repeat --record to delete just the IDs you reviewed. IDs outside the selection are skipped.
-    Use --all for all current records of configured checks or --outdated for their obsolete results.
+    Use --all for all current records of configured checks or --outdated for all their obsolete records,
+    including those still awaiting a result. Deleted IDs cannot receive late results.
     Use --unconfigured alone to delete all records of absent checks, even temporarily removed ones.
     These records are hidden from checks query.
     If no checks are configured, --unconfigured deletes every record in this project's cache.

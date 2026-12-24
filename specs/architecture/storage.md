@@ -39,11 +39,15 @@ It MUST include each matching record once, even when both endpoints match an `ei
 For [record summaries](../behavior/check_records.md#record-summaries), storage MUST group counts by check and stored status in the database without fetching individual record details or reports.
 Storage MUST retrieve record details without reading reports.
 It MUST derive the stored file states from the presence or absence of the corresponding digests.
-It MUST return these details in ascending `(updated_at, id)` order so the caller can preserve that order for ties.
+It MUST return these details in ascending timestamp order, breaking ties by ascending record ID.
+The timestamp MUST be [`queued_at`](#queue-order) for current pending records and `updated_at` for all other records.
 When no further filtering or ordering is needed, the caller MAY request only the first matching records up to the query limit.
 Storage MUST read reports separately for a supplied collection of record IDs.
 It MUST return only existing reports keyed by the requested IDs, preserving the exact text of each report, including empty strings.
 Storage MUST apply all requested record changes in one transaction and preserve the supplied order of new records.
+Storage MUST perform [cleanup](../behavior/check_records.md#retention-of-obsolete-pending-records) in the same transaction after applying the other scan changes.
+It MUST delete only obsolete pending records of the supplied checks with `updated_at` strictly before the supplied cutoff.
+It MUST return the number of records deleted only after the transaction commits.
 `depmesh.check_records` owns [invalidation and reuse decisions](../behavior/check_records.md#invalidation), [processing order](../behavior/check_records.md#processing-order) and [result changes](../behavior/check_records.md#recording-results).
 Expected database failures MUST identify the database path and reason through the [error architecture](./errors.md).
 Cache acquisition failures MUST retain their original diagnostics.
@@ -77,13 +81,13 @@ Two missing values at the same endpoint MUST compare equal for uniqueness.
 A record is current exactly when `current_records` references it.
 The primary key MUST be `(check_id, source_id, target_id)`.
 The unique `record_id` MUST reference the matching record with the same check and endpoints.
-Making a record obsolete MUST remove only the mapping.
-Reactivation MUST restore it.
+Invalidation MUST remove only the current mapping.
+Reactivation MUST restore the mapping.
 An unchanged match MUST leave the mapping in place.
 
 The `check_reports` table MUST contain one row per result with a report, keyed by `record_id` and containing the text in `report`.
 Pending records MUST have no report.
-Storage MUST apply each supplied status and its resulting report to the existing record without changing its current mapping.
+Storage MUST apply each supplied status and its resulting report to the existing record without creating or removing a current mapping.
 Withdrawing a result MUST remove its report.
 Deleting a record MUST remove its mapping and any report.
 For [filtered deletion](../behavior/check_records.md#deleting-records), storage MUST distinguish current and obsolete records by the presence or absence of the mapping for that record ID.
@@ -92,11 +96,16 @@ It MUST count only deleted check records and return the count only after the tra
 
 ## Queue order
 
-Each record MUST store `created_at` and `updated_at` as integer microseconds since the Unix epoch.
+Each row of `check_records` MUST store `created_at` and `updated_at` as integer microseconds since the Unix epoch.
 Both MUST initially equal the creation timestamp.
 `created_at` MUST remain fixed.
+`updated_at` MUST represent the last update to that row.
 Storage MUST advance `updated_at` on each [result change](../behavior/check_records.md#recording-results) even if the clock has moved backwards.
-Pending records MUST be ordered by ascending `(updated_at, id)`.
-Newly queued and requeued records MUST use a timestamp later than every existing pending timestamp, including those of hidden records.
+Invalidation and reactivation MUST leave the row unchanged.
+
+For a pending record, `current_records.queued_at` MUST record when it most recently entered the queue, in integer microseconds since the Unix epoch.
+For a completed record, `queued_at` MUST be SQL NULL.
+Current pending records MUST be ordered by ascending `(queued_at, record_id)`.
+Newly queued and requeued records MUST use a timestamp later than every existing current pending timestamp, including those of hidden records.
 Records created together MAY share a timestamp.
 Records requeued together MUST share one timestamp so their IDs determine their relative order.

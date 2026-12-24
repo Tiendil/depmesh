@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections import UserList
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
 
@@ -20,12 +21,12 @@ from depmesh.checks.entities import (
     CheckStatus,
     DirectorySelection,
     PairSelectionPolicy,
+    RecordCutoff,
     RecordDetails,
     RecordFilters,
     RecordId,
     RecordIdentity,
     RecordLimit,
-    ResultCutoff,
 )
 from depmesh.discovery.entities import RelationPair
 from depmesh.domain.entities import FileDigest, FileState
@@ -34,6 +35,7 @@ from depmesh.storage.entities import StoredRecord
 from depmesh.storage.errors import CheckDatabaseError
 from depmesh.storage.records import (
     _catalog_ids,
+    _delete_obsolete_pending,
     _enqueue,
     _id_for,
     _matching_records,
@@ -55,7 +57,13 @@ from depmesh.storage.records import (
     record_reports,
     update_results,
 )
-from depmesh.storage.tests.helpers import database_path, read_records, seed_completed_result, storage_scope
+from depmesh.storage.tests.helpers import (
+    database_path,
+    deactivate_records,
+    read_records,
+    seed_completed_result,
+    storage_scope,
+)
 
 __all__ = ["runtime_settings", "storage_scope"]
 
@@ -75,7 +83,7 @@ SECOND = FIRST.replace(target=ProjectPathId("@/worker.py"), target_digest=None)
 
 
 def queue(*identities: RecordIdentity) -> None:
-    apply(delete=(), deactivate=(), reactivate=(), enqueue=identities).unwrap()
+    apply(checks=(), cutoff=RecordCutoff(0), deactivate=(), reactivate=(), enqueue=identities).unwrap()
 
 
 @pytest.fixture
@@ -196,13 +204,59 @@ class TestCurrentRecords:
         assert isinstance(error.cause, sqlite3.DatabaseError)
 
 
+class TestDeleteObsoletePending:
+    @pytest.mark.parametrize("checks", [[], [CheckName("unknown")]])
+    def test_no_known_checks_preserve_old_pending_records(self, checks: list[CheckName]) -> None:
+        queue(FIRST)
+        (pending,) = read_records()
+        deactivate_records(pending.id)
+        before = read_records()
+        db = get_database().unwrap()
+
+        with db.atomic():
+            assert _delete_obsolete_pending(db, checks, RecordCutoff(pending.updated_at + 1)) == 0
+
+        assert read_records() == before
+
+    def test_removes_only_obsolete_pending_records_of_supplied_checks_before_cutoff(self) -> None:
+        queue(FIRST, SECOND, FIRST.replace(check=AUDIT), SECOND.replace(check=AUDIT))
+        obsolete, completed, other, _ = [RecordId(row.id) for row in read_records()]
+        seed_completed_result(completed, "failed", "retained")
+        deactivate_records(obsolete, completed, other)
+        before = read_records()
+        later = RecordCutoff(max(row.updated_at for row in before) + 1)
+        db = get_database().unwrap()
+
+        with db.atomic():
+            assert _delete_obsolete_pending(db, [REVIEW], later) == 1
+
+        assert read_records() == [row for row in before if row.id != obsolete]
+        with db.atomic():
+            assert _delete_obsolete_pending(db, [REVIEW, AUDIT], later) == 1
+        assert read_records() == [row for row in before if row.id not in {obsolete, other}]
+
+    def test_uses_the_last_update_after_a_reset_and_keeps_an_exact_cutoff_match(self) -> None:
+        queue(FIRST, SECOND)
+        reset, untouched = read_records()
+        seed_completed_result(reset.id, "failed", "details")
+        update_results(PENDING, {RecordId(reset.id): None}).unwrap()
+        deactivate_records(reset.id, untouched.id)
+        _, updated = read_records()
+        db = get_database().unwrap()
+
+        with db.atomic():
+            assert _delete_obsolete_pending(db, [REVIEW], RecordCutoff(updated.updated_at)) == 1
+
+        assert read_records() == [updated]
+
+
 class TestCurrentRecordPairs:
     def test_returns_current_ids_and_canonical_endpoints_only_for_requested_checks(self) -> None:
         queue(FIRST, SECOND, FIRST.replace(check=AUDIT), FIRST.replace(check=CheckName("hidden")))
         obsolete, pending, completed, _ = read_records()
         seed_completed_result(obsolete.id, "failed", "retained")
         seed_completed_result(completed.id, "passed", "details")
-        apply(delete=(), deactivate=[RecordId(obsolete.id)], reactivate=(), enqueue=()).unwrap()
+        deactivate_records(obsolete.id)
         before = read_records()
 
         assert current_record_pairs([]).unwrap() == {}
@@ -275,7 +329,7 @@ class TestMatchingRecords:
     def test_only_completed_results_strictly_before_the_cutoff_match(self, mocker: MockerFixture) -> None:
         queue(FIRST, SECOND, FIRST.replace(check=AUDIT), SECOND.replace(check=AUDIT))
         older, equal, newer, pending = read_records()
-        cutoff = ResultCutoff(pending.updated_at + 10)
+        cutoff = RecordCutoff(pending.updated_at + 10)
         clock = mocker.patch("depmesh.storage.records.time.time_ns")
         for row, offset in [(older, -1), (equal, 0), (newer, 1)]:
             clock.return_value = (cutoff + offset) * 1000
@@ -380,7 +434,7 @@ class TestRecordDetails:
         (first,) = read_records()
         if obsolete:
             seed_completed_result(first.id, "failed", "details")
-            apply(delete=(), deactivate=[RecordId(first.id)], reactivate=(), enqueue=()).unwrap()
+            deactivate_records(first.id)
         filters = {
             "record": RecordFilters(record_ids=frozenset({RecordId(first.id)})),
             "source": RecordFilters(sources=frozenset({FIRST.source})),
@@ -535,7 +589,11 @@ class TestRecordDetails:
         first, second = read_records()
         seed_completed_result(first.id, "failed", "retained")
         apply(
-            delete=(), deactivate=[RecordId(first.id)], reactivate=(), enqueue=[FIRST.replace(target_digest=None)]
+            checks=(),
+            cutoff=RecordCutoff(0),
+            deactivate=[RecordId(first.id)],
+            reactivate=(),
+            enqueue=[FIRST.replace(target_digest=None)],
         ).unwrap()
         filters = RecordFilters(record_ids=frozenset({RecordId(first.id), RecordId(second.id)}))
         before = read_records()
@@ -596,7 +654,7 @@ class TestRecordReports:
         seed_completed_result(empty, "passed", "")
         seed_completed_result(absent, "passed", None)
         seed_completed_result(excluded, "failed", "excluded")
-        apply(delete=(), deactivate=[obsolete], reactivate=(), enqueue=()).unwrap()
+        deactivate_records(obsolete)
         before = read_records()
         fetched = mocker.patch.object(get_database().unwrap().conn, "row_factory", side_effect=lambda _, row: row)
 
@@ -679,7 +737,7 @@ class TestDifferingCurrentRecords:
         queue(FIRST, FIRST.replace(check=AUDIT))
         first, _ = read_records()
         seed_completed_result(first.id, "passed", None)
-        apply(delete=(), deactivate=[RecordId(first.id)], reactivate=(), enqueue=()).unwrap()
+        deactivate_records(first.id)
 
         assert differing_current_records([REVIEW], digests={FIRST.target: None}, ineligible=[]).unwrap() == {}
         assert differing_current_records([], digests={}, ineligible=[FIRST.source]).unwrap() == {}
@@ -714,7 +772,8 @@ class TestKnownPairs:
         seed_completed_result(first.id, "failed", "details")
         seed_completed_result(second.id, "passed", None)
         apply(
-            delete=(),
+            checks=(),
+            cutoff=RecordCutoff(0),
             deactivate=[RecordId(first.id), RecordId(second.id)],
             reactivate=(),
             enqueue=[FIRST.replace(target_digest=None)],
@@ -781,7 +840,7 @@ class TestApply:
             assert row.status == "pending"
             assert row.current
             assert row.report is None
-            assert row.created_at == row.updated_at
+            assert row.created_at == row.updated_at == row.queued_at
         with closing(sqlite3.connect(database_path())) as connection:
             (count,) = connection.execute("SELECT COUNT(*) FROM check_records WHERE check_id = status_id").fetchone()
             assert count == 1
@@ -790,12 +849,54 @@ class TestApply:
         queue(FIRST)
         (original,) = read_records()
 
-        apply(delete=[RecordId(original.id)], deactivate=(), reactivate=(), enqueue=()).unwrap()
+        removed = apply(
+            checks=[REVIEW],
+            cutoff=RecordCutoff(original.updated_at + 1),
+            deactivate=[RecordId(original.id)],
+            reactivate=(),
+            enqueue=(),
+        ).unwrap()
 
+        assert removed == 1
         assert read_records() == []
         queue(FIRST)
         (new,) = read_records()
         assert new.id != original.id
+
+    @pytest.mark.parametrize("offset", [0, -1], ids=["same-time", "clock-moved-back"])
+    def test_appends_reactivated_then_new_pending_records_after_hidden_survivors(
+        self, mocker: MockerFixture, offset: int
+    ) -> None:
+        queue(FIRST, SECOND, FIRST.replace(check=AUDIT))
+        first, second, survivor = read_records()
+        ids = UserList([RecordId(second.id), RecordId(first.id)])
+        deactivate_records(*ids)
+        now = first.created_at + offset
+        mocker.patch("depmesh.storage.records.time.time_ns", return_value=now * 1000)
+
+        removed = apply(
+            checks=[REVIEW],
+            cutoff=RecordCutoff(first.updated_at + 1),
+            deactivate=(),
+            reactivate=ids,
+            enqueue=[FIRST.replace(target=ProjectPathId("@/new.py"))],
+        ).unwrap()
+
+        assert removed == 0
+        stored = {row.id: row for row in read_records()}
+        assert stored[survivor.id] == survivor
+        fresh = stored[max(stored)]
+        assert fresh.created_at == fresh.updated_at == now
+        assert survivor.queued_at is not None and fresh.queued_at is not None
+        assert survivor.queued_at < fresh.queued_at
+        assert stored[first.id] == first._replace(queued_at=fresh.queued_at)
+        assert stored[second.id] == second._replace(queued_at=fresh.queued_at)
+        assert [row.record_id for row in record_details([REVIEW, AUDIT]).unwrap()] == [
+            survivor.id,
+            first.id,
+            second.id,
+            fresh.id,
+        ]
 
     def test_reactivates_completed_record_without_changing_its_data(self) -> None:
         queue(FIRST)
@@ -804,28 +905,31 @@ class TestApply:
         (original,) = read_records()
         record_id = RecordId(original.id)
 
-        apply(delete=(), deactivate=[record_id], reactivate=(), enqueue=()).unwrap()
+        deactivate_records(record_id)
 
         assert read_records() == [original._replace(current=False)]
         assert current_records([REVIEW]).unwrap() == {}
         assert find(FIRST).unwrap() == StoredRecord(id=record_id, status=CheckStatus("failed"))
-        apply(delete=(), deactivate=(), reactivate=[record_id], enqueue=()).unwrap()
+        apply(checks=(), cutoff=RecordCutoff(0), deactivate=(), reactivate=[record_id], enqueue=()).unwrap()
         assert read_records() == [original]
 
-    def test_rolls_back_removals_and_catalog_so_the_same_batch_can_be_retried(self) -> None:
+    def test_failed_cleanup_rolls_back_mapping_changes_and_catalog_so_the_batch_can_be_retried(self) -> None:
         queue(FIRST)
         before = read_records()
-        delete = [RecordId(before[0].id)]
+        deactivate = [RecordId(before[0].id)]
+        cutoff = RecordCutoff(before[0].updated_at + 1)
         db = get_database().unwrap()
 
         def authorize(action: int, table: str | None, *_: str | None) -> int:
-            if action == sqlite3.SQLITE_INSERT and table == "current_records":
+            if action == sqlite3.SQLITE_DELETE and table == "check_records":
                 return sqlite3.SQLITE_DENY
             return sqlite3.SQLITE_OK
 
         db.conn.set_authorizer(authorize)
-        result = apply(delete=delete, deactivate=(), reactivate=(), enqueue=[SECOND])
-        db.conn.set_authorizer(None)
+        try:
+            result = apply(checks=[REVIEW], cutoff=cutoff, deactivate=deactivate, reactivate=(), enqueue=[SECOND])
+        finally:
+            db.conn.set_authorizer(None)
 
         (error,) = result.unwrap_err()
         assert isinstance(error, CheckDatabaseError)
@@ -838,7 +942,9 @@ class TestApply:
         with closing(sqlite3.connect(database_path())) as connection:
             assert connection.execute("SELECT id FROM catalog WHERE word = ?", (SECOND.target,)).fetchone() is None
 
-        apply(delete=delete, deactivate=(), reactivate=(), enqueue=[SECOND]).unwrap()
+        assert (
+            apply(checks=[REVIEW], cutoff=cutoff, deactivate=deactivate, reactivate=(), enqueue=[SECOND]).unwrap() == 1
+        )
         (replacement,) = read_records()
         assert replacement.id != before[0].id
         assert replacement.target == SECOND.target
@@ -847,14 +953,14 @@ class TestApply:
         assert catalog.words[catalog.ids[SECOND.target]] == SECOND.target
 
     def test_unexpected_failure_rolls_back_and_propagates(self, mocker: MockerFixture) -> None:
-        def fail_after_insert(identities: Sequence[RecordIdentity]) -> None:
-            _enqueue(identities)
+        def fail_after_insert(identities: Sequence[RecordIdentity], *, created_at: int, queued_at: int) -> None:
+            _enqueue(identities, created_at=created_at, queued_at=queued_at)
             raise RuntimeError("interrupted")
 
         mocker.patch("depmesh.storage.records._enqueue", side_effect=fail_after_insert)
 
         with pytest.raises(RuntimeError, match="interrupted"):
-            apply(delete=(), deactivate=(), reactivate=(), enqueue=[FIRST])
+            apply(checks=(), cutoff=RecordCutoff(0), deactivate=(), reactivate=(), enqueue=[FIRST])
 
         assert read_records() == []
         assert get_catalog().ids == {}
@@ -888,7 +994,9 @@ class TestDeleteRecords:
             record_id = record.id
             versions.append(record_id)
             seed_completed_result(record_id, " retired ", "details")
-            apply(delete=(), deactivate=[record_id], reactivate=(), enqueue=[replacement]).unwrap()
+            apply(
+                checks=(), cutoff=RecordCutoff(0), deactivate=[record_id], reactivate=(), enqueue=[replacement]
+            ).unwrap()
         before = read_records()
         filters = RecordFilters(statuses=frozenset({CheckStatus(" retired ")}))
 
@@ -940,7 +1048,8 @@ class TestDeleteRecordsExcept:
         for row in [obsolete, completed, retained]:
             seed_completed_result(row.id, "failed", "details")
         apply(
-            delete=(),
+            checks=(),
+            cutoff=RecordCutoff(0),
             deactivate=[RecordId(obsolete.id), RecordId(retained.id)],
             reactivate=(),
             enqueue=[FIRST.replace(target_digest=None)],
@@ -993,25 +1102,23 @@ class TestWrite:
 
 
 class TestQueueTimestamp:
-    def test_uses_the_current_time_when_it_is_after_pending_work(self, mocker: MockerFixture) -> None:
+    def test_ignores_obsolete_pending_and_current_completed_records(self) -> None:
+        queue(FIRST, SECOND)
+        obsolete, completed = read_records()
+        seed_completed_result(completed.id, "passed", None)
+        deactivate_records(obsolete.id)
+        now = obsolete.updated_at - 1
+
+        assert _queue_timestamp(get_database().unwrap(), now) == now
+
+    @pytest.mark.parametrize(("offset", "expected"), [(-1, 1), (0, 1), (10, 10)])
+    def test_appends_after_current_pending_records_or_uses_a_later_clock(self, offset: int, expected: int) -> None:
         queue(FIRST)
         (pending,) = read_records()
-        now = pending.updated_at + 10
-        mocker.patch("depmesh.storage.records.time.time_ns", return_value=now * 1000)
+        assert pending.queued_at is not None
+        now = pending.queued_at + offset
 
-        assert _queue_timestamp(get_catalog().ids[PENDING]) == now
-
-    def test_accounts_for_a_later_result_only_when_requeued(self, mocker: MockerFixture) -> None:
-        queue(FIRST, SECOND)
-        first, second = read_records()
-        clock = mocker.patch("depmesh.storage.records.time.time_ns", return_value=(second.updated_at + 10) * 1000)
-        seed_completed_result(first.id, "passed", None)
-        completed = read_records()[-1]
-        clock.return_value = (second.updated_at - 1) * 1000
-        pending = get_catalog().ids[PENDING]
-
-        assert _queue_timestamp(pending) > second.updated_at
-        assert _queue_timestamp(pending, [RecordId(completed.id)]) > completed.updated_at
+        assert _queue_timestamp(get_database().unwrap(), now) == pending.queued_at + expected
 
 
 class TestUpdateResults:
@@ -1033,7 +1140,7 @@ class TestUpdateResults:
             row = stored[original.id]
             assert row.updated_at > original.updated_at
             assert row == original._replace(
-                status=" needs review ", report=reports[RecordId(row.id)], updated_at=row.updated_at
+                status=" needs review ", report=reports[RecordId(row.id)], updated_at=row.updated_at, queued_at=None
             )
 
     def test_replaces_a_report_and_advances_the_timestamp_even_if_the_clock_moves_back(
@@ -1056,21 +1163,30 @@ class TestUpdateResults:
     ) -> None:
         queue(FIRST, SECOND)
         first, second = read_records()
+        clock = mocker.patch("depmesh.storage.records.time.time_ns", return_value=(first.created_at + 10) * 1000)
         seed_completed_result(second.id, "failed", None)
+        clock.return_value += 10_000
         seed_completed_result(first.id, "passed", "details")
+        clock.return_value += 10_000
         queue(FIRST.replace(check=AUDIT), SECOND.replace(check=CheckName("hidden")))
         before = {row.id: row for row in read_records()}
         survivors = [row for row in before.values() if row.status == PENDING]
-        mocker.patch("depmesh.storage.records.time.time_ns", return_value=(first.created_at - 1) * 1000)
+        clock.return_value = (first.created_at - 1) * 1000
 
         update_results(PENDING, {RecordId(second.id): None, RecordId(first.id): None}).unwrap()
 
-        rows = read_records()
-        assert rows[:2] == survivors
-        assert rows[2].updated_at == rows[3].updated_at > survivors[-1].updated_at
-        for original, row in zip((first, second), rows[2:], strict=True):
-            assert row.updated_at > before[original.id].updated_at
-            assert row == original._replace(updated_at=row.updated_at)
+        rows = {row.id: row for row in read_records()}
+        assert [rows[row.id] for row in survivors] == survivors
+        queued_at = rows[first.id].queued_at
+        last_survivor = survivors[-1].queued_at
+        assert queued_at is not None and last_survivor is not None
+        assert queued_at > last_survivor
+        for original in (first, second):
+            assert rows[original.id] == original._replace(
+                updated_at=before[original.id].updated_at + 1, queued_at=queued_at
+            )
+        ordered = record_details([REVIEW, AUDIT, CheckName("hidden")]).unwrap()
+        assert [row.record_id for row in ordered] == [survivors[0].id, survivors[1].id, first.id, second.id]
 
     def test_rolls_back_results_reports_and_catalog_on_failure_and_can_retry(self) -> None:
         queue(FIRST, SECOND)
@@ -1105,18 +1221,24 @@ class TestUpdateResults:
 
 
 class TestEnqueue:
-    def test_appends_after_existing_pending_records_even_if_clock_moves_back(self, mocker: MockerFixture) -> None:
+    def test_persists_separate_creation_and_queue_times_in_input_order(self) -> None:
         queue(FIRST)
         (original,) = read_records()
-        mocker.patch("depmesh.storage.records.time.time_ns", return_value=(original.updated_at - 1) * 1000)
+        assert original.queued_at is not None
+        created_at = original.created_at - 1
+        queued_at = original.queued_at + 1
 
         with get_database().unwrap().atomic():
-            _enqueue([FIRST.replace(check=AUDIT)])
+            _enqueue(
+                [SECOND.replace(check=AUDIT), FIRST.replace(check=AUDIT)], created_at=created_at, queued_at=queued_at
+            )
 
-        hidden, latest = read_records()
+        first, second, hidden = read_records()
         assert hidden == original
-        assert latest.updated_at > hidden.updated_at
-        assert latest.check == AUDIT
+        assert [(row.target, row.created_at, row.updated_at, row.queued_at) for row in (first, second)] == [
+            (SECOND.target, created_at, created_at, queued_at),
+            (FIRST.target, created_at, created_at, queued_at),
+        ]
 
 
 class TestIdFor:

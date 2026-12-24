@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.resources
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -219,6 +220,19 @@ class TestConstructWorkspace:
         assert not compiled_workspace.catalog.definitions
         assert compiled_workspace.file_selectors == {}
         assert compiled_workspace.checks == {}
+        assert compiled_workspace.obsolete_pending_retention == timedelta(days=1)
+
+    @pytest.mark.parametrize(
+        ("duration", "expected"),
+        [("1d12h", timedelta(hours=36)), ("1.5h", timedelta(minutes=90)), ("1us", timedelta(microseconds=1))],
+    )
+    def test_parses_obsolete_pending_retention(self, tmp_path: Path, duration: str, expected: timedelta) -> None:
+        path = tmp_path / "depmesh.toml"
+        path.write_text(f'version = 3\nobsolete_pending_retention = "{duration}"\n', encoding="utf-8")
+
+        config = load_config(path, Config).unwrap()
+
+        assert construct_workspace(config).obsolete_pending_retention == expected
 
     def test_preserves_named_file_selector_commands_without_executable_lookup(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"

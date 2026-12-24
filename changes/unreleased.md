@@ -27,7 +27,9 @@
 - Defined check record identity by the check name, canonical source and target paths, and their file digests. Kept the integer record ID separate.
 - Upgraded `llm-tool-cli` to 0.3.14 and reused its parsed glob patterns, identifier validation and URL-safe Base64 encoding for file digests in JSON.
 - Changed the diagnostic for a missing file or directory passed to `--config` from `config_unreadable` to `config_not_found` during project discovery.
-- Added `checks scan` to queue new assessments, reuse records for matching file versions and remove stale pending work across configured checks. Scans reported counts by check and status, files examined and records created and removed.
+- Added `checks scan` to queue new assessments, reuse records for matching file versions and invalidate stale records across configured checks. Scans reported counts by check and status, files examined and records created and removed.
+- Accepted late results by ID with `checks mark` until deletion. After reusing matching versions, scans deleted obsolete pending records whose last update was older than `obsolete_pending_retention` (one day by default).
+- Preserved record age when pending work left or reentered the queue. Ordered obsolete pending records by last update, oldest first.
 - Isolated check queues by project root within each cache.
 - Added `cache clean` for the current project, `--global` for shared data only and `--all` for the entire selected cache.
 - Added `checks query` to list current records across scans. Grouped human and LLM results into one table with shared descriptions and indented reports. Kept each automation record on its own JSON line.

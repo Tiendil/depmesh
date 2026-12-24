@@ -43,7 +43,7 @@ class TestParseDuration:
     def test_parses_fixed_durations(self, value: str, expected: timedelta) -> None:
         assert _parse_duration(value) == expected
 
-    @pytest.mark.parametrize("value", ["", "30", "1bad", "1000000000d", "0s", "-1d", "1ns"])
+    @pytest.mark.parametrize("value", ["", "30", "1bad", "1000000000d", "0s", "-1d", "1ns", "P1D", "12:00:00"])
     def test_rejects_invalid_or_nonpositive_durations(self, value: str) -> None:
         with pytest.raises(typer.BadParameter):
             _parse_duration(value)

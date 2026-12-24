@@ -1,4 +1,4 @@
-"""Record or withdraw results for the current versions matched by a scan."""
+"""Record results for assessed versions or requeue current records."""
 
 from collections.abc import Sequence
 
@@ -14,8 +14,10 @@ from depmesh.checks.entities import (
     CheckReport,
     CheckStatus,
     RecordCount,
+    RecordDetails,
     RecordFilters,
     RecordId,
+    RecordQueryScope,
     RecordSelection,
 )
 from depmesh.domain.entities import RelationId
@@ -33,6 +35,24 @@ def mark_records(
     filters: RecordFilters = RecordFilters(),
 ) -> Result[RecordCount]:
     """Apply one status to all matches. Only completed assessments take a report."""
+    records = _resolve_mark_targets(
+        status, selection=selection, check_names=check_names, relation_filters=relation_filters, filters=filters
+    ).unwrap()
+    changes = _calculate_result_changes(records, status=status, report=report)
+    storage.update_results(status, changes).unwrap()
+    return Ok(RecordCount(len(changes)))
+
+
+@unwrap_to_error
+def _resolve_mark_targets(
+    status: CheckStatus,
+    *,
+    selection: RecordSelection | None,
+    check_names: Sequence[CheckName],
+    relation_filters: Sequence[RelationId],
+    filters: RecordFilters,
+) -> Result[list[RecordDetails]]:
+    """Resolve matching records and report ineligible IDs and disallowed statuses together."""
     records = query_records(
         selection=selection, check_names=check_names, relation_filters=relation_filters, filters=filters
     ).unwrap()
@@ -43,19 +63,42 @@ def mark_records(
     if missing and checks:
         visible = storage.record_details(checks, filters=RecordFilters(record_ids=missing)).unwrap()
         missing = missing.difference(record.record_id for record in visible)
+
+    if missing and checks and status != PENDING:
+        # Validate IDs independently of the caller's other filters, just as for current records.
+        pending = RecordFilters(record_ids=missing, statuses=frozenset({PENDING}))
+        retained = storage.record_details(checks, filters=pending, obsolete=True).unwrap()
+        late_ids = frozenset(record.record_id for record in retained)
+        missing = missing.difference(late_ids)
+        if late_ids:
+            late_records = query_records(
+                selection=selection,
+                check_names=check_names,
+                relation_filters=relation_filters,
+                filters=filters.model_copy(update={"record_ids": late_ids}),
+                scope=RecordQueryScope.obsolete,
+            ).unwrap()
+            records.extend(late_records)
+
     errors: EnvironmentErrors = [RecordNotCurrent(record_id=record_id) for record_id in sorted(missing)]
     for name in dict.fromkeys(record.check for record in records):
         if status not in checks[name].statuses:
             errors.append(StatusNotAllowed(check=name, status=status))
     if errors:
         return Err(errors)
+    return Ok(records)
 
+
+def _calculate_result_changes(
+    records: Sequence[RecordDetails], *, status: CheckStatus, report: CheckReport | None
+) -> dict[RecordId, CheckReport | None]:
+    """Return the resulting report for each record whose status or report changes."""
     changes: dict[RecordId, CheckReport | None] = {}
     for record in records:
-        result_report = record.report if report is None else report
         if status == PENDING:
             result_report = None
+        else:
+            result_report = record.report if report is None else report
         if status != record.status or result_report != record.report:
             changes[record.record_id] = result_report
-    storage.update_results(status, changes).unwrap()
-    return Ok(RecordCount(len(changes)))
+    return changes

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from datetime import timedelta
 from enum import StrEnum
 from functools import cached_property
 from types import MappingProxyType
@@ -20,6 +21,7 @@ from depmesh.checks.entities import (
     CheckRecordContext,
     FileSelectorDefinitions,
     ModeName,
+    PositiveDuration,
 )
 from depmesh.checks.errors import UnknownCheck, UnknownRelationFilter
 from depmesh.discovery.entities import Relation, Rule, RuleExpressionText
@@ -86,6 +88,7 @@ class RelationInput(BaseEntity):
 
 
 class Config(BaseConfig[Literal[3]]):
+    obsolete_pending_retention: PositiveDuration = timedelta(days=1)
     filesets: Mapping[FilesetName, FilesetInput] = pydantic.Field(default_factory=dict)
     relations: Mapping[RelationId, RelationInput] = pydantic.Field(default_factory=dict)
     file_selectors: FileSelectorDefinitions = pydantic.Field(default_factory=dict)
@@ -113,6 +116,7 @@ class Config(BaseConfig[Literal[3]]):
 class Workspace(BaseEntity):
     catalog: FilesetCatalog
     relations: tuple[Relation, ...]
+    obsolete_pending_retention: timedelta
     file_selectors: FileSelectorDefinitions = pydantic.Field(default_factory=dict)
     checks: CheckDefinitions = pydantic.Field(default_factory=dict)
 

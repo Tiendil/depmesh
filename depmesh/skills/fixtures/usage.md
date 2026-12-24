@@ -95,17 +95,21 @@ Omitting `--mode` selects `default`. To use another mode such as `feature`, the 
 
 Repeat `--check` or `--relation` to allow several values. Each check must match both filters when you supply both. Either ID of a relation selects the same checks.
 
-A new combination of check name, ordered paths and file versions enters the queue as `pending`. A matching record keeps its ID. Pending work keeps its queue position, and completed work keeps its result. Restoring earlier file contents can reuse a retained result.
+A new combination of check name, ordered paths and file versions enters the queue as `pending`. A matching record keeps its ID. Work already in the queue keeps its position.
 
-When a scan observes a changed file, it removes stale pending records and retains completed results as obsolete. This applies across all configured checks, even outside the scan filters. Only pairs selected by this scan get replacements. Depmesh applies all record changes together. A selector failure leaves records and queue order unchanged.
+When a scan observes a changed file, records for the old version become obsolete across all configured checks, even outside the scan filters. Pending records leave the queue and can receive a result by ID until deletion. Only pairs selected by this scan get replacements. Depmesh applies all record changes together. A selector failure leaves records and queue order unchanged.
+
+If a scan matches retained versions again, it reuses the result or returns the pending record to the end of the queue. After matching, the scan deletes obsolete pending records whose age exceeds the configured period (one day by default). Age starts at creation or when you reset a result to `pending`. Scans preserve that age, so a record can be deleted in the scan that makes it obsolete.
+
+Cleanup covers all configured checks. Scans with no participating checks or only empty file selections leave the cache untouched.
 
 ### Read the Scan Summary
 
 The pair and status counts cover the current records matched by this scan, including previously queued records and reused results. Each check counts its own pairs. Only statuses with a positive count appear.
 
 - `files_examined` counts each distinct path examined once across all checks, including missing paths and counterparts outside the selection.
-- `records_created` counts newly queued records.
-- `records_removed` counts all pending records the scan deleted, including those outside the selection. Retaining an obsolete result adds nothing to this count.
+- `records_created` counts new IDs. Returning a retained record to the queue keeps its ID and adds nothing to this count.
+- `records_removed` counts obsolete pending records deleted during cleanup, including those outside the selection. Leaving the queue counts only if the scan also deletes the record.
 
 A check listed with zero pairs participated in the scan but matched no pairs. If no checks participate, the scan succeeds with zero totals and no check rows.
 
@@ -155,7 +159,7 @@ Both relation IDs select the same records. The `source` and `target` always foll
 
 Omit `--mode` to include work across modes. Supply a single mode such as `--mode feature` to apply each check's current file selection and pair policy to stored endpoints. A query never discovers new pairs.
 
-By default, when all matches are pending, the oldest queued records come first. Otherwise, each status takes its position in its check's configured list. Removed statuses remain searchable and come last in this default order. The limit applies after ordering. With `--older-than`, a later query can return a different batch as more results cross the age threshold.
+By default, current pending records appear in queue order when all matches are pending. With `--outdated --status pending`, Depmesh orders records by last update, oldest first. For mixed or completed matches, each status takes its position in its check's configured list. Removed statuses remain searchable and come last in this default order. The limit applies after ordering. With `--older-than`, a later query can return a different batch as more results cross the age threshold.
 
 In `human` and `llm`, one `check_records` cell lists the matches in processing order. In the full output, each check names its canonical relation above the table. Descriptions appear once per check and relation. A ` (missing)` suffix marks a file that was missing at scan time. Each report appears indented below its row.
 
@@ -278,25 +282,41 @@ depmesh -p automation checks mark failed --record 1 --status pending --report "M
 
 Use the same filters as a query of current records. The options `--frontier`, `--order-by`, `--limit` and `--fields` apply only to `checks query`. To update just the records you reviewed, repeat `--record` with their IDs.
 
-**Batch records that share a result.** Repeat `--record` in one command so the CLI starts only once. In one benchmark, marking ten IDs together was about 10× faster than running ten commands. This example marks two reviewed records that both passed.
+**Batch records that share a result.** If you already have the same decision for several records, repeat `--record` in one command so the CLI starts only once. In one benchmark, marking ten IDs together was about 10× faster than running ten commands. This example marks two reviewed records that both passed.
 
 ```bash
 depmesh -p llm checks mark passed --record 2 --record 3 --status pending
 ```
 
-With `--status pending`, Depmesh skips current records that already have results. Every supplied ID must still be visible and current, and every matching check must allow the new status. Otherwise the update fails and the entire batch stays unchanged.
+With `--status pending`, Depmesh skips current records that already have results. Every supplied ID must belong to a configured check and identify a current record or an obsolete pending record eligible for a late result. Every matching check must allow the new status. Otherwise the update fails and the entire batch stays unchanged.
 
 Supply at least one filter or use `--all` for all visible current records. Choose at most one of `--all`, `--mode` and a direct file selection with `--match`. Other filters still narrow the selection. Marking uses stored file versions without scanning.
 
 One supplied report applies to every match. Use separate commands for different statuses or different new reports. For a completed result, omit `--report` to keep each record's report, even when changing its status. Use `--report -` to read a UTF-8 report from standard input.
 
-To withdraw a result and remove its report, mark the record pending without `--report`.
+To withdraw a current result and remove its report, mark the record pending without `--report`.
 
 ```bash
 depmesh -p llm checks mark pending --record 1
 ```
 
 Requeued records go to the end of the queue in ascending record ID order. Already pending records keep their positions.
+
+### Record a Result After a Rescan
+
+Suppose a checker assessed the versions in record 17. Before it reports the result, a scan observes a change to `src/app.py`, retains record 17 and queues record 18. Use the original ID in the same project and cache. The same `mark` command works whether 17 is still current or has become obsolete.
+
+```bash
+depmesh -p llm checks mark passed --record 17 --status pending
+depmesh -p llm checks query --outdated --record 17
+depmesh -p llm checks query --record 18
+```
+
+Record 17 stays obsolete with its result. Record 18 stays pending. A later scan that matches the original versions can reuse 17 and its result.
+
+Only an explicit `--record` can give an obsolete pending record a result. Other filters still apply. The ID remains eligible until deletion, even after the retention period has elapsed. Depmesh rejects attempts to mark an obsolete record that already has a result or to requeue an obsolete record.
+
+If a retry fails, inspect the original ID with `checks query --record 17` and `checks query --outdated --record 17`. The first update may already have succeeded. If neither query finds the ID, check that you selected the same project and cache and that the check is still configured. A scan may already have deleted the record. Never transfer its result to a replacement ID.
 
 ## Preview and Delete Check Records
 
@@ -311,7 +331,7 @@ depmesh -p llm checks query --status pending
 depmesh -p llm checks delete --status pending
 ```
 
-Add `--outdated` to both commands to select only obsolete results retained for reuse. Several versions of the same pair can have different record IDs. Summaries, marking and the frontier cover only current records.
+Add `--outdated` to both commands to select only obsolete records, including those still awaiting results. Several versions of the same pair can have different record IDs. Summaries and the frontier cover only current records.
 
 For a separate example, start with record 1 still marked `failed`. Edit `src/app.py` and scan again. Record 1 becomes obsolete. Preview it and remove it while keeping its replacement.
 
@@ -326,9 +346,9 @@ depmesh -p automation checks delete --outdated --record 1
 
 `records_removed` counts deleted records. Repeating the deletion returns zero. If a later scan finds the deleted inputs again, it queues a fresh pending record with a new ID.
 
-To invalidate a checker's results after changing the checker, mark its current records pending and delete its obsolete results. Use the same `--check` filter for both commands.
+To invalidate a checker's results after changing the checker, mark its current records pending and delete its obsolete records. Use the same `--check` filter for both commands.
 
-Supply a filter or `--all`. A mode or a direct file selection with `--match` counts as a filter. Use `--all` alone to remove all visible current records, or `--outdated` alone to remove all visible obsolete results. Omit `--all` when using `--mode` or `--match`. If selection or deletion fails, the entire batch stays unchanged.
+Supply a filter or `--all`. A mode or a direct file selection with `--match` counts as a filter. Use `--all` alone to remove all visible current records, or `--outdated` alone to remove all visible obsolete records. Deleted IDs cannot receive late results. Omit `--all` when using `--mode` or `--match`. If selection or deletion fails, the entire batch stays unchanged.
 
 **Hidden records** belong to checks absent from the selected configuration. Ordinary queries and deletions skip them. Restoring a check makes its retained records visible again.
 
@@ -353,7 +373,7 @@ Each command evaluates age independently. More results can cross the threshold a
 
 ## Clean the Cache
 
-`cache clean` deletes the current project's queue and retained results **without confirmation**. It locates the configuration file without reading its contents. Use the same `--cache-dir` as the scan if you selected a custom cache.
+`cache clean` deletes all current and obsolete check records for the current project **without confirmation**. It locates the configuration file without reading its contents. Use the same `--cache-dir` as the scan if you selected a custom cache.
 
 ```bash
 depmesh -p llm cache clean

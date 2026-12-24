@@ -19,6 +19,7 @@ from depmesh.checks.entities import (
     DirectorySelection,
     RecordCount,
     RecordCounts,
+    RecordCutoff,
     RecordDetails,
     RecordFileSelection,
     RecordFilters,
@@ -157,14 +158,14 @@ def _matching_records(
         """]
     if obsolete:
         query.append("""
-            SELECT * FROM check_records
+            SELECT *, NULL AS queued_at FROM check_records
             WHERE id NOT IN (SELECT record_id FROM current_records)
             """)
     else:
         # Use the current mapping's indexes even when a pair has many retained versions.
         query.append("""
             SELECT c.record_id AS id, c.check_id, c.source_id, c.target_id,
-                   r.source_digest, r.target_digest, r.status_id, r.updated_at
+                   r.source_digest, r.target_digest, r.status_id, r.updated_at, c.queued_at
             FROM current_records AS c
             JOIN check_records AS r ON r.id = c.record_id
             """)
@@ -246,7 +247,7 @@ def record_details(
     obsolete: bool = False,
     limit: RecordLimit | None = None,
 ) -> Result[list[RecordDetails]]:
-    """Return records in update time and ID order with report set to None. Use record_reports for text."""
+    """Order by queue entry time for queued work or last update otherwise, then by ID. Omit reports."""
     db = get_database().unwrap()
     try:
         words = get_catalog().words
@@ -259,7 +260,7 @@ def record_details(
             SELECT r.id, r.check_id, r.source_id, r.source_digest IS NULL,
                    r.target_id, r.target_digest IS NULL, r.status_id
             FROM matches AS r
-            ORDER BY r.updated_at, r.id
+            ORDER BY coalesce(r.queued_at, r.updated_at), r.id
             LIMIT :limit
             """,
         )
@@ -423,27 +424,52 @@ def find(identity: RecordIdentity) -> Result[StoredRecord | None]:
 
 def apply(
     *,
-    delete: Sequence[RecordId],
     deactivate: Sequence[RecordId],
     reactivate: Sequence[RecordId],
     enqueue: Sequence[RecordIdentity],
-) -> Result[None]:
-    """Commit explicit record changes together, freeing current mappings before replacing them."""
+    checks: Collection[CheckName],
+    cutoff: RecordCutoff,
+) -> Result[RecordCount]:
+    """Apply a scan and count obsolete pending records of the supplied checks removed by the cutoff."""
 
-    def write(db: Database) -> None:
+    def write(db: Database) -> RecordCount:
         db.conn.executemany("DELETE FROM current_records WHERE record_id = ?", ((i,) for i in deactivate))
-        db.conn.executemany("DELETE FROM check_records WHERE id = ?", ((i,) for i in delete))
-        db.conn.executemany(
-            """
-            INSERT INTO current_records (check_id, source_id, target_id, record_id)
-            SELECT check_id, source_id, target_id, id FROM check_records WHERE id = ?
-            """,
-            ((i,) for i in reactivate),
-        )
-        if enqueue:
-            _enqueue(enqueue)
+        if reactivate or enqueue:
+            now = time.time_ns() // 1000
+            # New IDs follow every retained ID, so one timestamp orders both groups.
+            queued_at = _queue_timestamp(db, now)
+            pending = get_catalog().ids.get(PENDING)
+            db.conn.executemany(
+                """
+                INSERT INTO current_records (check_id, source_id, target_id, record_id, queued_at)
+                SELECT check_id, source_id, target_id, id, CASE WHEN status_id = ? THEN ? END
+                FROM check_records WHERE id = ?
+                """,
+                ((pending, queued_at, i) for i in reactivate),
+            )
+            if enqueue:
+                _enqueue(enqueue, created_at=now, queued_at=queued_at)
+        return _delete_obsolete_pending(db, checks, cutoff)
 
     return _write(write)
+
+
+def _delete_obsolete_pending(db: Database, checks: Collection[CheckName], cutoff: RecordCutoff) -> RecordCount:
+    """Use the final current mappings to cover new and previously obsolete records together."""
+    cursor = db.execute(
+        """
+        DELETE FROM check_records
+        WHERE status_id = :pending AND updated_at < :cutoff
+          AND check_id IN (SELECT value FROM json_each(:checks))
+          AND id NOT IN (SELECT record_id FROM current_records)
+        """,
+        {
+            "pending": get_catalog().ids.get(PENDING),
+            "cutoff": max(cutoff, -(2**63)),
+            "checks": _catalog_ids(checks),
+        },
+    )
+    return RecordCount(cursor.rowcount)
 
 
 def delete_records(
@@ -491,10 +517,18 @@ def update_results(status: CheckStatus, reports: Mapping[RecordId, CheckReport |
 
     def write(db: Database) -> None:
         status_id = _id_for(status)
-        timestamp = _queue_timestamp(status_id, reports.keys()) if status == PENDING else time.time_ns() // 1000
+        timestamp = time.time_ns() // 1000
+        queued_at = _queue_timestamp(db, timestamp) if status == PENDING else None
         db.conn.executemany(
             "UPDATE check_records SET status_id = ?, updated_at = max(updated_at + 1, ?) WHERE id = ?",
             ((status_id, timestamp, record_id) for record_id in reports),
+        )
+        db.execute(
+            """
+            UPDATE current_records SET queued_at = :queued_at
+            WHERE record_id IN (SELECT value FROM json_each(:records)) AND queued_at IS NOT :queued_at
+            """,
+            {"queued_at": queued_at, "records": json.dumps(list(reports))},
         )
         db.conn.executemany(
             "DELETE FROM check_reports WHERE record_id = ?",
@@ -526,24 +560,16 @@ def _write[T](operation: Callable[[Database], T]) -> Result[T]:
     return Ok(result)
 
 
-def _queue_timestamp(pending: int, requeued: Collection[RecordId] = ()) -> int:
-    """Append after hidden work too, using one timestamp so even old IDs break ties in order."""
-    db = get_database().unwrap()
-    (latest,) = db.execute(
-        """
-        SELECT max(updated_at) FROM check_records
-        WHERE status_id = ? OR id IN (SELECT value FROM json_each(?))
-        """,
-        (pending, json.dumps(list(requeued))),
-    ).fetchone()
-    return max(time.time_ns() // 1000, (latest or 0) + 1)
+def _queue_timestamp(db: Database, now: int) -> int:
+    """Append after all current pending records, including hidden ones, even if the clock moves back."""
+    (latest,) = db.execute("SELECT max(queued_at) FROM current_records").fetchone()
+    return now if latest is None else max(now, latest + 1)
 
 
-def _enqueue(identities: Sequence[RecordIdentity]) -> None:
-    """Encode append order as the batch timestamp followed by the assigned record IDs."""
+def _enqueue(identities: Sequence[RecordIdentity], *, created_at: int, queued_at: int) -> None:
+    """Create pending records in the supplied order and add them to the queue."""
     db = get_database().unwrap()
     pending = _id_for(PENDING)
-    timestamp = _queue_timestamp(pending)
     for identity in identities:
         pair = (_id_for(identity.check), _id_for(identity.source), _id_for(identity.target))
         (record_id,) = db.execute(
@@ -552,11 +578,14 @@ def _enqueue(identities: Sequence[RecordIdentity]) -> None:
                 check_id, source_id, target_id, source_digest, target_digest, status_id, created_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
             """,
-            (*pair, identity.source_digest, identity.target_digest, pending, timestamp, timestamp),
+            (*pair, identity.source_digest, identity.target_digest, pending, created_at, created_at),
         ).fetchone()
         db.execute(
-            "INSERT INTO current_records (check_id, source_id, target_id, record_id) VALUES (?, ?, ?, ?)",
-            (*pair, record_id),
+            """
+                INSERT INTO current_records (check_id, source_id, target_id, record_id, queued_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+            (*pair, record_id, queued_at),
         )
 
 

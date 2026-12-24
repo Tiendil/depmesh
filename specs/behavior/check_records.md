@@ -21,14 +21,14 @@ Filtering out a configured check or selecting a mode it lacks MUST NOT hide its 
 
 For each check name and ordered pair of paths, at most one record MAY be current.
 A current record represents the versions last matched by a scan until another scan invalidates it.
-A pending record MUST be current.
-A completed record MAY be current or obsolete.
+Pending and completed records MAY each be current or obsolete.
+The queue MUST contain exactly the visible current pending records.
 Removing a status from a check definition MUST preserve results with that status.
 
 ## Scan scope
 
 A scan MUST [resolve the file selections](./config.md#resolving-file-selections) before accessing records.
-With no participating checks, the scan MUST leave the cache untouched.
+With no participating checks or only empty file selections, the scan MUST leave the cache untouched.
 Each participating check's scope includes exactly the canonical pairs that [match its original file selection](./config.md#matching-a-pair-against-a-file-selection).
 An unrestricted selection covers every stored pair of that check.
 
@@ -46,12 +46,13 @@ A scan MUST invalidate a visible current record when either condition holds.
 - The record's pair is in scope and the relation's rules no longer connect the two endpoints.
   Omission by a filter or policy alone MUST NOT invalidate a record.
 
-The scan MUST delete each invalidated pending record and remove it from the queue.
-It MUST make an invalidated completed record obsolete and retain its result.
+The scan MUST make each invalidated record obsolete.
+It MUST remove invalidated pending records from the queue.
+It MUST retain each completed record's result.
 It MUST NOT replace a record outside the scan scope.
 
 **Example:** A specification governs two implementations with pending records.
-If the specification changes and a selector lists only that specification with policy `target`, the scan examines one file, deletes both pending records and queues no replacements.
+If the specification changes and a selector lists only that specification with policy `target`, the scan examines one file, makes both pending records obsolete and queues no replacements.
 If the selector instead lists one implementation, the scan also examines the specification and queues a replacement only for that implementation.
 
 ## Matching and reuse
@@ -61,35 +62,48 @@ For each discovered pair in scope, the scan MUST use [record identity](./config.
 | Match | Effect |
 |---|---|
 | Current pending record | Preserve the record and its queue position. |
+| Obsolete pending record | Make it current and append it to the queue. |
 | Completed record | Make it current and reuse its result, including after a file revert. |
 | No match | Create a current pending record with a fresh record ID and append it to the queue. |
 
-A scan MUST preserve the record ID and timestamps of every retained record.
+A scan MUST preserve the record ID, creation time and last update time of every retained record, including records it invalidates or reactivates.
 It MUST preserve each completed record's original status and optional report, even when the status is no longer configured.
 It MUST NOT delete completed records or run checkers.
 
 The queue MUST preserve the relative order of all surviving pending records across checks and scans.
-New records MUST follow all previously pending records, including hidden ones.
-Within a scan, new records MUST follow check declaration order and then lexicographic source and target order.
+The scan MUST append reactivated pending records in ascending record ID order after all surviving current pending records, including hidden ones.
+New records MUST follow these records in check declaration order and then lexicographic source and target order.
 
 All record changes from a scan MUST take effect together.
 If selection, observation or reconciliation fails, the records and queue order MUST remain unchanged.
-Repeating a successful scan with unchanged inputs MUST leave the records and queue order unchanged.
+Repeating a successful scan with unchanged inputs MUST preserve the records and queue order except for cleanup.
+
+### Retention of obsolete pending records
+
+After matching and reuse, the scan MUST delete every visible obsolete pending record whose age exceeds the [configured retention period](./config.md#obsolete-pending-retention).
+Age MUST be measured from the record's last update, which for a pending record is its creation or the most recent withdrawal of a result.
+Cleanup MUST cover all configured checks, even outside the scan filters, and take effect together with the other scan changes.
+The period MUST govern cleanup only.
+Until deletion, a record MUST remain eligible for reactivation and [late results](#recording-results).
+
+**Example:** With a one-day retention period, a scan that invalidates a record pending for three days deletes it in that same scan.
+If the scan instead reactivates a three-day-old pending record, the record returns to the end of the queue and survives cleanup.
 
 ## Scan statistics
 
 The scan MUST count the current records matched in this scan by check and status, including unchanged and reactivated records.
 It MUST distinguish participating checks with no matches from checks that did not participate.
 It MUST count each distinct path examined for its version once across all checks.
-It MUST report the number of new records and the number of pending records deleted across the entire scan, including invalidations outside its scope.
-Making a result obsolete or current MUST NOT count as a removal or creation.
+It MUST report the number of new records and the number of obsolete pending records deleted during cleanup across the entire scan.
+A change between current and obsolete MUST NOT count as a removal or creation on its own.
 
 ## Record selection
 
 Record filters MUST select each matching [visible record](#visibility-and-currency) once, including records from earlier scans.
-Summaries and result updates MUST select only current records.
+Summaries MUST select only current records.
+Result updates MUST select current records and allow [late results by record ID](#recording-results).
 Queries and filtered deletions MUST select current records by default and only obsolete records when explicitly requested.
-An obsolete selection MAY match several completed records for the same check and canonical pair, each with a different record identity.
+An obsolete selection MAY match several pending or completed records for the same check and canonical pair, each with a different record identity.
 Selection MUST NOT discover relation pairs, observe file versions or run checkers.
 
 Without a mode, Depmesh MUST [filter configured checks by name and relation](./config.md#filtering-checks-by-name-and-relation) without resolving modes.
@@ -193,11 +207,13 @@ A query that includes both `pending` and `skipped` still returns only `(a, b)` o
 ### Processing order
 
 The default processing order depends on the records remaining after selection and any frontier restriction.
-When all remaining records are pending, the default MUST be [queue order](#matching-and-reuse) across checks, regardless of the position of `pending` in each check's status list.
+When all remaining records are pending, the default MUST be [queue order](#matching-and-reuse) for current records and last update time, oldest first, for obsolete records.
+Depmesh MUST break ties by ascending record ID.
+This order MUST apply across checks regardless of the position of `pending` in each check's status list.
 Otherwise, the default MUST order records by the position of their status in their own check's [configured statuses](./config.md#check-definitions), earliest first.
 All records with removed statuses MUST form a final group after every configured position.
-Within each position and within the final group, earlier updates MUST come first, with ascending record ID breaking ties.
-This preserves queue order for pending records at the same position.
+Within each position and within the final group, Depmesh MUST order records by time, earliest first, breaking ties by ascending record ID.
+It MUST use the most recent queue entry time for current pending records and the last update time for all other records.
 
 An explicit ordering MUST compare [record fields](#record-contents) in the requested sequence, using each successive field only to break ties.
 It MUST compare record IDs numerically.
@@ -222,23 +238,31 @@ Omitting a field from the output MUST NOT prevent filtering or ordering by that 
 
 A result update MUST apply one requested status to all [selected records](#record-selection).
 It MUST determine the matches using the stored values before the update.
-Every explicitly requested record ID MUST identify a visible current record, even when other filters exclude it.
+An update MUST consider an obsolete record only when the caller explicitly supplies its record ID, the record is pending and the requested status is a result.
+Every explicitly requested ID MUST identify a visible record eligible under these rules, even when other filters exclude it.
+All supplied filters MUST still apply to eligible records.
+An update MUST preserve whether each record is current or obsolete.
 The requested status MUST belong to the [configured statuses](./config.md#check-definitions) of every check with a matching record.
 An invalid ID or disallowed status MUST fail the entire update.
 
 For a completed assessment, a supplied report MUST replace the report on every match, including when the supplied text is empty.
 Omitting the report MUST preserve each record's own report, even when the status changes.
-The record MUST leave the queue when it receives a result.
+A queued record MUST leave the queue when it receives a result.
 Replacing a result MUST NOT retain the previous result for the same record.
 
-Setting a completed record to `pending` MUST withdraw its result and report.
-The update MUST append these records in ascending record ID order after all pending records, including hidden ones.
+Setting a current completed record to `pending` MUST withdraw its result and report.
+The update MUST append these records in ascending record ID order after all current pending records, including hidden ones.
 Records already pending MUST keep their positions relative to one another.
 
 An update MUST preserve record identities, record IDs and creation times.
 An update MUST advance the record's update time and count the record as changed if and only if its status or report changes.
 All changes MUST take effect together.
 If selection, validation or persistence fails, the records, reports and queue order MUST remain unchanged.
+
+**Example:** A checker starts assessing record 17.
+A scan observes a new target version, retains record 17 as obsolete and queues record 18.
+Recording a result for 17 leaves 18 pending and removes 17 from consideration for automatic cleanup.
+A scan that observes the original inputs again reuses 17 and its result.
 
 **Example:** Records 1 and 2 have results and records 3 and 4 are pending in that order.
 Marking records 2, 3 and 1 as pending changes two records and produces the queue 3, 4, 1, 2.
@@ -248,7 +272,7 @@ Repeating the update changes zero records.
 
 Filtered deletion MUST remove exactly the records a query with the same [record filters](#record-selection) would select at the time of deletion.
 An explicit record ID that is absent, hidden or outside the selected set MUST match nothing without preventing other matches.
-Deleting a current record MUST leave any obsolete results for the same pair unchanged.
+Deleting a current record MUST leave any obsolete records for the same pair unchanged.
 Deleting an obsolete record MUST leave the current record unchanged.
 
 A separate request to delete records of unconfigured checks MUST remove every record whose check name is absent from the active configuration.

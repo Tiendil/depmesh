@@ -35,6 +35,7 @@ def create_check_records(db: Database) -> None:
             source_id INTEGER NOT NULL,
             target_id INTEGER NOT NULL,
             record_id INTEGER NOT NULL UNIQUE,
+            queued_at INTEGER,
             PRIMARY KEY (check_id, source_id, target_id),
             FOREIGN KEY (record_id, check_id, source_id, target_id)
                 REFERENCES check_records (id, check_id, source_id, target_id) ON DELETE CASCADE
