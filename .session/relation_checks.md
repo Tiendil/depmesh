@@ -74,12 +74,16 @@ depmesh checks query --context TEXT [FILTERS] [--frontier] [PROJECTION] [ORDERIN
 depmesh checks mark STATUS --context TEXT FILTERS [--report TEXT]
 depmesh checks delete --context TEXT FILTERS
 depmesh checks delete --context TEXT --unconfigured
+depmesh context list
+depmesh context delete TEXT
 depmesh cache clean [--global | --all]
 ```
 
 The [general CLI contract](../specs/behavior/cli.md) applies to global options, path handling, output protocols, diagnostics and exit statuses.
 Each `checks` command requires exactly one nonempty `--context TEXT` and operates only on that [check context](../specs/behavior/check_records.md#check-contexts) in the [selected project's database](#database-lifecycle).
 The context is independent of the record filters. The examples below use `local`.
+[`context list`](../specs/behavior/cli.md#list-contexts) shows every context with stored records and counts all records in each.
+[`context delete local`](../specs/behavior/cli.md#delete-a-context) deletes all records in `local`, including obsolete and hidden records, without confirmation.
 [`cache clean`](../specs/behavior/cli.md#cache-command) clears only the selected project's cache by default.
 
 For `scan`, each participating check's [mode](#scan-modes-and-filters) determines which pairs Depmesh examines.

@@ -24,6 +24,10 @@ launch_window_seconds = 300
 # Preview with mise run check:consistency -- --mode strict frontier. This refreshes the
 # cache without recording results or starting agents. The flag applies to one command.
 # Donna uses the mode setting above for every cycle.
+# To review saved contexts, use the cache directory printed by the preview.
+# mise run depmesh:cli -- --cache-dir '<cache>' context list
+# To discard all records for an old comparison base, replace context list with
+# context delete 'incremental:<merge-base>'. Deletion runs without confirmation.
 
 # Both agents run read-only. Codex reads the prompt from stdin and writes the
 # structured response to a separate file for each record and role.

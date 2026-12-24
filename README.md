@@ -112,6 +112,10 @@ Set `obsolete_pending_retention` at the top of `depmesh.toml` to change the age 
 Every `checks` command requires `--context`. Reuse the same text to work with the same queue and results.
 Choose another context to assess the same files independently in the same project and cache.
 
+`depmesh context list` shows each stored context and its record count.
+`depmesh context delete local` removes all records in `local` **without confirmation**, including obsolete records and records of checks you removed from the configuration.
+Other contexts keep their queues and results.
+
 `depmesh cache clean` deletes all current and obsolete check records across every context of the current project **without confirmation**.
 Use `--global` for shared data only or `--all` for shared data and every project in the selected cache.
 

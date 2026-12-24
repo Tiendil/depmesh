@@ -28,7 +28,9 @@ A failed migration MUST remain pending and prevent further use in that invocatio
 
 Storage MUST enforce foreign keys.
 The database MUST store all [check contexts](../behavior/check_records.md#check-contexts) for that project together.
-All record reads and writes MUST use the active check context, including operations by record ID and reads of reports.
+Storage MUST count stored records by context across the project for [context listing](../behavior/check_records.md#managing-contexts).
+It MUST derive these counts from the records without loading individual record details or reports.
+All other record reads and writes MUST use the active check context, including deletion of a whole context, operations by record ID and reads of reports.
 Storage MUST NOT add catalog entries merely to look up a context.
 It MUST provide typed access to current and obsolete records, previously stored pairs and individual record identities.
 For [record selection](../behavior/check_records.md#record-selection), storage MUST apply the same filters to record details, current record counts and filtered deletions.

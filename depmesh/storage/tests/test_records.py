@@ -45,6 +45,7 @@ from depmesh.storage.records import (
     _selection_parameters,
     _write,
     apply,
+    context_record_counts,
     current_record_counts,
     current_record_pairs,
     current_records,
@@ -98,6 +99,17 @@ def unreadable_database() -> Iterator[None]:
     yield
     db.conn.set_authorizer(None)
     assert read_records() == before
+
+
+@contextmanager
+def interrupt_after_first_change() -> Iterator[None]:
+    connection = get_database().unwrap().conn
+    initial = connection.total_changes
+    connection.set_progress_handler(lambda: int(connection.total_changes > initial), 1)
+    try:
+        yield
+    finally:
+        connection.set_progress_handler(None, 0)
 
 
 @contextmanager
@@ -367,6 +379,35 @@ class TestMatchingRecords:
         )
 
         assert list(get_database().unwrap().execute(query, parameters)) == [(first.id,)]
+
+
+class TestContextRecordCounts:
+    def test_counts_all_versions_across_contexts_without_reading_reports(self) -> None:
+        queue(FIRST, SECOND, FIRST.replace(check=AUDIT))
+        completed, pending, _ = read_records()
+        seed_completed_result(completed.id, "failed", "details")
+        deactivate_records(completed.id, pending.id)
+        with record_context.scope(CheckContext("review")):
+            queue(FIRST)
+        before = read_records()
+
+        with forbid_report_reads():
+            assert context_record_counts().unwrap() == {"test": 3, "review": 1}
+
+        assert read_records() == before
+
+    def test_omits_catalog_words_after_the_last_record_is_deleted(self) -> None:
+        queue(FIRST)
+        delete_records_except(()).unwrap()
+
+        assert context_record_counts().unwrap() == {}
+
+    def test_reports_read_failure(self, unreadable_database: None) -> None:
+        (error,) = context_record_counts().unwrap_err()
+
+        assert isinstance(error, CheckDatabaseError)
+        assert error.path == database_path()
+        assert isinstance(error.cause, sqlite3.DatabaseError)
 
 
 class TestCurrentRecordCounts:
@@ -1075,13 +1116,8 @@ class TestDeleteRecords:
         queue(FIRST, SECOND)
         seed_completed_result(read_records()[0].id, "failed", "details")
         before = read_records()
-        connection = get_database().unwrap().conn
-        initial = connection.total_changes
-        connection.set_progress_handler(lambda: int(connection.total_changes > initial), 1)
-        try:
+        with interrupt_after_first_change():
             result = delete_records([REVIEW])
-        finally:
-            connection.set_progress_handler(None, 0)
 
         (error,) = result.unwrap_err()
         assert isinstance(error, CheckDatabaseError)
@@ -1093,6 +1129,21 @@ class TestDeleteRecords:
 
 
 class TestDeleteRecordsExcept:
+    def test_interrupted_context_deletion_rolls_back_reports_and_queue_entries(self) -> None:
+        queue(FIRST, SECOND)
+        seed_completed_result(read_records()[0].id, "failed", "details")
+        before = read_records()
+        with interrupt_after_first_change():
+            result = delete_records_except(())
+
+        assert result.is_err(CheckDatabaseError)
+        assert read_records() == before
+        assert delete_records_except(()).unwrap() == 2
+        assert read_records() == []
+        with closing(sqlite3.connect(database_path())) as persisted:
+            assert persisted.execute("SELECT record_id FROM check_reports").fetchall() == []
+            assert persisted.execute("SELECT record_id FROM current_records").fetchall() == []
+
     def test_removes_current_and_obsolete_records_only_for_checks_outside_the_set(self) -> None:
         queue(FIRST, SECOND, FIRST.replace(check=AUDIT), SECOND.replace(check=AUDIT))
         obsolete, completed, retained, _ = read_records()

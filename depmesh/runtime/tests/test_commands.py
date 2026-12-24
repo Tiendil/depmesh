@@ -40,6 +40,7 @@ from depmesh.protocol.cells import (
     CheckRecordsCell,
     CheckScanCell,
     CheckSummaryCell,
+    ContextCell,
     DependenciesCell,
     FilesetCell,
     FilesetMembershipsCell,
@@ -659,6 +660,50 @@ class TestDeleteUnconfiguredChecks:
         mocker.patch.object(commands, "delete_unconfigured_records", return_value=Err([failure]))
 
         assert commands.delete_unconfigured_checks().unwrap_err() == [failure]
+        assert not collected_output.cells
+        assert read_records() == before
+
+
+@pytest.mark.usefixtures("project_settings", "runtime_settings", "storage_scope")
+class TestListCheckContexts:
+    def test_submits_record_counts_without_a_workspace(self, collected_output: CollectingEmitter) -> None:
+        queue(("review", "@/a", "@/doc"), ("hidden", "@/a", "@/doc"))
+
+        commands.list_check_contexts().unwrap()
+
+        (cell,) = collected_output.cells
+        assert isinstance(cell, ContextCell)
+        assert (cell.context, cell.records) == ("test", 2)
+
+    def test_failed_read_emits_no_cells(
+        self, collected_output: CollectingEmitter, tmp_path: Path, mocker: MockerFixture
+    ) -> None:
+        failure = CheckDatabaseError(path=tmp_path / "db.sqlite3", reason="unreadable")
+        mocker.patch.object(commands, "list_contexts", return_value=Err([failure]))
+
+        assert commands.list_check_contexts().unwrap_err() == [failure]
+        assert not collected_output.cells
+
+
+@pytest.mark.usefixtures("project_settings", "runtime_settings", "storage_scope")
+class TestDeleteCheckContext:
+    def test_reports_committed_deletions_without_a_workspace(self, collected_output: CollectingEmitter) -> None:
+        queue(("review", "@/a", "@/doc"))
+
+        commands.delete_check_context().unwrap()
+
+        (cell,) = collected_output.cells
+        assert cell.model_dump()["meta"] == {"type": "context_delete", "records_removed": 1}
+        assert read_records() == []
+
+    def test_failed_deletion_emits_no_count(
+        self, collected_output: CollectingEmitter, tmp_path: Path, mocker: MockerFixture
+    ) -> None:
+        before = queue(("review", "@/a", "@/doc"))
+        failure = CheckDatabaseError(path=tmp_path / "db.sqlite3", reason="write failed")
+        mocker.patch.object(commands, "delete_context", return_value=Err([failure]))
+
+        assert commands.delete_check_context().unwrap_err() == [failure]
         assert not collected_output.cells
         assert read_records() == before
 

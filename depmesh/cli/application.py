@@ -42,6 +42,7 @@ from depmesh.checks.entities import (
 from depmesh.cli.entities import (
     AllRecordsOption,
     ArtifactsArgument,
+    CheckContextArgument,
     CheckContextOption,
     CheckOption,
     DirectoryOption,
@@ -78,6 +79,8 @@ filesets_app = typer.Typer(help="List filesets and inspect artifact memberships.
 app.add_typer(filesets_app, name="filesets")
 checks_app = typer.Typer(help="Manage check records. Each command requires --context TEXT.", no_args_is_help=True)
 app.add_typer(checks_app, name="checks")
+context_app = typer.Typer(help="List or delete stored check contexts for this project.", no_args_is_help=True)
+app.add_typer(context_app, name="context")
 cache_app = typer.Typer(help="Manage the selected Depmesh cache.", no_args_is_help=True)
 app.add_typer(cache_app, name="cache")
 register_cache_clean_command(
@@ -114,16 +117,22 @@ def main() -> None:
 
 
 @contextmanager
-def _workspace_command_context(context: typer.Context) -> Iterator[PathInput]:
+def _project_command_context(context: typer.Context) -> Iterator[PathInput]:
     with command_context(context) as command:
         cwd = PathInput(Path.cwd())
         context.with_resource(project_context(cwd=cwd, path=command.config_input)).unwrap()
-        config = load_project_config(Config).unwrap()
-        context.with_resource(workspace.scope(construct_workspace(config)))
-        context.with_resource(file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)))
         state = Storage()
         context.with_resource(storage.scope(state))
         context.call_on_close(state.close)
+        yield cwd
+
+
+@contextmanager
+def _workspace_command_context(context: typer.Context) -> Iterator[PathInput]:
+    with _project_command_context(context) as cwd:
+        config = load_project_config(Config).unwrap()
+        context.with_resource(workspace.scope(construct_workspace(config)))
+        context.with_resource(file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)))
         yield cwd
 
 
@@ -165,6 +174,32 @@ def inspect_filesets(context: typer.Context, artifacts: ArtifactsArgument) -> No
 def relations(context: typer.Context) -> None:
     with _workspace_command_context(context):
         commands.relations().unwrap()
+
+
+@context_app.command("list")
+def list_contexts(context: typer.Context) -> None:
+    """List check contexts with stored records and count what deleting each would remove.
+
+    Counts include obsolete records and records of checks absent from the configuration.
+    Contexts with no records are omitted.
+    """
+    with _project_command_context(context):
+        commands.list_check_contexts().unwrap()
+
+
+@context_app.command("delete")
+def delete_context(context: typer.Context, name: CheckContextArgument) -> None:
+    """Permanently delete all records and reports in one context without confirmation.
+
+    This includes pending work, obsolete records and records of checks absent from the configuration.
+    Use context list to preview counts. Pass the exact name, including case and surrounding spaces.
+    For a name starting with a dash, use context delete -- -draft. An unknown name removes zero records.
+    """
+    with _project_command_context(context):
+        if not name:
+            Err([cli_errors.InvalidArguments(reason="Supply a nonempty context name.")]).unwrap()
+        context.with_resource(record_context.scope(CheckContext(name)))
+        commands.delete_check_context().unwrap()
 
 
 @checks_app.command("scan")

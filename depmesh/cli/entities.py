@@ -67,6 +67,11 @@ RelationOption = Annotated[
     ),
 ]
 
+CheckContextArgument = Annotated[
+    str,
+    typer.Argument(metavar="TEXT", help="Exact context name from context list. Case and surrounding spaces matter."),
+]
+
 CheckContextOption = Annotated[
     list[str],
     typer.Option(

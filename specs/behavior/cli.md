@@ -27,7 +27,7 @@ For a fixed configuration, filesystem state and initial cache contents, the same
 For [result age](./check_records.md#result-age) filters and [retention](./check_records.md#retention-of-obsolete-pending-records), the invocation environment includes the reference time.
 Cell IDs MUST follow `specs/behavior/protocol.md` in `llm-tool-cli` and MAY vary per invocation.
 Configuration-dependent commands MUST select and validate the configuration before performing their requested work.
-Skill, init, version and cache cleanup MUST NOT read existing configuration contents.
+Skill, init, version, context management and cache cleanup MUST NOT read existing configuration contents.
 
 ## Commands
 
@@ -43,6 +43,8 @@ Each command MUST have a single accepted name.
 - `checks query --context TEXT [OPTIONS] [ARTIFACT]...` — Read current or obsolete records of configured checks across scans.
 - `checks mark STATUS --context TEXT [OPTIONS] [ARTIFACT]...` — Record a result or return selected records to the queue.
 - `checks delete --context TEXT [OPTIONS] [ARTIFACT]...` — Remove selected records or all records of unconfigured checks.
+- `context list` — List stored check contexts and their record counts.
+- `context delete TEXT` — Remove all records in one check context.
 - `cache clean [--global | --all]` — Clear the current project's cache by default.
 - `skill [DOCUMENT]` — Read built-in documentation.
 - `init` — Create a starter configuration.
@@ -493,6 +495,34 @@ Its `records_removed` field MUST count the records deleted, including zero when 
 
 ```jsonl
 {"content":null,"id":"<id-1>","records_removed":1,"type":"check_delete"}
+```
+
+## Context Command
+
+Both commands MUST use [project discovery](./config.md#configuration-file-discovery) and the [selected cache](#--cache-dir-directory) for [context management](./check_records.md#managing-contexts).
+They MUST NOT load the configuration or run file selectors.
+
+### List contexts
+
+`context list` MUST accept no arguments or command-specific options.
+It MUST emit one metadata-only cell of kind and type `context` per context, in ascending order by exact context text.
+An empty list MUST produce no cells.
+Each cell MUST include the context name in `context` and the total record count in `records`.
+Human and LLM output MUST quote names with surrounding whitespace, control characters, quotes or backslashes as JSON strings.
+Automation MUST preserve the exact name.
+
+```jsonl
+{"content":null,"context":"local","id":"<id-1>","records":3,"type":"context"}
+```
+
+### Delete a context
+
+`context delete TEXT` MUST accept exactly one nonempty positional argument and reject record filters.
+It MUST match the same exact text as [`--context`](#check-context) and delete that context without confirmation.
+On success, every protocol MUST emit one metadata-only cell of kind and type `context_delete` with the number of records removed in `records_removed`.
+
+```jsonl
+{"content":null,"id":"<id-1>","records_removed":3,"type":"context_delete"}
 ```
 
 ## Cache Command

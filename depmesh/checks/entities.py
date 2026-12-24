@@ -12,9 +12,11 @@ from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.domain.entities import FileDigest, FileState, RelationDescription, RelationDirection, RelationId
 
+_CheckContext = NewType("_CheckContext", str)
 _CheckDescription = NewType("_CheckDescription", str)
 _CheckStatus = NewType("_CheckStatus", str)
 
+CheckContext = Annotated[_CheckContext, pydantic.StringConstraints(strict=True, min_length=1)]
 CheckDescription = Annotated[_CheckDescription, pydantic.StringConstraints(strict=True, min_length=1)]
 CheckStatus = Annotated[_CheckStatus, pydantic.StringConstraints(strict=True, min_length=1)]
 
@@ -113,7 +115,6 @@ class CheckName(Identifier):
     __slots__ = ()
 
 
-CheckContext = NewType("CheckContext", str)
 RecordId = NewType("RecordId", int)
 RecordLimit = NewType("RecordLimit", int)
 RecordCount = NewType("RecordCount", int)

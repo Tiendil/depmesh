@@ -16,7 +16,7 @@ Invocations MUST share those records exactly when their resolved configuration r
 Depmesh MUST compare context values as exact text, including case and surrounding whitespace.
 An unused context MUST behave as an empty set of records without prior registration.
 
-All operations in this specification MUST apply only to the selected context.
+All operations in this specification except [listing contexts](#managing-contexts) MUST apply only to the selected context.
 This includes discovery of previously stored pairs, invalidation across checks and cleanup of obsolete pending records.
 Only records in that context MAY contribute to the frontier, including connections through nonmatching records.
 An ID belonging to another context MUST behave like an absent ID, including during validation of late results.
@@ -25,6 +25,21 @@ Deleting records of unconfigured checks MUST leave every other context unchanged
 For example, scanning the same pair and file versions in two contexts creates two records with distinct IDs.
 Marking one record as passed leaves the other pending.
 Changing a file and rescanning the first context leaves the second context's record current until a scan there observes the change.
+
+### Managing contexts
+
+The context list MUST include exactly the contexts with at least one stored record in the selected project's cache.
+It MUST give the total number of records that deleting each context would remove.
+Listing MUST leave records and queue order unchanged.
+A context MUST disappear from the list when its last record is deleted.
+
+Deleting a context MUST remove every record in that context, including its report and any place in the queue.
+It MUST preserve every other context.
+The [deletion guarantees](#deleting-records) for atomicity, counts and subsequent scans apply.
+Deleting an unused context MUST succeed with zero removals.
+
+Both operations MUST include current and obsolete records, even for checks absent from the configuration.
+Neither operation depends on the active check definitions.
 
 ## Visibility and currency
 

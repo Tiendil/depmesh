@@ -223,6 +223,8 @@ class TestCommandContext:
             ["checks", "query", "--context", "test"],
             ["checks", "mark", "--context", "test", "pending", "--all"],
             ["checks", "delete", "--context", "test", "--all"],
+            ["context", "list"],
+            ["context", "delete", "test"],
             ["cache", "clean"],
             ["cache", "clean", "--global"],
             ["cache", "clean", "--all"],
@@ -238,10 +240,12 @@ class TestCommandContext:
         cache_dir = tmp_path / "cache"
         command = arguments[0]
         uses_workspace = command in ("dependencies", "relations", "filesets", "checks")
-        uses_project = uses_workspace or command == "init" or arguments == ["cache", "clean"]
+        uses_storage = uses_workspace or command == "context"
+        uses_context = command == "checks" or arguments[:2] == ["context", "delete"]
+        uses_project = uses_storage or command == "init" or arguments == ["cache", "clean"]
         if uses_workspace:
             write_project(tmp_path)
-        elif arguments == ["cache", "clean"]:
+        elif command == "context" or arguments == ["cache", "clean"]:
             path.write_bytes(b"\xff")
         observed: list[ProjectConfig | None] = []
         write = StreamOutputEmitter.flush
@@ -252,9 +256,9 @@ class TestCommandContext:
             assert runtime_config.get().cache_dir == cache_dir
             observed.append(project_config.get() if project_config.is_set() else None)
             assert file_selector_cache.is_set() == uses_workspace
-            assert storage.is_set() == uses_workspace
-            assert record_context.is_set() == (command == "checks")
-            if command == "checks":
+            assert storage.is_set() == uses_storage
+            assert record_context.is_set() == uses_context
+            if uses_context:
                 assert record_context.get() == CheckContext("test")
             if uses_workspace:
                 assert tuple(sorted(workspace.get().catalog.definitions)) == ("sources", "tests")
@@ -277,7 +281,8 @@ class TestCommandContext:
         assert not file_selector_cache.is_set()
         assert not storage.is_set()
         assert not record_context.is_set()
-        assert not cache_dir.exists()
+        if command != "context":
+            assert not cache_dir.exists()
 
     def test_scan_holds_storage_through_output_and_releases_it_after_success_or_failure(
         self, tmp_path: Path, mocker: MockerFixture
@@ -3924,6 +3929,102 @@ class TestDeleteChecks:
                 assert result.stdout.count(" BEGIN--\n") == 1
                 assert "type=check_delete" in result.stdout.splitlines()
         assert check_payloads(scanned, "query", "--check", "audit") == []
+
+
+class TestProjectCommandContext:
+    @pytest.mark.parametrize("arguments", [["list"], ["delete", "test"]])
+    def test_requires_a_project_before_accessing_storage(self, tmp_path: Path, arguments: list[str]) -> None:
+        cache = tmp_path / "cache"
+        options = ["--config", str(tmp_path / "missing.toml"), "--cache-dir", str(cache), "-p", "automation"]
+
+        result = CliRunner().invoke(app, [*options, "context", *arguments])
+
+        assert result.exit_code == 2
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert error["code"] == "config_not_found"
+        assert not cache.exists()
+
+
+class TestListContexts:
+    def test_counts_all_versions_without_loading_configuration(
+        self, scanned: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        check_payloads(scanned, "mark", "failed", "--check", "audit", "--report", "details")
+        (tmp_path / "src/a.py").write_text("changed")
+        check_payloads(scanned, "scan", "--mode", "full")
+        check_payloads(scanned, "scan", "--mode", "feature", context=" Test ")
+        (tmp_path / "depmesh.toml").write_bytes(b"\xff")
+        monkeypatch.chdir(tmp_path / "src")
+
+        options = ["--cache-dir", str(tmp_path / "cache"), "-p", "automation"]
+        result = CliRunner().invoke(app, [*options, "context", "list"])
+
+        assert result.exit_code == 0, result.stdout
+        assert not result.stderr
+        assert cell_payloads(json_lines(result.stdout)) == [
+            {"type": "context", "context": " Test ", "records": 1, "content": None},
+            {"type": "context", "context": "test", "records": 6, "content": None},
+        ]
+
+    @pytest.mark.usefixtures("scanned")
+    @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
+    def test_empty_cache_emits_nothing(self, tmp_path: Path, protocol: str) -> None:
+        options = ["--config", str(tmp_path / "depmesh.toml"), "--cache-dir", str(tmp_path / "other")]
+        result = CliRunner().invoke(app, [*options, "-p", protocol, "context", "list"])
+
+        assert result.exit_code == 0, result.exception
+        assert not result.output
+
+
+class TestDeleteContext:
+    def test_deletes_one_exact_name_and_rescanning_assigns_fresh_ids(self, scanned: list[str], tmp_path: Path) -> None:
+        name = "-test "
+        survivors = check_payloads(scanned, "query")
+        check_payloads(scanned, "scan", "--mode", "feature", context=name)
+        check_payloads(scanned, "mark", "failed", "--all", "--report", "details", context=name)
+        (previous,) = check_payloads(scanned, "query", context=name)
+        path = tmp_path / "depmesh.toml"
+        configuration = path.read_bytes()
+        path.write_bytes(b"\xff")
+
+        for expected in [1, 0]:
+            result = CliRunner().invoke(app, [*scanned, "-p", "automation", "context", "delete", "--", name])
+
+            assert result.exit_code == 0, result.stdout
+            assert not result.stderr
+            assert cell_payloads(json_lines(result.stdout)) == [
+                {"type": "context_delete", "records_removed": expected, "content": None}
+            ]
+        path.write_bytes(configuration)
+        assert check_payloads(scanned, "query") == survivors
+        assert check_payloads(scanned, "query", context=name) == []
+        check_payloads(scanned, "scan", "--mode", "feature", context=name)
+        (fresh,) = check_payloads(scanned, "query", context=name)
+        assert fresh["record_id"] != previous["record_id"]
+        assert fresh == {**previous, "record_id": fresh["record_id"], "status": "pending", "report": None}
+
+    def test_rejects_an_empty_name_before_deletion(self, scanned: list[str]) -> None:
+        before = check_payloads(scanned, "query")
+
+        result = CliRunner().invoke(app, [*scanned, "-p", "automation", "context", "delete", ""])
+
+        assert result.exit_code == 1
+        assert not result.stderr
+        assert_error_cells(
+            json_lines(result.stdout), [cli_errors.InvalidArguments(reason="Supply a nonempty context name.")]
+        )
+        assert check_payloads(scanned, "query") == before
+
+    @pytest.mark.parametrize("arguments", [[], ["test", "other"], ["test", "--all"], ["--context", "test"]])
+    def test_requires_one_positional_name_without_filters(self, scanned: list[str], arguments: list[str]) -> None:
+        before = check_payloads(scanned, "query")
+
+        result = CliRunner().invoke(app, [*scanned, "-p", "automation", "context", "delete", *arguments])
+
+        assert result.exit_code == 2
+        assert not result.stdout
+        assert result.stderr
+        assert check_payloads(scanned, "query") == before
 
 
 class TestCacheClean:

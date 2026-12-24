@@ -15,8 +15,10 @@ from depmesh.check_records.listing import (
     _resolve_record_selection,
     _select_records,
     _with_reports,
+    delete_context,
     delete_records,
     delete_unconfigured_records,
+    list_contexts,
     query_records,
     summarize_records,
 )
@@ -24,6 +26,7 @@ from depmesh.check_records.tests.helpers import queue
 from depmesh.checks import FileSelectorCache, file_selector_cache
 from depmesh.checks.entities import (
     PENDING,
+    CheckContext,
     CheckDescription,
     CheckFileSelection,
     CheckMode,
@@ -643,6 +646,38 @@ class TestDeleteUnconfiguredRecords:
         with workspace.scope(construct_workspace(Config(version=3))):
             assert delete_unconfigured_records().unwrap() == 2
         assert read_records() == []
+
+
+class TestListContexts:
+    def test_orders_nonempty_contexts_by_exact_text(self) -> None:
+        queue(("review", "@/a", "@/doc"))
+        with storage.record_context.scope(CheckContext("Test")):
+            queue(("hidden", "@/a", "@/doc"), ("review", "@/a", "@/doc"))
+        with storage.record_context.scope(CheckContext(" test ")):
+            queue(("review", "@/a", "@/doc"))
+
+        assert list_contexts().unwrap() == [(" test ", 1), ("Test", 2), ("test", 1)]
+
+
+class TestDeleteContext:
+    def test_deletes_current_and_obsolete_records_even_for_hidden_checks(self) -> None:
+        completed, pending, _, _ = queue(
+            ("hidden", "@/a", "@/doc"),
+            ("review", "@/a", "@/doc"),
+            ("hidden", "@/b", "@/doc"),
+            ("review", "@/b", "@/doc"),
+        )
+        seed_completed_result(completed.id, "failed", "details")
+        deactivate_records(completed.id, pending.id)
+        with storage.record_context.scope(CheckContext("Test")):
+            *_, survivor = queue(("hidden", "@/a", "@/doc"))
+            seed_completed_result(survivor.id, "passed", "retained")
+        survivors = [row for row in read_records() if row.id == survivor.id]
+
+        for expected in [4, 0]:
+            assert delete_context().unwrap() == expected
+            assert read_records() == survivors
+            assert list_contexts().unwrap() == [("Test", 1)]
 
 
 class TestSelectRecords:

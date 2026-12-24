@@ -87,7 +87,9 @@ Checks in the same context share a queue. Across scans and modes, each check reu
 
 Each project root has its own database in the selected cache. Configuration files in the same directory share that database. If you use `--cache-dir DIRECTORY`, put it before `checks` and repeat it for the same database. Keep the directory outside scanned filesets.
 
-Record IDs are unique across contexts in that database. An ID from another context matches nothing in a query or deletion and makes a `mark` command fail. A context alone does not select records for marking or deletion.
+Record IDs are unique across contexts in that database. An ID from another context matches nothing in a query or deletion and makes a `mark` command fail. For `checks mark` and `checks delete`, `--context` does not count as a record filter.
+
+Use `depmesh -p llm context list` to find [stored contexts and their record counts](#list-and-delete-check-contexts).
 
 ## Scan Check Pairs
 
@@ -378,6 +380,32 @@ depmesh -p llm checks delete --context local --outdated --older-than 30d
 ```
 
 Each command evaluates age independently. More results can cross the threshold after the preview. To delete only reviewed results, add their IDs with `--record` to the deletion command.
+
+## List and Delete Check Contexts
+
+Use the same project and cache as the scan. Both commands locate the configuration file without reading its contents.
+
+```bash
+depmesh -p llm context list
+```
+
+Each `context` cell gives a name and a `records` count. This count includes obsolete records and records of checks removed from the configuration. An empty context has no entry.
+
+For example, a context can have three stored records even when `checks summary` shows only one current pair. With `-p automation`, the listing preserves the exact name.
+
+```jsonl
+{"content":null,"context":"local","id":"<id>","records":3,"type":"context"}
+```
+
+Human and LLM output quote ambiguous names as JSON strings. Pass the original name as a single positional argument. For a name beginning with `-`, use `context delete -- -draft`.
+
+The following command permanently removes **all** records and reports in `local` **without confirmation**. Other contexts keep their records.
+
+```bash
+depmesh -p llm context delete local
+```
+
+The `context_delete` cell reports `records_removed`. Repeating the deletion returns zero. A later scan with `--context local` starts with an empty queue and assigns fresh record IDs.
 
 ## Clean the Cache
 

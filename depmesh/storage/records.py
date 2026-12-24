@@ -13,6 +13,7 @@ from sqlite_utils import Database
 
 from depmesh.checks.entities import (
     PENDING,
+    CheckContext,
     CheckName,
     CheckReport,
     CheckStatus,
@@ -37,6 +38,19 @@ _pairs = pydantic.TypeAdapter(frozenset[RelationPair])
 _current_pair = pydantic.TypeAdapter(tuple[CheckName, RecordId, RelationPair])
 _count_group = pydantic.TypeAdapter(tuple[CheckName, CheckStatus])
 _reports = pydantic.TypeAdapter(dict[RecordId, CheckReport])
+_context_counts = pydantic.TypeAdapter(dict[CheckContext, RecordCount])
+
+
+@unwrap_to_error
+def context_record_counts() -> Result[dict[CheckContext, RecordCount]]:
+    """Count all stored versions per context, independently of check visibility."""
+    db = get_database().unwrap()
+    try:
+        words = get_catalog().words
+        rows = db.execute("SELECT context_id, count(*) FROM check_records GROUP BY context_id")
+        return Ok(_context_counts.validate_python({words.get(context_id): count for context_id, count in rows}))
+    except (sqlite3.DatabaseError, pydantic.ValidationError) as error:
+        return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
 
 
 def _context_id() -> int | None:

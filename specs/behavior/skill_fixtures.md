@@ -56,6 +56,7 @@ Usage MUST describe:
 - which records `checks delete --unconfigured` removes, including when a check is temporarily absent.
 - how to use the required `--context` on every check command and how contexts isolate records within a project and cache.
 - how project roots and `--cache-dir` select the database shared by those contexts.
+- how to list [check contexts](./cli.md#context-command), interpret their record counts and delete one context, including hidden and obsolete records.
 - what `cache clean` removes by default, with `--global` and with `--all`.
 - missing dependency markers in text output and file state in automation records.
 - root discovery and `--config`.

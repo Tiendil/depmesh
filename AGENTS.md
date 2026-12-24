@@ -989,10 +989,11 @@ The following modules are its direct children.
   The module MUST validate explicit record IDs and allowed statuses, determine which statuses or reports change and submit only those changes together.
   It MUST return the changed record count only after the changes succeed.
   [Filtered deletion](../behavior/check_records.md#deleting-records) MUST share record selection with queries and request the same current or obsolete records.
-  For deletion of hidden records, the module MUST supply the complete set of configured check names to preserve.
+  For deletion limited to hidden records, the module MUST supply the complete set of configured check names to preserve.
+  It MUST [list and delete contexts](../behavior/check_records.md#managing-contexts) independently of the active workspace.
   The module MUST remain independent of command invocation, output and database representation.
 - `depmesh.storage` owns the [check record database](./storage.md), including cache access and transactions.
-  It MUST restrict record operations to the active check context.
+  It counts records by context across the project and MUST restrict all other record operations to the active check context.
   It reads stored pairs and records and applies the record changes requested by its caller.
   It cleans up obsolete pending records after applying the scan changes in the same transaction and returns the removal count.
   It supplies reports separately by record ID.
@@ -1154,6 +1155,9 @@ Each configuration-dependent command MUST bind fresh storage state for the lifet
 The state owns the lazy connection and catalog described in [storage](./storage.md).
 Each `checks` command MUST bind the caller's check context through a shared context value for the duration of record access.
 Check context selection MUST remain independent of file selection and pair discovery.
+
+The [context commands](../behavior/cli.md#context-command) MUST bind the selected project and fresh storage state without compiling a workspace.
+Context deletion MUST use the same check context binding as the `checks` commands.
 
 The filesets module MUST use `llm_tool_cli.paths` for path processing, glob matching, and file enumeration.
 It MUST use shared capture validation during schema loading.

@@ -14,8 +14,10 @@ from llm_tool_cli.paths.errors import InvalidProjectPath
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
 
 from depmesh.check_records import (
+    delete_context,
     delete_records,
     delete_unconfigured_records,
+    list_contexts,
     mark_records,
     query_records,
     scan,
@@ -47,11 +49,13 @@ from depmesh.protocol.cells import (
     CheckRecordsCell,
     CheckScanCell,
     CheckSummaryCell,
+    ContextCell,
     DependenciesCell,
     FilesetCell,
     FilesetMembershipsCell,
     check_delete_cell,
     check_mark_cell,
+    context_delete_cell,
     relation_cells,
 )
 from depmesh.workspace import Workspace, workspace
@@ -261,6 +265,18 @@ def delete_unconfigured_checks() -> Result[None]:
     """Report removals for check names absent from the active configuration."""
     removed = delete_unconfigured_records().unwrap()
     return output.get().emit([check_delete_cell(removed)])
+
+
+@unwrap_to_error
+def list_check_contexts() -> Result[None]:
+    contexts = list_contexts().unwrap()
+    return output.get().emit([ContextCell(context=name, records=count) for name, count in contexts])
+
+
+@unwrap_to_error
+def delete_check_context() -> Result[None]:
+    removed = delete_context().unwrap()
+    return output.get().emit([context_delete_cell(removed)])
 
 
 @unwrap_to_error

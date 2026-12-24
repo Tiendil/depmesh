@@ -12,6 +12,7 @@ from llm_tool_cli.protocol.tests.helpers import cell_payloads
 
 from depmesh.checks.entities import (
     PENDING,
+    CheckContext,
     CheckDescription,
     CheckName,
     CheckRecordContext,
@@ -38,6 +39,7 @@ from depmesh.protocol.cells import (
     CheckRecordsCell,
     CheckScanCell,
     CheckSummaryCell,
+    ContextCell,
     DependenciesCell,
     FilesetCell,
     FilesetMembershipsCell,
@@ -47,6 +49,7 @@ from depmesh.protocol.cells import (
     _display_statuses,
     check_delete_cell,
     check_mark_cell,
+    context_delete_cell,
     relation_cells,
 )
 
@@ -451,6 +454,44 @@ class TestCheckDeleteCell:
                 "media_type": None,
                 "content": None,
                 "meta": {"type": "check_delete", "records_removed": count},
+            }
+        ]
+
+
+class TestContextCell:
+    def test_model_validate__rejects_journal_delivery(self) -> None:
+        with pytest.raises(pydantic.ValidationError, match="is_journal"):
+            ContextCell.model_validate({"context": "strict", "records": 1, "is_journal": True})
+
+    @pytest.mark.parametrize(
+        ("name", "display"),
+        [("strict", "strict"), (" padded ", '" padded "'), ("a\nb", r'"a\nb"'), ('"quoted"', r'"\"quoted\""')],
+    )
+    def test_render__quotes_ambiguous_names_only_for_text(self, name: str, display: str) -> None:
+        cell = ContextCell(context=CheckContext(name), records=RecordCount(2))
+
+        for protocol, separator in ((Protocol.human, ": "), (Protocol.llm, "=")):
+            lines = render_one(cell, protocol).splitlines()
+            assert f"context{separator}{display}" in lines
+            assert f"records{separator}2" in lines
+        assert cell_payloads([json.loads(render_one(cell, Protocol.automation))]) == [
+            {"type": "context", "context": name, "records": 2, "content": None}
+        ]
+
+
+class TestContextDeleteCell:
+    @pytest.mark.parametrize("count", [0, 3])
+    @pytest.mark.parametrize("protocol", list(Protocol))
+    def test_delivers_a_metadata_only_count_in_all_protocols(self, protocol: Protocol, count: int) -> None:
+        cell = context_delete_cell(RecordCount(count))
+
+        assert not cell.is_journal
+        assert payloads(cell.render(protocol)) == [
+            {
+                "kind": "context_delete",
+                "media_type": None,
+                "content": None,
+                "meta": {"type": "context_delete", "records_removed": count},
             }
         ]
 

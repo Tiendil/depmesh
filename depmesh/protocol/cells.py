@@ -13,6 +13,7 @@ from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutput
 from llm_tool_cli.protocol.output_cells.base import OutputCell
 
 from depmesh.checks.entities import (
+    CheckContext,
     CheckName,
     CheckRecordContext,
     CheckStatus,
@@ -235,6 +236,28 @@ def check_mark_cell(records_changed: RecordCount) -> ContentCell:
 
 def check_delete_cell(records_removed: RecordCount) -> ContentCell:
     return ContentCell(kind="check_delete", meta={"type": "check_delete", "records_removed": records_removed})
+
+
+class ContextCell(LogicCell):
+    is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
+    context: CheckContext
+    records: RecordCount
+
+    def render_human(self) -> list[OutputCell]:
+        return self._render(HumanOutputCell, _display_name(self.context))
+
+    def render_llm(self) -> list[OutputCell]:
+        return self._render(LLMOutputCell, _display_name(self.context))
+
+    def render_automation(self) -> list[OutputCell]:
+        return self._render(AutomationOutputCell, self.context)
+
+    def _render(self, cell_type: type[OutputCell], name: str) -> list[OutputCell]:
+        return [cell_type.build_meta(kind="context", type="context", context=name, records=self.records)]
+
+
+def context_delete_cell(records_removed: RecordCount) -> ContentCell:
+    return ContentCell(kind="context_delete", meta={"type": "context_delete", "records_removed": records_removed})
 
 
 class CheckRecordsCell(LogicCell):
