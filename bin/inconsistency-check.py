@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Coordinate specification checks for Donna with the working-tree Depmesh CLI.
 
-Both configured checks scan the full relation. The coordinator selects targets
-for this run and asks Depmesh for the frontier of their unresolved records.
+Both checks scan the full relation. Only incremental runs restrict the
+frontier to targets changed since a Git comparison base.
 """
 
 from __future__ import annotations
@@ -90,7 +90,7 @@ class Config:
 @dataclass(frozen=True, slots=True)
 class Run:
     config: Config
-    merge_base: str
+    merge_base: str | None
 
     @property
     def check(self) -> str:
@@ -100,10 +100,14 @@ class Run:
     def cache_dir(self) -> Path:
         # Docker mounts the repository. Pass the same relative directory to every CLI process.
         directory = self.config.runtime_dir / "depmesh" / self.check
-        if self.config.mode == Mode.INCREMENTAL:
+        if self.merge_base is not None:
             # The comparison base affects the verdict but is absent from Depmesh's record identity.
             return directory / self.merge_base
         return directory
+
+    def current_targets(self) -> set[str] | None:
+        """None includes every target. An empty diff includes none."""
+        return changed_targets(self.merge_base) if self.merge_base is not None else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,16 +180,26 @@ def load_config(mode: Mode | None) -> Config:
         directory = Path(settings["runtime_dir"])
         if directory.is_absolute() or ".." in directory.parts or not directory.parts:
             raise CheckerFailure("consistency.toml: runtime_dir must be a directory under the project root")
-        validator_prompt = settings["modes"][mode]["agent_validator"]["prompt"]["template"]
+        mode_settings = settings["modes"][mode]
+        validator_prompt = mode_settings["agent_validator"]["prompt"]["template"]
         reviewer = settings["agent_reviewer"]
+        reviewer_template = reviewer["prompt"]["template"]
+        if not isinstance(reviewer_template, str) or "{review_scope}" not in reviewer_template:
+            raise CheckerFailure("consistency.toml: agent_reviewer.prompt.template must include {review_scope}")
+        review_scope = mode_settings["review_scope"]
+        if not isinstance(review_scope, str) or not review_scope.strip():
+            raise CheckerFailure(f"consistency.toml: modes.{mode}.review_scope must be a nonempty string")
+        reviewer_prompt = reviewer_template.replace("{review_scope}", review_scope)
         return Config(
             mode=mode,
             runtime_dir=directory,
-            comparison_base_refs=string_list(settings["comparison_base_refs"], "comparison_base_refs"),
+            comparison_base_refs=(
+                string_list(settings["comparison_base_refs"], "comparison_base_refs") if mode == Mode.INCREMENTAL else ()
+            ),
             agent_jobs=positive_integer(settings["agent_jobs"], "agent_jobs"),
             launch_window_seconds=positive_integer(settings["launch_window_seconds"], "launch_window_seconds"),
             validator=load_agent(settings["agent_validator"], validator_prompt, reviewer=False),
-            reviewer=load_agent(reviewer, reviewer["prompt"]["template"], reviewer=True),
+            reviewer=load_agent(reviewer, reviewer_prompt, reviewer=True),
             criteria=string_list(settings["criteria"]["common"], "criteria.common"),
         )
     except (KeyError, TypeError, ValueError) as error:
@@ -213,11 +227,6 @@ def comparison_base(config: Config) -> str:
 
 
 def artifact(path: str) -> str:
-    if Path(path).is_absolute():
-        try:
-            path = Path(path).relative_to(PROJECT_ROOT).as_posix()
-        except ValueError as error:
-            raise CheckerFailure(f"File outside the project: {path}") from error
     relative = PurePosixPath(path.removeprefix("@/"))
     if relative.is_absolute() or ".." in relative.parts or not relative.parts:
         raise CheckerFailure(f"Invalid project file: {path!r}")
@@ -290,39 +299,6 @@ def query_targets(run: Run, targets: set[str], *args: str) -> list[dict[str, Any
     return cells
 
 
-def select_targets(run: Run, *, remember: bool, extra: tuple[str, ...] = ()) -> set[str]:
-    selected = set() if extra else changed_targets(run.merge_base)
-    if run.config.mode == Mode.INCREMENTAL:
-        return selected
-
-    # A full scan also queues files outside this workflow. Only strict runs and
-    # explicit requests add eligible targets to the remembered scope.
-    path = PROJECT_ROOT / run.config.runtime_dir / "strict-targets.json"
-    previous = set()
-    if path.exists():
-        saved = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(saved, list) or not all(isinstance(item, str) for item in saved):
-            raise CheckerFailure(f"Invalid strict target list: {path}")
-        previous.update(saved)
-
-    requested = {artifact(name) for name in extra}
-    targets = selected | previous | requested
-    if not remember:
-        return targets
-
-    # Keep targets of completed and blocked records, including missing files, while a pair still exists.
-    targets = {cell["target"] for cell in query_targets(run, targets, "--fields", "target")}
-    if invalid := requested - targets:
-        raise CheckerFailure(f"No strict check pair for: {', '.join(sorted(invalid))}")
-    if targets != previous:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(dir=path.parent) as directory:
-            pending = Path(directory) / path.name
-            pending.write_text(json.dumps(sorted(targets), ensure_ascii=False) + "\n", encoding="utf-8")
-            pending.replace(path)
-    return targets
-
-
 def unresolved_records(run: Run, cells: list[dict[str, Any]]) -> list[Record]:
     seen = set()
     records = []
@@ -356,16 +332,21 @@ def unresolved_records(run: Run, cells: list[dict[str, Any]]) -> list[Record]:
     return records
 
 
-def frontier(run: Run, targets: set[str]) -> list[Record]:
-    """Ask Depmesh for the full frontier within this run's target selection."""
-    cells = query_targets(run, targets, "--frontier", "--status", Status.PENDING, "--status", Status.INCONSISTENT)
+def frontier(run: Run, targets: set[str] | None) -> list[Record]:
+    """Ask Depmesh which unresolved records can run first."""
+    args = ("--frontier", "--status", Status.PENDING, "--status", Status.INCONSISTENT)
+    cells = checks(run, "query", *args) if targets is None else query_targets(run, targets, *args)
     return unresolved_records(run, cells)
 
 
 def prompt_for(run: Run, record: Record, agent: Agent, candidate: str | None) -> str:
-    diff = shlex.join(
-        ["git", "--no-pager", "--literal-pathspecs", "diff", run.merge_base, "--", record.target.removeprefix("@/")]
-    )
+    comparison = {}
+    if run.merge_base is not None:
+        diff = shlex.join(
+            ["git", "--no-pager", "--literal-pathspecs", "diff", run.merge_base, "--", record.target.removeprefix("@/")]
+        )
+        comparison["merge_base"] = run.merge_base
+        comparison["diff_command"] = f'GIT_EXTERNAL_DIFF="difft --display=inline --color=never --context=6" {diff}'
     fence = "`" * 3
     if candidate is not None:
         while fence in candidate:
@@ -378,10 +359,9 @@ def prompt_for(run: Run, record: Record, agent: Agent, candidate: str | None) ->
         relation_description=record.relation_description,
         source=record.source,
         target=record.target,
-        merge_base=run.merge_base,
-        diff_command=f'GIT_EXTERNAL_DIFF="difft --display=inline --color=never --context=6" {diff}',
         criteria="\n".join(f"- {item}" for item in run.config.criteria),
         validator_report=f"Validator candidate\n{fence}\n{candidate}\n{fence}" if candidate is not None else "",
+        **comparison,
     )
 
 
@@ -492,7 +472,7 @@ def assess(run: Run, record: Record, cancelled: Event) -> Decision | None:
 
 def record_decisions(run: Run, decisions: dict[Record, Decision]) -> bool:
     """Rescan before marking. Only unchanged, still-pending record IDs may receive results."""
-    if run.config.mode == Mode.INCREMENTAL and comparison_base(run.config) != run.merge_base:
+    if run.merge_base is not None and comparison_base(run.config) != run.merge_base:
         return False
 
     # Agents read live files. After an input changes we cannot tell which version they assessed.
@@ -582,10 +562,10 @@ def process_frontier(run: Run, ready: list[Record], jobs: int) -> ExitCode:
             cancelled.set()
 
     if stale:
-        print("The checked records or comparison base changed. Rescan before continuing.")
+        print("The assessment inputs changed. Rescan before continuing.")
         return ExitCode.CONTINUE_CYCLE
     if found:
-        refreshed = frontier(run, select_targets(run, remember=False))
+        refreshed = frontier(run, run.current_targets())
         findings = {record.record_id: record for record in refreshed if record.status == Status.INCONSISTENT}
         for record in ready:
             if record.record_id in findings:
@@ -611,7 +591,9 @@ def dismiss(run: Run, ready: list[Record], record_id: int, finding: str, reason:
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog=shlex.join(CHECKER),
-        description="Check changed artifacts against governing specifications using Depmesh records.",
+        description="Check artifacts against governing specifications using Depmesh records. "
+        "Incremental mode checks changes since the Git comparison base. "
+        "Strict mode checks every applicable pair independently of Git.",
     )
     parser.add_argument("--mode", choices=list(Mode), type=Mode, help="override consistency.toml for this invocation only")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -619,8 +601,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "frontier",
         help="refresh the cache and list targets with at least one ready record without starting Codex",
         description="Refresh the selected Depmesh cache and list targets with at least one ready record. "
-        "Preview includes records with missing files. It starts no Codex jobs, records no results "
-        "and leaves remembered strict targets unchanged.",
+        "Preview includes records with missing files. It starts no Codex jobs and records no results.",
     )
     cycle = commands.add_parser(
         "run-cycle",
@@ -630,13 +611,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "then wait for active jobs. Exit 0 when clear, 10 on a finding or 20 to repeat the cycle.",
     )
     cycle.add_argument("--agent-jobs", "--jobs", type=int, help="override the configured concurrency (default 20)")
-    enqueue = commands.add_parser(
-        "enqueue",
-        help="persist targets for strict runs (use --mode strict)",
-        description="Remember targets for later strict runs. Use --mode strict again on subsequent invocations "
-        "if consistency.toml selects incremental mode.",
-    )
-    enqueue.add_argument("files", metavar="PATH", nargs="+", help="project path or @/ artifact ID")
     resolve = commands.add_parser(
         "dismiss",
         help="rescan and dismiss the entire reported record using the printed command",
@@ -656,38 +630,31 @@ def execute(argv: list[str]) -> ExitCode:
     if args.command == "self-check":
         return self_check()
     config = load_config(args.mode)
-    if args.command == "enqueue" and config.mode != Mode.STRICT:
-        raise CheckerFailure("Use --mode strict enqueue PATH... to track targets outside the branch changes")
     jobs = config.agent_jobs
     if args.command == "run-cycle" and args.agent_jobs is not None:
         jobs = positive_integer(args.agent_jobs, "--agent-jobs")
 
-    run = Run(config, comparison_base(config))
+    run = Run(config, comparison_base(config) if config.mode == Mode.INCREMENTAL else None)
     print(f"mode: {config.mode}")
-    print(f"comparison base: {run.merge_base}")
+    if run.merge_base is not None:
+        print(f"comparison base: {run.merge_base}")
     print(f"check: {run.check}")
     print(f"cache directory: {run.cache_dir}")
     if args.command == "dismiss":
         positive_integer(args.record, "--record")
         if args.cache_dir != run.cache_dir:
-            print("Skipped dismissal. The original cache no longer matches the active mode and comparison base.")
+            print("Skipped dismissal. The original cache no longer matches the active cache.")
             return ExitCode.SUCCESS
 
     scan_records(run)
-    if args.command == "enqueue":
-        select_targets(run, remember=True, extra=tuple(args.files))
-        for filename in args.files:
-            print(f"Tracking {artifact(filename)} in strict mode.")
-        return ExitCode.SUCCESS
-
-    targets = select_targets(run, remember=args.command == "run-cycle")
+    targets = run.current_targets()
     ready = frontier(run, targets)
     if args.command == "dismiss":
         dismiss(run, ready, args.record, args.finding, args.reason)
         return ExitCode.SUCCESS
 
     files = sorted({record.target for record in ready})
-    print(f"requested targets: {len(targets)}")
+    print(f"requested targets: {len(targets) if targets is not None else 'all'}")
     print(f"frontier files: {len(files)}")
     print(f"frontier records: {len(ready)}")
     if args.command == "frontier":
@@ -729,7 +696,8 @@ def self_check() -> ExitCode:
             validator=simulated(strict.validator, "check_status", "inconsistent", "## Candidate"),
             reviewer=simulated(strict.reviewer, "review_status", "confirmed", "## Confirmed"),
         )
-        run = Run(config, comparison_base(config))
+        run = Run(config, None)
+        branch = Run(replace(load_config(Mode.INCREMENTAL), runtime_dir=root), "test-base")
         sample = Record(
             7, "@/a", "@/b", Status.PENDING, FileState.PRESENT, FileState.PRESENT, "governs", "rule", "check", None
         )
@@ -739,17 +707,22 @@ def self_check() -> ExitCode:
 
         class CoordinatorTests(TestCase):
             def test_modes_and_prompts(self) -> None:
-                other = replace(run, merge_base="different")
-                self.assertEqual(run.cache_dir, other.cache_dir)
-                incremental = replace(load_config(Mode.INCREMENTAL), runtime_dir=root)
-                branch = Run(incremental, run.merge_base)
+                self.assertEqual(run.cache_dir, root / "depmesh" / "strict_consistency")
                 self.assertNotEqual(branch.cache_dir, replace(branch, merge_base="different").cache_dir)
                 self.assertNotEqual(branch.cache_dir, run.cache_dir)
                 target = replace(sample, target="@/path with spaces")
-                prompt = prompt_for(branch, target, incremental.validator, None)
+                prompt = prompt_for(branch, target, branch.config.validator, None)
                 for text in (branch.check, branch.merge_base, sample.source, target.target, "-- 'path with spaces'"):
                     self.assertIn(text, prompt)
-                self.assertNotIn(run.merge_base, prompt_for(run, sample, config.validator, None))
+                review = prompt_for(branch, target, branch.config.reviewer, "## Candidate")
+                self.assertIn(branch.merge_base, review)
+                self.assertIn("## Candidate", review)
+                for agent, candidate in ((config.validator, None), (config.reviewer, "## Candidate")):
+                    prompt = prompt_for(run, target, agent, candidate)
+                    for text in (run.check, sample.source, target.target):
+                        self.assertIn(text, prompt)
+                    for text in ("comparison base", "git ", "difft", "changed hunk", "changed file"):
+                        self.assertNotIn(text, prompt.lower())
                 with self.assertRaises(CheckerFailure):
                     parse_response('{"check_status":"pending","report":""}', reviewer=False)
                 with self.assertRaises(CheckerFailure):
@@ -810,7 +783,7 @@ def self_check() -> ExitCode:
             def test_missing_records_advance_the_frontier_only_after_a_cycle(self) -> None:
                 project = root / "frontier"
                 project.mkdir()
-                local = replace(run, config=replace(config, runtime_dir=project))
+                local = replace(branch, config=replace(branch.config, runtime_dir=project))
                 path = project / "depmesh.toml"
                 path.write_text(
                     """version = 3
@@ -829,7 +802,7 @@ rules = [
     "a => b", "b => bridge", "bridge => c", "x => c", "outside => x",
     "missing => a", "missing => outside", "x => absent",
 ]
-[checks.strict_consistency]
+[checks.incremental_consistency]
 relation = "governs"
 statuses = ["inconsistent", "pending", "consistent", "skipped"]
 """,
@@ -841,6 +814,7 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                 with (
                     mock.patch.object(module, "DEPMESH", (*DEPMESH, "--config", str(path))),
                     mock.patch.object(module, "load_config", return_value=local.config),
+                    mock.patch.object(module, "comparison_base", return_value=local.merge_base),
                     mock.patch.object(module, "changed_targets", return_value=targets | {"@/unrelated"}) as changed,
                     mock.patch.object(module, "run_agent", side_effect=AssertionError("unexpected worker")),
                     redirect_stdout(StringIO()) as output,
@@ -849,7 +823,7 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                         self.assertEqual(execute(["frontier"]), ExitCode.SUCCESS)
                     files = [line for line in output.getvalue().splitlines() if line.startswith("- ")]
                     self.assertEqual(files, ["- @/a", "- @/absent"])
-                    self.assertFalse((project / "strict-targets.json").exists())
+                    changed.assert_called_once_with(local.merge_base)
                     self.assertFalse(any("mark" in call.args for call in invoke.call_args_list))
                     query, = [call for call in invoke.call_args_list if "query" in call.args]
                     self.assertEqual(query.args[query.args.index("--files-from") + 1], "-")
@@ -868,9 +842,6 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                     for cell in skipped:
                         self.assertIn("missing", cell["report"].lower())
 
-                    # Remember blocked and completed targets, excluding paths without a pair.
-                    changed.return_value = set()
-                    self.assertEqual(select_targets(local, remember=True), targets)
                     # The unselected bridge still carries precedence from b to c.
                     ready = frontier(local, targets | {"@/c"})
                     self.assertEqual([(r.source, r.target) for r in ready], [("@/a", "@/b"), ("@/x", "@/c")])
@@ -891,7 +862,7 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
 
             def test_empty_target_selection_never_queries_the_whole_check(self) -> None:
                 with mock.patch.object(module, "command", return_value="") as query:
-                    self.assertEqual(frontier(run, set()), [])
+                    self.assertEqual(frontier(branch, set()), [])
                     self.assertIn("--files-from", query.call_args.args)
                     self.assertEqual(query.call_args.kwargs["stdin"], "")
 
@@ -899,11 +870,11 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                 with mock.patch.object(module, "checks") as query:
                     for path in ("@/a\nb", "@/a\r"):
                         with self.assertRaises(CheckerFailure):
-                            frontier(run, {path})
+                            frontier(branch, {path})
                     query.assert_not_called()
 
             def test_frontier_rejects_invalid_records(self) -> None:
-                cell = record_cell(sample)
+                cell = record_cell(sample, check=branch.check)
                 for cells in (
                     [cell, cell],
                     [dict(cell, check="other")],
@@ -914,29 +885,9 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                 ):
                     with self.subTest(cells=cells), mock.patch.object(module, "checks", return_value=cells):
                         with self.assertRaises(CheckerFailure):
-                            frontier(run, {sample.target})
-
-            def test_selection(self) -> None:
-                local = replace(run, config=replace(config, runtime_dir=root / "selection"))
-                with (
-                    mock.patch.object(module, "changed_targets", return_value={sample.target}) as changed,
-                    mock.patch.object(module, "checks", return_value=[{"target": "@/other"}]) as query,
-                ):
-                    self.assertEqual(select_targets(local, remember=True, extra=("other",)), {"@/other"})
-                    changed.assert_not_called()
-                    self.assertEqual(select_targets(local, remember=False), {sample.target, "@/other"})
-                    with self.assertRaises(CheckerFailure):
-                        select_targets(local, remember=True, extra=("unknown",))
-                    query.return_value = [{"target": "@/unexpected"}]
-                    with self.assertRaises(CheckerFailure):
-                        select_targets(local, remember=True)
-                    query.return_value = [{"target": sample.target}]
-                    self.assertEqual(select_targets(local, remember=True), {sample.target})
-                    changed.return_value = set()
-                    self.assertEqual(select_targets(local, remember=False), {sample.target})
+                            frontier(branch, {sample.target})
 
             def test_stale_dismissals(self) -> None:
-                branch = Run(replace(config, mode=Mode.INCREMENTAL), run.merge_base)
                 finding = replace(sample, status=Status.INCONSISTENT, report="## Original")
                 args = [
                     "--mode", "incremental", "dismiss", "--record", str(finding.record_id),
@@ -987,7 +938,6 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                     update.assert_called_once_with(run, [sample, second], decision)
 
             def test_changed_merge_base_prevents_incremental_marking(self) -> None:
-                branch = Run(replace(config, mode=Mode.INCREMENTAL), run.merge_base)
                 with (
                     mock.patch.object(module, "comparison_base", return_value="changed"),
                     mock.patch.object(module, "checks") as invoke,
@@ -1012,14 +962,13 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                     mock.patch.object(module, "assess", return_value=finding),
                     mock.patch.object(module, "scan_records"),
                     mock.patch.object(module, "checks", return_value=[record_cell(sample)]),
-                    mock.patch.object(module, "select_targets", return_value={sample.source, sample.target}),
                     mock.patch.object(module, "frontier", return_value=[upstream]) as refresh,
                     mock.patch.object(module, "mark", return_value=True) as update,
                     redirect_stdout(StringIO()),
                 ):
                     self.assertEqual(process_frontier(run, [sample], 1), ExitCode.CONTINUE_CYCLE)
                     update.assert_called_once_with(run, [sample], finding)
-                    refresh.assert_called_once_with(run, {sample.source, sample.target})
+                    refresh.assert_called_once_with(run, None)
 
             def test_reports_the_first_still_ready_finding_with_its_current_report(self) -> None:
                 second = replace(sample, record_id=8, source="@/other")
@@ -1028,7 +977,6 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                 with (
                     mock.patch.object(module, "assess", return_value=Decision(Status.INCONSISTENT, "## Original")),
                     mock.patch.object(module, "record_decisions", return_value=True),
-                    mock.patch.object(module, "select_targets", return_value={sample.target}),
                     mock.patch.object(module, "frontier", return_value=[second_finding, first_finding]),
                     redirect_stdout(StringIO()) as output,
                 ):
@@ -1060,10 +1008,33 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                         process_frontier(run, queue, 1)
                     self.assertEqual(agent.call_count, 2)
 
-            def test_cli_cycle(self) -> None:
-                # Use one real pair, independent of which targets changed on this branch.
+            def test_strict_cycle_without_git(self) -> None:
+                project = root / "strict"
+                project.mkdir()
+                path = project / "depmesh.toml"
+                path.write_text(
+                    """version = 3
+[filesets]
+rules = "@/rules.md"
+app = "@/app.py"
+[relations.governs]
+reverse_id = "governed_by"
+rules = ["rules => app"]
+[checks.strict_consistency]
+relation = "governs"
+statuses = ["inconsistent", "pending", "consistent", "skipped"]
+""",
+                    encoding="utf-8",
+                )
+                (project / "rules.md").touch()
+                (project / "app.py").touch()
+                self.enterContext(mock.patch.object(module, "DEPMESH", (*DEPMESH, "--config", str(path))))
+                self.enterContext(mock.patch.object(module, "PROJECT_ROOT", project.resolve()))
+                self.enterContext(mock.patch.object(module, "load_config", return_value=config))
+                self.enterContext(mock.patch.object(module, "comparison_base", side_effect=AssertionError("Git base")))
+                self.enterContext(mock.patch.object(module, "changed_targets", side_effect=AssertionError("Git diff")))
                 scan_records(run)
-                pair, = frontier(run, {"@/README.md"})
+                pair, = frontier(run, None)
                 rejected = simulated(config.reviewer, "review_status", "rejected", "## Rejected")
                 check = replace(run, config=replace(config, reviewer=rejected))
                 result = assess(check, pair, Event())
@@ -1076,25 +1047,31 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                         code = execute(list(args))
                     return code, output.getvalue()
 
-                with (
-                    mock.patch.object(module, "load_config", return_value=config),
-                    mock.patch.object(module, "changed_targets", return_value=set()),
-                ):
-                    self.assertEqual(invoke("--mode", "strict", "enqueue", pair.target)[0], ExitCode.SUCCESS)
-                    code, text = invoke("--mode", "strict", "run-cycle", "--jobs", "1")
-                    self.assertEqual(code, ExitCode.INCONSISTENCY_FOUND)
-                    self.assertIn(f"record ID: {pair.record_id}", text)
-                    self.assertIn("## Candidate", text)
-                    self.assertIn("## Confirmed", text)
-                    with mock.patch.object(module, "assess", side_effect=AssertionError("unexpected worker")):
-                        self.assertEqual(invoke("--mode", "strict", "run-cycle"), (code, text))
-                        prefix = "dismiss command: "
-                        command_line = next(line[len(prefix):] for line in text.splitlines() if line.startswith(prefix))
-                        command_args = shlex.split(command_line)
-                        self.assertEqual(command_args[:len(CHECKER)], list(CHECKER))
-                        args = command_args[len(CHECKER):]
-                        self.assertEqual(invoke(*args, "--reason", "Reviewed")[0], ExitCode.SUCCESS)
-                        self.assertEqual(invoke("--mode", "strict", "run-cycle")[0], ExitCode.SUCCESS)
+                with mock.patch.object(module, "command", wraps=command) as commands:
+                    code, preview = invoke("--mode", "strict", "frontier")
+                self.assertEqual(code, ExitCode.SUCCESS)
+                self.assertIn("- @/app.py", preview)
+                self.assertNotIn("comparison base", preview)
+                query, = [call for call in commands.call_args_list if "query" in call.args]
+                self.assertNotIn("--files-from", query.args)
+                self.assertNotIn("--match", query.args)
+                self.assertIn("--frontier", query.args)
+                self.assertIn("pending", query.args)
+                self.assertIn("inconsistent", query.args)
+                code, text = invoke("--mode", "strict", "run-cycle", "--jobs", "1")
+                self.assertEqual(code, ExitCode.INCONSISTENCY_FOUND)
+                self.assertIn(f"record ID: {pair.record_id}", text)
+                self.assertIn("## Candidate", text)
+                self.assertIn("## Confirmed", text)
+                with mock.patch.object(module, "assess", side_effect=AssertionError("unexpected worker")):
+                    self.assertEqual(invoke("--mode", "strict", "run-cycle"), (code, text))
+                    prefix = "dismiss command: "
+                    command_line = next(line[len(prefix):] for line in text.splitlines() if line.startswith(prefix))
+                    command_args = shlex.split(command_line)
+                    self.assertEqual(command_args[:len(CHECKER)], list(CHECKER))
+                    args = command_args[len(CHECKER):]
+                    self.assertEqual(invoke(*args, "--reason", "Reviewed")[0], ExitCode.SUCCESS)
+                    self.assertEqual(invoke("--mode", "strict", "run-cycle")[0], ExitCode.SUCCESS)
                 cell, = checks(run, "query", "--record", str(pair.record_id))
                 self.assertEqual((cell["status"], cell["report"]), ("consistent", "Reviewed"))
 

@@ -2,6 +2,7 @@
 version = 2
 mode = "incremental"
 runtime_dir = ".session/inconsistency-check"
+# Only incremental runs need a Git comparison base.
 comparison_base_refs = ["main", "origin/main"]
 
 # Each job runs a validator and, for a candidate finding, an independent reviewer.
@@ -12,18 +13,16 @@ agent_jobs = 20
 launch_window_seconds = 300
 
 # Both modes scan the full check. Depmesh selects the frontier of pending and
-# inconsistent records for the selected targets, following specifications first.
+# inconsistent records in scope, following specifications first.
 # A cycle marks a pending pair as skipped if either file was missing at scan time.
 # It runs no agents for that pair. A file that disappears during assessment
 # requires a fresh scan before the coordinator can record a result.
 # Independent records for a single target can become ready in different cycles.
-# Incremental runs assess changed targets and keep separate results per Git merge base.
-# Strict runs remember targets while they have a pair, even when blocked or skipped.
-# To include a target outside the diff, use
-# mise run check:consistency -- --mode strict enqueue @/path/to/artifact
-# Preview with mise run check:consistency -- --mode strict frontier. This refreshes
-# the cache without recording results or changing the remembered targets.
-# The flag applies to one command. Donna uses the mode setting above for every cycle.
+# Incremental runs assess changes to targets and keep separate results per Git merge base.
+# Strict runs assess every applicable pair using the current files, independently of Git.
+# Preview with mise run check:consistency -- --mode strict frontier. This refreshes the
+# cache without recording results or starting agents. The flag applies to one command.
+# Donna uses the mode setting above for every cycle.
 
 # Both agents run read-only. Codex reads the prompt from stdin and writes the
 # structured response to a separate file for each record and role.
@@ -90,19 +89,19 @@ Check description: {check_description}
 Relation: {relation}
 Relation description: {relation_description}
 
-Changed file (target): {target}
+Target artifact: {target}
 Governing specification (related file, source): {source}
-Comparison base: {merge_base}
+
+{review_scope}
 
 {validator_report}
 
 Review instructions:
 - Follow the repository's agent instructions while gathering evidence.
-- Independently read the current files in full. Inspect changes with difft as described in AGENTS.md.
+- Independently read the current files in full.
 - Review only the reported candidate. Do not turn this into a broad audit or introduce unrelated findings.
-- Verify that the cited related-file rule applies and the claimed contradiction follows. In incremental mode, verify the cited changed hunk.
+- Verify that the cited related-file rule applies and the claimed contradiction follows.
 - If evidence encountered while reviewing the reported candidate exposes genuinely conflicting applicable specifications or unclear precedence, do not broaden the review or choose an interpretation. Reject the candidate and use a `## Ambiguous specification` report that identifies the conflict and required human clarification.
-- Apply the active mode's scope. In `incremental` mode, reject findings that are pre-existing, unrelated to changed hunks, or only made visible by nearby edits. In `strict` mode, a real contradiction may be confirmed even when pre-existing.
 - Consider the whole design before confirming. In particular, check natural module ownership, dependency direction, duplicated definitions, unnecessary abstractions, and whether the implied fix would improve rather than merely rearrange the architecture.
 - Confirm only a clear, actionable inconsistency whose correction is justified by the governing artifact and improves overall consistency.
 - Reject candidates that are ambiguous, speculative, non-actionable, based on an inapplicable rule, or likely to cause unnecessary refactoring or a worse design.
@@ -135,8 +134,10 @@ common = [
   "The implementation or artifact must follow the governing specification's behavior and public contract.",
   "Follow AGENTS.md. Use `mise run depmesh:cli -- -p llm dependencies @/path/to/artifact` from the project root for dependency queries.",
   "No stale names, missing cases, contradictory defaults, or incompatible examples.",
-  "Prefer issues introduced by or made actionable by the current work scope over pre-existing whole-file issues.",
 ]
+
+[modes.strict]
+review_scope = "Assess the candidate against the entire target and its specification. A pre-existing contradiction can be valid."
 
 [modes.strict.agent_validator.prompt]
 template = """
@@ -147,7 +148,7 @@ Check description: {check_description}
 Relation: {relation}
 Relation description: {relation_description}
 
-Changed file (target): {target}
+Target artifact: {target}
 
 Governing specification (related file, source): {source}
 
@@ -155,7 +156,7 @@ Instructions:
 - Read the files in full from the workspace.
 - You may read additional project files when necessary.
 - Do not edit files.
-- Report any inconsistency between the changed file and related file, even if it appears pre-existing.
+- Report any inconsistency between the target and its governing specification, including pre-existing contradictions.
 - If an operational problem prevents the assessment, return `check_status: "failed"` and explain the blocker in `report`.
 - For a consistent pair, `report` MUST be an empty string.
 - For an inconsistent pair, include at least one Markdown heading starting with `## ` in `report`.
@@ -163,6 +164,13 @@ Instructions:
 
 Consistency criteria:
 {criteria}
+"""
+
+[modes.incremental]
+review_scope = """
+Comparison base: {merge_base}
+Inspect changes with `{diff_command}` and verify that the cited changed hunk introduced the contradiction.
+Reject findings that are pre-existing, unrelated to changed hunks, or only made visible by nearby edits.
 """
 
 [modes.incremental.agent_validator.prompt]

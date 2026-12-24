@@ -7,9 +7,12 @@ vars.consistency_check_stdout.type = "string"
 vars.consistency_check_stderr.type = "string"
 ```
 
-Check changed artifacts against their governing specifications using Depmesh from the working tree.
+Check artifacts against their governing specifications using Depmesh from the working tree.
+Donna reads `mode` from `consistency.toml` each cycle. Use `mode = "incremental"` to check changes since the Git comparison base.
+Set `mode = "strict"` to check every applicable pair independently of Git.
 The workflow runs up to 20 concurrent Codex checks by default and repeats after each fix or dismissal.
-Preview files with at least one ready record using `mise run check:consistency -- frontier` without starting Codex.
+Preview ready targets without starting Codex using `mise run check:consistency -- frontier`.
+Use `mise run check:consistency -- --mode strict frontier` for a one-time strict preview. It leaves Donna’s mode unchanged.
 
 ## Run Consistency Cycle
 
@@ -32,10 +35,14 @@ timeout = 7800
 mise run check:consistency -- run-cycle
 ```
 
-Each cycle uses the mode in `consistency.toml`. A `--mode strict enqueue` command remembers targets for strict runs only.
-Preview them with `mise run check:consistency -- --mode strict frontier`. A preview refreshes the cache and lists target paths, including those with ready records for missing files.
-It starts no agents, records no results and leaves remembered strict targets unchanged.
-Depmesh selects the frontier of pending and inconsistent records for the selected targets. Other records for a listed file may still depend on earlier work.
+Each cycle uses the mode in `consistency.toml` and scans the entire check.
+
+- In `incremental` mode, the coordinator selects targets changed since the Git comparison base and checks for contradictions introduced by those changes.
+- In `strict` mode, the coordinator includes every pair, even when neither file has changed. Depmesh reuses results for matching file versions.
+
+Preview strict mode with `mise run check:consistency -- --mode strict frontier`. The override applies only to that command.
+A preview refreshes the cache and lists target paths, including those with ready records for missing files. It starts no agents and records no results.
+Depmesh selects the frontier of pending and inconsistent records in scope. Other records for a listed file may still depend on earlier work.
 When either file was missing at scan time, the coordinator marks the pending record `skipped` with a reason and runs no agents for that pair.
 The next frontier excludes skipped records, so dependent pairs can become ready.
 If a file disappears during assessment, the coordinator requests another cycle. An agent failure with both files still present goes to the failure action.
@@ -76,11 +83,11 @@ mise run depmesh:cli -- -p llm dependencies '<source>' '<target>'
 ```
 
 Read both artifacts in full. Verify which cited requirements apply to the target.
-Use the mode and comparison base reported by the checker.
+Use the mode reported by the checker.
 
-- In `incremental` mode, use difft to verify that a changed hunk in the target introduced the contradiction relative to that base.
+- In `incremental` mode, use difft to verify that a changed hunk in the target introduced the contradiction relative to the reported comparison base.
   If Git shows the whole file as added, check the project-wide name-status diff with `--find-renames`. For a rename, include both paths in the Git diff and verify what the move or edits introduced.
-- In `strict` mode, a pre-existing contradiction can also be valid.
+- In `strict` mode, assess the current files in full. A pre-existing contradiction can also be valid.
 
 If the files or the applicable relation have changed since the report, return to the cycle for a fresh scan.
 

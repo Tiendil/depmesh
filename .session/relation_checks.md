@@ -48,10 +48,11 @@ The script continues to coordinate external agents and Donna manages the loop fo
 
 ### Selecting and assessing the frontier
 
-Scan the full check so records outside the selected targets still connect related pairs.
-Pass the target paths to `checks query --files-from - --match target --status pending --status inconsistent --frontier`.
-Remember strict targets independently of the frontier while they have a current pair, including blocked and completed pairs.
-Previewing the frontier refreshes the cache without recording results, starting agents or changing remembered targets.
+Scan the full check and request the frontier with `checks query --status pending --status inconsistent --frontier` for that check.
+In strict mode, include all pairs and assess the current files in full, independently of Git.
+In incremental mode, add `--files-from - --match target` to the query and supply the targets changed since the Git comparison base.
+Records outside those targets still connect related pairs.
+Previewing the frontier refreshes the cache without recording results or starting agents.
 
 The coordinator marks a pending record `skipped` with an explanation if either file was missing at scan time.
 Both consistency checks declare this custom result status.
