@@ -240,6 +240,25 @@ Suppose a check follows `a → b → c → d` in that direction. The first and l
 
 Depmesh applies the requested or default order and the limit after finding the frontier. The query leaves the queue unchanged. To mark only the returned records, repeat `--record` with their IDs.
 
+### Handle a Missing File on the Frontier
+
+Suppose a check named `review` allows the custom status `skipped` and follows `rules.md → guide.md → app.py`. Both pairs are pending. The scan found `rules.md` missing.
+
+```bash
+depmesh -p llm checks query --check review --status pending --frontier
+```
+
+Only the first pair is ready. Its source appears as `@/rules.md (missing)`. Automation reports `source_state` as `missing`.
+
+If your policy allows skipping this pair and its record ID is 21, record the reason and request the frontier again.
+
+```bash
+depmesh -p llm checks mark skipped --check review --record 21 --status pending --report "The source file was missing."
+depmesh -p llm checks query --check review --status pending --frontier
+```
+
+The pending frontier now contains `guide.md → app.py`. Adding `--status skipped` to that query would include the first pair as unresolved again, so only that pair would appear. If `rules.md` appears, scan again to check the new file versions.
+
 ## Record a Result or Requeue Work
 
 Use `checks mark` after a checker completes an assessment. Supply the new status after `mark`. Use `--status` to restrict the update to records with a particular previous status.

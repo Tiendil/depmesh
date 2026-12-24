@@ -13,11 +13,16 @@ launch_window_seconds = 300
 
 # Both modes scan the full check. Depmesh selects the frontier of pending and
 # inconsistent records for the selected targets, following specifications first.
+# A cycle marks a pending pair as skipped if either file was missing at scan time.
+# It runs no agents for that pair. A file that disappears during assessment
+# requires a fresh scan before the coordinator can record a result.
 # Independent records for a single target can become ready in different cycles.
 # Incremental runs assess changed targets and keep separate results per Git merge base.
-# Strict runs also assess previously tracked targets. To include a target outside the diff, use
+# Strict runs remember targets while they have a pair, even when blocked or skipped.
+# To include a target outside the diff, use
 # mise run check:consistency -- --mode strict enqueue @/path/to/artifact
-# Preview with mise run check:consistency -- --mode strict frontier.
+# Preview with mise run check:consistency -- --mode strict frontier. This refreshes
+# the cache without recording results or changing the remembered targets.
 # The flag applies to one command. Donna uses the mode setting above for every cycle.
 
 # Both agents run read-only. Codex reads the prompt from stdin and writes the

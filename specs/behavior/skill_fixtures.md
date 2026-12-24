@@ -46,6 +46,7 @@ Usage MUST describe:
 - how to [select stored records directly](./cli.md#direct-file-selection) by paths, directory, named selector or standard input and choose a policy for canonical endpoints.
 - which base directory applies to each input, how missing paths and empty file lists affect matches, and when standard input can supply a report.
 - how to request the [frontier](./check_records.md#frontier), choose which records count as unresolved and interpret dependencies through nonmatching records.
+- how a caller can record a configured result for a pair with a missing file and how the status filter affects the next frontier.
 - how to interpret canonical endpoints, stored file states and record IDs in query results.
 - how to specify a duration for [result age](./check_records.md#result-age) and preview and delete obsolete results older than that duration.
 - how to preview a selection, mark results with optional reports, interpret the changed count and return records to the queue.

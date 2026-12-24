@@ -184,6 +184,12 @@ In the canonical direction the pending frontier contains only `(a, b)`.
 Even if `(c, d)` entered the queue first, a pending frontier query with a limit of one returns `(a, b)`.
 If the middle pair has no current record, both pending records are on the frontier.
 
+**Example:** A check in the canonical direction allows the custom result status `skipped`.
+The pending pairs are `(a, b)` and `(b, c)`, and file `a` was missing at scan time.
+The pending frontier contains only `(a, b)`.
+If the caller marks that record `skipped`, the pending frontier advances to `(b, c)`.
+A query that includes both `pending` and `skipped` still returns only `(a, b)` on its frontier.
+
 ### Processing order
 
 The default processing order depends on the records remaining after selection and any frontier restriction.

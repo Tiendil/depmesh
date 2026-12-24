@@ -45,14 +45,18 @@ Each change that affects these tools MUST include the corresponding updates to t
 As the CLI takes over discovery, queue management and result storage, the checker MUST use the available commands and retire the corresponding local logic.
 The script continues to coordinate external agents and Donna manages the loop for resolving findings and checking the changes again.
 
-### Next integration step
+### Selecting and assessing the frontier
 
-After each full scan, use `checks query --fields` to retrieve only the values needed to verify the scan and select eligible records.
-Keep target selection and the exclusion of pairs with missing endpoints in the coordinator.
-Apply both restrictions before requesting the frontier of pending and inconsistent records.
-Fetch full records and reports only for that frontier.
-Update the coordinator's self-checks to verify that the same records remain eligible and stale results are skipped.
-This step uses the existing Depmesh CLI and requires no changes to Depmesh specifications.
+Scan the full check so records outside the selected targets still connect related pairs.
+Pass the target paths to `checks query --files-from - --match target --status pending --status inconsistent --frontier`.
+Remember strict targets independently of the frontier while they have a current pair, including blocked and completed pairs.
+Previewing the frontier refreshes the cache without recording results, starting agents or changing remembered targets.
+
+The coordinator marks a pending record `skipped` with an explanation if either file was missing at scan time.
+Both consistency checks declare this custom result status.
+The coordinator runs agents only for pending records with both files present.
+Before recording decisions, rescan and verify that the same records remain pending on the selected frontier.
+If a file disappears during assessment, discard the stale decision and repeat the cycle.
 
 ## CLI
 

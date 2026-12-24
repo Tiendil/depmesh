@@ -164,9 +164,9 @@ rules = [
 [checks.incremental_consistency]
 relation = "governs"
 description = "Check for inconsistencies introduced by the current changes."
-statuses = ["inconsistent", "pending", "consistent"]
+statuses = ["inconsistent", "pending", "consistent", "skipped"]
 
 [checks.strict_consistency]
 relation = "governs"
 description = "Check for all inconsistencies between an artifact and its specification."
-statuses = ["inconsistent", "pending", "consistent"]
+statuses = ["inconsistent", "pending", "consistent", "skipped"]

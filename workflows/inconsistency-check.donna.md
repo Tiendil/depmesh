@@ -33,9 +33,20 @@ mise run check:consistency -- run-cycle
 ```
 
 Each cycle uses the mode in `consistency.toml`. A `--mode strict enqueue` command remembers targets for strict runs only.
-Preview them with `mise run check:consistency -- --mode strict frontier`. A preview refreshes the selected cache without starting agents.
+Preview them with `mise run check:consistency -- --mode strict frontier`. A preview refreshes the cache and lists target paths, including those with ready records for missing files.
+It starts no agents, records no results and leaves remembered strict targets unchanged.
 Depmesh selects the frontier of pending and inconsistent records for the selected targets. Other records for a listed file may still depend on earlier work.
+When either file was missing at scan time, the coordinator marks the pending record `skipped` with a reason and runs no agents for that pair.
+The next frontier excludes skipped records, so dependent pairs can become ready.
+If a file disappears during assessment, the coordinator requests another cycle. An agent failure with both files still present goes to the failure action.
+The next scan can reuse a skip for unchanged inputs or queue a new assessment when a file appears.
 When the launch window closes, the checker finishes active jobs and returns control to Donna for a fresh scan.
+
+To see which file was missing or read the recorded reason after a cycle, use the cache directory, check name and target path printed by the preview.
+
+```sh
+mise run depmesh:cli -- -p llm --cache-dir '<cache>' checks query --check '<check>' --target '<target>'
+```
 
 ## Resolve a Reported Issue
 
