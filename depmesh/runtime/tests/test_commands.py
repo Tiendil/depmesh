@@ -575,8 +575,12 @@ class TestMarkChecks:
             ("@/src/b.py", "failed", "details"),
         ]
 
-    def test_no_matches_emit_a_zero_count(self, project: PathInput, collected_output: CollectingEmitter) -> None:
-        commands.mark_checks(PENDING, cwd=project).unwrap()
+    @pytest.mark.parametrize("if_current", [False, True])
+    def test_no_matches_emit_a_zero_count(
+        self, project: PathInput, collected_output: CollectingEmitter, if_current: bool
+    ) -> None:
+        record_ids = [RecordId(17)] if if_current else []
+        commands.mark_checks(PENDING, cwd=project, if_current=if_current, record_ids=record_ids).unwrap()
 
         (cell,) = collected_output.cells
         assert cell.model_dump()["meta"] == {"type": "check_mark", "records_changed": 0}

@@ -49,6 +49,7 @@ from depmesh.cli.entities import (
     FieldsOption,
     FilesFromOption,
     FrontierOption,
+    IfCurrentOption,
     LimitOption,
     MatchOption,
     ModeOption,
@@ -381,6 +382,7 @@ def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
     record: RecordOption = None,
     older_than: OlderThanOption = None,
     all_records: AllRecordsOption = False,
+    if_current: IfCurrentOption = False,
     report: ReportOption = None,
 ) -> None:
     """Record a result or requeue current records without scanning files.
@@ -390,9 +392,12 @@ def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
     Use pending to requeue completed records and remove their reports.
     Only current records can be requeued. Use --record ID to give an obsolete pending record a late result.
     Preview these records with checks query --outdated --status pending. They stay obsolete after marking.
+    Add --if-current --status pending to update only the IDs that are still current and pending.
     All changes succeed or fail together.
     """
     with _check_command_context(context, check_context) as cwd:
+        if if_current and not record:
+            Err([cli_errors.InvalidArguments(reason="--if-current requires at least one --record ID.")]).unwrap()
         if new_status == PENDING and report:
             Err([cli_errors.InvalidArguments(reason="A pending record cannot have a report. Omit --report.")]).unwrap()
         if files_from and report and "-" in report:
@@ -421,6 +426,7 @@ def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
             CheckStatus(new_status),
             cwd=cwd,
             report=result_report,
+            if_current=if_current,
             selection=selection,
             check_names=check or (),
             relation_filters=relation or (),

@@ -130,7 +130,7 @@ A change between current and obsolete MUST NOT count as a removal or creation on
 
 Record filters MUST select each matching [visible record](#visibility-and-currency) once, including records from earlier scans.
 Summaries MUST select only current records.
-Result updates MUST select current records and allow [late results by record ID](#recording-results).
+Result updates MUST select current records and, by default, allow [late results by record ID](#recording-results).
 Queries and filtered deletions MUST select current records by default and only obsolete records when explicitly requested.
 An obsolete selection MAY match several pending or completed records for the same check and canonical pair, each with a different record identity.
 Selection MUST NOT discover relation pairs, observe file versions or run checkers.
@@ -267,12 +267,19 @@ Omitting a field from the output MUST NOT prevent filtering or ordering by that 
 
 A result update MUST apply one requested status to all [selected records](#record-selection).
 It MUST determine the matches using the stored values before the update.
-An update MUST consider an obsolete record only when the caller explicitly supplies its record ID, the record is pending and the requested status is a result.
-Every explicitly requested ID MUST identify a visible record eligible under these rules, even when other filters exclude it.
-All supplied filters MUST still apply to eligible records.
 An update MUST preserve whether each record is current or obsolete.
+
+By default, an update MUST consider an obsolete record only when the caller explicitly supplies its record ID, the record is pending and the requested status is a result.
+Every explicitly requested ID MUST identify a visible record eligible under these rules, even when other filters exclude it.
+An ineligible ID MUST fail the entire default update.
+
+The caller MAY restrict an update by ID to current records.
+In that case, the update MUST select exactly the records a query of current records with the same filters would return.
+An absent, hidden or obsolete ID MUST match nothing without preventing other matches.
+The update MUST succeed with zero changes if no IDs match.
+
 The requested status MUST belong to the [configured statuses](./config.md#check-definitions) of every check with a matching record.
-An invalid ID or disallowed status MUST fail the entire update.
+A disallowed status MUST fail the entire update.
 
 For a completed assessment, a supplied report MUST replace the report on every match, including when the supplied text is empty.
 Omitting the report MUST preserve each record's own report, even when the status changes.
@@ -290,8 +297,9 @@ If selection, validation or persistence fails, the records, reports and queue or
 
 **Example:** A checker starts assessing record 17.
 A scan observes a new target version, retains record 17 as obsolete and queues record 18.
-Recording a result for 17 leaves 18 pending and removes 17 from consideration for automatic cleanup.
+By default, recording a result for 17 leaves 18 pending and removes 17 from consideration for automatic cleanup.
 A scan that observes the original inputs again reuses 17 and its result.
+If the checker restricts the update for 17 to current records instead, the update changes zero records and both remain pending.
 
 **Example:** Records 1 and 2 have results and records 3 and 4 are pending in that order.
 Marking records 2, 3 and 1 as pending changes two records and produces the queue 3, 4, 1, 2.

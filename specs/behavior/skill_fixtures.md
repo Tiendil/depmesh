@@ -52,6 +52,7 @@ Usage MUST describe:
 - how to specify a duration for [result age](./check_records.md#result-age) and preview and delete obsolete results older than that duration.
 - how to preview a selection, mark results with optional reports, interpret the changed count and return records to the queue.
 - how to record a late result by ID and inspect it separately from the current record.
+- how to use `--if-current` after a scan, combine it with a status filter and interpret skipped IDs in a batch.
 - how to preview and delete current or obsolete records, interpret the removal count and prevent reuse of a deleted result.
 - which records `checks delete --unconfigured` removes, including when a check is temporarily absent.
 - how to use the required `--context` on every check command and how contexts isolate records within a project and cache.

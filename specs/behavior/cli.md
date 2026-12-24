@@ -449,15 +449,21 @@ With `--fields record_id,target`, the same query returns only the two requested 
 
 ### Mark check records
 
-`checks mark STATUS` MUST [update results](./check_records.md#recording-results) for visible current records and accept late results for visible obsolete pending records by explicit `--record` ID.
-The caller MUST be able to use the same command whether the pending record is current or obsolete.
-The command MUST reject explicitly named obsolete records that already have a result and attempts to requeue obsolete records.
+`checks mark STATUS` MUST [update results](./check_records.md#recording-results) for visible current records.
+By default, the command MUST also accept late results for visible obsolete pending records by explicit `--record` ID.
+Without `--if-current`, the command MUST reject ineligible IDs, including attempts to update an obsolete result or requeue an obsolete record.
+
+The mark-only flag `--if-current` MUST restrict the update to matching current records in the selected context.
+The command MUST skip all other IDs, including obsolete pending records, without failing the batch.
+It MUST reject `--if-current` without at least one `--record` as an argument error before reading standard input or starting a selector.
+The flag MUST NOT imply a status filter or trigger a scan.
+
 The positional `STATUS` MUST be a nonempty new status.
 The `--status` filter MUST match the stored status before the update.
 The command MUST require at least one [record filter](#check-record-filters) or `--all`.
 An explicit mode alone MUST count as a filter.
 `--all` alone MUST select all visible current records.
-When combined with filters, `--all` MUST leave their selection unchanged, including eligibility for late results by record ID.
+When combined with filters, `--all` MUST leave their selection unchanged and respect `--if-current`.
 The command MUST reject `--all` with `--mode` and MUST NOT accept `--limit`.
 
 `--report TEXT` MUST supply the same text to every matching record.
@@ -472,6 +478,7 @@ Its `records_changed` field MUST count the records whose status or report change
 
 **Example:** If record 17 is current and pending and its check allows `failed`, `depmesh -p automation checks mark failed --context local --record 17 --status pending --report "Missing validation"` returns the following acknowledgement.
 Repeating the command while the record is current returns `records_changed` equal to zero because the record is now failed.
+Adding `--if-current` to the original command also returns zero if a scan made record 17 obsolete before the first update.
 
 ```jsonl
 {"content":null,"id":"<id-1>","records_changed":1,"type":"check_mark"}

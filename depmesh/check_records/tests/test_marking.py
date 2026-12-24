@@ -111,6 +111,25 @@ class TestMarkRecords:
             other.id: (True, PENDING, None),
         }
 
+    def test_if_current_skips_absent_hidden_and_obsolete_ids_when_replacing_a_result(self) -> None:
+        current, hidden, pending, completed = queue(REVIEW, HIDDEN, COVERAGE, DOCUMENTATION)
+        seed_completed_result(current.id, "failed", "original")
+        seed_completed_result(completed.id, "failed", "retained")
+        deactivate_records(pending.id, completed.id)
+        before = {row.id: row for row in read_records()}
+        filters = RecordFilters(record_ids=frozenset(RecordId(key) for key in (*before, 10**30)))
+
+        changed = mark_records(
+            CheckStatus("passed"), report=CheckReport("reviewed"), if_current=True, filters=filters
+        ).unwrap()
+
+        assert changed == 1
+        after = {row.id: row for row in read_records()}
+        assert after.keys() == before.keys()
+        assert (after[current.id].status, after[current.id].report) == ("passed", "reviewed")
+        for row in (hidden, pending, completed):
+            assert after[row.id] == before[row.id]
+
     def test_unmatched_filters_skip_an_obsolete_pending_id(self) -> None:
         (old,) = queue(REVIEW)
         record = RecordId(old.id)
@@ -205,13 +224,15 @@ class TestMarkRecords:
         assert result.unwrap_err() == [RecordNotCurrent(record_id=missing)]
         assert read_records() == before
 
-    def test_disallowed_status_on_one_matching_check_rejects_the_entire_batch(self) -> None:
+    @pytest.mark.parametrize("if_current", [False, True])
+    def test_disallowed_status_on_one_matching_check_rejects_the_entire_batch(self, if_current: bool) -> None:
         before = queue(REVIEW, COVERAGE)
+        filters = RecordFilters(record_ids=frozenset(RecordId(row.id) for row in before))
         check = CheckName("coverage")
         active = workspace.get()
         restricted = active.checks[check].replace(statuses=(PENDING, CheckStatus("Passed")))
         with workspace.scope(active.replace(checks={**active.checks, check: restricted})):
-            result = mark_records(CheckStatus("passed"))
+            result = mark_records(CheckStatus("passed"), filters=filters, if_current=if_current)
 
         assert result.unwrap_err() == [StatusNotAllowed(check=check, status=CheckStatus("passed"))]
         assert read_records() == before
@@ -328,7 +349,12 @@ class TestResolveMarkTargets:
         filters = RecordFilters(record_ids=frozenset(RecordId(row.id) for row in before))
 
         targets = _resolve_mark_targets(
-            CheckStatus("passed"), selection=selection, check_names=(), relation_filters=(), filters=filters
+            CheckStatus("passed"),
+            if_current=False,
+            selection=selection,
+            check_names=(),
+            relation_filters=(),
+            filters=filters,
         ).unwrap()
 
         assert len(targets) == 2
@@ -345,7 +371,9 @@ class TestResolveMarkTargets:
         filters = RecordFilters(record_ids=frozenset({RecordId(old.id), RecordId(hidden.id)}))
         invalid = CheckStatus("unknown")
 
-        result = _resolve_mark_targets(invalid, selection=None, check_names=(), relation_filters=(), filters=filters)
+        result = _resolve_mark_targets(
+            invalid, if_current=False, selection=None, check_names=(), relation_filters=(), filters=filters
+        )
 
         assert result.unwrap_err() == [
             RecordNotCurrent(record_id=RecordId(hidden.id)),

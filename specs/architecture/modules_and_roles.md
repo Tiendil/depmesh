@@ -81,8 +81,9 @@ The following modules are its direct children.
   Otherwise, it MUST request reports only for completed records remaining after ordering and any limit, and only when output includes `report`.
   It MUST request the needed reports in one batch and reuse them when ordering and output both need them.
   [Result updates](../behavior/check_records.md#recording-results) MUST share record selection with queries.
-  The module MUST restrict late results to explicitly identified obsolete pending records.
-  The module MUST validate explicit record IDs and allowed statuses, determine which statuses or reports change and submit only those changes together.
+  By default, the module MUST validate explicit record IDs and restrict late results to explicitly identified obsolete pending records.
+  When the caller requires current records, the module MUST treat IDs as ordinary filters on current records.
+  The module MUST validate allowed statuses, determine which statuses or reports change and submit only those changes together.
   It MUST return the changed record count only after the changes succeed.
   [Filtered deletion](../behavior/check_records.md#deleting-records) MUST share record selection with queries and request the same current or obsolete records.
   For deletion limited to hidden records, the module MUST supply the complete set of configured check names to preserve.

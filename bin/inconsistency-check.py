@@ -286,7 +286,9 @@ def mark(run: Run, records: list[Record], decision: Decision) -> bool:
     args = record_filter(records)
     if decision.report:
         args.extend(("--report", "-"))
-    cell = checks(run, "mark", decision.status, "--status", records[0].status, *args, stdin=decision.report or None)[0]
+    cell = checks(
+        run, "mark", decision.status, "--if-current", "--status", records[0].status, *args, stdin=decision.report or None
+    )[0]
     count = cell.get("records_changed")
     if type(count) is not int or not 0 <= count <= len(records):
         raise CheckerFailure(f"Invalid checks mark acknowledgement: {cell!r}")
@@ -484,17 +486,24 @@ def record_decisions(run: Run, decisions: dict[Record, Decision]) -> bool:
     # Agents read live files. After an input changes we cannot tell which version they assessed.
     # A new prerequisite can block presentation without changing the assessed inputs.
     scan_records(run)
-    cells = checks(run, "query", "--status", Status.PENDING, *record_filter(list(decisions)))
-    pending = set(unresolved_records(run, cells))
-    batches: dict[Decision, list[Record]] = defaultdict(list)
-    fresh = True
-    for record, decision in decisions.items():
-        if record in pending:
-            batches[decision].append(record)
-        else:
-            fresh = False
 
-    # Only the coordinator writes. Equal verdicts share one CLI startup and one transaction.
+    # All records for this check share the same prompt metadata. It can change without changing record IDs.
+    cells = checks(run, "query", "--status", Status.PENDING, "--limit", "1")
+    if not cells:
+        return False
+    current, = unresolved_records(run, cells)
+    batches: dict[Decision, list[Record]] = defaultdict(list)
+    for record, decision in decisions.items():
+        if (
+            record.relation != current.relation
+            or record.relation_description != current.relation_description
+            or record.check_description != current.check_description
+        ):
+            return False
+        batches[decision].append(record)
+
+    # Depmesh skips stale IDs in each batch. Save the other decisions even if one batch falls short.
+    fresh = True
     for decision, batch in batches.items():
         if not mark(run, batch, decision):
             fresh = False
@@ -941,21 +950,41 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                     self.assertEqual(query.call_args.kwargs["stdin"], "")
                     update.assert_not_called()
 
-            def test_stale_and_batched_results(self) -> None:
-                second = replace(sample, record_id=8, source="@/other")
-                stale = replace(sample, record_id=9, source_state=FileState.MISSING)
+            def test_dismissal_skips_a_finding_that_stopped_matching(self) -> None:
+                finding = replace(sample, status=Status.INCONSISTENT, report="## Original")
+                with (
+                    mock.patch.object(module, "checks", return_value=[{"records_changed": 0}]) as update,
+                    redirect_stdout(StringIO()) as output,
+                ):
+                    dismiss(run, [finding], finding.record_id, finding_digest(finding), "Reviewed")
+                update.assert_called_once_with(
+                    run, "mark", Status.CONSISTENT, "--if-current", "--status", Status.INCONSISTENT,
+                    "--record", "7", "--report", "-", stdin="Reviewed",
+                )
+                self.assertIn("Skipped record 7", output.getvalue())
+
+            def test_short_batch_requests_a_rescan_and_preserves_later_decisions(self) -> None:
+                stale = replace(sample, record_id=8, source="@/other")
+                missing = replace(sample, record_id=9, source_state=FileState.MISSING)
                 decision = Decision(Status.CONSISTENT, "")
                 skipped = Decision(Status.SKIPPED, "Missing source")
                 with (
                     mock.patch.object(module, "scan_records"),
-                    mock.patch.object(module, "checks", return_value=[record_cell(sample), record_cell(second)]) as query,
-                    mock.patch.object(module, "mark", return_value=True) as update,
+                    mock.patch.object(module, "checks") as invoke,
                 ):
-                    self.assertFalse(record_decisions(run, {sample: decision, stale: skipped, second: decision}))
-                    query.assert_called_once_with(
-                        run, "query", "--status", Status.PENDING, "--record", "7", "--record", "9", "--record", "8"
-                    )
-                    update.assert_called_once_with(run, [sample, second], decision)
+                    invoke.side_effect = [[record_cell(sample)], [{"records_changed": 1}], [{"records_changed": 1}]]
+                    self.assertFalse(record_decisions(run, {sample: decision, stale: decision, missing: skipped}))
+                self.assertEqual(invoke.call_args_list, [
+                    mock.call(run, "query", "--status", Status.PENDING, "--limit", "1"),
+                    mock.call(
+                        run, "mark", Status.CONSISTENT, "--if-current", "--status", Status.PENDING,
+                        "--record", "7", "--record", "8", stdin=None,
+                    ),
+                    mock.call(
+                        run, "mark", Status.SKIPPED, "--if-current", "--status", Status.PENDING,
+                        "--record", "9", "--report", "-", stdin=skipped.report,
+                    ),
+                ])
 
             def test_changed_merge_base_prevents_incremental_marking(self) -> None:
                 with (
@@ -965,15 +994,21 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                     self.assertFalse(record_decisions(branch, {sample: Decision(Status.CONSISTENT, "")}))
                     invoke.assert_not_called()
 
-            def test_changed_check_description_prevents_marking_same_id(self) -> None:
-                updated = replace(sample, check_description="New assessment")
-                with (
-                    mock.patch.object(module, "scan_records"),
-                    mock.patch.object(module, "checks", return_value=[record_cell(updated)]),
-                    mock.patch.object(module, "mark") as update,
+            def test_absent_or_changed_prompt_metadata_prevents_marking(self) -> None:
+                for cells in (
+                    [],
+                    [record_cell(replace(sample, check_description="New assessment"))],
+                    [record_cell(replace(sample, relation="different"))],
+                    [record_cell(replace(sample, relation_description="New rule"))],
                 ):
-                    self.assertFalse(record_decisions(run, {sample: Decision(Status.CONSISTENT, "")}))
-                    update.assert_not_called()
+                    with (
+                        self.subTest(cells=cells),
+                        mock.patch.object(module, "scan_records"),
+                        mock.patch.object(module, "checks", return_value=cells),
+                        mock.patch.object(module, "mark") as update,
+                    ):
+                        self.assertFalse(record_decisions(run, {sample: Decision(Status.CONSISTENT, "")}))
+                        update.assert_not_called()
 
             def test_new_upstream_record_blocks_presentation_but_preserves_the_result(self) -> None:
                 upstream = replace(sample, record_id=8, source="@/rule", target=sample.source)

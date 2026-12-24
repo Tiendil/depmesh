@@ -61,8 +61,10 @@ The coordinator marks a pending record `skipped` with an explanation if either f
 Both consistency checks declare this custom result status.
 The coordinator runs agents only for pending records with both files present.
 Agents read live files, so the script cannot tell which versions they assessed if a file changes during the assessment.
-Before recording decisions, the script rescans and checks the pending IDs and assessment inputs, including the comparison base for incremental checks.
-Discard decisions for changed inputs and repeat the cycle.
+Before recording decisions, the script checks the comparison base for incremental checks, rescans and verifies that the check and relation information in the prompt still applies.
+It submits the original IDs with `checks mark`, `--if-current` and `--status pending`.
+If Depmesh skips any IDs, keep the results for matching records and repeat the cycle.
+Dismissals use `--if-current --status inconsistent` after the coordinator verifies the finding on the selected frontier.
 A new prerequisite can move an unchanged record off the frontier. Save the result and consult the selected frontier again before presenting a finding.
 
 ## CLI
@@ -71,7 +73,7 @@ A new prerequisite can move an unchanged record off the frontier. Save the resul
 depmesh checks scan --context TEXT [--mode NAME] [--check NAME]... [--relation ID]...
 depmesh checks summary --context TEXT [FILTERS]
 depmesh checks query --context TEXT [FILTERS] [--frontier] [PROJECTION] [ORDERING] [LIMIT]
-depmesh checks mark STATUS --context TEXT FILTERS [--report TEXT]
+depmesh checks mark STATUS --context TEXT FILTERS [--if-current] [--report TEXT]
 depmesh checks delete --context TEXT FILTERS
 depmesh checks delete --context TEXT --unconfigured
 depmesh context list
@@ -430,7 +432,7 @@ The command determines which records are eligible before the filters apply.
 |---|---|---|
 | `summary` | Current | Summarize all current records |
 | `query` | Current by default, obsolete with `--outdated` | Return all eligible records |
-| `mark` | Current, plus obsolete pending records explicitly named by ID for a result | Reject the command |
+| `mark` | Current, plus obsolete pending records explicitly named by ID for a result unless `--if-current` is set | Reject the command |
 | `delete` | Current by default, obsolete with `--outdated` | Reject the command |
 
 - `--check NAME` and `--relation ID` match the check and relation of a record.
@@ -624,13 +626,18 @@ Without `--frontier`, dependencies MUST NOT restrict query results.
 The positional `STATUS` is the new status.
 The optional `--status` filter selects records by their status before the update.
 Depmesh MUST reject a bare `mark STATUS`, even when a report is supplied.
-An explicitly supplied `--record` ID MUST identify a visible current record or a visible obsolete pending record receiving a result. Otherwise the entire update fails.
+By default, an explicit `--record` ID MUST identify a visible current record or a visible obsolete pending record receiving a result. Otherwise the entire update fails.
 
 Suppose a checker starts assessing record 17.
 Before the checker finishes, a scan retains 17 as obsolete and queues record 18 for new file versions.
 The checker can run `depmesh checks mark passed --context local --record 17 --status pending` as soon as it has the result for the original versions.
 This leaves 17 obsolete and 18 pending. A rollback can reuse the result for 17.
 The checker is responsible for knowing which versions it assessed. Depmesh does not require the record to remain on the frontier.
+
+If the checker read live files, rescan the relevant pairs in the same context before submitting the original IDs with `--if-current`.
+This option requires at least one `--record` and updates only the current records that match all filters.
+For example, `depmesh checks mark passed --context local --record 17 --if-current --status pending` skips the obsolete record 17 and leaves 18 pending.
+Skipped IDs do not prevent other matches in the same batch.
 
 The requested status MUST belong to every matching check's `statuses` list.
 If any matching check disallows the requested status, Depmesh MUST reject the entire update.

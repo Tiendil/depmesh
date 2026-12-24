@@ -2219,6 +2219,7 @@ class TestScanChecks:
         [
             ["--all"],
             ["--frontier"],
+            ["--if-current"],
             ["--fields", "check"],
             ["--order-by", "target"],
             ["--outdated"],
@@ -2654,6 +2655,7 @@ class TestSummarizeChecks:
             ["--selector", "2_bad"],
             ["--limit", "1"],
             ["--frontier"],
+            ["--if-current"],
             ["--fields", "check"],
             ["--order-by", "target"],
             ["--outdated"],
@@ -3090,7 +3092,7 @@ class TestQueryChecks:
         assert not result.stdout
         assert option in result.stderr
 
-    @pytest.mark.parametrize("argument", ["--all", "--unconfigured"])
+    @pytest.mark.parametrize("argument", ["--all", "--unconfigured", "--if-current"])
     def test_rejects_unsupported_arguments(self, argument: str) -> None:
         result = CliRunner().invoke(app, ["-p", "automation", "checks", "query", "--context", "test", argument])
 
@@ -3324,6 +3326,29 @@ class TestReadReport:
 
 
 class TestMarkChecks:
+    def test_if_current_updates_only_matching_pending_ids_in_the_selected_context(
+        self, scanned: list[str], tmp_path: Path
+    ) -> None:
+        current, obsolete = check_payloads(scanned, "query", "--check", "audit")
+        check_payloads(scanned, "scan", "--mode", "feature", context="other")
+        (foreign,) = check_payloads(scanned, "query", context="other")
+        (tmp_path / "src/b.py").write_text("changed")
+        check_payloads(scanned, "scan", "--mode", "full")
+        (tmp_path / "src/a.py").write_text("not yet scanned")
+        ids = [part for row in (current, obsolete, foreign) for part in ("--record", str(row["record_id"]))]
+        filters = ["--if-current", "--status", "pending", *ids]
+
+        assert check_payloads(scanned, "query", "--status", "pending", *ids) == [current]
+        for report, expected in [("details", 1), ("retry", 0)]:
+            marked = check_payloads(scanned, "mark", "failed", *filters, "--report", report)
+            assert marked == [{"type": "check_mark", "records_changed": expected, "content": None}]
+
+        assert check_payloads(scanned, "query", "--status", "failed") == [
+            {**current, "status": "failed", "report": "details"}
+        ]
+        assert check_payloads(scanned, "query", "--outdated", *ids) == [obsolete]
+        assert check_payloads(scanned, "query", context="other") == [foreign]
+
     @pytest.mark.parametrize("obsolete", [False, True])
     def test_foreign_record_rejects_the_entire_request(
         self, scanned: list[str], tmp_path: Path, obsolete: bool
@@ -3433,6 +3458,8 @@ class TestMarkChecks:
         [
             ["passed"],
             ["failed", "--report", "details"],
+            ["passed", "--if-current", "--all", "--report", "-"],
+            ["passed", "--if-current", "--files-from", "-", "--match", "source"],
             ["passed", "--all", "--mode", "full"],
             ["passed", "--all", "extra", "--match", "source"],
             ["passed", "--all", "--match", "target"],
@@ -3456,6 +3483,20 @@ class TestMarkChecks:
         (error,) = json_lines(result.stdout)
         assert (error["type"], error["code"]) == ("error", "invalid_arguments")
         assert check_payloads(scanned, "query") == before
+
+    def test_if_current_requires_ids_before_running_a_selector(self, scanned: list[str], tmp_path: Path) -> None:
+        path = tmp_path / "depmesh.toml"
+        path.write_text(path.read_text().replace("print('src/b.py')", "from pathlib import Path; Path('ran').touch()"))
+        args = [*scanned, "-p", "automation", "checks", "mark", "passed", "--context", "test", "--if-current"]
+
+        result = CliRunner().invoke(app, [*args, "--selector", "changes", "--match", "source"])
+
+        assert result.exit_code == 1
+        assert not (tmp_path / "ran").exists()
+        assert_error_cells(
+            json_lines(result.stdout),
+            [cli_errors.InvalidArguments(reason="--if-current requires at least one --record ID.")],
+        )
 
     @pytest.mark.parametrize(
         ("filters", "indices"),
@@ -3685,6 +3726,7 @@ class TestDeleteChecks:
             ["--selector", "2_bad"],
             ["--limit", "1"],
             ["--frontier"],
+            ["--if-current"],
             ["--fields", "check"],
             ["--order-by", "target"],
             ["--report", "details"],

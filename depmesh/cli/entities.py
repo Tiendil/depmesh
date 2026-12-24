@@ -178,6 +178,17 @@ ReportOption = Annotated[
     ),
 ]
 
+IfCurrentOption = Annotated[
+    bool,
+    typer.Option(
+        "--if-current",
+        help=(
+            "Requires --record. Update only matching current IDs and skip the rest without error. "
+            "Run checks scan first to detect file changes."
+        ),
+    ),
+]
+
 AllRecordsOption = Annotated[
     bool,
     typer.Option(

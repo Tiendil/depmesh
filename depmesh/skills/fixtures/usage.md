@@ -87,7 +87,7 @@ Checks in the same context share a queue. Across scans and modes, each check reu
 
 Each project root has its own database in the selected cache. Configuration files in the same directory share that database. If you use `--cache-dir DIRECTORY`, put it before `checks` and repeat it for the same database. Keep the directory outside scanned filesets.
 
-Record IDs are unique across contexts in that database. An ID from another context matches nothing in a query or deletion and makes a `mark` command fail. For `checks mark` and `checks delete`, `--context` does not count as a record filter.
+Record IDs are unique across contexts in that database. An ID from another context matches nothing in a query or deletion. It makes `checks mark` fail by default and is skipped with `--if-current`. For `checks mark` and `checks delete`, `--context` does not count as a record filter.
 
 Use `depmesh -p llm context list` to find [stored contexts and their record counts](#list-and-delete-check-contexts).
 
@@ -298,7 +298,7 @@ Use the same filters as a query of current records. The options `--frontier`, `-
 depmesh -p llm checks mark passed --context local --record 2 --record 3 --status pending
 ```
 
-With `--status pending`, Depmesh skips current records that already have results. Every supplied ID must belong to a configured check and identify a current record or an obsolete pending record eligible for a late result. Every matching check must allow the new status. Otherwise the update fails and the entire batch stays unchanged.
+With `--status pending`, Depmesh skips current records that already have results. By default, every supplied ID must belong to a configured check and identify a current record or an obsolete pending record eligible for a late result. With `--if-current`, Depmesh skips IDs outside the current selection. In both cases, every matching check must allow the new status. A failed update leaves the entire batch unchanged.
 
 Supply at least one filter or use `--all` for all visible current records. Choose at most one of `--all`, `--mode` and a direct file selection with `--match`. Other filters still narrow the selection. Marking uses stored file versions without scanning.
 
@@ -312,7 +312,20 @@ depmesh -p llm checks mark pending --context local --record 1
 
 Requeued records go to the end of the queue in ascending record ID order. Already pending records keep their positions.
 
-### Record a Result After a Rescan
+### Update Only Current Records
+
+If a checker read live files, scan the assessed pairs again in the same context before submitting their original IDs. Choose a mode that covers those pairs. This example assumes the default mode covers them and submits results only if the scan succeeds.
+
+```bash
+depmesh -p llm checks scan --context local &&
+    depmesh -p llm checks mark passed --context local --record 16 --record 17 --if-current --status pending
+```
+
+Suppose the scan replaced 17 with 18 and left 16 current and pending. Only 16 receives the result. Depmesh skips 17 even if it is still pending and leaves 18 untouched. If neither original ID matches, the command succeeds with zero changes.
+
+Use `--if-current` with one or more `--record` IDs. It uses stored records and cannot detect a file edit until a scan observes it. Keep `--status pending` to avoid replacing an existing result. A completed record can still be current.
+
+### Record a Late Result
 
 Suppose a checker assessed the versions in record 17. Before it reports the result, a scan observes a change to `src/app.py`, retains record 17 and queues record 18. Use the original ID in the same project, cache and context. The same `mark` command works whether 17 is still current or has become obsolete.
 
@@ -324,7 +337,7 @@ depmesh -p llm checks query --context local --record 18
 
 Record 17 stays obsolete with its result. Record 18 stays pending. A later scan that matches the original versions can reuse 17 and its result.
 
-Only an explicit `--record` can give an obsolete pending record a result. Other filters still apply. The ID remains eligible until deletion, even after the retention period has elapsed. Depmesh rejects attempts to mark an obsolete record that already has a result or to requeue an obsolete record.
+Only an explicit `--record` without `--if-current` can give an obsolete pending record a result. Other filters still apply. The ID remains eligible until deletion, even after the retention period has elapsed. By default, Depmesh rejects attempts to mark an obsolete record that already has a result or to requeue an obsolete record.
 
 If a retry fails, inspect the original ID with `checks query --context local --record 17` and `checks query --context local --outdated --record 17`. The first update may already have succeeded. If neither query finds the ID, verify the project, cache and context and check that the check is still configured. A scan may already have deleted the record. Never transfer its result to a replacement ID.
 

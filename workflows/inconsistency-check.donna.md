@@ -47,6 +47,8 @@ Depmesh selects the frontier of pending and inconsistent records in scope. Other
 When either file was missing at scan time, the coordinator marks the pending record `skipped` with a reason and runs no agents for that pair.
 The next frontier excludes skipped records, so dependent pairs can become ready.
 If a file disappears during assessment, the coordinator requests another cycle. An agent failure with both files still present goes to the failure action.
+Before saving assessments, the coordinator rescans and submits the original record IDs with `--if-current --status pending`.
+If Depmesh skips stale IDs, the coordinator keeps the other results and requests another cycle.
 The next scan can reuse a skip for unchanged inputs or queue a new assessment when a file appears.
 When the launch window closes, the checker finishes active jobs and returns control to Donna for a fresh scan.
 
@@ -102,7 +104,7 @@ Leave the reported record unchanged. The next cycle rescans the files and lets D
 Dismissal marks the entire record consistent and replaces its report. Journal the reason for dismissal.
 Copy the entire `dismiss` command from the checker header. Keep the reported `--context` value so the checker can detect a change of comparison base.
 Append `--reason '<explanation>'` to record the reason with the result.
-The command rescans and checks that the same report is still eligible. If it skips a stale finding, return to the cycle without marking a replacement.
+The command rescans, checks that the same report is still eligible and marks the original ID with `--if-current --status inconsistent`. If it skips a stale finding, return to the cycle without marking a replacement.
 
 ### Continue or stop
 

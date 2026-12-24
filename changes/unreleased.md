@@ -29,6 +29,7 @@
 - Changed the diagnostic for a missing file or directory passed to `--config` from `config_unreadable` to `config_not_found` during project discovery.
 - Added `checks scan` to queue new assessments, reuse records for matching file versions and invalidate stale records across configured checks. Scans reported counts by check and status, files examined and records created and removed.
 - Accepted late results by ID with `checks mark` until deletion. After reusing matching versions, scans deleted obsolete pending records whose last update was older than `obsolete_pending_retention` (one day by default).
+- Added `checks mark --if-current` to update only the specified IDs that still match a query of current records.
 - Preserved record age when pending work left or reentered the queue. Ordered obsolete pending records by last update, oldest first.
 - Required `--context TEXT` on every `checks` command and isolated queues and results by context within each project's cache.
 - Added `context list` to show stored record counts by context and `context delete TEXT` to remove one context with all its records.

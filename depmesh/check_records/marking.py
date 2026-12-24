@@ -25,18 +25,24 @@ from depmesh.workspace import workspace
 
 
 @unwrap_to_error
-def mark_records(
+def mark_records(  # noqa: CFQ002 - Keep the handling of late results separate from shared record filters.
     status: CheckStatus,
     *,
     report: CheckReport | None = None,
+    if_current: bool = False,
     selection: RecordSelection | None = None,
     check_names: Sequence[CheckName] = (),
     relation_filters: Sequence[RelationId] = (),
     filters: RecordFilters = RecordFilters(),
 ) -> Result[RecordCount]:
-    """Apply one status to all matches. Only completed assessments take a report."""
+    """Apply one status to all matches. With if_current, skip IDs outside the current selection."""
     records = _resolve_mark_targets(
-        status, selection=selection, check_names=check_names, relation_filters=relation_filters, filters=filters
+        status,
+        if_current=if_current,
+        selection=selection,
+        check_names=check_names,
+        relation_filters=relation_filters,
+        filters=filters,
     ).unwrap()
     changes = _calculate_result_changes(records, status=status, report=report)
     storage.update_results(status, changes).unwrap()
@@ -47,6 +53,7 @@ def mark_records(
 def _resolve_mark_targets(
     status: CheckStatus,
     *,
+    if_current: bool,
     selection: RecordSelection | None,
     check_names: Sequence[CheckName],
     relation_filters: Sequence[RelationId],
@@ -58,8 +65,10 @@ def _resolve_mark_targets(
     ).unwrap()
     checks = workspace.get().checks
 
-    # A current record may have been excluded by another filter, such as --status pending on a retry.
-    missing = filters.record_ids.difference(record.record_id for record in records)
+    missing: frozenset[RecordId] = frozenset()
+    if not if_current:
+        # A current record may have been excluded by another filter, such as --status pending on a retry.
+        missing = filters.record_ids.difference(record.record_id for record in records)
     if missing and checks:
         visible = storage.record_details(checks, filters=RecordFilters(record_ids=missing)).unwrap()
         missing = missing.difference(record.record_id for record in visible)

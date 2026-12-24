@@ -194,6 +194,7 @@ def mark_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint norm
     *,
     cwd: PathInput,
     report: CheckReport | None = None,
+    if_current: bool = False,
     selection: RecordSelection | None = None,
     check_names: Sequence[CheckName] = (),
     relation_filters: Sequence[RelationId] = (),
@@ -217,6 +218,7 @@ def mark_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint norm
     changed = mark_records(
         status,
         report=report,
+        if_current=if_current,
         selection=selection,
         check_names=check_names,
         relation_filters=relation_filters,

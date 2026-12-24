@@ -107,6 +107,7 @@ depmesh checks query --context local --status pending
 
 The scan reports counts by check and status, files examined, and records created and removed. It does not run checkers.
 If the files change during a check, the checker can report a result for the versions it assessed using `checks mark` with the original `--record` ID until that record is deleted.
+If the checker read live files, rescan the pair first. Add `--if-current --status pending` to mark the original ID only if it is still current and pending.
 By default, scans delete obsolete pending records last updated more than one day ago. This can happen in the scan that makes them obsolete.
 Set `obsolete_pending_retention` at the top of `depmesh.toml` to change the age threshold.
 Every `checks` command requires `--context`. Reuse the same text to work with the same queue and results.
