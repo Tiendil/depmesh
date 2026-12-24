@@ -54,7 +54,8 @@ Usage MUST describe:
 - how to record a late result by ID and inspect it separately from the current record.
 - how to preview and delete current or obsolete records, interpret the removal count and prevent reuse of a deleted result.
 - which records `checks delete --unconfigured` removes, including when a check is temporarily absent.
-- how project roots and `--cache-dir` select queues.
+- how to use the required `--context` on every check command and how contexts isolate records within a project and cache.
+- how project roots and `--cache-dir` select the database shared by those contexts.
 - what `cache clean` removes by default, with `--global` and with `--all`.
 - missing dependency markers in text output and file state in automation records.
 - root discovery and `--config`.

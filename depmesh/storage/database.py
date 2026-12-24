@@ -12,6 +12,7 @@ from llm_tool_cli.paths import ProjectRootPath, resolve_inside_project
 from llm_tool_cli.tool_cache import ToolCache
 from sqlite_utils import Database, Migrations
 
+from depmesh.checks.entities import CheckContext
 from depmesh.storage.entities import Catalog
 from depmesh.storage.errors import CheckDatabaseError
 from depmesh.storage.migrations import migrations
@@ -34,6 +35,7 @@ class Storage:
 
 
 storage = ContextValue[Storage]("storage")
+record_context = ContextValue[CheckContext]("record_context")
 
 
 def selected_cache() -> ToolCache:

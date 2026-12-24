@@ -15,6 +15,7 @@ from sqlite_utils import Database
 
 from depmesh.checks.entities import (
     PENDING,
+    CheckContext,
     CheckFileSelection,
     CheckName,
     CheckReport,
@@ -30,7 +31,7 @@ from depmesh.checks.entities import (
 )
 from depmesh.discovery.entities import RelationPair
 from depmesh.domain.entities import FileDigest, FileState
-from depmesh.storage.database import Storage, get_database, storage
+from depmesh.storage.database import Storage, get_database, record_context, storage
 from depmesh.storage.entities import StoredRecord
 from depmesh.storage.errors import CheckDatabaseError
 from depmesh.storage.records import (
@@ -114,7 +115,7 @@ def forbid_report_reads() -> Iterator[None]:
 
 
 @contextmanager
-def single_record_statement(*, variable_limit: int = 3) -> Iterator[None]:
+def single_record_statement(*, variable_limit: int = 4) -> Iterator[None]:
     get_catalog()
     connection = get_database().unwrap().conn
     statements: list[str] = []
@@ -251,6 +252,16 @@ class TestDeleteObsoletePending:
 
 
 class TestCurrentRecordPairs:
+    def test_excludes_pairs_in_other_contexts_from_frontier_inputs(self) -> None:
+        queue(FIRST)
+        (original,) = read_records()
+        with record_context.scope(CheckContext("other")):
+            queue(SECOND)
+
+        assert current_record_pairs([REVIEW]).unwrap() == {
+            REVIEW: {RecordId(original.id): RelationPair(FIRST.source, FIRST.target)}
+        }
+
     def test_returns_current_ids_and_canonical_endpoints_only_for_requested_checks(self) -> None:
         queue(FIRST, SECOND, FIRST.replace(check=AUDIT), FIRST.replace(check=CheckName("hidden")))
         obsolete, pending, completed, _ = read_records()
@@ -647,6 +658,18 @@ class TestRecordDetails:
 
 
 class TestRecordReports:
+    def test_ignores_requested_ids_from_other_contexts(self) -> None:
+        queue(FIRST)
+        (first,) = read_records()
+        seed_completed_result(first.id, "failed", "original")
+        with record_context.scope(CheckContext("other")):
+            queue(FIRST)
+            (other,) = record_details([REVIEW]).unwrap()
+            seed_completed_result(other.record_id, "failed", "other")
+        original = RecordId(first.id)
+
+        assert record_reports([original, other.record_id]).unwrap() == {original: "original"}
+
     def test_fetches_only_existing_reports_for_requested_current_and_obsolete_ids(self, mocker: MockerFixture) -> None:
         queue(FIRST, SECOND, FIRST.replace(check=AUDIT), SECOND.replace(check=AUDIT))
         obsolete, empty, absent, excluded = [RecordId(row.id) for row in read_records()]
@@ -751,6 +774,16 @@ class TestDifferingCurrentRecords:
 
 
 class TestKnownPairs:
+    def test_excludes_history_from_other_contexts(self) -> None:
+        queue(FIRST)
+        (first,) = read_records()
+        deactivate_records(first.id)
+        with record_context.scope(CheckContext("other")):
+            queue(SECOND)
+
+            assert known_pairs(REVIEW).unwrap() == {RelationPair(SECOND.source, SECOND.target)}
+        assert known_pairs(REVIEW).unwrap() == {RelationPair(FIRST.source, FIRST.target)}
+
     @pytest.mark.parametrize("restricted", [False, True], ids=["unrestricted", "restricted"])
     def test_reads_pairs_in_one_statement(self, restricted: bool) -> None:
         third = SECOND.replace(source=ProjectPathId("@/other"))
@@ -809,7 +842,7 @@ class TestFind:
         queue(FIRST)
         (original,) = read_records()
 
-        with single_record_statement(variable_limit=5):
+        with single_record_statement(variable_limit=6):
             assert find(FIRST).unwrap() == StoredRecord(id=RecordId(original.id), status=PENDING)
         assert find(FIRST.replace(check=AUDIT)).unwrap() is None
         assert find(FIRST.replace(source=FIRST.target, target=FIRST.source)).unwrap() is None
@@ -825,6 +858,24 @@ class TestFind:
 
 
 class TestApply:
+    def test_ignores_changes_to_current_mappings_from_other_contexts(self) -> None:
+        queue(FIRST, SECOND)
+        current, obsolete = read_records()
+        deactivate_records(obsolete.id)
+        with record_context.scope(CheckContext("other")):
+            queue(FIRST.replace(check=AUDIT))
+            before = read_records()
+
+            apply(
+                checks=(),
+                cutoff=RecordCutoff(0),
+                deactivate=[RecordId(current.id)],
+                reactivate=[RecordId(obsolete.id)],
+                enqueue=(),
+            ).unwrap()
+
+        assert read_records() == before
+
     def test_enqueues_in_supplied_order_with_one_catalog_for_all_words(self) -> None:
         pending = CheckName("pending")
 
@@ -1102,6 +1153,16 @@ class TestWrite:
 
 
 class TestQueueTimestamp:
+    def test_ignores_pending_records_in_other_contexts(self) -> None:
+        queue(FIRST)
+        (pending,) = read_records()
+        now = pending.created_at - 1
+        with record_context.scope(CheckContext("other")):
+            queue(SECOND)
+            (other,) = record_details([REVIEW]).unwrap()
+            seed_completed_result(other.record_id, "passed", None)
+            assert _queue_timestamp(get_database().unwrap(), now) == now
+
     def test_ignores_obsolete_pending_and_current_completed_records(self) -> None:
         queue(FIRST, SECOND)
         obsolete, completed = read_records()
@@ -1122,6 +1183,29 @@ class TestQueueTimestamp:
 
 
 class TestUpdateResults:
+    @pytest.mark.parametrize(
+        ("status", "report"), [(PENDING, None), (CheckStatus("passed"), CheckReport("replacement"))]
+    )
+    def test_preserves_other_contexts_even_when_addressed_by_id(
+        self, status: CheckStatus, report: CheckReport | None
+    ) -> None:
+        queue(FIRST)
+        (pending,) = read_records()
+        seed_completed_result(pending.id, "failed", "original")
+        (original,) = read_records()
+        with record_context.scope(CheckContext("other")):
+            queue(FIRST)
+            (other,) = record_details([REVIEW]).unwrap()
+            seed_completed_result(other.record_id, "failed", "other")
+
+            update_results(status, {RecordId(original.id): report, other.record_id: report}).unwrap()
+
+        stored = {row.id: row for row in read_records()}
+        assert stored[original.id] == original
+        changed = stored[other.record_id]
+        assert (changed.status, changed.report) == (status, report)
+        assert (changed.queued_at is not None) == (status == PENDING)
+
     def test_empty_batch_leaves_storage_unopened(self) -> None:
         update_results(PENDING, {}).unwrap()
 
@@ -1264,7 +1348,14 @@ class TestGetCatalog:
             (pending,) = read_records()
             seed_completed_result(pending.id, " needs review ", None)
             original = get_catalog()
-            assert set(original.ids) == {FIRST.check, FIRST.source, FIRST.target, PENDING, " needs review "}
+            assert set(original.ids) == {
+                record_context.get(),
+                FIRST.check,
+                FIRST.source,
+                FIRST.target,
+                PENDING,
+                " needs review ",
+            }
             assert original.words == {number: word for word, number in original.ids.items()}
             assert get_catalog() is original
 

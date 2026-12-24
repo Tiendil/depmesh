@@ -113,6 +113,7 @@ class CheckName(Identifier):
     __slots__ = ()
 
 
+CheckContext = NewType("CheckContext", str)
 RecordId = NewType("RecordId", int)
 RecordLimit = NewType("RecordLimit", int)
 RecordCount = NewType("RecordCount", int)

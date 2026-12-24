@@ -582,13 +582,14 @@ The following topics are out of scope:
 - `relation id` — the identifier used to query one direction of a configured relation.
 - `relation description` — optional text that describes the results of one query direction.
 - `check definition` — a named assessment of one relation, declared as a `check` in configuration.
+- `check context` — a caller-supplied text value that identifies an independent set of check records in a project's cache.
 - `check record` — one named check applied to a canonical source and target with their observed file digests.
-- `record identity` — the combination of check name, ordered paths, and file digests used to match a check record.
+- `record identity` — the combination of check name, ordered paths, and file digests used to match a check record within a check context.
 - `record ID` — the integer a database assigns to a stored check record.
 - `check result` — a completed assessment with a status and an optional report.
 - `current record` — a record matched by a scan and still valid according to the observations made so far.
 - `obsolete record` — a record retained after invalidation, with or without a result.
-- `queue` — the current pending records of configured checks in the selected project's database, in processing order.
+- `queue` — the current pending records of configured checks in the selected check context, in processing order.
 - `frontier` — the matching current records that can be processed first under the precedence rules for checks.
 - `rule` — a declaration that establishes a relation between artifacts selected by its source and target expressions.
 - `protocol` — a CLI output contract selected by `--protocol`.
@@ -934,6 +935,7 @@ The following modules are its direct children.
   These operations MUST remain independent of checks and their pair selection policies.
   Callers MUST be able to share the fileset discovery cache between these operations within a single selection.
 - `depmesh.checks` owns file selector definitions, check definitions, and check mode resolution.
+  It defines the type for the [check context](../behavior/check_records.md#check-contexts).
   It MUST represent the immutable record identity and the integer record ID as distinct types.
   It owns the shared types for record query scope, stored record details and filters on stored values.
   It defines the positive duration type that the configuration schema and CLI MUST use to validate [obsolete pending retention](../behavior/config.md#obsolete-pending-retention) and [`--older-than`](../behavior/cli.md#check-record-filters).
@@ -990,6 +992,7 @@ The following modules are its direct children.
   For deletion of hidden records, the module MUST supply the complete set of configured check names to preserve.
   The module MUST remain independent of command invocation, output and database representation.
 - `depmesh.storage` owns the [check record database](./storage.md), including cache access and transactions.
+  It MUST restrict record operations to the active check context.
   It reads stored pairs and records and applies the record changes requested by its caller.
   It cleans up obsolete pending records after applying the scan changes in the same transaction and returns the removal count.
   It supplies reports separately by record ID.
@@ -1149,6 +1152,8 @@ The cache MUST use the workspace's selector definitions and keep results separat
 
 Each configuration-dependent command MUST bind fresh storage state for the lifetime of the workspace.
 The state owns the lazy connection and catalog described in [storage](./storage.md).
+Each `checks` command MUST bind the caller's check context through a shared context value for the duration of record access.
+Check context selection MUST remain independent of file selection and pair discovery.
 
 The filesets module MUST use `llm_tool_cli.paths` for path processing, glob matching, and file enumeration.
 It MUST use shared capture validation during schema loading.

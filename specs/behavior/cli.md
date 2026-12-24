@@ -38,11 +38,11 @@ Each command MUST have a single accepted name.
 - `relations` — List both directions of each configured relation.
 - `filesets list` — List fileset names and their property definitions.
 - `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
-- `checks scan [--mode NAME] [--check NAME]... [--relation ID]...` — Reconcile selected pairs with cached check records.
-- `checks summary [OPTIONS] [ARTIFACT]...` — Count current records across scans by check and status.
-- `checks query [OPTIONS] [ARTIFACT]...` — Read current or obsolete records of configured checks across scans.
-- `checks mark STATUS [OPTIONS] [ARTIFACT]...` — Record a result or return selected records to the queue.
-- `checks delete [OPTIONS] [ARTIFACT]...` — Remove selected records or all records of unconfigured checks.
+- `checks scan --context TEXT [--mode NAME] [--check NAME]... [--relation ID]...` — Reconcile selected pairs with cached check records.
+- `checks summary --context TEXT [OPTIONS] [ARTIFACT]...` — Count current records across scans by check and status.
+- `checks query --context TEXT [OPTIONS] [ARTIFACT]...` — Read current or obsolete records of configured checks across scans.
+- `checks mark STATUS --context TEXT [OPTIONS] [ARTIFACT]...` — Record a result or return selected records to the queue.
+- `checks delete --context TEXT [OPTIONS] [ARTIFACT]...` — Remove selected records or all records of unconfigured checks.
 - `cache clean [--global | --all]` — Clear the current project's cache by default.
 - `skill [DOCUMENT]` — Read built-in documentation.
 - `init` — Create a starter configuration.
@@ -258,6 +258,16 @@ Each entry in `memberships` MUST be that fileset's resolved property map, includ
 
 ## Checks Command
 
+### Check context
+
+Every `checks` subcommand MUST require exactly one `--context TEXT` and restrict its work to that [check context](./check_records.md#check-contexts).
+The command MUST reject a missing, repeated or empty value as an argument error before reading standard input, starting a selector or accessing records.
+The value MUST be passed through unchanged.
+It requires no declaration in the configuration.
+
+`--context` MUST NOT count as a record filter or satisfy the selection requirement for `mark` or `delete`.
+It MUST also be supplied with `delete --unconfigured`.
+
 ### Scan check pairs
 
 `checks scan` MUST use the selected project and default to `--mode default`.
@@ -268,8 +278,6 @@ The command MUST [resolve file selections](./config.md#resolving-file-selections
 Each explicitly named check MUST support the mode even if the relation filter excludes it.
 Either ID of a relation MUST select the same checks.
 The command MUST apply the [check record lifecycle](./check_records.md) to the selected cache without running checkers.
-Each project has its own queue.
-Callers MAY use `--cache-dir` to select a separate queue for the same project.
 
 On success, the command MUST emit one `check_scan` cell with the following [scan statistics](./check_records.md#scan-statistics).
 
@@ -358,7 +366,7 @@ Automation MUST use the same `checks`, `pairs` and `statuses` fields as scan out
 All protocols MUST omit the counts of files examined and records created or removed.
 When no checks participate, the summary MUST contain no check entries, zero pairs and no statuses.
 
-**Example:** After both checks in the scan example receive results, `depmesh -p automation checks summary --status failed` reports one failure if only `review` failed.
+**Example:** After both checks in the scan example receive results in context `local`, `depmesh -p automation checks summary --context local --status failed` reports one failure if only `review` failed.
 
 ```jsonl
 {"checks":[{"check":"review","pairs":1,"statuses":{"failed":1}},{"check":"audit","pairs":0,"statuses":{}}],"content":null,"id":"<id-1>","pairs":1,"statuses":{"failed":1},"type":"check_summary"}
@@ -373,7 +381,7 @@ Without `--frontier`, precedence MUST NOT restrict the results.
 The check's declared relation ID MUST determine precedence within the check regardless of which ID the caller uses to filter records.
 The optional `--limit N` MUST accept a positive integer and apply after [processing order](./check_records.md#processing-order).
 
-**Example:** `depmesh checks query --status pending --status failed --frontier --limit 10` treats pending and failed records as unresolved and returns up to ten records that can be processed first.
+**Example:** `depmesh checks query --context local --status pending --status failed --frontier --limit 10` treats pending and failed records as unresolved and returns up to ten records that can be processed first.
 
 No matches MUST produce no cells.
 The command MUST succeed regardless of the statuses returned.
@@ -425,7 +433,7 @@ Automation MUST emit one cell of kind and type `check_record` per returned recor
 Each cell MUST include the generated `id`, `type` and null `content` alongside exactly the [record fields](#query-fields) selected for output.
 The generated cell `id` MUST remain distinct from the numeric `record_id`.
 
-For example, `depmesh -p automation checks query --status pending --limit 1` can return this record.
+For example, `depmesh -p automation checks query --context local --status pending --limit 1` can return this record.
 
 ```jsonl
 {"check":"review","check_description":null,"content":null,"id":"<id-1>","record_id":17,"relation":"governs","relation_description":null,"report":null,"source":"@/rules.md","source_state":"present","status":"pending","target":"@/app.py","target_state":"missing","type":"check_record"}
@@ -460,7 +468,7 @@ A report read or decoding failure MUST be an environment error.
 On success, every protocol MUST emit one metadata-only cell of kind and type `check_mark`.
 Its `records_changed` field MUST count the records whose status or report changed, including zero for an empty selection or an unchanged result.
 
-**Example:** If record 17 is current and pending and its check allows `failed`, `depmesh -p automation checks mark failed --record 17 --status pending --report "Missing validation"` returns the following acknowledgement.
+**Example:** If record 17 is current and pending and its check allows `failed`, `depmesh -p automation checks mark failed --context local --record 17 --status pending --report "Missing validation"` returns the following acknowledgement.
 Repeating the command while the record is current returns `records_changed` equal to zero because the record is now failed.
 
 ```jsonl
@@ -476,7 +484,7 @@ Either `--mode NAME` or `--outdated` alone MUST count as a filter.
 The command MUST reject `--all` with `--mode`.
 It MUST reject query-only or mark-only options.
 
-`checks delete --unconfigured` MUST delete all records of checks absent from the loaded configuration.
+`checks delete --context TEXT --unconfigured` MUST delete all records in that context whose checks are absent from the loaded configuration.
 The command MUST reject `--unconfigured` with any record filter or `--all`.
 Invalid selections MUST be argument errors.
 
@@ -490,7 +498,7 @@ Its `records_removed` field MUST count the records deleted, including zero when 
 ## Cache Command
 
 `cache clean` MUST follow the Cache cleanup command contract in `specs/behavior/cli.md` in `llm-tool-cli`.
-By default it MUST discover the current project and remove only its cache entry, including hidden and obsolete records.
+By default it MUST discover the current project and remove only its cache entry, including hidden and obsolete records in every check context.
 `--global` MUST remove only shared data and `--all` MUST remove shared data and every project's entry.
 Both flags MUST skip project discovery.
 Cleanup MUST report the selected `scope` without opening a check database.

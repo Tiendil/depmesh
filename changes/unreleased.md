@@ -30,7 +30,7 @@
 - Added `checks scan` to queue new assessments, reuse records for matching file versions and invalidate stale records across configured checks. Scans reported counts by check and status, files examined and records created and removed.
 - Accepted late results by ID with `checks mark` until deletion. After reusing matching versions, scans deleted obsolete pending records whose last update was older than `obsolete_pending_retention` (one day by default).
 - Preserved record age when pending work left or reentered the queue. Ordered obsolete pending records by last update, oldest first.
-- Isolated check queues by project root within each cache.
+- Required `--context TEXT` on every `checks` command and isolated queues and results by context within each project's cache.
 - Added `cache clean` for the current project, `--global` for shared data only and `--all` for the entire selected cache.
 - Added `checks query` to list current records across scans. Grouped human and LLM results into one table with shared descriptions and indented reports. Kept each automation record on its own JSON line.
 - Added `--fields` and `--order-by` to `checks query` so callers can sort records before limiting the results and show only the fields they need.

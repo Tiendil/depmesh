@@ -7,8 +7,9 @@ from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.tool_cache import ToolCache, errors
 
-from depmesh.checks.entities import CheckName
+from depmesh.checks.entities import CheckContext, CheckName
 from depmesh.storage import Storage, current_records, known_pairs, selected_cache, storage
+from depmesh.storage.database import record_context
 from depmesh.storage.tests.helpers import database_path
 
 __all__ = ["runtime_settings"]
@@ -33,7 +34,7 @@ class TestStorage:
         state = Storage()
 
         with ThreadPoolExecutor(max_workers=1) as pool:
-            with storage.scope(state), closing(state):
+            with storage.scope(state), record_context.scope(CheckContext("test")), closing(state):
                 assert not cache.root.exists()
                 assert current_records([CheckName("review")]).unwrap() == {}
                 assert database_path().is_file()

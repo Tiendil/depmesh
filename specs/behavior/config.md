@@ -328,8 +328,8 @@ A missing value MUST differ from every file digest, including the digest of an e
 The record identity MUST depend only on those inputs, regardless of the check's mode or other settings.
 Restoring the same file contents at the same paths MUST restore the previous identity for that check.
 
-The database MUST assign each new check record a unique integer record ID.
-The database MUST allow at most one stored record per identity, including identities with missing files.
+The database MUST assign each new check record a unique integer record ID across all [check contexts](./check_records.md#check-contexts).
+Each context MUST allow at most one stored record per identity, including identities with missing files.
 A retained record MUST keep its ID.
 The database MUST NOT reassign a deleted record's ID, even when the same identity is stored again.
 

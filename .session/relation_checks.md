@@ -21,6 +21,7 @@ Check composition, managing child agents, concurrent edits during a check and da
 
 - `relation pair` — one configured relation connecting a particular source and target in the order established by its rule.
 - `check definition` — a named assessment of one relation, called a `check` in configuration.
+- `check context` — a caller-supplied text value that identifies an independent set of records and queue in the project's cache.
 - `check record` — one named check applied to a canonical source and target with their observed file digests.
 - `record identity` — the combination of check name, ordered paths, and file digests used to match a check record.
 - `record ID` — the integer a database assigns to a stored check record.
@@ -28,7 +29,7 @@ Check composition, managing child agents, concurrent edits during a check and da
 - `status` — `pending` for a record without a result, or the result status for a completed assessment.
 - `file selector` — a named command that supplies project paths.
 - `mode` — a named file selection and pair selection policy supported by a check.
-- `queue` — the current pending records of configured checks in the selected project's database, in processing order.
+- `queue` — the current pending records of configured checks in the selected context, in processing order.
 - `frontier` — the matching records that can be processed first according to the dependencies between records.
 
 ## Temporary integration
@@ -48,7 +49,9 @@ The script continues to coordinate external agents and Donna manages the loop fo
 
 ### Selecting and assessing the frontier
 
-Scan the full check and request the frontier with `checks query --status pending --status inconsistent --frontier` for that check.
+Use one cache for both consistency checks. Supply `--context strict` for strict mode and `--context incremental:<merge-base>` for incremental mode on every check command.
+Keep the original context in the dismissal command and skip the dismissal if the context has changed.
+Scan the full check and request the frontier with `checks query --context CONTEXT --status pending --status inconsistent --frontier` for that check.
 In strict mode, include all pairs and assess the current files in full, independently of Git.
 In incremental mode, add `--files-from - --match target` to the query and supply the targets changed since the Git comparison base.
 Records outside those targets still connect related pairs.
@@ -65,17 +68,18 @@ A new prerequisite can move an unchanged record off the frontier. Save the resul
 ## CLI
 
 ```text
-depmesh checks scan [--mode NAME] [--check NAME]... [--relation ID]...
-depmesh checks summary [FILTERS]
-depmesh checks query [FILTERS] [--frontier] [PROJECTION] [ORDERING] [LIMIT]
-depmesh checks mark STATUS FILTERS [--report TEXT]
-depmesh checks delete FILTERS
-depmesh checks delete --unconfigured
+depmesh checks scan --context TEXT [--mode NAME] [--check NAME]... [--relation ID]...
+depmesh checks summary --context TEXT [FILTERS]
+depmesh checks query --context TEXT [FILTERS] [--frontier] [PROJECTION] [ORDERING] [LIMIT]
+depmesh checks mark STATUS --context TEXT FILTERS [--report TEXT]
+depmesh checks delete --context TEXT FILTERS
+depmesh checks delete --context TEXT --unconfigured
 depmesh cache clean [--global | --all]
 ```
 
 The [general CLI contract](../specs/behavior/cli.md) applies to global options, path handling, output protocols, diagnostics and exit statuses.
-All `checks` commands MUST limit record access to the [selected project's database](#database-lifecycle).
+Each `checks` command requires exactly one nonempty `--context TEXT` and operates only on that [check context](../specs/behavior/check_records.md#check-contexts) in the [selected project's database](#database-lifecycle).
+The context is independent of the record filters. The examples below use `local`.
 [`cache clean`](../specs/behavior/cli.md#cache-command) clears only the selected project's cache by default.
 
 For `scan`, each participating check's [mode](#scan-modes-and-filters) determines which pairs Depmesh examines.
@@ -90,12 +94,12 @@ It can scan once and then request successive batches of pending records.
 Depmesh handles SQLite access, relation discovery and record lookup.
 
 ```sh
-depmesh checks scan --mode feature
-depmesh checks summary
-depmesh -p automation checks query --status pending --limit 10
-depmesh checks mark passed --record 17
-depmesh checks mark failed --record 18 --report "The timeout is 30 seconds. The specification requires 60."
-depmesh checks query --status failed
+depmesh checks scan --context local --mode feature
+depmesh checks summary --context local
+depmesh -p automation checks query --context local --status pending --limit 10
+depmesh checks mark passed --context local --record 17
+depmesh checks mark failed --context local --record 18 --report "The timeout is 30 seconds. The specification requires 60."
+depmesh checks query --context local --status failed
 ```
 
 Here `17` and `18` are record IDs returned by the pending query, which can include records from earlier scans.
@@ -185,7 +189,7 @@ Depmesh MUST reject new assignments of the removed status for that check.
 
 ### Record visibility
 
-A record is visible only while the selected configuration defines its check name.
+A record is visible only when it belongs to the selected context and the selected configuration defines its check name.
 Removing a check definition MUST leave its pending records and completed results in the project's database.
 Depmesh MUST exclude those records from scans, the queue, summaries, queries, frontier calculation, marking and ordinary deletion.
 This includes `query --outdated` and `delete --all`.
@@ -269,12 +273,12 @@ In the [example configuration](#configuration), a default scan covers only `test
 The other two scans cover only `conformance`.
 
 ```sh
-depmesh checks scan
-depmesh checks scan --mode feature
-depmesh checks scan --mode grooming
+depmesh checks scan --context local
+depmesh checks scan --context local --mode feature
+depmesh checks scan --context local --mode grooming
 ```
 
-`depmesh checks scan --check conformance` fails because `conformance` has no `default` mode.
+`depmesh checks scan --context local --check conformance` fails because `conformance` has no `default` mode.
 If `branch_changes` returns `rules.md` and `app.py`, feature mode selects the pair for `app.py`.
 Grooming also includes `worker.py` because the specification changed.
 If only `rules.md` changes, feature mode selects neither pair.
@@ -285,7 +289,7 @@ Observing its changed digest still [invalidates records referencing the old vers
 The canonical relation ID and the normalized source and target paths uniquely identify a relation pair.
 File edits and reverse lookups preserve this identity.
 
-Depmesh MUST match records by [check record identity](../specs/behavior/config.md#check-record-identity).
+Depmesh MUST match records by [check record identity](../specs/behavior/config.md#check-record-identity) within the selected context.
 Every record MUST retain the check name, both normalized paths in canonical rule order and both [file digests](../specs/behavior/config.md#file-digests) at scan time.
 The [file existence rules](../specs/behavior/config.md#file-existence) determine eligibility.
 Depmesh MUST accept any pair established by discovery, including eligible missing paths.
@@ -294,7 +298,7 @@ Creating an empty file at a missing path changes the record identity.
 The database MUST assign each new record a unique integer ID.
 When a scan matches a retained record, it MUST reuse that record's ID and any result, including after a file revert.
 If the record was deleted, a new record for the same identity MUST receive a fresh ID.
-Record IDs are local to the selected database.
+Record IDs are local to the selected database and unique across its contexts.
 The caller MUST be able to select an [eligible record](#record-filters) by its ID with `--record RECORD_ID`.
 `mark` also accepts [late results](#recording-results) by ID for visible obsolete pending records.
 
@@ -302,8 +306,9 @@ Changing only the check description, selection policy, mode or direction of disc
 Changing `prerequisites` or switching between the two IDs of the same relation MUST also preserve record IDs and results.
 Neither change swaps the canonical source and target for selection, filtering or output.
 Developers are responsible for existing records when reassigning a check name to another relation.
-Changes to an external checker or the Git comparison base alone do not invalidate a result.
-The coordinator can request reassessment of one record with `depmesh checks mark pending --record RECORD_ID` or [invalidate results for a whole check](#invalidating-results-after-a-checker-change).
+Changes to an external checker or the Git comparison base alone do not invalidate a result within a context.
+The coordinator can select a different context when the comparison base changes.
+The coordinator can request reassessment of one record with `depmesh checks mark pending --context local --record RECORD_ID` or [invalidate results for a whole check](#invalidating-results-after-a-checker-change).
 
 ## Incremental scanning
 
@@ -366,7 +371,7 @@ After `rules.md` changes from version 1 to version 2, suppose `branch_changes` l
 The coordinator scans in feature mode.
 
 ```sh
-depmesh checks scan --check conformance --mode feature
+depmesh checks scan --context local --check conformance --mode feature
 ```
 
 | Target | Record for version 1 before the scan | Effect of the scan |
@@ -398,10 +403,10 @@ All 500 MUST remain pending in their original order.
 A second feature scan MUST have the same effect.
 
 ```sh
-depmesh checks scan --mode grooming
-depmesh checks scan --mode feature
-depmesh checks query --status pending
-depmesh checks query --status pending --mode feature
+depmesh checks scan --context local --mode grooming
+depmesh checks scan --context local --mode feature
+depmesh checks query --context local --status pending
+depmesh checks query --context local --status pending --mode feature
 ```
 
 The second scan reports 20 pending records, zero records created and zero removed.
@@ -461,7 +466,7 @@ Both commands MUST report zero when no records are affected.
 
 ## Reading records
 
-`summary` and `query` MUST read the accumulated state in the project's database without reserving records or changing queue order.
+`summary` and `query` MUST read the accumulated state in the selected context without reserving records or changing queue order.
 A record can reflect an older version of a file until a scan observes the change.
 By default, both commands MUST include all visible current records across scans and check definitions.
 
@@ -510,10 +515,10 @@ The record MUST include its `status` and any report.
 This lets the coordinator invoke the checker without reading the database or reconstructing the pair.
 
 ```sh
-depmesh -p automation checks query --check conformance --source @/rules.md --status pending \
+depmesh -p automation checks query --context local --check conformance --source @/rules.md --status pending \
     --fields record_id,target --order-by target --limit 10
 
-depmesh checks query --status failed --target @/app.py \
+depmesh checks query --context local --status failed --target @/app.py \
     --fields record_id,check,source,report
 ```
 
@@ -523,13 +528,13 @@ The second lists failed records involving `app.py` as the target, including any 
 To retrieve the current records for one pair across all checks, combine the relation and both endpoint filters.
 
 ```sh
-depmesh checks query --relation governs --source @/rules.md --target @/app.py
+depmesh checks query --context local --relation governs --source @/rules.md --target @/app.py
 ```
 
 To find pending records for either check in the [example summary](#summary), repeat the check filter.
 
 ```sh
-depmesh checks query --status pending --check conformance --check test_coverage
+depmesh checks query --context local --status pending --check conformance --check test_coverage
 ```
 
 ### Frontier
@@ -539,8 +544,8 @@ For example, the first query below treats only pending records as unresolved.
 The second also treats failures as unresolved so the coordinator can address them before checking dependent records.
 
 ```sh
-depmesh checks query --status pending --frontier
-depmesh checks query --status pending --status failed --frontier
+depmesh checks query --context local --status pending --frontier
+depmesh checks query --context local --status pending --status failed --frontier
 ```
 
 The ordinary query filters determine which records count as unresolved for this invocation.
@@ -549,7 +554,7 @@ Depmesh MUST reject `--frontier` with `--outdated`.
 
 #### Dependencies between records
 
-The dependency graph MUST include all visible current records in the project's database, including records that do not match the query.
+The dependency graph MUST include all visible current records in the selected context, including records that do not match the query.
 An edge from A to B means A precedes B.
 Depmesh MUST compare artifacts by normalized project path when determining these edges.
 Depmesh MUST apply the following rules for direct dependencies.
@@ -596,7 +601,7 @@ For example, consider the three `governs` records in the order above.
 
 In the first row, processing `(a, b)` could change `b`, requiring another assessment of `(b, c)`.
 That assessment could lead to a change in `c`.
-In the last row, the project's database contains no record connecting the two pending pairs.
+In the last row, the selected context contains no record connecting the two pending pairs.
 
 The same gap can occur after a partial scan.
 Suppose all three pairs are pending, then `b` changes and a scan covers only `(a, b)`.
@@ -619,7 +624,7 @@ An explicitly supplied `--record` ID MUST identify a visible current record or a
 
 Suppose a checker starts assessing record 17.
 Before the checker finishes, a scan retains 17 as obsolete and queues record 18 for new file versions.
-The checker can run `depmesh checks mark passed --record 17 --status pending` as soon as it has the result for the original versions.
+The checker can run `depmesh checks mark passed --context local --record 17 --status pending` as soon as it has the result for the original versions.
 This leaves 17 obsolete and 18 pending. A rollback can reuse the result for 17.
 The checker is responsible for knowing which versions it assessed. Depmesh does not require the record to remain on the frontier.
 
@@ -648,15 +653,15 @@ To preview the current records that `mark` will update, use `query` with the sam
 The following commands list failed records and then queue them for reassessment.
 
 ```sh
-depmesh checks query --status failed
-depmesh checks mark pending --status failed
+depmesh checks query --context local --status failed
+depmesh checks mark pending --context local --status failed
 ```
 
-The caller can also request reassessment for one specification or for all visible current records in the project's database.
+The caller can also request reassessment for one specification or for all visible current records in the selected context.
 
 ```sh
-depmesh checks mark pending --source @/rules.md
-depmesh checks mark pending --all
+depmesh checks mark pending --context local --source @/rules.md
+depmesh checks mark pending --context local --all
 ```
 
 A valid finding is a completed assessment.
@@ -678,7 +683,7 @@ Waiting for 18 delays reuse of the first result and risks losing it if the coord
 The [temporary coordinator](../bin/inconsistency-check.py) collects results in batches as an implementation choice specific to that script.
 Do not treat its batching strategy as a requirement for Depmesh.
 
-Keep the existing ability to apply one decision to several records, for example `checks mark passed --record 17 --record 18` when both results are already known.
+Keep the existing ability to apply one decision to several records, for example `depmesh checks mark passed --context local --record 17 --record 18` when both results are already known.
 
 ## Deleting records
 
@@ -690,19 +695,19 @@ A later scan can rediscover the same check and pair and create a pending record.
 To clear the queue while keeping completed assessments, delete pending records.
 
 ```sh
-depmesh checks delete --status pending
+depmesh checks delete --context local --status pending
 ```
 
 To preview and then delete obsolete results older than 30 days, use the same filters for both commands.
 
 ```sh
-depmesh checks query --outdated --older-than 30d
-depmesh checks delete --outdated --older-than 30d
+depmesh checks query --context local --outdated --older-than 30d
+depmesh checks delete --context local --outdated --older-than 30d
 ```
 
 Each command evaluates its filters independently.
 Another result can cross the 30-day threshold between commands.
-To delete only a reviewed record, use `depmesh checks delete --outdated --record RECORD_ID`.
+To delete only a reviewed record, use `depmesh checks delete --context local --outdated --record RECORD_ID`.
 
 `delete --outdated` removes all visible obsolete records.
 `delete --all` removes all visible current records, including completed assessments.
@@ -713,10 +718,10 @@ To delete only a reviewed record, use `depmesh checks delete --outdated --record
 To discard the cached records of checks absent from the selected configuration, run the following command.
 
 ```sh
-depmesh checks delete --unconfigured
+depmesh checks delete --context local --unconfigured
 ```
 
-This command MUST delete all pending records and retained results whose check names are absent from the loaded configuration.
+Within the selected context, this command MUST delete all pending records and retained results whose check names are absent from the loaded configuration.
 It MUST preserve every record of a configured check, including results with removed statuses.
 Depmesh MUST reject `--unconfigured` combined with record filters or `--all`.
 The same transaction and affected record count rules apply as for filtered deletion.
@@ -727,11 +732,11 @@ Running `delete --unconfigured` deletes those records and any others whose check
 ### Invalidating results after a checker change
 
 After updating the external checker for `conformance`, a coordinator can request reassessment of all current records for that check and discard its obsolete results.
-To preview the obsolete records, run `depmesh checks query --outdated --check conformance`.
+To preview the obsolete records, run `depmesh checks query --context local --outdated --check conformance`.
 
 ```sh
-depmesh checks mark pending --check conformance
-depmesh checks delete --outdated --check conformance
+depmesh checks mark pending --context local --check conformance
+depmesh checks delete --context local --outdated --check conformance
 ```
 
 The first command keeps the current records and withdraws their results.
@@ -746,6 +751,7 @@ Depmesh MUST use `sqlite-utils` to store check records and results in one SQLite
 `llm_tool_cli` selects the cache root, honoring the global `--cache-dir` override.
 The database MUST reside in an owned cache entry keyed by the resolved absolute path of the configuration root.
 Invocations from different working directories that select the same configuration root and cache root MUST use the same database.
+Within that database each context MUST have independent records, results and queue order.
 Different configuration roots MUST have independent queues and results even when check names, project paths and file contents match.
 Selecting a different cache root for the same project MUST also select an independent database.
 
@@ -787,11 +793,9 @@ Depmesh MUST use the following tables for relation checks.
 
 | Table | Columns | Key constraints |
 |---|---|---|
-| `artifacts` | `id`, `path` | Primary key `id`, unique normalized project path |
-| `check_names` | `id`, `name` | Primary key `id`, unique check name |
-| `statuses` | `id`, `name` | Primary key `id`, unique status name |
-| `check_records` | `id`, `check_id`, `source_id`, `source_digest`, `target_id`, `target_digest`, `status_id`, `created_at`, `updated_at` | Primary key `id`, unique record identity |
-| `current_records` | `check_id`, `source_id`, `target_id`, `record_id`, `queued_at` | Primary key `(check_id, source_id, target_id)`, unique `record_id` |
+| `catalog` | `id`, `word` | Primary key `id`, unique text |
+| `check_records` | `id`, `context_id`, `check_id`, `source_id`, `source_digest`, `target_id`, `target_digest`, `status_id`, `created_at`, `updated_at` | Primary key `id`, unique record identity within a context |
+| `current_records` | `context_id`, `check_id`, `source_id`, `target_id`, `record_id`, `queued_at` | Primary key `(context_id, check_id, source_id, target_id)`, unique `record_id` |
 | `check_reports` | `record_id`, `report` | Primary key `record_id` |
 
 Each `id` is a database-assigned integer key.
@@ -799,20 +803,18 @@ The CLI MUST expose `check_records.id` as `record_id`.
 The database MUST NOT reuse a deleted `check_records.id`.
 `record_id` in both `current_records` and `check_reports` MUST reference `check_records.id`.
 
-The database MUST enforce uniqueness of `(check_id, source_id, source_digest, target_id, target_digest)` across all stored records.
+The database MUST enforce uniqueness of `(context_id, check_id, source_id, source_digest, target_id, target_digest)` across all stored records.
 For this constraint, two missing values in the same digest column MUST compare equal.
 
-`source_id` and `target_id` reference `artifacts.id`.
+Contexts, check names, normalized paths and statuses share the [catalog](../specs/architecture/storage.md#catalog).
+`context_id`, `check_id`, `source_id`, `target_id` and `status_id` reference `catalog.id`.
 Each record MUST retain its own endpoint digests, including the distinct missing value for an absent file.
-`check_id` references `check_names.id` and `status_id` references `statuses.id`.
-Depmesh MUST cache the check name and status dictionaries in memory for the duration of database use.
-The dictionaries preserve names used by stored records.
 The active configuration determines [check visibility](#record-visibility), allowed status assignments and status ordering.
 
 ### Current records and reports
 
 A record is current exactly when `current_records` references it.
-The check and both endpoint IDs in each mapping MUST match those of the referenced record.
+The context, check and both endpoint IDs in each mapping MUST match those of the referenced record.
 Pending and completed records can each be current or obsolete.
 
 When a scan invalidates a record, Depmesh MUST remove only its mapping.
@@ -836,7 +838,7 @@ For completed records, [`--older-than`](#record-filters) MUST measure result age
 
 `current_records.queued_at` records when pending work most recently entered the queue and is NULL for completed records.
 Depmesh MUST derive [FIFO order](#query) from `(queued_at, record_id)` in ascending order.
-Each newly queued or requeued record MUST have a later `queued_at` than all surviving current pending records, including those of temporarily hidden checks.
+Each newly queued or requeued record MUST have a later `queued_at` than all surviving current pending records in that context, including those of temporarily hidden checks.
 Records queued together MAY share a timestamp, with `record_id` breaking ties.
 Marking an already pending record as pending MUST preserve its timestamp and queue position.
 

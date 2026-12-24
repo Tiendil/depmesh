@@ -67,6 +67,15 @@ RelationOption = Annotated[
     ),
 ]
 
+CheckContextOption = Annotated[
+    list[str],
+    typer.Option(
+        "--context",
+        metavar="TEXT",
+        help="Select an independent set of records. Use the same nonempty text across check commands.",
+    ),
+]
+
 CheckOption = Annotated[
     list[CheckName] | None,
     typer.Option(
@@ -184,7 +193,7 @@ UnconfiguredOption = Annotated[
     bool,
     typer.Option(
         "--unconfigured",
-        help="Use alone to delete all records of checks absent from this configuration, including pending work.",
+        help="Delete records of absent checks in this context, including pending work. Omit all record filters.",
     ),
 ]
 

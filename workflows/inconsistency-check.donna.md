@@ -36,6 +36,7 @@ mise run check:consistency -- run-cycle
 ```
 
 Each cycle uses the mode in `consistency.toml` and scans the entire check.
+Both modes share a cache. The checker selects the `strict` context for full checks and `incremental:<merge-base>` for changes since a particular Git comparison base.
 
 - In `incremental` mode, the coordinator selects targets changed since the Git comparison base and checks for contradictions introduced by those changes.
 - In `strict` mode, the coordinator includes every pair, even when neither file has changed. Depmesh reuses results for matching file versions.
@@ -49,10 +50,10 @@ If a file disappears during assessment, the coordinator requests another cycle. 
 The next scan can reuse a skip for unchanged inputs or queue a new assessment when a file appears.
 When the launch window closes, the checker finishes active jobs and returns control to Donna for a fresh scan.
 
-To see which file was missing or read the recorded reason after a cycle, use the cache directory, check name and target path printed by the preview.
+To see which file was missing or read the recorded reason after a cycle, copy the cache directory, context, check name and target path from the preview.
 
 ```sh
-mise run depmesh:cli -- -p llm --cache-dir '<cache>' checks query --check '<check>' --target '<target>'
+mise run depmesh:cli -- -p llm --cache-dir '<cache>' checks query --context '<context>' --check '<check>' --target '<target>'
 ```
 
 ## Resolve a Reported Issue
@@ -99,7 +100,7 @@ Leave the reported record unchanged. The next cycle rescans the files and lets D
 ### If every claim is incorrect or outside the active scope
 
 Dismissal marks the entire record consistent and replaces its report. Journal the reason for dismissal.
-Copy the `dismiss` command from the checker header, including the mode, record ID, cache directory and `--finding` value.
+Copy the entire `dismiss` command from the checker header. Keep the reported `--context` value so the checker can detect a change of comparison base.
 Append `--reason '<explanation>'` to record the reason with the result.
 The command rescans and checks that the same report is still eligible. If it skips a stale finding, return to the cycle without marking a replacement.
 
@@ -127,7 +128,7 @@ Leave the assessment unchanged while diagnosing the failure.
 {{ donna.lib.task_variable("consistency_check_stderr") | quote("md_fence", "text") }}
 
 1. Identify the failing command and its direct cause.
-   For scan or query errors, inspect the reported check and cache directory. Use the same values when reproducing the error with `mise run depmesh:cli -- -p llm --cache-dir '<cache>' checks scan --check '<check>'` or `checks query --check '<check>'`.
+   For scan or query errors, use the reported cache directory, context and check name. Reproduce the scan with `mise run depmesh:cli -- -p llm --cache-dir '<cache>' checks scan --context '<context>' --check '<check>'`. Replace `scan` with `query` to inspect stored records.
    If a result update failed, check the current status before retrying the cycle. Leave assessments without a valid result pending.
 2. Fix the evidenced problem within the project's permissions.
    Preserve unrelated files and cached results.

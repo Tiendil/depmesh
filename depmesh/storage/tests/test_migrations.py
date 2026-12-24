@@ -44,11 +44,12 @@ class TestCreateCheckRecords:
         assert "UNIQUE" in error.reason
         assert read_records() == before
 
-    def test_indexes_records_by_check_and_target(self) -> None:
+    def test_indexes_records_by_context_check_and_target(self) -> None:
         database = get_database().unwrap()
 
         for table in ("check_records", "current_records"):
-            assert ["check_id", "target_id", "source_id"] in [index.columns for index in database.table(table).indexes]
+            columns = [index.columns for index in database.table(table).indexes]
+            assert ["context_id", "check_id", "target_id", "source_id"] in columns
 
     def test_current_records_have_a_nullable_queue_timestamp(self) -> None:
         db = get_database().unwrap()

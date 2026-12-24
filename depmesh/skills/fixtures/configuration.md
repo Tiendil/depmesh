@@ -234,7 +234,7 @@ description = "Check for all inconsistencies between an artifact and its specifi
 
 Set `relation` to the canonical ID or the reverse ID to specify processing order within the check. For a chain `a → b → c`, `governs` gives `(a, b)` precedence over `(b, c)`. With `governed_by`, `(b, c)` takes precedence. The source and target of each pair stay the same.
 
-Use `depmesh -p llm checks query --status pending --frontier` to apply this precedence and any prerequisites to pending work. An ordinary query returns all matches in processing order.
+Use `depmesh -p llm checks query --context local --status pending --frontier` to apply this precedence and any prerequisites to pending work. An ordinary query returns all matches in processing order.
 
 If you include `description`, supply a nonempty string explaining what the check assesses.
 
@@ -242,7 +242,9 @@ If you include `description`, supply a nonempty string explaining what the check
 
 Use distinct, nonempty strings. Depmesh preserves their order, case, and whitespace. Include at least one result status and exactly one `pending` in any position. The reserved status `pending` means an assessment has no result yet.
 
-Scans reuse records by check name, canonical source and target paths, and both file versions. Changing the description, mode or direction of the same relation preserves matching records. Removing a check hides its records until you restore its name. Use distinct names for independent assessments.
+Within one check context, scans reuse records by check name, canonical source and target paths, and both file versions. Changing the description, mode or direction of the same relation preserves matching records. Removing a check hides its records until you restore its name.
+
+Choose the context on each `checks` command with `--context TEXT`. Contexts need no configuration. Different contexts keep independent records even for the same check and file versions.
 
 ### Keep Pending Records for Late Results
 
@@ -277,7 +279,7 @@ List each prerequisite once by its case-sensitive check name. Omitting `prerequi
 
 ### Filter Checks by Name and Relation
 
-Use `depmesh -p llm checks scan --relation governs` to scan both consistency checks in the example above. Filtering checks by `governed_by` selects the same checks. For `dependencies`, each ID selects a single query direction.
+Use `depmesh -p llm checks scan --context local --relation governs` to scan both consistency checks in the example above. Filtering checks by `governed_by` selects the same checks. For `dependencies`, each ID selects a single query direction.
 
 Omit `--check` or `--relation` to leave that filter unrestricted. With neither filter, the scan includes every check that supports the requested mode.
 
@@ -308,11 +310,11 @@ Set `files` to a file selector name or `"all"` for all files. Set `policy` to sp
 
 The rule `python_spec => production` makes the specification the source and the Python module the target, even though `incremental_consistency` uses `governed_by`. If `branch_changes` lists only the specification, the pair qualifies for `grooming` but not `feature`.
 
-With the project's `./bin/changed-files` script in place, compare the pair counts for the two modes. Both scans update the same queue. See `depmesh -p llm skill usage` for cache selection and scan statistics.
+With the project's `./bin/changed-files` script in place, compare the pair counts for the two modes. Both scans use context `local`, so they update the same queue. See `depmesh -p llm skill usage` for context selection and scan statistics.
 
 ```bash
-depmesh -p llm checks scan --check incremental_consistency --mode feature
-depmesh -p llm checks scan --check incremental_consistency --mode grooming
+depmesh -p llm checks scan --context local --check incremental_consistency --mode feature
+depmesh -p llm checks scan --context local --check incremental_consistency --mode grooming
 ```
 
 Depmesh looks for pairs in both directions from each path the selector lists. If `branch_changes` lists only `@/src/app.py`, finding `@/specs/python.md` does not bring in other modules governed by that specification. If the selector lists both paths, the pair `(@/specs/python.md, @/src/app.py)` appears only once.

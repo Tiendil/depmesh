@@ -18,8 +18,9 @@ launch_window_seconds = 300
 # It runs no agents for that pair. A file that disappears during assessment
 # requires a fresh scan before the coordinator can record a result.
 # Independent records for a single target can become ready in different cycles.
-# Incremental runs assess changes to targets and keep separate results per Git merge base.
-# Strict runs assess every applicable pair using the current files, independently of Git.
+# Both modes share one Depmesh cache. Incremental runs assess changes to targets
+# in a separate context per Git merge base (incremental:<merge-base>).
+# Strict runs use the strict context and assess every applicable pair independently of Git.
 # Preview with mise run check:consistency -- --mode strict frontier. This refreshes the
 # cache without recording results or starting agents. The flag applies to one command.
 # Donna uses the mode setting above for every cycle.

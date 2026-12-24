@@ -24,8 +24,9 @@ class RecordNotCurrent(EnvironmentError):
     code: str = "record_not_current"
     message: str = "Record {error.record_id} is not eligible for this update."
     ways_to_fix: list[str] = [
-        "Check the original ID in the same project and cache with `depmesh checks query --record {error.record_id}` "
-        "and `depmesh checks query --outdated --record {error.record_id}`.",
+        "Check the original ID in the same project, cache and context with "
+        "`depmesh checks query --context CONTEXT --record {error.record_id}` "
+        "and `depmesh checks query --context CONTEXT --outdated --record {error.record_id}`.",
         "Keep the result tied to the ID you assessed. An obsolete record can receive a result only while pending.",
     ]
     record_id: RecordId

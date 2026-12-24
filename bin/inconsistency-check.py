@@ -97,13 +97,16 @@ class Run:
         return f"{self.config.mode}_consistency"
 
     @property
+    def context(self) -> str:
+        """Incremental verdicts depend on the comparison base as well as the two files."""
+        if self.merge_base is None:
+            return self.config.mode
+        return f"{self.config.mode}:{self.merge_base}"
+
+    @property
     def cache_dir(self) -> Path:
         # Docker mounts the repository. Pass the same relative directory to every CLI process.
-        directory = self.config.runtime_dir / "depmesh" / self.check
-        if self.merge_base is not None:
-            # The comparison base affects the verdict but is absent from Depmesh's record identity.
-            return directory / self.merge_base
-        return directory
+        return self.config.runtime_dir / "depmesh"
 
     def current_targets(self) -> set[str] | None:
         """None includes every target. An empty diff includes none."""
@@ -239,7 +242,10 @@ def changed_targets(merge_base: str) -> set[str]:
 
 
 def checks(run: Run, operation: str, *args: str, stdin: str | None = None) -> list[dict[str, Any]]:
-    argv = [*DEPMESH, "--cache-dir", str(run.cache_dir), "checks", operation, *args, "--check", run.check]
+    argv = [
+        *DEPMESH, "--cache-dir", str(run.cache_dir), "checks", operation, *args,
+        "--context", run.context, "--check", run.check,
+    ]
     output = command(*argv, stdin=stdin)
     expected_type = "check_record" if operation == "query" else f"check_{operation}"
     cells = []
@@ -504,7 +510,7 @@ def finding_digest(record: Record) -> str:
 def show_finding(run: Run, record: Record) -> ExitCode:
     dismiss = [
         *CHECKER, "--mode", run.config.mode, "dismiss",
-        "--record", str(record.record_id), "--cache-dir", str(run.cache_dir),
+        "--record", str(record.record_id), "--cache-dir", str(run.cache_dir), "--context", run.context,
         "--finding", finding_digest(record),
     ]
     print(f"record ID: {record.record_id}")
@@ -619,6 +625,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     resolve.add_argument("--record", type=int, required=True, help="numeric Depmesh record ID")
     resolve.add_argument("--cache-dir", type=Path, required=True, help="cache directory reported for the finding")
+    resolve.add_argument("--context", required=True, help="check context reported for the finding")
     resolve.add_argument("--finding", required=True, help="digest of the reported endpoints and report")
     resolve.add_argument("--reason", default="", help="replace the report with a reason for dismissal")
     commands.add_parser("self-check", help="test the coordinator with isolated records and simulated agents")
@@ -639,11 +646,15 @@ def execute(argv: list[str]) -> ExitCode:
     if run.merge_base is not None:
         print(f"comparison base: {run.merge_base}")
     print(f"check: {run.check}")
+    print(f"context: {run.context}")
     print(f"cache directory: {run.cache_dir}")
     if args.command == "dismiss":
         positive_integer(args.record, "--record")
         if args.cache_dir != run.cache_dir:
             print("Skipped dismissal. The original cache no longer matches the active cache.")
+            return ExitCode.SUCCESS
+        if args.context != run.context:
+            print("Skipped dismissal. The original context no longer matches the active context.")
             return ExitCode.SUCCESS
 
     scan_records(run)
@@ -707,9 +718,11 @@ def self_check() -> ExitCode:
 
         class CoordinatorTests(TestCase):
             def test_modes_and_prompts(self) -> None:
-                self.assertEqual(run.cache_dir, root / "depmesh" / "strict_consistency")
-                self.assertNotEqual(branch.cache_dir, replace(branch, merge_base="different").cache_dir)
-                self.assertNotEqual(branch.cache_dir, run.cache_dir)
+                self.assertEqual(run.cache_dir, root / "depmesh")
+                self.assertEqual(branch.cache_dir, run.cache_dir)
+                self.assertEqual(run.context, "strict")
+                self.assertEqual(branch.context, "incremental:test-base")
+                self.assertEqual(replace(branch, merge_base="different").context, "incremental:different")
                 target = replace(sample, target="@/path with spaces")
                 prompt = prompt_for(branch, target, branch.config.validator, None)
                 for text in (branch.check, branch.merge_base, sample.source, target.target, "-- 'path with spaces'"):
@@ -823,6 +836,7 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                         self.assertEqual(execute(["frontier"]), ExitCode.SUCCESS)
                     files = [line for line in output.getvalue().splitlines() if line.startswith("- ")]
                     self.assertEqual(files, ["- @/a", "- @/absent"])
+                    self.assertIn(f"context: {local.context}", output.getvalue())
                     changed.assert_called_once_with(local.merge_base)
                     self.assertFalse(any("mark" in call.args for call in invoke.call_args_list))
                     query, = [call for call in invoke.call_args_list if "query" in call.args]
@@ -841,6 +855,7 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                     )
                     for cell in skipped:
                         self.assertIn("missing", cell["report"].lower())
+                    self.assertEqual(checks(replace(local, merge_base="other"), "query"), [])
 
                     # The unselected bridge still carries precedence from b to c.
                     ready = frontier(local, targets | {"@/c"})
@@ -891,7 +906,7 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                 finding = replace(sample, status=Status.INCONSISTENT, report="## Original")
                 args = [
                     "--mode", "incremental", "dismiss", "--record", str(finding.record_id),
-                    "--finding", finding_digest(finding), "--cache-dir",
+                    "--finding", finding_digest(finding),
                 ]
                 with (
                     mock.patch.object(module, "load_config", return_value=branch.config),
@@ -902,10 +917,15 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                     mock.patch.object(module, "mark") as update,
                     redirect_stdout(StringIO()),
                 ):
-                    old_cache = replace(branch, merge_base="prior").cache_dir
-                    self.assertEqual(execute([*args, str(old_cache)]), ExitCode.SUCCESS)
+                    for cache, context in (
+                        (root / "old-cache", branch.context),
+                        (branch.cache_dir, replace(branch, merge_base="prior").context),
+                    ):
+                        stale = [*args, "--cache-dir", str(cache), "--context", context]
+                        self.assertEqual(execute(stale), ExitCode.SUCCESS)
                     scan.assert_not_called()
                     query.assert_not_called()
+                    args.extend(["--cache-dir", str(branch.cache_dir), "--context", branch.context])
                     for replacement in (
                         replace(finding, record_id=8),
                         sample,
@@ -914,10 +934,10 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                         replace(finding, target="@/different"),
                     ):
                         query.return_value = [record_cell(replacement, check=branch.check)]
-                        self.assertEqual(execute([*args, str(branch.cache_dir)]), ExitCode.SUCCESS)
+                        self.assertEqual(execute(args), ExitCode.SUCCESS)
                     query.return_value = []
                     changed.return_value = set()
-                    self.assertEqual(execute([*args, str(branch.cache_dir)]), ExitCode.SUCCESS)
+                    self.assertEqual(execute(args), ExitCode.SUCCESS)
                     self.assertEqual(query.call_args.kwargs["stdin"], "")
                     update.assert_not_called()
 
@@ -1051,6 +1071,7 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                     code, preview = invoke("--mode", "strict", "frontier")
                 self.assertEqual(code, ExitCode.SUCCESS)
                 self.assertIn("- @/app.py", preview)
+                self.assertIn("context: strict", preview)
                 self.assertNotIn("comparison base", preview)
                 query, = [call for call in commands.call_args_list if "query" in call.args]
                 self.assertNotIn("--files-from", query.args)
@@ -1070,6 +1091,8 @@ statuses = ["inconsistent", "pending", "consistent", "skipped"]
                     command_args = shlex.split(command_line)
                     self.assertEqual(command_args[:len(CHECKER)], list(CHECKER))
                     args = command_args[len(CHECKER):]
+                    self.assertEqual(args[args.index("--context") + 1], "strict")
+                    self.assertEqual(args[args.index("--cache-dir") + 1], str(run.cache_dir))
                     self.assertEqual(invoke(*args, "--reason", "Reviewed")[0], ExitCode.SUCCESS)
                     self.assertEqual(invoke("--mode", "strict", "run-cycle")[0], ExitCode.SUCCESS)
                 cell, = checks(run, "query", "--record", str(pair.record_id))
