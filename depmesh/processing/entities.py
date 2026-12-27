@@ -4,7 +4,16 @@ from typing import Annotated, ClassVar, NewType, Self
 import pydantic
 from llm_tool_cli.core.entities import BaseEntity
 
-from depmesh.checks.entities import PENDING, CheckReport, CheckStatus, RecordCount, RecordId, RecordLimit, RecordUpdate
+from depmesh.checks.entities import (
+    PENDING,
+    CheckReport,
+    CheckStatus,
+    PositiveDuration,
+    RecordCount,
+    RecordId,
+    RecordLimit,
+    RecordUpdate,
+)
 
 DispatchCount = NewType("DispatchCount", int)
 BatchCount = NewType("BatchCount", int)
@@ -17,6 +26,7 @@ class ProcessingLimits(BaseEntity):
 
     at_most: Annotated[RecordLimit, pydantic.Field(gt=0)] | None
     max_dispatches: Annotated[DispatchCount, pydantic.Field(gt=0)] | None
+    launch_window: PositiveDuration | None
     frontier: bool
     jobs: Annotated[JobCount, pydantic.Field(strict=True, gt=0)]
 

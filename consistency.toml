@@ -1,19 +1,20 @@
-# Host-side settings for the validator and reviewer. Depmesh owns check records.
+# Shared cycle settings. Strict processors are configured in depmesh.toml.
 version = 2
 mode = "incremental"
 runtime_dir = ".session/inconsistency-check"
 # Only incremental runs need a Git comparison base.
 comparison_base_refs = ["main", "origin/main"]
 
-# Each job runs a validator and, for a candidate finding, an independent reviewer.
+# Strict mode counts concurrent processor batches. Incremental mode counts pairs.
 agent_jobs = 20
-# Start new jobs for up to five minutes, then finish the active jobs.
-# Donna allows 7,800 seconds per cycle. The two agent timeouts below use up to
-# 7,200 seconds, leaving another 300 seconds for scans and result updates.
+# Start work for up to five minutes, then finish active jobs. In strict mode
+# a review is a separate batch and can resume in the next cycle.
+# Donna allows 7,800 seconds per cycle, including up to 7,200 seconds for
+# an incremental validator and reviewer and 300 seconds for scans and updates.
 launch_window_seconds = 300
 
 # Both modes scan the full check. Depmesh selects the frontier of pending and
-# inconsistent records in scope, following specifications first.
+# inconsistent records in scope, plus suspected records in strict mode.
 # A cycle marks a pending pair as skipped if either file was missing at scan time.
 # It runs no agents for that pair. A file that disappears during assessment
 # requires a fresh scan before the coordinator can record a result.
@@ -29,8 +30,7 @@ launch_window_seconds = 300
 # To discard all records for an old comparison base, replace context list with
 # context delete 'incremental:<merge-base>'. Deletion runs without confirmation.
 
-# Codex reads the prompt from stdin and writes the structured response
-# to a separate file for each record and role.
+# The settings below apply only to incremental consistency checks.
 [agent_validator]
 cmd = [
   "codex", "exec",
@@ -95,7 +95,9 @@ Relation description: {relation_description}
 Target artifact: {target}
 Governing specification (related file, source): {source}
 
-{review_scope}
+Comparison base: {merge_base}
+Inspect changes with `{diff_command}` and verify that the cited changed hunk introduced the contradiction.
+Reject findings that are pre-existing, unrelated to changed hunks, or only made visible by nearby edits.
 
 {validator_report}
 
@@ -139,44 +141,7 @@ common = [
   "No stale names, missing cases, contradictory defaults, or incompatible examples.",
 ]
 
-[modes.strict]
-review_scope = "Assess the candidate against the entire target and its specification. A pre-existing contradiction can be valid."
-
-[modes.strict.agent_validator.prompt]
-template = """
-You are checking full consistency between project artifacts.
-
-Check: {check}
-Check description: {check_description}
-Relation: {relation}
-Relation description: {relation_description}
-
-Target artifact: {target}
-
-Governing specification (related file, source): {source}
-
-Instructions:
-- Read the files in full from the workspace.
-- You may read additional project files when necessary.
-- Do not edit files.
-- Report any inconsistency between the target and its governing specification, including pre-existing contradictions.
-- If an operational problem prevents the assessment, return `check_status: "failed"` and explain the blocker in `report`.
-- For a consistent pair, `report` MUST be an empty string.
-- For an inconsistent pair, include at least one Markdown heading starting with `## ` in `report`.
-- Return JSON only.
-
-Consistency criteria:
-{criteria}
-"""
-
-[modes.incremental]
-review_scope = """
-Comparison base: {merge_base}
-Inspect changes with `{diff_command}` and verify that the cited changed hunk introduced the contradiction.
-Reject findings that are pre-existing, unrelated to changed hunks, or only made visible by nearby edits.
-"""
-
-[modes.incremental.agent_validator.prompt]
+[agent_validator.prompt]
 template = """
 You are an incremental consistency checker.
 Your task is to decide whether the current diff introduced a new inconsistency between the changed file and the related file.

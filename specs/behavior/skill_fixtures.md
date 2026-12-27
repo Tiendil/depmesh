@@ -41,6 +41,7 @@ Usage MUST describe:
 - when a scan runs file selectors, queues work and reuses results without running checkers.
 - how to [process current records](./cli.md#process-check-records) from earlier scans, limit work and stop on a stored status.
 - how `--jobs` limits concurrent batches, when newly eligible records can start and how work bounds apply to active batches.
+- how `--launch-window` limits new batches, when it starts and how to resume work after it expires.
 - how completion order can affect work before a stop, which results are saved and how concurrent failures are reported.
 - how to interpret processing outcomes and counts, inspect the reported IDs and resume from committed batches.
 - how to pause before independent Codex review and resume with the stored report.
@@ -89,7 +90,7 @@ It MUST explain the following.
   Explain when Python initialization runs and why the module must be trusted.
 - How a `constant` processor changes stored results and reports without assessing files.
 - How to set a timeout per batch for either external processor and exchange [command processor](./processing.md#command-processors) input and decisions, including report handling.
-- How to configure [Codex processors](./processing.md#codex-processors) for assessment and independent review, including execution requirements, prompt context, model and reasoning settings, schema enforcement and report handling.
+- How to configure [`codex_cli` processors](./processing.md#codex-processors) for assessment and independent review, including execution requirements, prompt context, model and reasoning settings, schema enforcement and report handling.
 - How to name prerequisite checks and when a prerequisite declares precedence between assessments.
 - How to define modes for a check, select files, and declare a `default` mode.
 - When a check provides an implicit `default` mode.

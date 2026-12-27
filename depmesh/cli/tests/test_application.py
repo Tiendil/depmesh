@@ -9,6 +9,7 @@ import tomllib
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import timedelta
 from importlib import metadata, resources
 from io import BytesIO, TextIOWrapper
 from pathlib import Path
@@ -1489,7 +1490,7 @@ target = 'glob("~/tests/*.py")'
             (
                 'version = 3\n[relations.governs]\nreverse_id = "governed_by"\n'
                 f'[checks.audit]\nrelation = "governs"\n{CHECK_STATUSES}\n'
-                '[checks.audit.processors.review]\nkind = "codex"\ninput = ["pending"]\noutput = ["passed"]\n',
+                '[checks.audit.processors.review]\nkind = "codex_cli"\ninput = ["pending"]\noutput = ["passed"]\n',
                 "checks.audit.processors.review.prompt",
             ),
             (
@@ -2723,6 +2724,10 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             ["--at-most", "1.5"],
             ["--max-dispatches", "-1"],
             ["--max-dispatches", "0"],
+            ["--launch-window", "0s"],
+            ["--launch-window", "-1s"],
+            ["--launch-window", "1"],
+            ["--launch-window", "1ns"],
             ["--stop-on", ""],
             ["--jobs", "0"],
             ["--jobs", "-1"],
@@ -2748,6 +2753,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             ["--all", "--frontier"],
             ["--all", "--at-most", "1"],
             ["--all", "--max-dispatches", "2"],
+            ["--all", "--launch-window", "1m"],
             ["--all", "--mode", "full"],
         ],
     )
@@ -2827,6 +2833,18 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             {**row, "status": "passed"} if i in indices else row for i, row in enumerate(before)
         ]
 
+    def test_launch_window_alone_bounds_processing_with_a_compound_duration(
+        self, automatic: list[str], mocker: MockerFixture
+    ) -> None:
+        process = mocker.spy(commands, "process_checks")
+
+        (result,) = check_payloads(automatic, "process", "--check", "audit", "--launch-window", "1m0.5s")
+
+        assert process.call_args is not None
+        assert process.call_args.kwargs["limits"].launch_window == timedelta(seconds=60.5)
+        assert result["outcome"] == "completed"
+        assert (result["records_processed"], result["dispatches"], result["batches"]) == (2, 4, 2)
+
     def test_at_most_limits_distinct_records_across_both_stages(self, automatic: list[str]) -> None:
         first, second = check_payloads(automatic, "query", "--check", "audit")
 
@@ -2859,7 +2877,18 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
 
     def test_repeatable_stops_take_priority_over_combined_limits(self, automatic: list[str]) -> None:
         first, second = check_payloads(automatic, "query", "--check", "audit")
-        args = ["process", "--frontier", "--at-most", "1", "--max-dispatches", "1", "--jobs", "2"]
+        args = [
+            "process",
+            "--frontier",
+            "--at-most",
+            "1",
+            "--max-dispatches",
+            "1",
+            "--launch-window",
+            "1m",
+            "--jobs",
+            "2",
+        ]
         (result,) = check_payloads(automatic, *args, "--stop-on", "suspected", "--stop-on", "passed")
 
         assert result["outcome"] == "stopped"
@@ -3049,20 +3078,21 @@ Path("tests/test_b.py").write_text("changed")
 
         assert result.exit_code == 0
         help_text = " ".join(result.stdout.split())
-        assert all(fragment in help_text for fragment in ("Codex", "ephemeral", "codex on PATH", "timeout"))
+        assert "--launch-window" in help_text
+        assert all(fragment in help_text for fragment in ("codex_cli", "ephemeral", "codex on PATH", "timeout"))
 
     @pytest.fixture
-    def codex_processors(self, tmp_path: Path, scanned: list[str]) -> list[str]:
+    def codex_cli_processors(self, tmp_path: Path, scanned: list[str]) -> list[str]:
         path = tmp_path / "depmesh.toml"
         custom = """statuses = { pending = "No result.", suspected = "Review needed.", passed = "OK." }
 final_statuses = ["passed"]
-processors.validate.kind = "codex"
+processors.validate.kind = "codex_cli"
 processors.validate.input = ["pending"]
 processors.validate.output = ["passed", "suspected"]
 processors.validate.batch_by = "frontier"
 processors.validate.prompt = "Compare the tests with their sources."
 processors.validate.model = "validator"
-processors.review.kind = "codex"
+processors.review.kind = "depmesh.lib.processors.codex_cli"
 processors.review.input = ["suspected"]
 processors.review.output = ["passed"]
 processors.review.prompt = "Review the evidence independently."
@@ -3072,8 +3102,8 @@ processors.review.reasoning_effort = "high"
         path.write_text(path.read_text().replace(CHECK_STATUSES, custom, 1))
         return scanned
 
-    def test_codex_stops_on_a_candidate_then_resumes_only_that_record_with_its_report(
-        self, tmp_path: Path, codex_processors: list[str], monkeypatch: pytest.MonkeyPatch
+    def test_codex_cli_stops_on_a_candidate_then_resumes_only_that_record_with_its_report(
+        self, tmp_path: Path, codex_cli_processors: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         fake_codex(
             tmp_path,
@@ -3098,31 +3128,31 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None)))
 """,
         )
         args = ["--check", "audit"]
-        first, second = check_payloads(codex_processors, "query", *args)
+        first, second = check_payloads(codex_cli_processors, "query", *args)
 
-        (stopped,) = check_payloads(codex_processors, "process", *args, "--all", "--stop-on", "suspected")
+        (stopped,) = check_payloads(codex_cli_processors, "process", *args, "--all", "--stop-on", "suspected")
 
         assert stopped["outcome"] == "stopped"
         assert stopped["record_ids"] == [second["record_id"]]
         assert (stopped["dispatches"], stopped["batches"]) == (2, 1)
         candidate = {**second, "status": "suspected", "report": "Résumé\nCheck b.py."}
-        assert check_payloads(codex_processors, "query", *args, "--status", "suspected") == [candidate]
+        assert check_payloads(codex_cli_processors, "query", *args, "--status", "suspected") == [candidate]
 
-        (resumed,) = check_payloads(codex_processors, "process", *args, "--all")
+        (resumed,) = check_payloads(codex_cli_processors, "process", *args, "--all")
 
         assert resumed["outcome"] == "completed"
         assert (resumed["records_processed"], resumed["dispatches"], resumed["batches"]) == (1, 1, 1)
-        assert check_payloads(codex_processors, "query", *args, "--order-by", "record_id") == [
+        assert check_payloads(codex_cli_processors, "query", *args, "--order-by", "record_id") == [
             {**first, "status": "passed"},
             {**candidate, "status": "passed"},
         ]
 
-    def test_codex_assessment_failure_reports_an_error_without_a_success_summary(
-        self, tmp_path: Path, codex_processors: list[str], monkeypatch: pytest.MonkeyPatch
+    def test_codex_cli_assessment_failure_reports_an_error_without_a_success_summary(
+        self, tmp_path: Path, codex_cli_processors: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         fake_codex(tmp_path, monkeypatch, """write_text(response, '{"decisions":[],"error":"Missing evidence."}')""")
-        before = check_payloads(codex_processors, "query", "--check", "audit")
-        args = [*codex_processors, "-p", "automation", "checks", "process", "--context", "test", "--all"]
+        before = check_payloads(codex_cli_processors, "query", "--check", "audit")
+        args = [*codex_cli_processors, "-p", "automation", "checks", "process", "--context", "test", "--all"]
 
         result = CliRunner().invoke(app, args)
 
@@ -3132,7 +3162,7 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None)))
         assert (error["type"], error["code"]) == ("error", "assessment_failed")
         assert (error["check"], error["processor"], error["reason"]) == ("audit", "validate", "Missing evidence.")
         assert error["record_id"] == before[0]["record_id"]
-        assert check_payloads(codex_processors, "query", "--check", "audit") == before
+        assert check_payloads(codex_cli_processors, "query", "--check", "audit") == before
 
 
 class TestSummarizeChecks:

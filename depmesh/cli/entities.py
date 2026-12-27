@@ -279,6 +279,16 @@ MaxDispatchesOption = Annotated[
     ),
 ]
 
+LaunchWindowOption = Annotated[
+    timedelta | None,
+    typer.Option(
+        "--launch-window",
+        metavar="DURATION",
+        parser=_parse_duration,
+        help=f"Limit new batches from the first dispatch. Active batches finish. {_DURATION_HINT}",
+    ),
+]
+
 JobsOption = Annotated[
     int,
     typer.Option(

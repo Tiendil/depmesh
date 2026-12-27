@@ -15,11 +15,11 @@ Donna can coordinate those actions and subsequent invocations, but Depmesh must 
 ## Starting a fresh session
 
 This file contains the decisions needed to resume the discussion without the previous chat or an earlier session draft.
-Version 3 supports named constant, command and Codex processors.
+Version 3 supports the built-in processor kinds `constant`, `command` and `codex_cli` as well as custom Python processors.
 `checks process` runs [bounded scheduling](../specs/behavior/processing.md#scheduling) with all three kinds against current records from earlier scans.
 `--jobs N` allows concurrent batches on the current processing frontier.
-Codex processors require an authenticated `codex` executable in Depmesh's environment.
-The next discussion concerns [repository adoption](#6-repository-adoption).
+`codex_cli` requires an authenticated `codex` executable in Depmesh's environment.
+Strict consistency now uses `checks process`. The next discussion concerns [incremental consistency](#6-repository-adoption).
 
 - Work incrementally.
   Propose one coherent chunk, discuss it with the developer and let the developer implement it unless they explicitly ask the agent to do so.
@@ -135,7 +135,7 @@ consistent = "No justified inconsistency remains."
 skipped = "The assessment was intentionally skipped."
 
 [checks.consistency.processors.validate]
-kind = "codex"
+kind = "codex_cli"
 input = ["pending"]
 output = ["consistent", "suspected"]
 batch_by = "target"
@@ -147,7 +147,7 @@ For a suspected contradiction, cite the requirement and the conflicting behavior
 """
 
 [checks.consistency.processors.review]
-kind = "codex"
+kind = "codex_cli"
 input = ["suspected"]
 output = ["consistent", "inconsistent", "needs_decision"]
 batch_by = "pair"
@@ -267,6 +267,7 @@ The example assumes executable processors for the selected check.
 |---|---|
 | `--at-most N` | Admit at most N distinct record IDs for processing across the invocation. |
 | `--max-dispatches N` | Supply records to processors at most N times in total, counting each record in each batch. |
+| `--launch-window DURATION` | Allow new batches only until this interval elapses from the first dispatch. Active batches finish. |
 | `--frontier` | Admit only members of the initial processing frontier. |
 | `--all` | Explicitly allow processing across the entire selected scope without the preceding bounds. |
 | `--stop-on STATUS` | Stop dispatching when a selected record on the processing frontier has this status. Repeatable. |
@@ -277,10 +278,10 @@ One processor invocation handles one batch and consumes as many dispatches as th
 A later transition of the same record uses another dispatch but no additional distinct record.
 
 - Require positive integers for all numeric options.
-  Require at least one of `--at-most`, `--max-dispatches`, `--frontier` or `--all`.
+  Require at least one of `--at-most`, `--max-dispatches`, `--launch-window`, `--frontier` or `--all`.
   Reject an unbounded request before doing expensive work.
   Neither `--jobs` nor `--stop-on` suffices, even when both are supplied.
-- The two numeric bounds and `--frontier` can be combined.
+- The two numeric bounds, a positive launch window and `--frontier` can be combined.
   `--all` is exclusive with those bounds.
   All bounds apply within the requested check and file scope.
   `--all` does not widen that scope or disable stop conditions.
@@ -399,7 +400,7 @@ The caller must be able to distinguish the following situations across human, LL
 
 - All selected assessments are final, including an empty selection.
 - A requested stop status is ready for the caller's attention.
-- A numeric limit or the initial frontier boundary prevents further work in this invocation.
+- A count limit, the launch window or the initial frontier boundary prevents further work in this invocation.
 - Unfinished work needs external action.
 - A processor or another operation failed.
 
@@ -491,7 +492,7 @@ If the reviewer confirms the finding, record 17 becomes final with status `incon
 
 ### Codex
 
-Start a fresh ephemeral `codex exec` session per batch in the configuration root.
+Use `kind = "codex_cli"` to start a fresh ephemeral `codex exec` session per batch in the configuration root.
 Leave permissions to Codex and instruct it to assess the files without editing them.
 Use Codex defaults for omitted `model` and `reasoning_effort` settings.
 Use the same optional timeout per batch as for command processors.
@@ -542,7 +543,8 @@ The cache lock does not protect the workspace files from edits.
 ### Migrating the repository's consistency checks
 
 The temporary consumer consists of `bin/inconsistency-check.py`, `consistency.toml`, `workflows/inconsistency-check.donna.md` and the `check:consistency` mise task.
-The Python coordinator runs both the working-tree CLI and Codex on the host.
+The Python coordinator runs the working-tree CLI on the host.
+Depmesh launches Codex for strict assessments. The coordinator still launches Codex for incremental assessments.
 `mise run depmesh:cli` uses uv and the host's `python3` so processors can use the local Codex CLI and its sign-in.
 Keep this integration working as the project changes.
 Retire its duplicated responsibilities when Depmesh can perform them.
@@ -563,16 +565,15 @@ Preserve the following use cases when replacing that integration.
   The current coordinator marks missing endpoints `skipped` with an explanation without spending an agent invocation.
   A file disappearing during assessment requires a refresh.
   Skipping missing files is a project policy.
-- Today a validator reports a candidate and a separate reviewer confirms or rejects it.
-  The proposed `suspected` transition makes this handoff resumable.
+- A validator reports a candidate and a separate reviewer confirms or rejects it.
+  Strict checks use the non-final `suspected` status to resume this handoff. Incremental checks still pass the report in memory.
   The caller can stop at `inconsistent`, inspect the evidence and fix, dismiss or escalate the finding.
 - After a repair, rescan and let the changed file versions determine the next records.
   Before dismissing a report, verify the original context, versions, record ID, status, report and current frontier eligibility.
   The report can change without changing the ID.
   A stale dismissal must never resolve a replacement finding.
-- The old coordinator bounds launches in time and waits for active jobs.
-  Preserve a workable resource bound when integrating with Donna.
-  Confirm where the adapter can actually launch Codex before retiring the host coordinator.
+- Strict checks pass the configured launch window to Depmesh and wait for active batches.
+  Incremental checks still apply the window to complete validation and review jobs in the coordinator.
 
 ## Incremental implementation and project specifications
 
@@ -663,7 +664,10 @@ Keep processor names, review criteria and project policy configurable.
 
 ### 6. Repository adoption
 
-Exercise strict and incremental consistency checks through the new command and simplify the temporary coordinator and Donna workflow where their responsibilities transfer.
+Strict checks now use the `validate` and `review` processors in `depmesh.toml` with `--frontier`, `--stop-on inconsistent`, `--jobs` and `--launch-window`.
+The coordinator owns scanning, preview, missing-file skips, refreshed findings, dismissal and Donna exit codes.
+Move incremental consistency checks to the same command once the comparison base handoff is settled.
+Remove the remaining duplicated scheduling and agent execution from the coordinator then.
 Verify preview, missing inputs, resumed reviews, stale findings, dismissal and rescanning after a fix.
 
 Update the affected project specifications and packaged guidance for any additional generic Depmesh behavior discovered in this chunk.
@@ -673,7 +677,7 @@ Review the existing `governs` rules when adding specifications or modules so dep
 ## Remaining choices by chunk
 
 These questions are open.
-They do not reopen the approved command name, explicit final statuses, acyclic transitions or both execution limits.
+They do not reopen the approved command name, explicit final statuses, acyclic transitions or work bounds.
 
 - **Repository adoption.** Decide how the agent learns the exact pinned comparison base.
   Avoid adding a general input-command framework in the initial implementation.

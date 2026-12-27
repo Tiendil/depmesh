@@ -20,7 +20,7 @@ class TestProcessorModuleName:
         ("kind", "expected"),
         [
             ("constant", "depmesh.lib.processors.constant"),
-            ("depmesh.lib.processors.codex", "depmesh.lib.processors.codex"),
+            ("depmesh.lib.processors.codex_cli", "depmesh.lib.processors.codex_cli"),
             ("team.reviews.constant", "team.reviews.constant"),
         ],
     )
@@ -35,6 +35,17 @@ class TestParseProcessor:
 
         assert processor.kind == kind
         assert processor.output == ("passed",)
+
+    @pytest.mark.parametrize("kind", ["codex", "depmesh.lib.processors.codex"])
+    def test_rejects_the_removed_codex_kind(self, kind: str) -> None:
+        definition = {**CONSTANT, "kind": kind, "prompt": "Review."}
+
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({**CHECK, "processors": {"finish": definition}})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("processors", "finish")
+        assert kind in error["msg"]
 
     def test_validates_custom_settings_without_running_the_processor(self, custom_processor: Path) -> None:
         custom_processor.write_text(

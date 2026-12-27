@@ -38,7 +38,7 @@ from depmesh.domain.entities import FileState, RelationDescription, RelationDire
 EMPTY_FILE_DIGEST = hashlib.sha256(b"").digest()
 CHECK = {"relation": "governs", **STATUS_FIELDS}
 COMMAND = {"kind": "command", "input": ["pending"], "output": ["passed", "failed"], "command": ["tool"]}
-CODEX = {"kind": "codex", "input": ["pending"], "output": ["passed", "failed"], "prompt": "Review."}
+CODEX_CLI = {"kind": "codex_cli", "input": ["pending"], "output": ["passed", "failed"], "prompt": "Review."}
 CONSTANT = {"kind": "constant", "input": ["pending"], "output": ["passed"]}
 
 
@@ -431,7 +431,7 @@ class TestProcessorName:
 class TestProcessorConfig:
     @pytest.mark.parametrize("field", ["kind", "input", "output", "command", "prompt"])
     def test_model_validate__requires_kind_status_lists_and_adapter_fields(self, field: str) -> None:
-        definition = CODEX if field == "prompt" else COMMAND
+        definition = CODEX_CLI if field == "prompt" else COMMAND
         processor = {key: value for key, value in definition.items() if key != field}
 
         with pytest.raises(pydantic.ValidationError) as caught:
@@ -569,7 +569,7 @@ class TestCheckDefinition:
     def test_processor_for__accepts_shared_outputs_and_acyclic_transitions_to_pending(self) -> None:
         processors = {
             "Review_2": {**COMMAND, "input": [" retry ", "Review"], "output": ["passed", "pending"]},
-            "review_2": CODEX,
+            "review_2": CODEX_CLI,
         }
         statuses = dict.fromkeys(["pending", "Review", " retry ", "passed", "failed", "manual"], "Description")
         check = CheckDefinition.model_validate({**CHECK, "statuses": statuses, "processors": processors})
@@ -586,7 +586,7 @@ class TestCheckDefinition:
         assert check.processor_for(CheckStatus("passed")) is None
 
     def test_validate_transitions__identifies_both_processors_accepting_one_status(self) -> None:
-        processors = {"first": COMMAND, "second": {**CODEX, "output": ["passed"]}}
+        processors = {"first": COMMAND, "second": {**CODEX_CLI, "output": ["passed"]}}
         with pytest.raises(pydantic.ValidationError) as caught:
             CheckDefinition.model_validate({**CHECK, "processors": processors})
 
@@ -600,14 +600,14 @@ class TestCheckDefinition:
             (
                 {
                     "first": {**COMMAND, "input": ["manual", "pending"], "output": ["passed", "suspected"]},
-                    "second": {**CODEX, "input": ["suspected"], "output": ["pending"]},
+                    "second": {**CODEX_CLI, "input": ["suspected"], "output": ["pending"]},
                 },
                 ["first", "second", "pending", "suspected"],
             ),
             (
                 {
                     "one": {**COMMAND, "input": ["manual"], "output": ["suspected"]},
-                    "two": {**CODEX, "input": ["suspected"], "output": ["retry"]},
+                    "two": {**CODEX_CLI, "input": ["suspected"], "output": ["retry"]},
                     "three": {**COMMAND, "input": ["retry"], "output": ["manual"]},
                 },
                 ["one", "two", "three", "manual", "suspected", "retry"],

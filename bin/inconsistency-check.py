@@ -16,7 +16,7 @@ import sys
 import time
 import tomllib
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
@@ -43,8 +43,16 @@ class Mode(StrEnum):
     STRICT = "strict"
 
 
+class ProcessOutcome(StrEnum):
+    COMPLETED = "completed"
+    STOPPED = "stopped"
+    LIMITED = "limited"
+    BLOCKED = "blocked"
+
+
 class Status(StrEnum):
     PENDING = "pending"
+    SUSPECTED = "suspected"
     CONSISTENT = "consistent"
     INCONSISTENT = "inconsistent"
     SKIPPED = "skipped"
@@ -67,6 +75,16 @@ class CheckerFailure(Exception):
     """The coordinator could not obtain a reliable assessment."""
 
 
+class CommandFailure(CheckerFailure):
+    """Keep the original output available for structured Depmesh diagnostics."""
+
+    def __init__(self, result: subprocess.CompletedProcess[str]) -> None:
+        self.stdout = result.stdout
+        super().__init__(
+            f"{shlex.join(result.args)} exited with {result.returncode}\n{result.stdout}\n{result.stderr}".rstrip()
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class Agent:
     cmd: tuple[str, ...]
@@ -75,16 +93,26 @@ class Agent:
     schema: dict[str, Any]
 
 
+# TODO Remove the coordinator's agent settings and runner once the incremental processors
+# can assess changes against the exact Git comparison base selected for the cycle.
 @dataclass(frozen=True, slots=True)
-class Config:
-    mode: Mode
-    runtime_dir: Path
+class IncrementalConfig:
     comparison_base_refs: tuple[str, ...]
-    agent_jobs: int
-    launch_window_seconds: int
     validator: Agent
     reviewer: Agent
     criteria: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Config:
+    runtime_dir: Path
+    agent_jobs: int
+    launch_window_seconds: int
+    incremental: IncrementalConfig | None
+
+    @property
+    def mode(self) -> Mode:
+        return Mode.INCREMENTAL if self.incremental is not None else Mode.STRICT
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +135,12 @@ class Run:
     def cache_dir(self) -> Path:
         return self.config.runtime_dir / "depmesh"
 
+    @property
+    def unresolved_statuses(self) -> tuple[Status, ...]:
+        if self.config.mode == Mode.STRICT:
+            return Status.PENDING, Status.SUSPECTED, Status.INCONSISTENT
+        return Status.PENDING, Status.INCONSISTENT
+
     def current_targets(self) -> set[str] | None:
         """None includes every target. An empty diff includes none."""
         return changed_targets(self.merge_base) if self.merge_base is not None else None
@@ -125,11 +159,18 @@ class Record:
     check_description: str
     report: str | None
 
+    @property
+    def missing(self) -> bool:
+        return FileState.MISSING in (self.source_state, self.target_state)
+
 
 @dataclass(frozen=True, slots=True)
 class Decision:
     status: Status
     report: str
+
+
+MISSING_INPUT = Decision(Status.SKIPPED, "The source or target was missing at scan time.")
 
 
 def string_list(value: Any, name: str) -> tuple[str, ...]:
@@ -150,8 +191,9 @@ def agent_verdicts(*, reviewer: bool) -> set[AgentVerdict]:
     return {AgentVerdict.CONSISTENT, AgentVerdict.INCONSISTENT, AgentVerdict.FAILED}
 
 
-def load_agent(settings: dict[str, Any], prompt: str, *, reviewer: bool) -> Agent:
+def load_agent(settings: dict[str, Any], *, reviewer: bool) -> Agent:
     status_key = "review_status" if reviewer else "check_status"
+    prompt = settings["prompt"]["template"]
     schema = settings["output_schema"]
     properties = schema["properties"]
     if (
@@ -172,6 +214,15 @@ def load_agent(settings: dict[str, Any], prompt: str, *, reviewer: bool) -> Agen
     )
 
 
+def load_incremental(settings: dict[str, Any]) -> IncrementalConfig:
+    return IncrementalConfig(
+        comparison_base_refs=string_list(settings["comparison_base_refs"], "comparison_base_refs"),
+        validator=load_agent(settings["agent_validator"], reviewer=False),
+        reviewer=load_agent(settings["agent_reviewer"], reviewer=True),
+        criteria=string_list(settings["criteria"]["common"], "criteria.common"),
+    )
+
+
 def load_config(mode: Mode | None) -> Config:
     try:
         with (PROJECT_ROOT / "consistency.toml").open("rb") as stream:
@@ -182,27 +233,11 @@ def load_config(mode: Mode | None) -> Config:
         directory = Path(settings["runtime_dir"])
         if directory.is_absolute() or ".." in directory.parts or not directory.parts:
             raise CheckerFailure("consistency.toml: runtime_dir must be a directory under the project root")
-        mode_settings = settings["modes"][mode]
-        validator_prompt = mode_settings["agent_validator"]["prompt"]["template"]
-        reviewer = settings["agent_reviewer"]
-        reviewer_template = reviewer["prompt"]["template"]
-        if not isinstance(reviewer_template, str) or "{review_scope}" not in reviewer_template:
-            raise CheckerFailure("consistency.toml: agent_reviewer.prompt.template must include {review_scope}")
-        review_scope = mode_settings["review_scope"]
-        if not isinstance(review_scope, str) or not review_scope.strip():
-            raise CheckerFailure(f"consistency.toml: modes.{mode}.review_scope must be a nonempty string")
-        reviewer_prompt = reviewer_template.replace("{review_scope}", review_scope)
         return Config(
-            mode=mode,
             runtime_dir=directory,
-            comparison_base_refs=(
-                string_list(settings["comparison_base_refs"], "comparison_base_refs") if mode == Mode.INCREMENTAL else ()
-            ),
             agent_jobs=positive_integer(settings["agent_jobs"], "agent_jobs"),
             launch_window_seconds=positive_integer(settings["launch_window_seconds"], "launch_window_seconds"),
-            validator=load_agent(settings["agent_validator"], validator_prompt, reviewer=False),
-            reviewer=load_agent(reviewer, reviewer_prompt, reviewer=True),
-            criteria=string_list(settings["criteria"]["common"], "criteria.common"),
+            incremental=load_incremental(settings) if mode == Mode.INCREMENTAL else None,
         )
     except (KeyError, TypeError, ValueError) as error:
         raise CheckerFailure(f"consistency.toml: invalid or missing setting: {error}") from error
@@ -213,13 +248,11 @@ def command(*args: str, stdin: str | None = None) -> str:
         args, cwd=PROJECT_ROOT, input=stdin, encoding="utf-8", capture_output=True, check=False
     )
     if result.returncode:
-        raise CheckerFailure(
-            f"{shlex.join(args)} exited with {result.returncode}\n{result.stdout}\n{result.stderr}".rstrip()
-        )
+        raise CommandFailure(result)
     return result.stdout
 
 
-def comparison_base(config: Config) -> str:
+def comparison_base(config: IncrementalConfig) -> str:
     for ref in config.comparison_base_refs:
         if subprocess.run(  # noqa: S603
             ["git", "rev-parse", "--verify", "--quiet", ref], cwd=PROJECT_ROOT, stdout=subprocess.DEVNULL
@@ -318,7 +351,7 @@ def unresolved_records(run: Run, cells: list[dict[str, Any]]) -> list[Record]:
             if any(not cell[name].startswith("@/") or artifact(cell[name]) != cell[name] for name in ("source", "target")):
                 raise CheckerFailure(f"Invalid source or target in record {record_id}")
             status = Status(cell["status"])
-            if status not in (Status.PENDING, Status.INCONSISTENT):
+            if status not in run.unresolved_statuses:
                 raise CheckerFailure(f"Unexpected status for unresolved record {record_id}: {status}")
             records.append(
                 Record(
@@ -341,19 +374,18 @@ def unresolved_records(run: Run, cells: list[dict[str, Any]]) -> list[Record]:
 
 def frontier(run: Run, targets: set[str] | None) -> list[Record]:
     """Ask Depmesh which unresolved records can run first."""
-    args = ("--frontier", "--status", Status.PENDING, "--status", Status.INCONSISTENT)
+    args = ["--frontier"]
+    for status in run.unresolved_statuses:
+        args.extend(("--status", status))
     cells = checks(run, "query", *args) if targets is None else query_targets(run, targets, *args)
     return unresolved_records(run, cells)
 
 
 def prompt_for(run: Run, record: Record, agent: Agent, candidate: str | None) -> str:
-    comparison = {}
-    if run.merge_base is not None:
-        diff = shlex.join(
-            ["git", "--no-pager", "--literal-pathspecs", "diff", run.merge_base, "--", record.target.removeprefix("@/")]
-        )
-        comparison["merge_base"] = run.merge_base
-        comparison["diff_command"] = f'GIT_EXTERNAL_DIFF="difft --display=inline --color=never --context=6" {diff}'
+    assert run.merge_base is not None and run.config.incremental is not None
+    diff = shlex.join(
+        ["git", "--no-pager", "--literal-pathspecs", "diff", run.merge_base, "--", record.target.removeprefix("@/")]
+    )
     fence = "`" * 3
     if candidate is not None:
         while fence in candidate:
@@ -366,9 +398,10 @@ def prompt_for(run: Run, record: Record, agent: Agent, candidate: str | None) ->
         relation_description=record.relation_description,
         source=record.source,
         target=record.target,
-        criteria="\n".join(f"- {item}" for item in run.config.criteria),
+        criteria="\n".join(f"- {item}" for item in run.config.incremental.criteria),
         validator_report=f"Validator candidate\n{fence}\n{candidate}\n{fence}" if candidate is not None else "",
-        **comparison,
+        merge_base=run.merge_base,
+        diff_command=f'GIT_EXTERNAL_DIFF="difft --display=inline --color=never --context=6" {diff}',
     )
 
 
@@ -399,8 +432,9 @@ def parse_response(output: str, *, reviewer: bool) -> Decision:
 
 
 def run_agent(run: Run, record: Record, cancelled: Event, candidate: str | None = None) -> Decision:
+    assert run.config.incremental is not None
     reviewer = candidate is not None
-    agent = run.config.reviewer if reviewer else run.config.validator
+    agent = run.config.incremental.reviewer if reviewer else run.config.incremental.validator
     role = "reviewer" if reviewer else "validator"
     subject = f"{role} for record {record.record_id} ({record.source} -> {record.target})"
     directory = PROJECT_ROOT / run.config.runtime_dir
@@ -439,21 +473,35 @@ def run_agent(run: Run, record: Record, cancelled: Event, candidate: str | None 
             raise CheckerFailure(f"{subject}: {error}") from error
 
 
-def assess(run: Run, record: Record, cancelled: Event) -> Decision | None:
-    if FileState.MISSING in (record.source_state, record.target_state):
-        return Decision(Status.SKIPPED, "The source or target was missing at scan time.")
-
-    files = {path: PROJECT_ROOT / path.removeprefix("@/") for path in (record.source, record.target)}
-    for path, file in files.items():
+def inputs_available(records: Iterable[Record]) -> bool:
+    """Check each distinct input once before starting assessments."""
+    for path in dict.fromkeys(path for record in records for path in (record.source, record.target)):
+        file = PROJECT_ROOT / path.removeprefix("@/")
         try:
             text = file.read_text(encoding="utf-8")
         except FileNotFoundError:
-            # The next scan resolves the missing file. No verdict is valid for this record.
-            return None
+            return False
         except UnicodeDecodeError as error:
             raise CheckerFailure(f"Unsupported non-UTF-8 file: {path}") from error
         if "\0" in text:
             raise CheckerFailure(f"Unsupported binary file: {path}")
+    return True
+
+
+def input_disappeared(record: Record) -> bool:
+    try:
+        for path in (record.source, record.target):
+            (PROJECT_ROOT / path.removeprefix("@/")).stat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def assess(run: Run, record: Record, cancelled: Event) -> Decision | None:
+    if record.missing:
+        return MISSING_INPUT
+    if not inputs_available([record]):
+        return None
 
     try:
         validation = run_agent(run, record, cancelled)
@@ -462,10 +510,7 @@ def assess(run: Run, record: Record, cancelled: Event) -> Decision | None:
         review = run_agent(run, record, cancelled, validation.report)
     except CheckerFailure:
         # Either agent can lose an input after the initial read. Only a confirmed absence warrants a rescan.
-        try:
-            for file in files.values():
-                file.stat()
-        except FileNotFoundError:
+        if input_disappeared(record):
             return None
         raise
 
@@ -479,7 +524,7 @@ def assess(run: Run, record: Record, cancelled: Event) -> Decision | None:
 
 def record_decisions(run: Run, decisions: dict[Record, Decision]) -> bool:
     """Rescan before marking. Only unchanged, still-pending record IDs may receive results."""
-    if run.merge_base is not None and comparison_base(run.config) != run.merge_base:
+    if run.config.incremental is not None and comparison_base(run.config.incremental) != run.merge_base:
         return False
 
     # Agents read live files. After an input changes we cannot tell which version they assessed.
@@ -531,6 +576,76 @@ def show_finding(run: Run, record: Record) -> ExitCode:
     return ExitCode.INCONSISTENCY_FOUND
 
 
+def needs_rescan(output: str, ready: list[Record]) -> bool:
+    """Retry only if every failure is stale or a failed assessment lost an input."""
+    records = {record.record_id: record for record in ready}
+    retry = False
+    for line in output.split("\n"):
+        if not line:
+            continue
+        try:
+            cell = json.loads(line)
+        except json.JSONDecodeError:
+            return False
+        if not isinstance(cell, dict):
+            return False
+        if cell.get("type") == "warning":
+            continue
+        if cell.get("type") != "error":
+            return False
+        match cell.get("code"):
+            case "stale_record":
+                retry = True
+            case "assessment_failed" | "processor_failed":
+                record_id = cell.get("record_id")
+                if type(record_id) is not int or record_id not in records or not input_disappeared(records[record_id]):
+                    return False
+                retry = True
+            case _:
+                return False
+    return retry
+
+
+def process_strict(run: Run, ready: list[Record], jobs: int) -> ExitCode:
+    missing: dict[Status, list[Record]] = defaultdict(list)
+    for record in ready:
+        if record.missing:
+            missing[record.status].append(record)
+    if missing:
+        for batch in missing.values():
+            mark(run, batch, MISSING_INPUT)
+        # A skip may expose another pair with a missing file on the initial processing frontier.
+        print("Rescan after skipping missing inputs.")
+        return ExitCode.CONTINUE_CYCLE
+    if not inputs_available(ready):
+        print("An input disappeared. Rescan before continuing.")
+        return ExitCode.CONTINUE_CYCLE
+    try:
+        result = checks(
+            run, "process", "--frontier", "--jobs", str(jobs),
+            "--launch-window", f"{run.config.launch_window_seconds}s", "--stop-on", Status.INCONSISTENT,
+        )[0]
+    except CommandFailure as error:
+        if not needs_rescan(error.stdout, ready):
+            raise
+        print("The assessment inputs changed. Rescan before continuing.")
+        return ExitCode.CONTINUE_CYCLE
+
+    match ProcessOutcome(result["outcome"]):
+        case ProcessOutcome.BLOCKED:
+            raise CheckerFailure(f"Strict processing needs manual decisions for records {result['record_ids']}")
+        case ProcessOutcome.STOPPED:
+            scan_records(run)
+            findings = {r.record_id: r for r in frontier(run, None) if r.status == Status.INCONSISTENT}
+            for record_id in result["record_ids"]:
+                if record_id in findings:
+                    return show_finding(run, findings[record_id])
+            print("The finding is no longer current and eligible.")
+        case ProcessOutcome.LIMITED | ProcessOutcome.COMPLETED:
+            print(f"Strict processing {result['outcome']}. Rescan for unresolved work.")
+    return ExitCode.CONTINUE_CYCLE
+
+
 def process_frontier(run: Run, ready: list[Record], jobs: int) -> ExitCode:
     if not ready:
         print("No unresolved records in the selected scope.")
@@ -538,6 +653,8 @@ def process_frontier(run: Run, ready: list[Record], jobs: int) -> ExitCode:
     for record in ready:
         if record.status == Status.INCONSISTENT:
             return show_finding(run, record)
+    if run.config.mode == Mode.STRICT:
+        return process_strict(run, ready, jobs)
 
     remaining = iter(ready)
     cancelled = Event()
@@ -620,9 +737,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     cycle = commands.add_parser(
         "run-cycle",
         help="start live Codex checks (20 concurrent jobs by default, exit 10 on a finding or 20 to repeat)",
-        description="Mark pending pairs with a missing file as skipped. Run Codex on other ready pending pairs. "
-        "Launch jobs during the configured window, "
-        "then wait for active jobs. Exit 0 when clear, 10 on a finding or 20 to repeat the cycle.",
+        description="Skip pairs with missing files. Run Codex on ready pairs and resume saved strict reviews. "
+        "Launch work during the configured window, then wait for active jobs. "
+        "Exit 0 when clear, 10 on a finding or 20 to repeat the cycle.",
     )
     cycle.add_argument("--agent-jobs", "--jobs", type=int, help="override the configured concurrency (default 20)")
     resolve = commands.add_parser(
@@ -649,7 +766,7 @@ def execute(argv: list[str]) -> ExitCode:
     if args.command == "run-cycle" and args.agent_jobs is not None:
         jobs = positive_integer(args.agent_jobs, "--agent-jobs")
 
-    run = Run(config, comparison_base(config) if config.mode == Mode.INCREMENTAL else None)
+    run = Run(config, comparison_base(config.incremental) if config.incremental is not None else None)
     print(f"mode: {config.mode}")
     if run.merge_base is not None:
         print(f"comparison base: {run.merge_base}")
@@ -685,6 +802,7 @@ def execute(argv: list[str]) -> ExitCode:
 
 def self_check() -> ExitCode:
     """Exercise the real CLI in a disposable cache. Never start the configured agents."""
+    import os
     from contextlib import redirect_stdout
     from dataclasses import asdict, replace
     from io import StringIO
@@ -708,46 +826,57 @@ def self_check() -> ExitCode:
     session.mkdir(exist_ok=True)
     with TemporaryDirectory(dir=session, prefix="consistency-self-check-") as directory:
         root = Path(directory).relative_to(PROJECT_ROOT)
-        strict = load_config(Mode.STRICT)
-        config = replace(
-            strict,
-            runtime_dir=root,
-            validator=simulated(strict.validator, "check_status", "inconsistent", "## Candidate"),
-            reviewer=simulated(strict.reviewer, "review_status", "confirmed", "## Confirmed"),
-        )
+        config = replace(load_config(Mode.STRICT), runtime_dir=root)
         run = Run(config, None)
-        branch = Run(replace(load_config(Mode.INCREMENTAL), runtime_dir=root), "test-base")
+        incremental = load_config(Mode.INCREMENTAL)
+        agents = incremental.incremental
+        assert agents is not None
+        simulated_agents = replace(
+            agents,
+            validator=simulated(agents.validator, "check_status", "inconsistent", "## Candidate"),
+            reviewer=simulated(agents.reviewer, "review_status", "confirmed", "## Confirmed"),
+        )
+        branch = Run(replace(incremental, runtime_dir=root, incremental=simulated_agents), "test-base")
         sample = Record(
             7, "@/a", "@/b", Status.PENDING, FileState.PRESENT, FileState.PRESENT, "governs", "rule", "check", None
         )
 
-        def record_cell(record: Record, *, check: str = run.check) -> dict[str, Any]:
-            return dict(asdict(record), check=check)
+        def record_cell(record: Record) -> dict[str, Any]:
+            return dict(asdict(record), check=branch.check)
 
         class CoordinatorTests(TestCase):
             def test_modes_and_prompts(self) -> None:
+                self.assertIsNone(config.incremental)
                 self.assertEqual(run.cache_dir, root / "depmesh")
                 self.assertEqual(branch.cache_dir, run.cache_dir)
                 self.assertEqual(run.context, "strict")
                 self.assertEqual(branch.context, "incremental:test-base")
                 self.assertEqual(replace(branch, merge_base="different").context, "incremental:different")
                 target = replace(sample, target="@/path with spaces")
-                prompt = prompt_for(branch, target, branch.config.validator, None)
+                prompt = prompt_for(branch, target, agents.validator, None)
                 for text in (branch.check, branch.merge_base, sample.source, target.target, "-- 'path with spaces'"):
                     self.assertIn(text, prompt)
-                review = prompt_for(branch, target, branch.config.reviewer, "## Candidate")
+                review = prompt_for(branch, target, agents.reviewer, "## Candidate")
                 self.assertIn(branch.merge_base, review)
                 self.assertIn("## Candidate", review)
-                for agent, candidate in ((config.validator, None), (config.reviewer, "## Candidate")):
-                    prompt = prompt_for(run, target, agent, candidate)
-                    for text in (run.check, sample.source, target.target):
-                        self.assertIn(text, prompt)
-                    for text in ("comparison base", "git ", "difft", "changed hunk", "changed file"):
-                        self.assertNotIn(text, prompt.lower())
                 with self.assertRaises(CheckerFailure):
                     parse_response('{"check_status":"pending","report":""}', reviewer=False)
                 with self.assertRaises(CheckerFailure):
                     parse_response('{"review_status":"confirmed","report":""}', reviewer=True)
+
+            def test_incremental_reviewer_confirms_or_rejects_the_candidate(self) -> None:
+                record = replace(sample, source=f"@/{root}/rule.md", target=f"@/{root}/app.py")
+                (root / "rule.md").touch()
+                (root / "app.py").touch()
+                for verdict, status in (("confirmed", Status.INCONSISTENT), ("rejected", Status.CONSISTENT)):
+                    with self.subTest(verdict=verdict):
+                        reviewer = simulated(agents.reviewer, "review_status", verdict, f"## {verdict}")
+                        settings = replace(simulated_agents, reviewer=reviewer)
+                        local = replace(branch, config=replace(branch.config, incremental=settings))
+                        result = assess(local, record, Event())
+                        self.assertEqual(result.status, status)
+                        self.assertIn("## Candidate", result.report)
+                        self.assertIn(f"## {verdict}", result.report)
 
             def test_incomplete_assessments(self) -> None:
                 for key, reviewer in (("check_status", False), ("review_status", True)):
@@ -762,7 +891,7 @@ def self_check() -> ExitCode:
             def test_file_disappearing_after_scan_needs_a_rescan(self) -> None:
                 record = replace(sample, source=f"@/{root}/disappeared")
                 with mock.patch.object(module, "run_agent") as agent:
-                    self.assertIsNone(assess(run, record, Event()))
+                    self.assertIsNone(assess(branch, record, Event()))
                     agent.assert_not_called()
 
             def test_agent_failure_needs_a_rescan_only_if_an_input_disappeared(self) -> None:
@@ -772,7 +901,7 @@ def self_check() -> ExitCode:
                 target.touch()
                 with mock.patch.object(module, "run_agent", side_effect=CheckerFailure("agent failed")):
                     with self.assertRaisesRegex(CheckerFailure, "agent failed"):
-                        assess(run, record, Event())
+                        assess(branch, record, Event())
 
                 def lose_input(
                     _run: Run, _record: Record, _cancelled: Event, candidate: str | None = None
@@ -787,7 +916,7 @@ def self_check() -> ExitCode:
                         self.subTest(reviewer=reviewer),
                         mock.patch.object(module, "run_agent", side_effect=lose_input),
                     ):
-                        self.assertIsNone(assess(run, record, Event()))
+                        self.assertIsNone(assess(branch, record, Event()))
                         path.with_suffix(".gone").rename(path)
 
             def test_scan_rejects_mismatched_count(self) -> None:
@@ -901,12 +1030,13 @@ statuses.skipped = "The checker skipped the pair and recorded the reason."
                     query.assert_not_called()
 
             def test_frontier_rejects_invalid_records(self) -> None:
-                cell = record_cell(sample, check=branch.check)
+                cell = record_cell(sample)
                 for cells in (
                     [cell, cell],
                     [dict(cell, check="other")],
                     [dict(cell, target="@/other")],
                     [dict(cell, status="skipped")],
+                    [dict(cell, status="suspected")],
                     [dict(cell, source_state="unknown")],
                     [dict(cell, target_state="unknown")],
                 ):
@@ -945,7 +1075,7 @@ statuses.skipped = "The checker skipped the pair and recorded the reason."
                         replace(finding, source="@/different"),
                         replace(finding, target="@/different"),
                     ):
-                        query.return_value = [record_cell(replacement, check=branch.check)]
+                        query.return_value = [record_cell(replacement)]
                         self.assertEqual(execute(args), ExitCode.SUCCESS)
                     query.return_value = []
                     changed.return_value = set()
@@ -972,19 +1102,20 @@ statuses.skipped = "The checker skipped the pair and recorded the reason."
                 decision = Decision(Status.CONSISTENT, "")
                 skipped = Decision(Status.SKIPPED, "Missing source")
                 with (
+                    mock.patch.object(module, "comparison_base", return_value=branch.merge_base),
                     mock.patch.object(module, "scan_records"),
                     mock.patch.object(module, "checks") as invoke,
                 ):
                     invoke.side_effect = [[record_cell(sample)], [{"records_changed": 1}], [{"records_changed": 1}]]
-                    self.assertFalse(record_decisions(run, {sample: decision, stale: decision, missing: skipped}))
+                    self.assertFalse(record_decisions(branch, {sample: decision, stale: decision, missing: skipped}))
                 self.assertEqual(invoke.call_args_list, [
-                    mock.call(run, "query", "--status", Status.PENDING, "--limit", "1"),
+                    mock.call(branch, "query", "--status", Status.PENDING, "--limit", "1"),
                     mock.call(
-                        run, "mark", Status.CONSISTENT, "--if-current", "--status", Status.PENDING,
+                        branch, "mark", Status.CONSISTENT, "--if-current", "--status", Status.PENDING,
                         "--record", "7", "--record", "8", stdin=None,
                     ),
                     mock.call(
-                        run, "mark", Status.SKIPPED, "--if-current", "--status", Status.PENDING,
+                        branch, "mark", Status.SKIPPED, "--if-current", "--status", Status.PENDING,
                         "--record", "9", "--report", "-", stdin=skipped.report,
                     ),
                 ])
@@ -1006,17 +1137,20 @@ statuses.skipped = "The checker skipped the pair and recorded the reason."
                 ):
                     with (
                         self.subTest(cells=cells),
+                        mock.patch.object(module, "comparison_base", return_value=branch.merge_base),
                         mock.patch.object(module, "scan_records"),
                         mock.patch.object(module, "checks", return_value=cells),
                         mock.patch.object(module, "mark") as update,
                     ):
-                        self.assertFalse(record_decisions(run, {sample: Decision(Status.CONSISTENT, "")}))
+                        self.assertFalse(record_decisions(branch, {sample: Decision(Status.CONSISTENT, "")}))
                         update.assert_not_called()
 
             def test_new_upstream_record_blocks_presentation_but_preserves_the_result(self) -> None:
                 upstream = replace(sample, record_id=8, source="@/rule", target=sample.source)
                 finding = Decision(Status.INCONSISTENT, "## Finding")
                 with (
+                    mock.patch.object(module, "comparison_base", return_value=branch.merge_base),
+                    mock.patch.object(module, "changed_targets", return_value={sample.target}),
                     mock.patch.object(module, "assess", return_value=finding),
                     mock.patch.object(module, "scan_records"),
                     mock.patch.object(module, "checks", return_value=[record_cell(sample)]),
@@ -1024,21 +1158,22 @@ statuses.skipped = "The checker skipped the pair and recorded the reason."
                     mock.patch.object(module, "mark", return_value=True) as update,
                     redirect_stdout(StringIO()),
                 ):
-                    self.assertEqual(process_frontier(run, [sample], 1), ExitCode.CONTINUE_CYCLE)
-                    update.assert_called_once_with(run, [sample], finding)
-                    refresh.assert_called_once_with(run, None)
+                    self.assertEqual(process_frontier(branch, [sample], 1), ExitCode.CONTINUE_CYCLE)
+                    update.assert_called_once_with(branch, [sample], finding)
+                    refresh.assert_called_once_with(branch, {sample.target})
 
             def test_reports_the_first_still_ready_finding_with_its_current_report(self) -> None:
                 second = replace(sample, record_id=8, source="@/other")
                 first_finding = replace(sample, status=Status.INCONSISTENT, report="## Updated report")
                 second_finding = replace(second, status=Status.INCONSISTENT, report="## Other")
                 with (
+                    mock.patch.object(module, "changed_targets", return_value={sample.target}),
                     mock.patch.object(module, "assess", return_value=Decision(Status.INCONSISTENT, "## Original")),
                     mock.patch.object(module, "record_decisions", return_value=True),
                     mock.patch.object(module, "frontier", return_value=[second_finding, first_finding]),
                     redirect_stdout(StringIO()) as output,
                 ):
-                    self.assertEqual(process_frontier(run, [sample, second], 2), ExitCode.INCONSISTENCY_FOUND)
+                    self.assertEqual(process_frontier(branch, [sample, second], 2), ExitCode.INCONSISTENCY_FOUND)
                 self.assertIn("## Updated report", output.getvalue())
                 self.assertNotIn("## Original", output.getvalue())
 
@@ -1051,57 +1186,180 @@ statuses.skipped = "The checker skipped the pair and recorded the reason."
                     redirect_stdout(StringIO()),
                 ):
                     # Permit one refill, then close the window before a third job can start.
-                    clock.monotonic.side_effect = [0, 0, 0.5, config.launch_window_seconds]
-                    self.assertEqual(process_frontier(run, queue, 1), ExitCode.CONTINUE_CYCLE)
+                    clock.monotonic.side_effect = [0, 0, 0.5, branch.config.launch_window_seconds]
+                    self.assertEqual(process_frontier(branch, queue, 1), ExitCode.CONTINUE_CYCLE)
                     self.assertEqual(agent.call_count, 2)
                     self.assertEqual(submit.call_count, 2)
 
             def test_cycle_stops(self) -> None:
                 queue = [sample, replace(sample, record_id=8)]
                 with mock.patch.object(module, "assess", return_value=None) as agent, redirect_stdout(StringIO()):
-                    self.assertEqual(process_frontier(run, queue, 1), ExitCode.CONTINUE_CYCLE)
+                    self.assertEqual(process_frontier(branch, queue, 1), ExitCode.CONTINUE_CYCLE)
                     agent.assert_called_once()
                     agent.side_effect = CheckerFailure("simulated failure")
                     with self.assertRaises(CheckerFailure):
-                        process_frontier(run, queue, 1)
+                        process_frontier(branch, queue, 1)
                     self.assertEqual(agent.call_count, 2)
 
+            def test_strict_missing_inputs_are_skipped_before_processing(self) -> None:
+                pending = replace(sample, source_state=FileState.MISSING)
+                review = replace(sample, record_id=8, status=Status.SUSPECTED, target_state=FileState.MISSING)
+                ready = [pending, review, replace(sample, record_id=9)]
+                with (
+                    mock.patch.object(module, "checks", return_value=[{"records_changed": 1}]) as invoke,
+                    redirect_stdout(StringIO()),
+                ):
+                    self.assertEqual(process_frontier(run, ready, 2), ExitCode.CONTINUE_CYCLE)
+                self.assertEqual(invoke.call_args_list, [
+                    mock.call(
+                        run, "mark", Status.SKIPPED, "--if-current", "--status", record.status,
+                        "--record", str(record.record_id), "--report", "-", stdin=MISSING_INPUT.report,
+                    )
+                    for record in (pending, review)
+                ])
+
+            def test_strict_preflight_rechecks_text_inputs(self) -> None:
+                path = root / "strict-input"
+                target = root / "strict-target"
+                target.touch()
+                record = replace(sample, source=f"@/{path}", target=f"@/{target}")
+                with mock.patch.object(module, "checks") as invoke, redirect_stdout(StringIO()):
+                    self.assertEqual(process_strict(run, [record], 1), ExitCode.CONTINUE_CYCLE)
+                    for contents, reason in ((b"\x00", "binary"), (b"\xff", "non-UTF-8")):
+                        path.write_bytes(contents)
+                        with self.assertRaisesRegex(CheckerFailure, reason):
+                            process_strict(run, [record], 1)
+                    invoke.assert_not_called()
+
+            def test_strict_process_outcomes(self) -> None:
+                with (
+                    mock.patch.object(module, "inputs_available", return_value=True),
+                    mock.patch.object(module, "checks") as invoke,
+                    redirect_stdout(StringIO()),
+                ):
+                    for outcome in ("limited", "completed"):
+                        invoke.return_value = [{"outcome": outcome, "record_ids": []}]
+                        self.assertEqual(process_strict(run, [sample], 3), ExitCode.CONTINUE_CYCLE)
+                    invoke.return_value = [{"outcome": "blocked", "record_ids": [7]}]
+                    with self.assertRaisesRegex(CheckerFailure, "manual decisions.*7"):
+                        process_strict(run, [sample], 3)
+
+            def test_strict_stop_does_not_present_a_finding_after_it_loses_precedence(self) -> None:
+                upstream = replace(sample, record_id=8, source="@/rule", target=sample.source)
+                with (
+                    mock.patch.object(module, "inputs_available", return_value=True),
+                    mock.patch.object(module, "checks", return_value=[{"outcome": "stopped", "record_ids": [7]}]),
+                    mock.patch.object(module, "scan_records") as scan,
+                    mock.patch.object(module, "frontier", return_value=[upstream]),
+                    redirect_stdout(StringIO()) as output,
+                ):
+                    self.assertEqual(process_strict(run, [sample], 1), ExitCode.CONTINUE_CYCLE)
+                scan.assert_called_once_with(run)
+                self.assertNotIn("dismiss command", output.getvalue())
+
+            def test_strict_retries_only_stale_records_and_failures_with_disappeared_inputs(self) -> None:
+                path = root / "survivor"
+                path.touch()
+                present = replace(sample, source=f"@/{path}", target=f"@/{path}")
+                missing = replace(present, record_id=8, target=f"@/{root}/lost")
+                stale = {"type": "error", "code": "stale_record", "record_id": 7}
+                failed = {"type": "error", "code": "assessment_failed", "record_id": 8}
+                for cells, retry in (
+                    ([stale, {"type": "warning"}], True),
+                    ([failed], True),
+                    ([stale, dict(failed, code="processor_failed")], True),
+                    ([stale, dict(failed, record_id=7)], False),
+                    ([failed, dict(stale, code="processor_timed_out")], False),
+                    ([dict(failed, record_id=99)], False),
+                ):
+                    stdout = "\n".join(map(json.dumps, cells))
+                    failure = CommandFailure(subprocess.CompletedProcess(DEPMESH, 3, stdout, ""))
+                    with (
+                        self.subTest(cells=cells),
+                        mock.patch.object(module, "inputs_available", return_value=True),
+                        mock.patch.object(module, "checks", side_effect=failure),
+                        redirect_stdout(StringIO()),
+                    ):
+                        if retry:
+                            self.assertEqual(process_strict(run, [present, missing], 2), ExitCode.CONTINUE_CYCLE)
+                        else:
+                            with self.assertRaises(CommandFailure):
+                                process_strict(run, [present, missing], 2)
+
             def test_strict_cycle_without_git(self) -> None:
-                project = root / "strict"
+                project = (root / "strict").resolve()
                 project.mkdir()
+                executable = project / "codex"
+                executable.write_text(
+                    f"#!{sys.executable}\n" + r"""
+import json
+import sys
+from pathlib import Path
+
+prompt = sys.stdin.read()
+context = json.loads(prompt.splitlines()[-1])
+record, = context["records"]
+assert context["check"] == "strict_consistency" and context["relation"] == "governs"
+assert (record["source"], record["target"]) == ("@/rules.md", "@/app.py")
+assert sys.argv[1] == "exec" and "--ephemeral" in sys.argv
+with Path("calls").open("a") as log:
+    print(record["status"], file=log)
+if record["status"] == "pending":
+    assert record["report"] is None
+    status, report = "suspected", "## Candidate"
+else:
+    assert (record["status"], record["report"]) == ("suspected", "## Candidate")
+    status, report = "inconsistent", "## Confirmed\n\n" + record["report"]
+response = dict(decisions=[dict(record_id=record["record_id"], status=status, report=report)], error=None)
+if status == "inconsistent" and not Path("retry").exists():
+    response = dict(decisions=[], error="Reviewer unavailable.")
+Path(sys.argv[sys.argv.index("--output-last-message") + 1]).write_text(json.dumps(response))
+""",
+                    encoding="utf-8",
+                )
+                executable.chmod(0o700)
+                self.enterContext(mock.patch.dict(os.environ, PATH=f"{project}{os.pathsep}{os.environ['PATH']}"))
+                # Check the effective PATH inside the working-tree CLI after mise and uv adjust it.
+                selector = [
+                    sys.executable, "-c",
+                    "import shutil, sys\nif shutil.which('codex') != sys.argv[1]: sys.exit('Unsafe Codex path')\n"
+                    "print('app.py')", str(executable),
+                ]
+                source = (PROJECT_ROOT / "depmesh.toml").read_text(encoding="utf-8")
+                strict = source[source.index("[checks.strict_consistency]"):]
+                processors = tomllib.loads(strict)["checks"]["strict_consistency"]["processors"]
+                self.assertEqual(set(processors), {"validate", "review"})
+                for processor in processors.values():
+                    self.assertEqual(processor["kind"], "codex_cli")
+                    for text in ("comparison base", "git ", "difft", "changed hunk", "changed file"):
+                        self.assertNotIn(text, processor["prompt"].lower())
                 path = project / "depmesh.toml"
                 path.write_text(
-                    """version = 3
+                    f"""version = 3
+[file_selectors]
+fixture = {json.dumps(selector)}
 [filesets]
 rules = "@/rules.md"
 app = "@/app.py"
 [relations.governs]
 reverse_id = "governed_by"
 rules = ["rules => app"]
-[checks.strict_consistency]
-relation = "governs"
-final_statuses = ["inconsistent", "consistent", "skipped"]
-statuses.inconsistent = "The artifact has a confirmed contradiction with the specification."
-statuses.pending = "The pair has no result yet."
-statuses.consistent = "The artifact has no confirmed contradiction with the specification."
-statuses.skipped = "The checker skipped the pair and recorded the reason."
+{strict}
+[checks.strict_consistency.modes.default]
+files = "fixture"
+policy = "target"
 """,
                     encoding="utf-8",
                 )
                 (project / "rules.md").touch()
                 (project / "app.py").touch()
                 self.enterContext(mock.patch.object(module, "DEPMESH", (*DEPMESH, "--config", str(path))))
-                self.enterContext(mock.patch.object(module, "PROJECT_ROOT", project.resolve()))
+                self.enterContext(mock.patch.object(module, "PROJECT_ROOT", project))
                 self.enterContext(mock.patch.object(module, "load_config", return_value=config))
                 self.enterContext(mock.patch.object(module, "comparison_base", side_effect=AssertionError("Git base")))
                 self.enterContext(mock.patch.object(module, "changed_targets", side_effect=AssertionError("Git diff")))
-                scan_records(run)
-                pair, = frontier(run, None)
-                rejected = simulated(config.reviewer, "review_status", "rejected", "## Rejected")
-                check = replace(run, config=replace(config, reviewer=rejected))
-                result = assess(check, pair, Event())
-                self.assertEqual(result.status, Status.CONSISTENT)
-                self.assertIn("## Rejected", result.report)
+                self.enterContext(mock.patch.object(module, "assess", side_effect=AssertionError("legacy worker")))
+                calls = project / "calls"
 
                 def invoke(*args: str) -> tuple[ExitCode, str]:
                     output = StringIO()
@@ -1115,28 +1373,50 @@ statuses.skipped = "The checker skipped the pair and recorded the reason."
                 self.assertIn("- @/app.py", preview)
                 self.assertIn("context: strict", preview)
                 self.assertNotIn("comparison base", preview)
+                self.assertFalse(calls.exists())
                 query, = [call for call in commands.call_args_list if "query" in call.args]
                 self.assertNotIn("--files-from", query.args)
                 self.assertNotIn("--match", query.args)
                 self.assertIn("--frontier", query.args)
                 self.assertIn("pending", query.args)
+                self.assertIn("suspected", query.args)
                 self.assertIn("inconsistent", query.args)
-                code, text = invoke("--mode", "strict", "run-cycle", "--jobs", "1")
+                with self.assertRaises(CommandFailure) as caught:
+                    invoke("--mode", "strict", "run-cycle", "--jobs", "1")
+                error = json.loads(caught.exception.stdout)
+                self.assertEqual((error["code"], error["processor"]), ("assessment_failed", "review"))
+                pair, = frontier(run, None)
+                self.assertEqual(
+                    (pair.record_id, pair.status, pair.report), (error["record_id"], Status.SUSPECTED, "## Candidate")
+                )
+                self.assertEqual(calls.read_text().splitlines(), ["pending", "suspected"])
+
+                (project / "retry").touch()
+                with mock.patch.object(module, "checks", wraps=checks) as operations:
+                    code, text = invoke("--mode", "strict", "run-cycle", "--jobs", "3")
+                self.assertEqual(
+                    [call.args[1] for call in operations.call_args_list],
+                    ["scan", "summary", "query", "process", "scan", "summary", "query"],
+                )
+                self.assertEqual(operations.call_args_list[3].args, (
+                    run, "process", "--frontier", "--jobs", "3", "--launch-window",
+                    f"{config.launch_window_seconds}s", "--stop-on", "inconsistent",
+                ))
                 self.assertEqual(code, ExitCode.INCONSISTENCY_FOUND)
                 self.assertIn(f"record ID: {pair.record_id}", text)
                 self.assertIn("## Candidate", text)
                 self.assertIn("## Confirmed", text)
-                with mock.patch.object(module, "assess", side_effect=AssertionError("unexpected worker")):
-                    self.assertEqual(invoke("--mode", "strict", "run-cycle"), (code, text))
-                    prefix = "dismiss command: "
-                    command_line = next(line[len(prefix):] for line in text.splitlines() if line.startswith(prefix))
-                    command_args = shlex.split(command_line)
-                    self.assertEqual(command_args[:len(CHECKER)], list(CHECKER))
-                    args = command_args[len(CHECKER):]
-                    self.assertEqual(args[args.index("--context") + 1], "strict")
-                    self.assertEqual(args[args.index("--cache-dir") + 1], str(run.cache_dir))
-                    self.assertEqual(invoke(*args, "--reason", "Reviewed")[0], ExitCode.SUCCESS)
-                    self.assertEqual(invoke("--mode", "strict", "run-cycle")[0], ExitCode.SUCCESS)
+                self.assertEqual(invoke("--mode", "strict", "run-cycle"), (code, text))
+                prefix = "dismiss command: "
+                command_line = next(line[len(prefix):] for line in text.splitlines() if line.startswith(prefix))
+                command_args = shlex.split(command_line)
+                self.assertEqual(command_args[:len(CHECKER)], list(CHECKER))
+                args = command_args[len(CHECKER):]
+                self.assertEqual(args[args.index("--context") + 1], "strict")
+                self.assertEqual(args[args.index("--cache-dir") + 1], str(run.cache_dir))
+                self.assertEqual(invoke(*args, "--reason", "Reviewed")[0], ExitCode.SUCCESS)
+                self.assertEqual(invoke("--mode", "strict", "run-cycle")[0], ExitCode.SUCCESS)
+                self.assertEqual(calls.read_text().splitlines(), ["pending", "suspected", "suspected"])
                 cell, = checks(run, "query", "--record", str(pair.record_id))
                 self.assertEqual((cell["status"], cell["report"]), ("consistent", "Reviewed"))
 

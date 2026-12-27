@@ -263,7 +263,7 @@ Choose the context on each `checks` command with `--context TEXT`. Contexts need
 
 ### Declare Processors
 
-Use `constant`, `command` or `codex` for a built-in processor. A short `kind` always selects a module under `depmesh.lib.processors`. For example, `codex` and `depmesh.lib.processors.codex` select the same processor. To use a [custom Python processor](#write-a-python-processor), supply its absolute dotted module name.
+Use `constant`, `command` or `codex_cli` for a built-in processor. A short `kind` always selects a module under `depmesh.lib.processors`. For example, `codex_cli` and `depmesh.lib.processors.codex_cli` select the same processor. To use a [custom Python processor](#write-a-python-processor), supply its absolute dotted module name.
 
 Use only trusted configurations and modules. Depmesh imports every configured processor when it loads the project, even for `dependencies` and `checks scan`. Python runs module initialization code on import. Use `depmesh -p llm relations` to validate settings without accessing records. Only `checks process` calls the batch operation.
 
@@ -313,7 +313,7 @@ input = ["suspected"]
 output = ["consistent", "inconsistent", "needs_decision"]
 ```
 
-Choose names within each check. Use only the settings for the selected kind. For either `command` or `codex`, set `timeout` to a positive duration such as `"5m"` to limit each batch. Omit it for unlimited time. On timeout, Depmesh stops the process it started. If the executable launches child processes, they may continue running.
+Choose names within each check. Use only the settings for the selected kind. For either `command` or `codex_cli`, set `timeout` to a positive duration such as `"5m"` to limit each batch. Omit it for unlimited time. On timeout, Depmesh stops the process it started. If the executable launches child processes, they may continue running.
 
 Each `input` and `output` list needs at least one declared status, with no repeats. The example assigns `pending` to `validate` and `suspected` to `review`. Each input has at most one processor. Both processors can produce `consistent`. Final statuses cannot be inputs. Here `needs_decision` is unfinished and has no processor.
 
@@ -375,7 +375,7 @@ To use Codex for both stages, replace the two `incremental_consistency` processo
 
 ```toml
 [checks.incremental_consistency.processors.validate]
-kind = "codex"
+kind = "codex_cli"
 input = ["pending"]
 output = ["consistent", "suspected"]
 batch_by = "source"
@@ -388,7 +388,7 @@ Report each suspected new contradiction with the requirement and the changed lin
 """
 
 [checks.incremental_consistency.processors.review]
-kind = "codex"
+kind = "codex_cli"
 input = ["suspected"]
 output = ["consistent", "inconsistent", "needs_decision"]
 reasoning_effort = "medium"

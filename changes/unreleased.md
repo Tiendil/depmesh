@@ -9,11 +9,13 @@
 - Allowed uppercase ASCII letters in relation IDs and property names and required each name to start with an ASCII letter or underscore.
 - Added optional named checks for either direction of a relation, with validation during configuration loading.
 - Required each check to describe its statuses in declaration order and list at least one final status. Reserved `pending` for records without a result.
-- Added optional named `constant`, `command` and `codex` processor definitions. Configuration loading validated batching and automatic transitions without running processors.
+- Added optional named `constant`, `command` and `codex_cli` processor definitions. Configuration loading validated batching and automatic transitions without running processors.
 - Added `checks process` to advance current records through `constant` processors without assessing files. Supported work limits, stopping statuses and resumption from saved batches.
 - Added `command` processors with per-record JSON Lines decisions and optional timeouts per batch. Depmesh checked file versions on receipt, saved matching decisions and reported stale record IDs for rescanning.
 - Added `checks process --jobs N` to run up to N batches concurrently. Depmesh started newly eligible work as batches finished and saved valid results from active batches after a stop or failure.
-- Added `codex` execution with a fresh ephemeral session and a required JSON Schema per batch. Supported optional model, reasoning effort and timeout settings. Independent reviews resumed from saved reports.
+- Added `codex_cli` execution with a fresh ephemeral session and a required JSON Schema per batch. Supported optional model, reasoning effort and timeout settings. Independent reviews resumed from saved reports.
+- Added `checks process --launch-window DURATION` to limit when new batches could start while allowing active batches to finish.
+- Moved the repository's strict consistency checks to `checks process` and saved suspected inconsistencies for independent review across runs.
 - Added optional `prerequisites` to check definitions and validated references to other checks during configuration loading.
 - Added the optional `file_selectors` table for declaring named commands without running them during configuration loading.
 - Added per-check modes with a file selector or `all` and a pair selection policy. Only checks without declared modes received an implicit `default`.

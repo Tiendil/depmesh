@@ -39,7 +39,8 @@ The following modules are its direct children.
   The module defines the type for the [check context](../behavior/check_records.md#check-contexts).
   It MUST represent the immutable record identity and the integer record ID as distinct types.
   It owns the shared types for record query scope, stored record details, per-record updates and filters on stored values.
-  It defines the positive duration type that the configuration schema and CLI MUST use to validate [obsolete pending retention](../behavior/config.md#obsolete-pending-retention), [processor timeouts](../behavior/config.md#processor-definitions) and [`--older-than`](../behavior/cli.md#check-record-filters).
+  It defines the positive duration type that the configuration schema MUST use for [obsolete pending retention](../behavior/config.md#obsolete-pending-retention) and [processor timeouts](../behavior/config.md#processor-definitions).
+  The CLI MUST use the same type for [`--older-than`](../behavior/cli.md#check-record-filters) and [`--launch-window`](../behavior/cli.md#process-check-records).
   It defines the [query fields](../behavior/cli.md#query-fields) and their values for both ordering and projection.
   It validates each check's references to relations, other checks, and file selectors.
   It resolves a requested mode across the supplied checks.

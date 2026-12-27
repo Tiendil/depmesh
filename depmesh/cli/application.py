@@ -52,6 +52,7 @@ from depmesh.cli.entities import (
     FrontierOption,
     IfCurrentOption,
     JobsOption,
+    LaunchWindowOption,
     LimitOption,
     MatchOption,
     MaxDispatchesOption,
@@ -245,6 +246,7 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
     relation: RelationOption = None,
     at_most: AtMostOption = None,
     max_dispatches: MaxDispatchesOption = None,
+    launch_window: LaunchWindowOption = None,
     frontier: ProcessFrontierOption = False,
     process_all: ProcessAllOption = False,
     stop_on: StopOnOption = None,
@@ -254,15 +256,15 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
 
     Run checks scan first to pick up changed files. Constant processors assign a status without assessment.
     Command processors receive one batch as JSON Lines.
-    Codex processors start a fresh ephemeral session per batch and need an authenticated codex on PATH.
-    Set an optional timeout per batch for command or Codex processors in depmesh.toml.
+    The codex_cli processor starts a fresh ephemeral session per batch and needs an authenticated codex on PATH.
+    Set an optional timeout per batch for command or codex_cli processors in depmesh.toml.
     See depmesh skill configuration for examples of a Python module and a two-stage review.
 
     Depmesh verifies both files before saving decisions from every processor except the built-in constant.
     If files no longer match the scan, Depmesh skips affected decisions, saves the rest and stops with an error.
     Rescan in the same context before resuming.
 
-    Supply --at-most, --max-dispatches or --frontier in any combination, or use --all alone for the work bound.
+    Combine --at-most, --max-dispatches, --launch-window and --frontier, or use --all alone for the work bound.
     Use --jobs N to run up to N batches at once. Each completion can unlock new work on the frontier.
     On a stopping status or error, Depmesh starts no more batches and saves valid results from active batches.
     Repeat the command to resume limited work.
@@ -270,17 +272,18 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
     To resume automatic review after a stop, omit the matching --stop-on option.
     """
     with _check_command_context(context, check_context) as cwd:
-        bounded = at_most is not None or max_dispatches is not None or frontier
+        bounded = at_most is not None or max_dispatches is not None or launch_window is not None or frontier
         if not bounded and not process_all:
-            reason = "checks process requires --at-most, --max-dispatches, --frontier or --all."
+            reason = "checks process requires --at-most, --max-dispatches, --launch-window, --frontier or --all."
             Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
         if bounded and process_all:
-            reason = "Use --all without --at-most, --max-dispatches or --frontier."
+            reason = "Use --all without --at-most, --max-dispatches, --launch-window or --frontier."
             Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
         limits = ProcessingLimits(
             jobs=JobCount(jobs),
             at_most=RecordLimit(at_most) if at_most is not None else None,
             max_dispatches=DispatchCount(max_dispatches) if max_dispatches is not None else None,
+            launch_window=launch_window,
             frontier=frontier,
         )
         selection = _record_selection(

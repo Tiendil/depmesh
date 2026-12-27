@@ -1,6 +1,7 @@
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import Future
+from datetime import timedelta
 from pathlib import Path
 from threading import Barrier, Event
 
@@ -53,7 +54,7 @@ from depmesh.workspace.tests.fixtures import project, workspace_scope
 
 __all__ = ["custom_processor", "project", "runtime_settings", "storage_scope", "workspace_scope"]
 
-ALL = ProcessingLimits(at_most=None, max_dispatches=None, frontier=False, jobs=JobCount(1))
+ALL = ProcessingLimits(at_most=None, max_dispatches=None, frontier=False, jobs=JobCount(1), launch_window=None)
 PARALLEL = ALL.replace(jobs=JobCount(2))
 FINISH = {"kind": "constant", "input": ["pending"], "output": ["passed"], "batch_by": "frontier"}
 COMMAND = {**FINISH, "kind": "command", "command": ["./assess"], "batch_by": "pair"}
@@ -78,6 +79,82 @@ class TestProcess:
         assert (result.records_processed, result.dispatches, result.batches) == (1, 2, 2)
         assert not result.record_ids
         assert statuses() == {first.id: "passed", second.id: "pending"}
+
+    @pytest.mark.parametrize(
+        ("elapsed", "outcome", "dispatches", "status"),
+        [(0.25, ProcessingOutcome.completed, 2, "passed"), (0.5, ProcessingOutcome.limited, 1, "review")],
+    )
+    def test_launch_window_starts_at_first_dispatch_and_excludes_review_at_the_deadline(
+        self, mocker: MockerFixture, elapsed: float, outcome: ProcessingOutcome, dispatches: int, status: str
+    ) -> None:
+        (record,) = queue(("documentation", "@/a", "@/b"))
+        clock = mocker.patch("depmesh.processing.application.monotonic", return_value=0.0)
+
+        def frontiers() -> Iterator[Result[FrontierListing]]:
+            clock.return_value = 10.0  # Initial selection takes longer than the launch window.
+            while True:
+                yield processing_frontier()
+
+        def assess(
+            name: ProcessorName, processor: ProcessorConfig, batch: Sequence[RecordDetails]
+        ) -> Result[Sequence[ProcessorDecision]]:
+            clock.return_value += elapsed
+            return Ok(
+                [
+                    ProcessorDecision(
+                        record_id=batch[0].record_id, status=CheckStatus("review"), report=CheckReport("Evidence.")
+                    )
+                ]
+            )
+
+        mocker.patch("depmesh.processing.application.processing_frontier", side_effect=frontiers())
+        mocker.patch("depmesh.lib.processors.command.run", side_effect=assess)
+        limits = ALL.replace(launch_window=timedelta(milliseconds=500))
+        with processors(assess={**COMMAND, "output": ["review"]}, decide=DECIDE):
+            result = process(limits=limits).unwrap()
+
+        assert result.outcome == outcome
+        assert (result.records_processed, result.dispatches, result.batches) == (1, dispatches, dispatches)
+        assert not result.record_ids
+        (stored,) = read_records()
+        assert (stored.id, stored.status, stored.report) == (record.id, status, "Evidence.")
+
+    @pytest.mark.parametrize(
+        ("status", "stop_on", "outcome"),
+        [
+            ("review", frozenset(), ProcessingOutcome.limited),
+            ("review", frozenset({CheckStatus("review")}), ProcessingOutcome.stopped),
+            ("manual", frozenset(), ProcessingOutcome.blocked),
+            ("passed", frozenset(), ProcessingOutcome.completed),
+        ],
+    )
+    def test_expired_launch_window_drains_active_batches_before_determining_the_outcome(
+        self, mocker: MockerFixture, status: str, stop_on: frozenset[CheckStatus], outcome: ProcessingOutcome
+    ) -> None:
+        records = queue(("documentation", "@/a", "@/b"), ("documentation", "@/x", "@/y"))
+        clock = mocker.patch("depmesh.processing.application.monotonic", return_value=10.0)
+        started = Barrier(2, timeout=5)
+
+        def assess(
+            name: ProcessorName, processor: ProcessorConfig, batch: Sequence[RecordDetails]
+        ) -> Result[Sequence[ProcessorDecision]]:
+            started.wait()
+            clock.return_value = 12.0
+            return Ok([ProcessorDecision(record_id=batch[0].record_id, status=CheckStatus(status), report=None)])
+
+        mocker.patch("depmesh.lib.processors.command.run", side_effect=assess)
+        limits = PARALLEL.replace(launch_window=timedelta(seconds=1))
+        with processors(assess={**COMMAND, "output": [status]}, decide=DECIDE):
+            result = process(limits=limits, stop_on=stop_on).unwrap()
+            assert result.outcome == outcome
+            assert (result.records_processed, result.dispatches, result.batches) == (2, 2, 2)
+            assert statuses() == {record.id: status for record in records}
+            attention = outcome in (ProcessingOutcome.stopped, ProcessingOutcome.blocked)
+            assert set(result.record_ids) == ({record.id for record in records} if attention else set())
+            if outcome == ProcessingOutcome.limited:
+                resumed = process(limits=limits).unwrap()
+                assert (resumed.outcome, resumed.dispatches) == (ProcessingOutcome.completed, 2)
+                assert statuses() == {record.id: "passed" for record in records}
 
     def test_frontier_bound_allows_several_steps_but_excludes_newly_unblocked_records(self) -> None:
         downstream, upstream = queue(("documentation", "@/b", "@/c"), ("documentation", "@/a", "@/b"))
@@ -299,7 +376,11 @@ class TestProcess:
         first, blocked = queue(("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"))
         seed_completed_result(blocked.id, "review", "Stop here.")
         limits = ProcessingLimits(
-            at_most=RecordLimit(1), max_dispatches=DispatchCount(1), frontier=True, jobs=JobCount(1)
+            at_most=RecordLimit(1),
+            max_dispatches=DispatchCount(1),
+            frontier=True,
+            jobs=JobCount(1),
+            launch_window=None,
         )
 
         with processors(finish=FINISH, decide=DECIDE):
@@ -415,7 +496,7 @@ def run(name, processor, batch):
         assert "review" in error.reason
         assert read_records() == before
 
-    def test_invalid_codex_review_preserves_all_earlier_decisions_and_reports(
+    def test_invalid_codex_cli_review_preserves_all_earlier_decisions_and_reports(
         self, project: PathInput, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         first, second = queue(("documentation", "@/a", "@/b"), ("documentation", "@/x", "@/y"))
@@ -428,7 +509,7 @@ decision = dict(record_id=first["record_id"], status="passed", report="Replace."
 write_text(response, json.dumps(dict(decisions=[decision], error=None)))
 """,
         )
-        with processors(review=REVIEW, decide={**DECIDE, "kind": "codex", "prompt": "Review."}):
+        with processors(review=REVIEW, decide={**DECIDE, "kind": "codex_cli", "prompt": "Review."}):
             result = process(limits=ALL.replace(max_dispatches=DispatchCount(2))).unwrap()
             assert result.outcome == ProcessingOutcome.limited
             assert statuses() == {first.id: "review", second.id: "review"}
@@ -441,7 +522,7 @@ write_text(response, json.dumps(dict(decisions=[decision], error=None)))
         assert failure.is_err(InvalidProcessorResponse)
         assert read_records() == before
 
-    def test_codex_verifies_live_files_before_saving_only_fresh_decisions(
+    def test_codex_cli_verifies_live_files_before_saving_only_fresh_decisions(
         self, project: PathInput, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         stale, fresh = queue(("documentation", "@/a", "@/b"), ("documentation", "@/x", "@/y"))
@@ -455,7 +536,7 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None)))
 write_text("b", "")
 """,
         )
-        with processors(assess={**FINISH, "kind": "codex", "prompt": "Assess."}):
+        with processors(assess={**FINISH, "kind": "codex_cli", "prompt": "Assess."}):
             result = process(limits=ALL)
 
         assert result.unwrap_err() == [StaleRecord(record_id=RecordId(stale.id))]

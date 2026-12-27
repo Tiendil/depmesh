@@ -3,6 +3,7 @@
 from collections.abc import Iterable, Sequence, Set
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextvars import copy_context
+from time import monotonic
 from typing import assert_never
 
 from llm_tool_cli.core.errors import EnvironmentErrors
@@ -48,6 +49,7 @@ def process(
     """Keep record selection, work limits and commits on the coordinating thread."""
     admitted: set[RecordId] = set()
     initial_ids: set[RecordId] | None = None
+    deadline: float | None = None
     dispatches = batches = 0
     active: _ActiveBatches = {}
     with ThreadPoolExecutor(max_workers=limits.jobs) as pool:
@@ -85,6 +87,11 @@ def process(
                 selected = _next_batch(available, initial_ids, admitted, dispatches, limits)
                 if selected is None or any(future.done() for future in active):
                     break
+                if limits.launch_window is not None:
+                    if deadline is None:
+                        deadline = monotonic() + limits.launch_window.total_seconds()
+                    elif monotonic() >= deadline:
+                        break
                 processor, batch = selected
                 future = pool.submit(copy_context().run, dispatch, processor, batch)
                 active[future] = selected

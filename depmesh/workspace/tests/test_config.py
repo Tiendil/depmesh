@@ -381,7 +381,7 @@ batch_by = "target"
 max_batch_size = 5
 
 [checks.review.processors.review]
-kind = "codex"
+kind = "codex_cli"
 prompt = "Verify the evidence."
 input = ["suspected"]
 output = ["consistent", "inconsistent"]

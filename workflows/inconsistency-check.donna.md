@@ -38,19 +38,31 @@ mise run check:consistency -- run-cycle
 Each cycle uses the mode in `consistency.toml` and scans the entire check.
 Both modes share a cache. The checker selects the `strict` context for full checks and `incremental:<merge-base>` for changes since a particular Git comparison base.
 
-- In `incremental` mode, the coordinator selects targets changed since the Git comparison base and checks for contradictions introduced by those changes.
-- In `strict` mode, the coordinator includes every pair, even when neither file has changed. Depmesh reuses results for matching file versions.
+- In `incremental` mode, the coordinator selects targets changed since the Git comparison base and checks for contradictions introduced by those changes. It runs the validator and reviewer from `consistency.toml`.
+- In `strict` mode, the coordinator includes every pair independently of Git. The `codex_cli` processors in `depmesh.toml` validate pending pairs and independently review suspected contradictions. Depmesh reuses results for matching file versions.
 
 Preview strict mode with `mise run check:consistency -- --mode strict frontier`. The override applies only to that command.
 A preview refreshes the cache and lists target paths, including those with ready records for missing files. It starts no agents and records no results.
-Depmesh selects the frontier of pending and inconsistent records in scope. Other records for a listed file may still depend on earlier work.
-When either file was missing at scan time, the coordinator marks the pending record `skipped` with a reason and runs no agents for that pair.
+Depmesh selects the frontier of pending and inconsistent records in scope, plus suspected records in strict mode. Other records for a listed file may still depend on earlier work.
+When either file was missing at scan time, the coordinator marks the pending or suspected record `skipped` with a reason and runs no agents for that pair.
 The next frontier excludes skipped records, so dependent pairs can become ready.
-If a file disappears during assessment, the coordinator requests another cycle. An agent failure with both files still present goes to the failure action.
-Before saving assessments, the coordinator rescans and submits the original record IDs with `--if-current --status pending`.
-If Depmesh skips stale IDs, the coordinator keeps the other results and requests another cycle.
 The next scan can reuse a skip for unchanged inputs or queue a new assessment when a file appears.
-When the launch window closes, the checker finishes active jobs and returns control to Donna for a fresh scan.
+
+In strict mode, the coordinator refreshes the frontier after recording skips before any assessment starts.
+It calls `checks process --frontier --stop-on inconsistent` with the configured concurrency and launch window.
+The validator saves a candidate as `suspected` with its report. The reviewer either confirms it as `inconsistent` or rejects it as `consistent`.
+Depmesh checks both file versions before saving each decision. A failed or deferred review leaves the candidate available for the next cycle.
+When the window closes, active batches finish. A review that has yet to start waits for another cycle.
+Before presenting a confirmed finding, the coordinator rescans and checks that the original ID is still inconsistent and on the frontier.
+
+In incremental mode, a job includes both validation and any review. When the launch window closes, active jobs finish.
+Before saving assessments, the coordinator rescans and submits the original record IDs with `--if-current --status pending`.
+
+In incremental mode, an input that disappears during assessment requires another cycle.
+After a strict processing failure, the coordinator requests another cycle only if all errors are recoverable.
+These include stale records and, when an input has disappeared, assessment failures and nonzero processor exits.
+An unrelated failure takes priority. For example, a timeout and a stale record in the same strict run go to the failure action.
+Other saved results remain available.
 
 To see which file was missing or read the recorded reason after a cycle, copy the cache directory, context, check name and target path from the preview.
 
@@ -131,7 +143,9 @@ Leave the assessment unchanged while diagnosing the failure.
 
 1. Identify the failing command and its direct cause.
    For scan or query errors, use the reported cache directory, context and check name. Reproduce the scan with `mise run depmesh:cli -- -p llm --cache-dir '<cache>' checks scan --context '<context>' --check '<check>'`. Replace `scan` with `query` to inspect stored records.
-   If a result update failed, check the current status before retrying the cycle. Leave assessments without a valid result pending.
+   If processing or a result update failed, check the current status before retrying the cycle. Keep any saved `suspected` report so strict review can resume.
+   If the reviewer reports that the candidate is missing, inspect the current record with `checks query` and the reported ID.
+   Only if the record is still `suspected` and has no candidate report, requeue that ID for validation with `mise run depmesh:cli -- -p llm --cache-dir '<cache>' checks mark pending --context strict --check strict_consistency --if-current --status suspected --record '<id>'`.
 2. Fix the evidenced problem within the project's permissions.
    Preserve unrelated files and cached results.
 3. If the repair succeeds, choose the completion command for `{{ donna.lib.goto("run_consistency_cycle") }}`.

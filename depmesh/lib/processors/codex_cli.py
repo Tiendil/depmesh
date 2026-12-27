@@ -1,4 +1,4 @@
-"""Assess a batch in a fresh Codex session with a constrained final response."""
+"""Assess a batch with the Codex CLI in a fresh session with a constrained final response."""
 
 import json
 from collections.abc import Sequence

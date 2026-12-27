@@ -236,7 +236,9 @@ class TestProcessChecks:
         selection = CheckFileSelection(paths=frozenset({ProjectPathId("@/a")}), policy=PairSelectionPolicy.source)
 
         commands.process_checks(
-            limits=ProcessingLimits(at_most=None, max_dispatches=None, frontier=True, jobs=JobCount(1)),
+            limits=ProcessingLimits(
+                at_most=None, max_dispatches=None, frontier=True, jobs=JobCount(1), launch_window=None
+            ),
             selection=selection,
             check_names=[CheckName("review"), CheckName("coverage")],
             relation_filters=[RelationId("docs")],
@@ -251,7 +253,9 @@ class TestProcessChecks:
 
     def test_selection_failure_suppresses_summary(self, collected_output: CollectingEmitter) -> None:
         mode, check = ModeName("feature"), CheckName("review")
-        limits = ProcessingLimits(at_most=RecordLimit(1), max_dispatches=None, frontier=False, jobs=JobCount(1))
+        limits = ProcessingLimits(
+            at_most=RecordLimit(1), max_dispatches=None, frontier=False, jobs=JobCount(1), launch_window=None
+        )
 
         result = commands.process_checks(limits=limits, selection=mode, check_names=[check])
 

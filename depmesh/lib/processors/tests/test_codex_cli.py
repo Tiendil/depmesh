@@ -12,7 +12,7 @@ from depmesh.checks.entities import (
     CheckName,
     ProcessorName,
 )
-from depmesh.lib.processors.codex import (
+from depmesh.lib.processors.codex_cli import (
     CodexModel,
     CodexResponse,
     Config,
@@ -38,10 +38,10 @@ from depmesh.workspace.tests.fixtures import project, workspace_scope
 __all__ = ["project", "workspace_scope"]
 
 NAME = ProcessorName("assess")
-CODEX = {"kind": "codex", "input": ["pending"], "output": ["passed", "failed"], "prompt": "Review."}
+CODEX_CLI = {"kind": "codex_cli", "input": ["pending"], "output": ["passed", "failed"], "prompt": "Review."}
 PROCESSOR = Config.model_validate(
     {
-        "kind": "codex",
+        "kind": "codex_cli",
         "prompt": "  Vérifiez les fichiers.\nKeep the original wording.  ",
         "input": ["review"],
         "output": ["passed", "pending"],
@@ -54,9 +54,9 @@ BATCH = review_batch()
 class TestConfig:
     @pytest.mark.parametrize("prompt", ["  Compare.\nExplain.  ", " \n "])
     def test_model_validate__preserves_prompt(self, prompt: str) -> None:
-        processor = Config.model_validate({**CODEX, "prompt": prompt})
+        processor = Config.model_validate({**CODEX_CLI, "prompt": prompt})
 
-        assert processor.kind == "codex"
+        assert processor.kind == "codex_cli"
         assert processor.prompt == prompt
         assert processor.model is None
         assert processor.reasoning_effort is None
@@ -64,7 +64,7 @@ class TestConfig:
 
     def test_model_validate__preserves_model_and_effort_and_parses_batch_timeout(self) -> None:
         processor = Config.model_validate(
-            {**CODEX, "model": "custom/model", "reasoning_effort": "future level", "timeout": "1m0.5s"}
+            {**CODEX_CLI, "model": "custom/model", "reasoning_effort": "future level", "timeout": "1m0.5s"}
         )
 
         assert (processor.model, processor.reasoning_effort) == ("custom/model", "future level")
@@ -74,7 +74,7 @@ class TestConfig:
     @pytest.mark.parametrize("value", ["", " \t\n", 1, b"raw"])
     def test_model_validate__requires_nonblank_text_for_codex_options(self, setting: str, value: object) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
-            Config.model_validate({**CODEX, setting: value})
+            Config.model_validate({**CODEX_CLI, setting: value})
 
         (error,) = caught.value.errors()
         assert error["loc"] == (setting,)
@@ -82,12 +82,12 @@ class TestConfig:
     @pytest.mark.parametrize("prompt", ["", b"raw", 42, None])
     def test_model_validate__requires_a_nonempty_string_prompt(self, prompt: object) -> None:
         with pytest.raises(pydantic.ValidationError):
-            Config.model_validate({**CODEX, "prompt": prompt})
+            Config.model_validate({**CODEX_CLI, "prompt": prompt})
 
     @pytest.mark.parametrize("extra", [{"command": ["tool"]}, {"timeout": "0s"}, {"timeout": 1}, {"role": "reviewer"}])
     def test_model_validate__rejects_invalid_settings(self, extra: dict[str, object]) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
-            Config.model_validate({**CODEX, **extra})
+            Config.model_validate({**CODEX_CLI, **extra})
 
         (error,) = caught.value.errors()
         assert error["loc"] == tuple(extra)
@@ -117,7 +117,7 @@ class TestCodexResponse:
 
 
 @pytest.fixture
-def codex_workspace(workspace_scope: None) -> Iterator[None]:
+def codex_cli_workspace(workspace_scope: None) -> Iterator[None]:
     active = workspace.get()
     checks = dict(active.checks)
     checks[CheckName("review")] = CheckDefinition.model_validate(
@@ -138,7 +138,7 @@ def codex_workspace(workspace_scope: None) -> Iterator[None]:
         yield
 
 
-@pytest.mark.usefixtures("codex_workspace")
+@pytest.mark.usefixtures("codex_cli_workspace")
 class TestRun:
     @pytest.mark.parametrize(
         ("processor", "options"),
@@ -236,7 +236,7 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None), ensure_as
         assert not Path((project / "directory").read_text()).exists()
 
 
-@pytest.mark.usefixtures("codex_workspace")
+@pytest.mark.usefixtures("codex_cli_workspace")
 class TestPrompt:
     def test_includes_verbatim_instructions_canonical_relation_and_only_relevant_statuses(self) -> None:
         instructions, context = _prompt(PROCESSOR, BATCH).rsplit("\n", 1)

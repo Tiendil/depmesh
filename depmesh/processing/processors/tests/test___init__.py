@@ -102,7 +102,7 @@ class TestDispatch:
         ("adapter", "executable"),
         [
             ({"kind": "command", "command": ["./missing"]}, "./missing"),
-            ({"kind": "codex", "prompt": "Assess."}, "codex"),
+            ({"kind": "codex_cli", "prompt": "Assess."}, "codex"),
         ],
     )
     def test_reports_the_name_and_executable_of_the_selected_processor(

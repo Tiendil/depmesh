@@ -277,7 +277,7 @@ The pending frontier now contains `guide.md → app.py`. Adding `--status skippe
 
 ## Process Check Records
 
-`checks process` advances current records from earlier scans. Run `checks scan` first to pick up changed files. A `constant` processor assigns a status without assessing the files. A `command` processor runs an external program. A `codex` processor starts a fresh ephemeral session per batch and needs an authenticated `codex` on `PATH` where Depmesh runs. Both external processors can return a different status and report per record.
+`checks process` advances current records from earlier scans. Run `checks scan` first to pick up changed files. A `constant` processor assigns a status without assessing the files. A `command` processor runs an external program. A `codex_cli` processor starts a fresh ephemeral session per batch and needs an authenticated `codex` on `PATH` where Depmesh runs. Both external processors can return a different status and report per record.
 
 This example uses the two-stage `bootstrap` check from `depmesh -p llm skill configuration` in a separate context.
 
@@ -296,6 +296,7 @@ Choose at least one bound, or use `--all` for unlimited work within the selectio
 
 - `--at-most N` counts distinct record IDs. An admitted record can advance several times.
 - `--max-dispatches N` counts each record once per batch. A second transition costs another dispatch.
+- `--launch-window DURATION` limits when new batches can start. For example, `--launch-window 5m` starts the clock at the first dispatch. After five minutes Depmesh waits for active batches to finish and saves their valid results. A review that has yet to start waits for the next invocation.
 - `--frontier` admits only IDs on the initial processing frontier, including through later transitions.
 
 Use `--jobs N` with those bounds or `--all` to run up to N batches at once across all selected checks. The default is one. Work counts against the bounds as soon as a batch starts.

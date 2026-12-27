@@ -25,7 +25,7 @@ Framework parsing MAY use ordinary non-JSON stderr diagnostics even under automa
 
 For a fixed configuration, filesystem state and initial cache contents, the same arguments, working directory, and invocation environment MUST produce the same payloads and order.
 For [result age](./check_records.md#result-age) filters and [retention](./check_records.md#retention-of-obsolete-pending-records), the invocation environment includes the reference time.
-For `checks process`, the invocation environment includes processor responses and the timing of concurrent batch completions.
+For `checks process`, the invocation environment includes processor responses and the timing of batch dispatches and completions.
 Completion order can change which batches start before a stop or a work limit.
 Cell IDs MUST follow `specs/behavior/protocol.md` in `llm-tool-cli` and MAY vary per invocation.
 Configuration-dependent commands MUST select and validate the configuration before performing their requested work.
@@ -378,11 +378,15 @@ The caller MUST supply one or more of the following [work bounds](./processing.m
 
 - `--at-most N` limits distinct record IDs.
 - `--max-dispatches N` limits the total number of dispatches.
+- `--launch-window DURATION` limits how long Depmesh can start new batches after the first dispatch.
 - `--frontier` limits dispatch to the initial processing frontier's record IDs.
+
+`--at-most` and `--max-dispatches` MUST accept only positive integers.
+`--launch-window` MUST accept positive durations using the [retention duration rules](./config.md#obsolete-pending-retention).
 
 `--all` MUST allow unbounded work within the requested selection, including with `--mode` or a direct selection.
 It MUST preserve stopping statuses.
-The command MUST reject missing or conflicting bounds and nonpositive or noninteger limits as argument errors before reading standard input, starting selectors or accessing records.
+The command MUST reject missing, conflicting or invalid bounds as argument errors before reading standard input, starting selectors or accessing records.
 
 On success every protocol MUST emit one cell of kind and type `check_process`, even when no work ran.
 Human and LLM output MUST show the outcome, work counts and any returned record IDs in a Markdown cell.

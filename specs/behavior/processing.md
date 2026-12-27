@@ -93,6 +93,14 @@ The concurrency limit MUST NOT count as a work bound.
   Each record in each batch MUST count once, including subsequent transitions of the same record.
 - A restriction to the initial frontier MUST allow dispatch only for IDs on the first processing frontier.
   The restriction MUST allow IDs on that frontier to advance through several processors.
+- A positive launch window MUST start with the first batch dispatch and measure elapsed time independently of wall clock adjustments.
+  At or after expiry, Depmesh MUST NOT dispatch another batch, even for a record that has already advanced.
+  Depmesh MUST let active batches finish and apply the usual result, failure and outcome rules.
+  Without a launch window, elapsed time MUST NOT limit dispatch.
+
+**Example:** A validator starts during a five-minute launch window and returns a suspected inconsistency after the window closes.
+Depmesh saves the candidate report and returns `limited` if review is the only remaining work.
+A later invocation can review the saved candidate without repeating validation.
 
 **Example:** Two records advance together from `pending` to `review`.
 With a record limit of two and a dispatch limit of three, only the first eligible record can advance from `review` to a final status.
@@ -152,7 +160,7 @@ If a third-party module raises an exception during its batch operation, Depmesh 
 
 ### External processors
 
-For both `command` and `codex`, Depmesh MUST run the executable directly once per batch in the configuration root.
+For both `command` and `codex_cli`, Depmesh MUST run the executable directly once per batch in the configuration root.
 If the process cannot start, Depmesh MUST report `processor_start_failed` with the reason.
 On nonzero exit it MUST discard the response and report `processor_failed` with the exit code and standard error decoded as UTF-8, replacing invalid sequences with `U+FFFD`.
 If the [configured timeout](./config.md#processor-definitions) expires, Depmesh MUST terminate the process, discard the response and report `processor_timed_out` with the duration.
@@ -189,7 +197,7 @@ The diagnostic MUST identify the line when applicable, counting from one.
 
 ### Codex processors
 
-Depmesh MUST start a fresh `codex exec` session for each batch with `--ephemeral`.
+For `codex_cli`, Depmesh MUST start a fresh `codex exec` session for each batch with `--ephemeral`.
 It MUST pass any configured `model` and `reasoning_effort` through `--model` and `--effort` respectively.
 Codex controls the session's permissions.
 Depmesh MUST send a UTF-8 prompt on standard input with the configured text unchanged and instructions to assess each pair independently without editing files.
