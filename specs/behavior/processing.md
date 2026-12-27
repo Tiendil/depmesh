@@ -6,7 +6,7 @@ This document describes how Depmesh selects and advances check records through a
 
 ## Scope
 
-This specification covers the read-only processing frontier and the behavior of a processing invocation as observed by its caller.
+This specification covers the read-only processing frontier, the processor module interface and the behavior of a processing invocation as observed by its caller.
 Command syntax and output formatting are out of scope.
 
 ## Processing frontier
@@ -114,7 +114,7 @@ It MUST respect the configured [batch size and grouping](./config.md#processor-d
 ### Execution and resumption
 
 A `constant` processor MUST assign its sole output status to each record without assessing files, starting a program or supplying a report.
-Each [command](#command-processors) or [Codex](#codex-processors) assessment MUST supply one independent decision per record to succeed.
+Every processor MUST supply one independent decision per record to succeed.
 For each finished batch, Depmesh MUST commit all eligible decisions together using the [result update rules](./check_records.md#recording-results).
 Each batch MUST commit independently of other batches, even when an earlier batch is still running.
 A later invocation MUST resume from the stored statuses and reports under the active check definitions.
@@ -123,6 +123,32 @@ Processor failures MUST identify the check, processor name and first record ID o
 Except for [stale records](#verifying-processor-decisions), a failed batch MUST leave all its records unchanged.
 Depmesh MUST preserve successful commits and propagate all failures to the caller, even if a stopping status was reached.
 It MUST report batch failures in dispatch order and record failures within each batch in batch order.
+
+### Python processor modules
+
+Each module selected by a [processor kind](./config.md#processor-definitions) MUST expose a `Config` subclass of `depmesh.checks.entities.ProcessorConfig` and a synchronous callable `run(name, processor, batch)`.
+The model MUST preserve the common processor fields and constraints and reject unknown settings.
+Modules MUST leave assessments to `run` and keep initialization and validation free of side effects.
+
+Only `checks process` MAY call `run`.
+Depmesh MUST pass three positional arguments in order.
+
+- The processor name local to the check.
+- The validated `Config` instance for that declaration.
+- A nonempty sequence of `depmesh.checks.entities.RecordDetails` in dispatch order.
+
+The same processor MAY receive concurrent calls for different batches.
+Processors MUST leave project files, check records and CLI streams unchanged.
+They MUST return a `Result` from `llm_tool_cli.core.result`.
+
+- Success MUST supply a sequence of `depmesh.processing.entities.ProcessorDecision` values in any order.
+  Each decision MUST specify a dispatched `record_id`, a status from this processor's `output` and a text report or `None`.
+  `None` omits the report and is required when returning to `pending`.
+- Failure MUST supply a nonempty list of `depmesh.processing.errors.ProcessorError` instances identifying this batch.
+  Depmesh MUST propagate these errors without applying any decisions.
+
+Depmesh MUST reject malformed results, missing, repeated or unexpected IDs and disallowed statuses with `invalid_processor_response` before applying any decisions.
+If a third-party module raises an exception during its batch operation, Depmesh MUST report `processor_execution_failed` with the reason.
 
 ### External processors
 
@@ -197,9 +223,10 @@ When a processor reviews another processor's result, Depmesh MUST pass the store
 
 ### Verifying processor decisions
 
-After accepting a command or Codex response and before saving any decisions, Depmesh MUST obtain [file digests](./config.md#file-digests) for both endpoints of every dispatched record, once per distinct path in the batch.
-It MUST compare each observation with the corresponding value in the stored [record identity](./config.md#check-record-identity).
-Depmesh MUST NOT send digests to either processor or accept digests in a response.
+After accepting a response and before saving any decisions, Depmesh MUST obtain [file digests](./config.md#file-digests) for both endpoints of every dispatched record, once per distinct path in the batch.
+Depmesh MUST compare each observation with the corresponding value in the stored [record identity](./config.md#check-record-identity).
+Depmesh MUST skip these file checks only for the built-in `constant` processor, whether selected by short name or absolute module name.
+Depmesh MUST NOT send digests to processors or accept digests in a response.
 This comparison cannot detect a file edited and restored to its scanned contents before verification.
 
 A record is stale for this batch if either endpoint has become ineligible or differs from its stored value, including a change to or from a missing file.

@@ -10,33 +10,30 @@ from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
 from depmesh.check_records import apply_decisions, processing_frontier
 from depmesh.check_records.entities import FrontierAction
+from depmesh.checks import BUILTIN_PROCESSORS, processor_module_name
 from depmesh.checks.entities import (
     BatchPolicy,
     CheckName,
     CheckStatus,
-    CommandProcessor,
-    ConstantProcessor,
-    ProcessorDefinition,
+    ProcessorConfig,
     RecordCount,
     RecordDetails,
     RecordId,
     RecordSelection,
-    RecordUpdate,
 )
 from depmesh.domain.entities import RelationId
-from depmesh.processing.codex import run_codex
-from depmesh.processing.command import run_command
 from depmesh.processing.entities import (
     BatchCount,
+    BatchDecisions,
     DispatchCount,
     ProcessingLimits,
     ProcessingOutcome,
     ProcessingResult,
 )
+from depmesh.processing.processors import dispatch
 from depmesh.workspace import workspace
 
-type _Decisions = dict[RecordId, RecordUpdate]
-type _ActiveBatches = dict[Future[Result[_Decisions]], tuple[ProcessorDefinition, list[RecordDetails]]]
+type _ActiveBatches = dict[Future[Result[BatchDecisions]], tuple[ProcessorConfig, list[RecordDetails]]]
 
 
 @unwrap_to_error
@@ -89,7 +86,7 @@ def process(
                 if selected is None or any(future.done() for future in active):
                     break
                 processor, batch = selected
-                future = pool.submit(copy_context().run, _dispatch, processor, batch)
+                future = pool.submit(copy_context().run, dispatch, processor, batch)
                 active[future] = selected
                 busy.update(record.record_id for record in batch)
                 admitted.update(record.record_id for record in batch)
@@ -127,7 +124,9 @@ def _finish_batches(active: _ActiveBatches, *, drain: bool) -> Result[None]:
                 failures[index] = decisions.unwrap_err()
                 continue
             saved = apply_decisions(
-                batch, decisions.unwrap(), verify_files=not isinstance(processor, ConstantProcessor)
+                batch,
+                decisions.unwrap(),
+                verify_files=processor_module_name(processor.kind) != f"{BUILTIN_PROCESSORS}.constant",
             )
             if saved.is_err():
                 failures[index] = saved.unwrap_err()
@@ -145,7 +144,7 @@ def _next_batch(
     admitted: Set[RecordId],
     dispatches: int,
     limits: ProcessingLimits,
-) -> tuple[ProcessorDefinition, list[RecordDetails]] | None:
+) -> tuple[ProcessorConfig, list[RecordDetails]] | None:
     """The first eligible record determines the check, processor and grouping for this batch."""
     processor = None
     batch: list[RecordDetails] = []
@@ -184,17 +183,3 @@ def _same_group(policy: BatchPolicy, first: RecordDetails, record: RecordDetails
         case BatchPolicy.frontier:
             return True
     assert_never(policy)
-
-
-def _dispatch(processor: ProcessorDefinition, batch: Sequence[RecordDetails]) -> Result[_Decisions]:
-    """Run the processor using the invocation's workspace and project settings without accessing storage."""
-    if isinstance(processor, ConstantProcessor):
-        return Ok({record.record_id: (processor.output[0], None) for record in batch})
-
-    first = batch[0]
-    check = workspace.get().checks[first.check]
-    name = next(name for name, definition in check.processors.items() if definition == processor)
-    if isinstance(processor, CommandProcessor):
-        return run_command(name, processor, batch)
-
-    return run_codex(name, processor, batch)

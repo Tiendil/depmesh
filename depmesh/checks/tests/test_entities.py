@@ -19,15 +19,12 @@ from depmesh.checks.entities import (
     CheckRecordContext,
     CheckReport,
     CheckStatus,
-    CodexProcessor,
-    CommandProcessor,
-    ConstantProcessor,
     FileSelectorDefinitions,
     FileSelectorName,
     ModeName,
     PairSelectionPolicy,
     PositiveDuration,
-    ProcessorKind,
+    ProcessorConfig,
     ProcessorName,
     RecordDetails,
     RecordField,
@@ -431,7 +428,7 @@ class TestProcessorName:
         assert error["loc"] == ("processors", name, "[key]")
 
 
-class TestProcessorDefinition:
+class TestProcessorConfig:
     @pytest.mark.parametrize("field", ["kind", "input", "output", "command", "prompt"])
     def test_model_validate__requires_kind_status_lists_and_adapter_fields(self, field: str) -> None:
         definition = CODEX if field == "prompt" else COMMAND
@@ -448,14 +445,14 @@ class TestProcessorDefinition:
     @pytest.mark.parametrize("value", ["pending", {"pending"}, [], [""], [42], ["pending", "pending"]])
     def test_model_validate__requires_nonempty_arrays_of_distinct_statuses(self, field: str, value: object) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
-            CommandProcessor.model_validate({**COMMAND, field: value})
+            ProcessorConfig.model_validate({**CONSTANT, field: value})
 
         (error,) = caught.value.errors()
         assert error["loc"][0] == field
 
     @pytest.mark.parametrize("policy", ["pair", "source", "target", "frontier"])
     def test_model_validate__preserves_batch_settings(self, policy: str) -> None:
-        processor = CodexProcessor.model_validate({**CODEX, "batch_by": policy, "max_batch_size": 1})
+        processor = ProcessorConfig.model_validate({**CONSTANT, "batch_by": policy, "max_batch_size": 1})
 
         assert processor.batch_by == BatchPolicy(policy)
         assert processor.max_batch_size == 1
@@ -479,120 +476,6 @@ class TestProcessorDefinition:
 
         (error,) = caught.value.errors()
         assert error["loc"][:2] == ("processors", "review")
-
-
-class TestCommandProcessor:
-    def test_model_validate__preserves_arguments_and_applies_batch_defaults(self) -> None:
-        processor = CommandProcessor.model_validate({**COMMAND, "command": ["./tool", "", " --arg ", "--arg"]})
-
-        assert processor.kind == ProcessorKind.command
-        assert processor.command == ("./tool", "", " --arg ", "--arg")
-        assert processor.batch_by == BatchPolicy.pair
-        assert processor.max_batch_size is None
-        assert processor.timeout is None
-
-    def test_model_validate__accepts_a_positive_batch_timeout(self) -> None:
-        processor = CommandProcessor.model_validate({**COMMAND, "timeout": "1m0.5s"})
-
-        assert processor.timeout == timedelta(seconds=60.5)
-
-    @pytest.mark.parametrize("value", ["", "0s", "-1s", "1ns", "1", 1, True])
-    def test_model_validate__rejects_invalid_timeouts(self, value: object) -> None:
-        with pytest.raises(pydantic.ValidationError) as caught:
-            CommandProcessor.model_validate({**COMMAND, "timeout": value})
-
-        (error,) = caught.value.errors()
-        assert error["loc"] == ("timeout",)
-
-    @pytest.mark.parametrize("command", ["tool", [], ["", "arg"], ["tool", 1]])
-    def test_model_validate__requires_an_executable_and_string_arguments(self, command: object) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            CommandProcessor.model_validate({**COMMAND, "command": command})
-
-    @pytest.mark.parametrize("extra", [{"prompt": "Review."}, {"model": "small"}, {"reasoning_effort": "high"}])
-    def test_model_validate__rejects_codex_settings(self, extra: dict[str, object]) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            CommandProcessor.model_validate({**COMMAND, **extra})
-
-
-class TestCodexProcessor:
-    @pytest.mark.parametrize("prompt", ["  Compare.\nExplain.  ", " \n "])
-    def test_model_validate__preserves_prompt(self, prompt: str) -> None:
-        processor = CodexProcessor.model_validate({**CODEX, "prompt": prompt})
-
-        assert processor.kind == ProcessorKind.codex
-        assert processor.prompt == prompt
-        assert processor.model is None
-        assert processor.reasoning_effort is None
-        assert processor.timeout is None
-
-    def test_model_validate__preserves_model_and_effort_and_parses_batch_timeout(self) -> None:
-        processor = CodexProcessor.model_validate(
-            {**CODEX, "model": "custom/model", "reasoning_effort": "future level", "timeout": "1m0.5s"}
-        )
-
-        assert (processor.model, processor.reasoning_effort) == ("custom/model", "future level")
-        assert processor.timeout == timedelta(seconds=60.5)
-
-    @pytest.mark.parametrize("setting", ["model", "reasoning_effort"])
-    @pytest.mark.parametrize("value", ["", " \t\n", 1, b"raw"])
-    def test_model_validate__requires_nonblank_text_for_codex_options(self, setting: str, value: object) -> None:
-        with pytest.raises(pydantic.ValidationError) as caught:
-            CodexProcessor.model_validate({**CODEX, setting: value})
-
-        (error,) = caught.value.errors()
-        assert error["loc"] == (setting,)
-
-    @pytest.mark.parametrize("prompt", ["", b"raw", 42, None])
-    def test_model_validate__requires_a_nonempty_string_prompt(self, prompt: object) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            CodexProcessor.model_validate({**CODEX, "prompt": prompt})
-
-    @pytest.mark.parametrize("extra", [{"command": ["tool"]}, {"timeout": "0s"}, {"timeout": 1}, {"role": "reviewer"}])
-    def test_model_validate__rejects_invalid_settings(self, extra: dict[str, object]) -> None:
-        with pytest.raises(pydantic.ValidationError) as caught:
-            CodexProcessor.model_validate({**CODEX, **extra})
-
-        (error,) = caught.value.errors()
-        assert error["loc"] == tuple(extra)
-
-
-class TestConstantProcessor:
-    def test_model_validate__accepts_one_output_and_shared_batch_settings(self) -> None:
-        definition = {**CONSTANT, "batch_by": "target", "max_batch_size": 2}
-        check = CheckDefinition.model_validate({**CHECK, "processors": {"finish": definition}})
-
-        processor = check.processor_for(CheckStatus("pending"))
-        assert isinstance(processor, ConstantProcessor)
-        assert processor.kind == ProcessorKind.constant
-        assert processor.output == ("passed",)
-        assert processor.batch_by == BatchPolicy.target
-        assert processor.max_batch_size == 2
-
-    @pytest.mark.parametrize("output", [[], ["passed", "failed"]])
-    def test_model_validate__requires_exactly_one_output(self, output: list[str]) -> None:
-        with pytest.raises(pydantic.ValidationError) as caught:
-            ConstantProcessor.model_validate({**CONSTANT, "output": output})
-
-        (error,) = caught.value.errors()
-        assert error["loc"] == ("output",)
-
-    @pytest.mark.parametrize(
-        "extra",
-        [
-            {"command": ["tool"]},
-            {"prompt": "Review."},
-            {"timeout": "1s"},
-            {"model": "small"},
-            {"reasoning_effort": "high"},
-        ],
-    )
-    def test_model_validate__rejects_other_processor_fields(self, extra: dict[str, object]) -> None:
-        with pytest.raises(pydantic.ValidationError) as caught:
-            ConstantProcessor.model_validate({**CONSTANT, **extra})
-
-        (error,) = caught.value.errors()
-        assert error["loc"] == tuple(extra)
 
 
 class TestCheckDefinition:
@@ -692,7 +575,7 @@ class TestCheckDefinition:
         check = CheckDefinition.model_validate({**CHECK, "statuses": statuses, "processors": processors})
 
         retry = check.processors[ProcessorName("Review_2")]
-        assert isinstance(retry, CommandProcessor)
+        assert retry.kind == "command"
         assert retry.input == (" retry ", "Review")
         assert retry.output == ("passed", "pending")
         assert check.processor_for(CheckStatus("Review")) == retry

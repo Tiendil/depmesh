@@ -1,14 +1,15 @@
 from enum import StrEnum
-from typing import Annotated, NewType, Self
+from typing import Annotated, ClassVar, NewType, Self
 
 import pydantic
 from llm_tool_cli.core.entities import BaseEntity
 
-from depmesh.checks.entities import PENDING, CheckReport, CheckStatus, RecordCount, RecordId, RecordLimit
+from depmesh.checks.entities import PENDING, CheckReport, CheckStatus, RecordCount, RecordId, RecordLimit, RecordUpdate
 
 DispatchCount = NewType("DispatchCount", int)
 BatchCount = NewType("BatchCount", int)
 JobCount = NewType("JobCount", int)
+type BatchDecisions = dict[RecordId, RecordUpdate]
 
 
 class ProcessingLimits(BaseEntity):
@@ -38,8 +39,10 @@ class ProcessingResult(BaseEntity):
 
 
 class ProcessorDecision(BaseEntity):
-    """One decision from an external assessment."""
+    """One decision returned by a processor module."""
 
+    model_config = pydantic.ConfigDict(revalidate_instances="always")
+    unit: ClassVar[str] = "decision"
     record_id: Annotated[RecordId, pydantic.Field(strict=True, gt=0)]
     status: CheckStatus
     report: CheckReport | None
@@ -57,28 +60,3 @@ class ProcessorDecision(BaseEntity):
             # Escaped unpaired surrogates survive JSON decoding but cannot be stored as UTF-8.
             value.encode("utf-8")
         return value
-
-
-class CommandDecision(ProcessorDecision):
-    """Only omission can request preservation of a report in JSON Lines."""
-
-    report: CheckReport | None = None
-
-    @pydantic.model_validator(mode="after")
-    def validate_report(self) -> Self:
-        if "report" in self.model_fields_set and self.report is None:
-            raise ValueError("supply report as text or omit it")
-        return self
-
-
-class CodexResponse(BaseEntity):
-    decisions: list[ProcessorDecision]
-    error: str | None
-
-    @pydantic.model_validator(mode="after")
-    def validate_failure(self) -> Self:
-        if self.error is not None:
-            if not self.error.strip() or self.decisions:
-                raise ValueError("an assessment failure requires a reason and no decisions")
-            self.error.encode("utf-8")
-        return self

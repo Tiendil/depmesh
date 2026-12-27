@@ -4,27 +4,26 @@ from collections.abc import Mapping
 from datetime import timedelta
 from enum import StrEnum
 from graphlib import CycleError, TopologicalSorter
-from typing import Annotated, Literal, NewType, Self, assert_never
+from typing import Annotated, NewType, Self, assert_never
 
 import durationpy
 import pydantic
 from llm_tool_cli.core.entities import BaseEntity, Identifier
 from llm_tool_cli.paths import ProjectPathId
 
+from depmesh.checks.processors import parse_processor
 from depmesh.domain.entities import FileDigest, FileState, RelationDescription, RelationDirection, RelationId
 
 _CheckContext = NewType("_CheckContext", str)
 _CheckDescription = NewType("_CheckDescription", str)
 _CheckStatus = NewType("_CheckStatus", str)
 _StatusDescription = NewType("_StatusDescription", str)
-_ProcessorPrompt = NewType("_ProcessorPrompt", str)
 _BatchSize = NewType("_BatchSize", int)
 
 CheckContext = Annotated[_CheckContext, pydantic.StringConstraints(strict=True, min_length=1)]
 CheckDescription = Annotated[_CheckDescription, pydantic.StringConstraints(strict=True, min_length=1)]
 CheckStatus = Annotated[_CheckStatus, pydantic.StringConstraints(strict=True, min_length=1)]
 StatusDescription = Annotated[_StatusDescription, pydantic.StringConstraints(strict=True, min_length=1)]
-ProcessorPrompt = Annotated[_ProcessorPrompt, pydantic.StringConstraints(strict=True, min_length=1)]
 BatchSize = Annotated[_BatchSize, pydantic.Field(strict=True, gt=0)]
 
 PENDING = CheckStatus("pending")
@@ -283,10 +282,7 @@ class ProcessorName(Identifier):
     __slots__ = ()
 
 
-class ProcessorKind(StrEnum):
-    constant = "constant"
-    command = "command"
-    codex = "codex"
+ProcessorKind = NewType("ProcessorKind", str)
 
 
 class BatchPolicy(StrEnum):
@@ -296,39 +292,17 @@ class BatchPolicy(StrEnum):
     frontier = "frontier"
 
 
-class _Processor(BaseEntity):
+class ProcessorConfig(BaseEntity):
+    """Fields shared by the configuration models of all processor modules."""
+
+    kind: ProcessorKind
     input: StatusList
     output: StatusList
     batch_by: BatchPolicy = BatchPolicy.pair
     max_batch_size: BatchSize | None = None
 
 
-class CommandProcessor(_Processor):
-    kind: Literal[ProcessorKind.command]
-    command: CommandArguments
-    timeout: PositiveDuration | None = None
-
-
-CodexModel = NewType("CodexModel", str)
-ReasoningEffort = NewType("ReasoningEffort", str)
-
-
-class CodexProcessor(_Processor):
-    kind: Literal[ProcessorKind.codex]
-    prompt: ProcessorPrompt
-    model: Annotated[CodexModel, pydantic.StringConstraints(strict=True, pattern=r"\S")] | None = None
-    reasoning_effort: Annotated[ReasoningEffort, pydantic.StringConstraints(strict=True, pattern=r"\S")] | None = None
-    timeout: PositiveDuration | None = None
-
-
-class ConstantProcessor(_Processor):
-    kind: Literal[ProcessorKind.constant]
-    output: Annotated[StatusList, pydantic.Field(max_length=1)]
-
-
-ProcessorDefinition = Annotated[
-    ConstantProcessor | CommandProcessor | CodexProcessor, pydantic.Field(discriminator="kind")
-]
+ProcessorDefinition = Annotated[pydantic.SerializeAsAny[ProcessorConfig], pydantic.BeforeValidator(parse_processor)]
 
 
 class CheckDefinition(BaseEntity):

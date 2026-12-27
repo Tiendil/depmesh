@@ -263,7 +263,9 @@ Choose the context on each `checks` command with `--context TEXT`. Contexts need
 
 ### Declare Processors
 
-Depmesh validates processor definitions when it loads the configuration. Use `depmesh -p llm relations` to check the configuration without accessing records. Only `checks process` runs processors. It supports `constant`, `command` and `codex`.
+Use `constant`, `command` or `codex` for a built-in processor. A short `kind` always selects a module under `depmesh.lib.processors`. For example, `codex` and `depmesh.lib.processors.codex` select the same processor. To use a [custom Python processor](#write-a-python-processor), supply its absolute dotted module name.
+
+Use only trusted configurations and modules. Depmesh imports every configured processor when it loads the project, even for `dependencies` and `checks scan`. Python runs module initialization code on import. Use `depmesh -p llm relations` to validate settings without accessing records. Only `checks process` calls the batch operation.
 
 For a separate debugging example, add this check to the opening configuration. It advances records in batches without assessing files or launching a checker.
 
@@ -318,6 +320,32 @@ Each `input` and `output` list needs at least one declared status, with no repea
 Every input can lead to every output of its processor. These automatic transitions must be acyclic, including transitions outside the path from `pending`. A processor can produce `pending` if that creates no cycle. Manual `checks mark` updates can still assign any allowed status.
 
 By default, `batch_by = "pair"` means one record. Within a check and processor on one frontier, `source` or `target` groups records by that canonical endpoint. Use `frontier` to group without a shared endpoint. An optional positive integer `max_batch_size` caps each batch. Each record keeps its own result.
+
+### Write a Python Processor
+
+Make the module importable in the Python environment that runs Depmesh. For example, if the module is `my_project/processors/review.py`, install the package in that environment or include the directory containing `my_project` on `PYTHONPATH` for each invocation. Depmesh does not add the project directory. Set `kind = "my_project.processors.review"`. The short name `review` searches only the built-ins.
+
+Export a `Config` model with your settings and a synchronous `run` function. For a debugging example, replace the `kind` of `bootstrap.processors.finish` above with the dotted name and add `note = "Bootstrap run"` to that processor table. The following module assigns the first output status and saves that note on each record.
+
+```python
+from llm_tool_cli.core.result import Ok
+
+from depmesh.checks.entities import CheckReport, ProcessorConfig
+from depmesh.processing.entities import ProcessorDecision
+
+class Config(ProcessorConfig):
+    note: CheckReport
+
+def run(name, processor: Config, batch):
+    return Ok([
+        ProcessorDecision(record_id=record.record_id, status=processor.output[0], report=processor.note)
+        for record in batch
+    ])
+```
+
+`name` is local to the check. The batch contains `RecordDetails` from `depmesh.checks.entities` in dispatch order. Keep imports and validation free of side effects. Batches can run concurrently. Leave project files, the record database and CLI streams untouched.
+
+Return one decision per ID with an allowed output status. Use `report=None` to keep a report, or to clear it when returning to `pending`. For an expected failure, return `Err` from `llm_tool_cli.core.result` with a nonempty list of `depmesh.processing.errors.ProcessorError` instances for the check, processor and first record ID. Depmesh validates the whole response and checks current file versions before saving results.
 
 ### Write a Command Processor
 

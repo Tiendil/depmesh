@@ -250,13 +250,15 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
     stop_on: StopOnOption = None,
     jobs: JobsOption = 1,
 ) -> None:
-    """Advance current records from earlier scans using constant, command or Codex processors.
+    """Advance current records from earlier scans using built-in or custom Python processors.
 
     Run checks scan first to pick up changed files. Constant processors assign a status without assessment.
     Command processors receive one batch as JSON Lines.
     Codex processors start a fresh read-only session per batch and need an authenticated codex on PATH.
-    Set an optional timeout per batch for either processor in depmesh.toml.
-    See depmesh skill configuration for a two-stage review example.
+    Set an optional timeout per batch for command or Codex processors in depmesh.toml.
+    See depmesh skill configuration for examples of a Python module and a two-stage review.
+
+    Depmesh verifies both files before saving decisions from every processor except the built-in constant.
     If files no longer match the scan, Depmesh skips affected decisions, saves the rest and stops with an error.
     Rescan in the same context before resuming.
 

@@ -4,21 +4,45 @@ import json
 from collections.abc import Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Annotated, NewType, Self
 
 import pydantic
-from llm_tool_cli.core.result import Err, Result, unwrap_to_error
+from llm_tool_cli.core.entities import BaseEntity
+from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
-from depmesh.checks.entities import CodexProcessor, ProcessorName, RecordDetails, RecordId, RecordUpdate
-from depmesh.processing.entities import CodexResponse, ProcessorDecision
+from depmesh.checks.entities import PositiveDuration, ProcessorConfig, ProcessorName, RecordDetails
+from depmesh.lib.processors.execution import execute, unique_fields
+from depmesh.processing.entities import ProcessorDecision
 from depmesh.processing.errors import AssessmentFailed, InvalidProcessorResponse, ProcessorIOFailed
-from depmesh.processing.execution import collect_decisions, execute, unique_fields
 from depmesh.workspace import workspace
+
+CodexModel = NewType("CodexModel", str)
+ReasoningEffort = NewType("ReasoningEffort", str)
+ProcessorPrompt = NewType("ProcessorPrompt", str)
+
+
+class Config(ProcessorConfig):
+    prompt: Annotated[ProcessorPrompt, pydantic.StringConstraints(strict=True, min_length=1)]
+    model: Annotated[CodexModel, pydantic.StringConstraints(strict=True, pattern=r"\S")] | None = None
+    reasoning_effort: Annotated[ReasoningEffort, pydantic.StringConstraints(strict=True, pattern=r"\S")] | None = None
+    timeout: PositiveDuration | None = None
+
+
+class CodexResponse(BaseEntity):
+    decisions: list[ProcessorDecision]
+    error: str | None
+
+    @pydantic.model_validator(mode="after")
+    def validate_failure(self) -> Self:
+        if self.error is not None:
+            if not self.error.strip() or self.decisions:
+                raise ValueError("an assessment failure requires a reason and no decisions")
+            self.error.encode("utf-8")
+        return self
 
 
 @unwrap_to_error
-def run_codex(
-    name: ProcessorName, processor: CodexProcessor, batch: Sequence[RecordDetails]
-) -> Result[dict[RecordId, RecordUpdate]]:
+def run(name: ProcessorName, processor: Config, batch: Sequence[RecordDetails]) -> Result[Sequence[ProcessorDecision]]:
     """Keep the request and response files private to this invocation, including during concurrent runs."""
     first = batch[0]
     try:
@@ -56,10 +80,10 @@ def run_codex(
     except OSError as error:
         failure = ProcessorIOFailed(check=first.check, processor=name, record_id=first.record_id, reason=str(error))
         return Err([failure.with_cause(error)])
-    return _parse_response(data, name, processor, batch)
+    return _parse_response(data, name, first)
 
 
-def _prompt(processor: CodexProcessor, batch: Sequence[RecordDetails]) -> str:
+def _prompt(processor: Config, batch: Sequence[RecordDetails]) -> str:
     """Supply the assessment criteria verbatim and the stored evidence as JSON."""
     project = workspace.get()
     name = batch[0].check
@@ -89,7 +113,7 @@ Batch data
 {json.dumps(context, ensure_ascii=False)}"""
 
 
-def _schema(processor: CodexProcessor, batch: Sequence[RecordDetails]) -> dict[str, object]:
+def _schema(processor: Config, batch: Sequence[RecordDetails]) -> dict[str, object]:
     """Narrow the response model's ID and status fields to the choices for this batch."""
     schema = CodexResponse.model_json_schema()
     fields = schema["$defs"][ProcessorDecision.__name__]["properties"]
@@ -98,11 +122,8 @@ def _schema(processor: CodexProcessor, batch: Sequence[RecordDetails]) -> dict[s
     return schema
 
 
-def _parse_response(
-    data: bytes, name: ProcessorName, processor: CodexProcessor, batch: Sequence[RecordDetails]
-) -> Result[dict[RecordId, RecordUpdate]]:
+def _parse_response(data: bytes, name: ProcessorName, first: RecordDetails) -> Result[Sequence[ProcessorDecision]]:
     """Validate the final message independently of Codex's schema enforcement."""
-    first = batch[0]
     try:
         raw = json.loads(data.decode("utf-8"), object_pairs_hook=unique_fields)
         response = CodexResponse.model_validate(raw, strict=True)
@@ -128,4 +149,4 @@ def _parse_response(
         return Err(
             [AssessmentFailed(check=first.check, processor=name, record_id=first.record_id, reason=response.error)]
         )
-    return collect_decisions(name, processor, batch, response.decisions)
+    return Ok(response.decisions)

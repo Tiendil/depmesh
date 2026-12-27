@@ -187,7 +187,20 @@ A check MAY declare a `processors` table keyed by names local to that check.
 Processor names MUST follow the case-sensitive [identifier syntax](#identifier-syntax).
 An absent or empty table declares no processors.
 Each processor MUST declare `input` and `output` as nonempty arrays of distinct status names from the check's `statuses` table.
-Each processor MUST declare one of the following values for `kind` and supply only the settings for that kind in addition to the shared fields.
+Each processor MUST declare a case-sensitive `kind` that names a [Python processor module](./processing.md#python-processor-modules).
+The value MUST consist of one or more [identifiers](#identifier-syntax) separated by single dots.
+Depmesh MUST resolve a single identifier only under `depmesh.lib.processors` and use a dotted name as an absolute module name.
+It MUST use the Python import path of the running Depmesh environment without adding the project directory or trying alternative names.
+
+For example, `codex` and `depmesh.lib.processors.codex` select the same built-in.
+If only `my_project.processors.review` exists, `review` fails and the project must supply the dotted name.
+
+Configuration loading MUST import each configured module and validate the processor table against that module's configuration model.
+An invalid kind, import failure, missing or incompatible interface, or invalid settings MUST fail configuration loading and identify the check and processor.
+Importing a module runs its Python initialization code, including for commands that only query dependencies.
+Projects SHOULD use only trusted modules.
+
+The built-in kinds accept the following settings in addition to the shared fields.
 
 - `constant` requires exactly one status in `output` and accepts no additional settings.
 - `command` requires `command`, an argument array following the [file selector command constraints](#file-selectors).
@@ -212,8 +225,7 @@ Grouping refers to records of the same check and processor on one frontier.
 The optional `max_batch_size` MUST be a positive integer limiting the number of records per batch.
 Omission imposes no additional limit.
 Neither setting changes [record identity](#check-record-identity).
-Depmesh MUST validate declarations without looking up executables, starting processors or accessing check records.
-Support for [executing a processor](./processing.md#execution-and-resumption) MUST NOT affect whether its declaration is valid.
+Depmesh MUST validate declarations without looking up executables, calling a batch operation or accessing check records.
 
 ### Automatic transitions
 

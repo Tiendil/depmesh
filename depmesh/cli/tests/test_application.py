@@ -1490,14 +1490,14 @@ target = 'glob("~/tests/*.py")'
                 'version = 3\n[relations.governs]\nreverse_id = "governed_by"\n'
                 f'[checks.audit]\nrelation = "governs"\n{CHECK_STATUSES}\n'
                 '[checks.audit.processors.review]\nkind = "codex"\ninput = ["pending"]\noutput = ["passed"]\n',
-                "checks.audit.processors.review.codex.prompt",
+                "checks.audit.processors.review.prompt",
             ),
             (
                 'version = 3\n[relations.governs]\nreverse_id = "governed_by"\n'
                 f'[checks.audit]\nrelation = "governs"\n{CHECK_STATUSES}\n'
                 '[checks.audit.processors.finish]\nkind = "constant"\ninput = ["pending"]\n'
                 'output = ["passed", "failed"]\n',
-                "checks.audit.processors.finish.constant.output",
+                "checks.audit.processors.finish.output",
             ),
             (
                 'version = 3\n[filesets.docs]\nfiles = "@/README.md"\nproperties = { 2_kind = "docs" }\n',

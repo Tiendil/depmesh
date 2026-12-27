@@ -3,18 +3,26 @@ from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
 
+import pydantic
 import pytest
 from llm_tool_cli.paths import PathInput
 
 from depmesh.checks.entities import (
     CheckDefinition,
     CheckName,
-    CodexModel,
-    CodexProcessor,
     ProcessorName,
-    ReasoningEffort,
 )
-from depmesh.processing.codex import _parse_response, _prompt, _schema, run_codex
+from depmesh.lib.processors.codex import (
+    CodexModel,
+    CodexResponse,
+    Config,
+    ReasoningEffort,
+    _parse_response,
+    _prompt,
+    _schema,
+    run,
+)
+from depmesh.lib.processors.tests.make import review_batch
 from depmesh.processing.errors import (
     AssessmentFailed,
     InvalidProcessorResponse,
@@ -24,14 +32,14 @@ from depmesh.processing.errors import (
     ProcessorTimedOut,
 )
 from depmesh.processing.tests.helpers import fake_codex
-from depmesh.processing.tests.make import review_batch
 from depmesh.workspace import workspace
 from depmesh.workspace.tests.fixtures import project, workspace_scope
 
 __all__ = ["project", "workspace_scope"]
 
 NAME = ProcessorName("assess")
-PROCESSOR = CodexProcessor.model_validate(
+CODEX = {"kind": "codex", "input": ["pending"], "output": ["passed", "failed"], "prompt": "Review."}
+PROCESSOR = Config.model_validate(
     {
         "kind": "codex",
         "prompt": "  Vérifiez les fichiers.\nKeep the original wording.  ",
@@ -41,6 +49,71 @@ PROCESSOR = CodexProcessor.model_validate(
     }
 )
 BATCH = review_batch()
+
+
+class TestConfig:
+    @pytest.mark.parametrize("prompt", ["  Compare.\nExplain.  ", " \n "])
+    def test_model_validate__preserves_prompt(self, prompt: str) -> None:
+        processor = Config.model_validate({**CODEX, "prompt": prompt})
+
+        assert processor.kind == "codex"
+        assert processor.prompt == prompt
+        assert processor.model is None
+        assert processor.reasoning_effort is None
+        assert processor.timeout is None
+
+    def test_model_validate__preserves_model_and_effort_and_parses_batch_timeout(self) -> None:
+        processor = Config.model_validate(
+            {**CODEX, "model": "custom/model", "reasoning_effort": "future level", "timeout": "1m0.5s"}
+        )
+
+        assert (processor.model, processor.reasoning_effort) == ("custom/model", "future level")
+        assert processor.timeout == timedelta(seconds=60.5)
+
+    @pytest.mark.parametrize("setting", ["model", "reasoning_effort"])
+    @pytest.mark.parametrize("value", ["", " \t\n", 1, b"raw"])
+    def test_model_validate__requires_nonblank_text_for_codex_options(self, setting: str, value: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            Config.model_validate({**CODEX, setting: value})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == (setting,)
+
+    @pytest.mark.parametrize("prompt", ["", b"raw", 42, None])
+    def test_model_validate__requires_a_nonempty_string_prompt(self, prompt: object) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            Config.model_validate({**CODEX, "prompt": prompt})
+
+    @pytest.mark.parametrize("extra", [{"command": ["tool"]}, {"timeout": "0s"}, {"timeout": 1}, {"role": "reviewer"}])
+    def test_model_validate__rejects_invalid_settings(self, extra: dict[str, object]) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            Config.model_validate({**CODEX, **extra})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == tuple(extra)
+
+
+class TestCodexResponse:
+    def test_validate_failure__preserves_the_explanation(self) -> None:
+        response = CodexResponse.model_validate({"decisions": [], "error": " Missing\ninformation. "})
+
+        assert response.error == " Missing\ninformation. "
+        assert response.decisions == []
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            {"decisions": []},
+            {"error": "Insufficient evidence."},
+            {"decisions": [], "error": ""},
+            {"decisions": [], "error": " \n\t"},
+            {"decisions": [], "error": "\ud800"},
+            {"decisions": [{"record_id": 1, "status": "passed", "report": None}], "error": "Cannot decide."},
+        ],
+    )
+    def test_validate_failure__rejects_incomplete_ambiguous_or_invalid_failures(self, data: dict[str, object]) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            CodexResponse.model_validate(data)
 
 
 @pytest.fixture
@@ -66,7 +139,7 @@ def codex_workspace(workspace_scope: None) -> Iterator[None]:
 
 
 @pytest.mark.usefixtures("codex_workspace")
-class TestRunCodex:
+class TestRun:
     @pytest.mark.parametrize(
         ("processor", "options"),
         [
@@ -78,7 +151,7 @@ class TestRunCodex:
         ],
     )
     def test_runs_a_fresh_read_only_session_in_the_project_and_reads_only_the_final_message(
-        self, project: PathInput, monkeypatch: pytest.MonkeyPatch, processor: CodexProcessor, options: list[str]
+        self, project: PathInput, monkeypatch: pytest.MonkeyPatch, processor: Config, options: list[str]
     ) -> None:
         fake_codex(
             project,
@@ -93,9 +166,12 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None), ensure_as
 """,
         )
 
-        decisions = run_codex(NAME, processor, BATCH).unwrap()
+        decisions = run(NAME, processor, BATCH).unwrap()
 
-        assert decisions == {7: ("pending", None), 3: ("passed", "Résumé")}
+        assert [(decision.record_id, decision.status, decision.report) for decision in decisions] == [
+            (3, "passed", "Résumé"),
+            (7, "pending", None),
+        ]
         invocation = json.loads((project / "invocation.json").read_text())
         args = invocation["args"]
         schema, response = Path(args[5]), Path(args[7])
@@ -122,7 +198,7 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None), ensure_as
     ) -> None:
         monkeypatch.setenv("PATH", str(project))
 
-        (error,) = run_codex(NAME, PROCESSOR, BATCH).unwrap_err()
+        (error,) = run(NAME, PROCESSOR, BATCH).unwrap_err()
 
         assert isinstance(error, ProcessorStartFailed)
         assert (error.check, error.processor, error.record_id) == ("review", "assess", 7)
@@ -132,7 +208,7 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None), ensure_as
         fake_codex(project, monkeypatch, "import time\ntime.sleep(3)")
         processor = PROCESSOR.replace(timeout=timedelta(milliseconds=50))
 
-        (error,) = run_codex(NAME, processor, BATCH).unwrap_err()
+        (error,) = run(NAME, processor, BATCH).unwrap_err()
 
         assert isinstance(error, ProcessorTimedOut)
         assert error.timeout == timedelta(milliseconds=50)
@@ -155,7 +231,7 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None), ensure_as
     ) -> None:
         fake_codex(project, monkeypatch, 'write_text("directory", os.path.dirname(schema))\n' + action)
 
-        (error,) = run_codex(NAME, PROCESSOR, BATCH).unwrap_err()
+        (error,) = run(NAME, PROCESSOR, BATCH).unwrap_err()
 
         assert isinstance(error, expected)
         assert (error.check, error.processor, error.record_id) == ("review", "assess", 7)
@@ -218,7 +294,7 @@ class TestParseResponse:
     def test_reports_an_explicit_failure_with_its_reason(self) -> None:
         response = b'{"decisions":[],"error":"Insufficient evidence."}'
 
-        (error,) = _parse_response(response, NAME, PROCESSOR, BATCH).unwrap_err()
+        (error,) = _parse_response(response, NAME, BATCH[0]).unwrap_err()
 
         assert isinstance(error, AssessmentFailed)
         assert (error.check, error.processor, error.record_id) == ("review", "assess", 7)
@@ -241,7 +317,7 @@ class TestParseResponse:
     def test_identifies_invalid_response_fields_and_numbers_decisions_from_one(
         self, data: bytes, location: str
     ) -> None:
-        (error,) = _parse_response(data, NAME, PROCESSOR, BATCH).unwrap_err()
+        (error,) = _parse_response(data, NAME, BATCH[0]).unwrap_err()
 
         assert isinstance(error, InvalidProcessorResponse)
         assert error.reason.startswith(f"{location}: ")
@@ -252,31 +328,15 @@ class TestParseResponse:
             pytest.param(b"\xff", id="invalid-utf8"),
             pytest.param(b'{"decisions":[],"error":"first","error":"second"}', id="duplicate-key"),
             pytest.param(b'{"decisions":[],"error":"failed","extra":0}', id="unexpected-field"),
-            pytest.param(b'{"decisions":[],"error":null}', id="no-decisions"),
             pytest.param(
-                b'{"decisions":[{"record_id":7,"status":"passed","report":null}],"error":null}', id="partial"
+                b'{"decisions":[{"record_id":7,"status":"pending","report":""}],"error":null}',
+                id="pending-with-report",
             ),
         ],
     )
-    def test_rejects_malformed_or_incomplete_responses(self, data: bytes) -> None:
-        (error,) = _parse_response(data, NAME, PROCESSOR, BATCH).unwrap_err()
+    def test_rejects_malformed_responses(self, data: bytes) -> None:
+        (error,) = _parse_response(data, NAME, BATCH[0]).unwrap_err()
 
         assert isinstance(error, InvalidProcessorResponse)
         assert (error.check, error.processor, error.record_id) == ("review", "assess", 7)
         assert error.reason
-
-    @pytest.mark.parametrize(
-        ("record_id", "status", "report"),
-        [(7, "passed", None), (21, "passed", None), (3, "other", None), (3, "pending", "")],
-        ids=["duplicate", "foreign", "outside-output", "pending-with-report"],
-    )
-    def test_revalidates_all_decisions_independently_of_the_supplied_schema(
-        self, record_id: int, status: str, report: str | None
-    ) -> None:
-        decisions = [
-            {"record_id": 7, "status": "passed", "report": None},
-            {"record_id": record_id, "status": status, "report": report},
-        ]
-        data = json.dumps({"decisions": decisions, "error": None}).encode()
-
-        assert _parse_response(data, NAME, PROCESSOR, BATCH).is_err(InvalidProcessorResponse)

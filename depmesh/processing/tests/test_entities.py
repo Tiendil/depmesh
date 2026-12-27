@@ -1,7 +1,7 @@
 import pydantic
 import pytest
 
-from depmesh.processing.entities import CodexResponse, CommandDecision, ProcessingLimits, ProcessorDecision
+from depmesh.processing.entities import ProcessingLimits, ProcessorDecision
 
 
 class TestProcessingLimits:
@@ -64,36 +64,3 @@ class TestProcessorDecision:
 
         (error,) = caught.value.errors()
         assert error["loc"] == ("record_id",)
-
-
-class TestCommandDecision:
-    @pytest.mark.parametrize("status", ["pending", " Passed "])
-    def test_validate_report__accepts_an_omitted_report_and_rejects_explicit_null(self, status: str) -> None:
-        decision = CommandDecision.model_validate({"record_id": 1, "status": status})
-
-        assert (decision.record_id, decision.status, decision.report) == (1, status, None)
-        with pytest.raises(pydantic.ValidationError):
-            CommandDecision.model_validate({"record_id": 1, "status": status, "report": None})
-
-
-class TestCodexResponse:
-    def test_validate_failure__preserves_the_explanation(self) -> None:
-        response = CodexResponse.model_validate({"decisions": [], "error": " Missing\ninformation. "})
-
-        assert response.error == " Missing\ninformation. "
-        assert response.decisions == []
-
-    @pytest.mark.parametrize(
-        "data",
-        [
-            {"decisions": []},
-            {"error": "Insufficient evidence."},
-            {"decisions": [], "error": ""},
-            {"decisions": [], "error": " \n\t"},
-            {"decisions": [], "error": "\ud800"},
-            {"decisions": [{"record_id": 1, "status": "passed", "report": None}], "error": "Cannot decide."},
-        ],
-    )
-    def test_validate_failure__rejects_incomplete_ambiguous_or_invalid_failures(self, data: dict[str, object]) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            CodexResponse.model_validate(data)

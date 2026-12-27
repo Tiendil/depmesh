@@ -2,26 +2,72 @@ import json
 import sys
 from datetime import timedelta
 
+import pydantic
 import pytest
 from llm_tool_cli.paths import PathInput
 
-from depmesh.checks.entities import CommandProcessor, ProcessorName
-from depmesh.processing.command import _parse_response, run_command
+from depmesh.checks.entities import BatchPolicy, ProcessorName
+from depmesh.lib.processors.command import CommandDecision, Config, _parse_response, run
+from depmesh.lib.processors.tests.make import review_batch
 from depmesh.processing.errors import InvalidProcessorResponse, ProcessorTimedOut
-from depmesh.processing.tests.make import review_batch
 from depmesh.workspace.tests.fixtures import project, workspace_scope
 
 __all__ = ["project", "workspace_scope"]
 
 NAME = ProcessorName("assess")
-PROCESSOR = CommandProcessor.model_validate(
+COMMAND = {"kind": "command", "input": ["pending"], "output": ["passed", "failed"], "command": ["tool"]}
+PROCESSOR = Config.model_validate(
     {"kind": "command", "command": ["./missing"], "input": ["review"], "output": ["passed", "pending"]}
 )
 BATCH = review_batch()
 
 
+class TestConfig:
+    def test_model_validate__preserves_arguments_and_applies_batch_defaults(self) -> None:
+        processor = Config.model_validate({**COMMAND, "command": ["./tool", "", " --arg ", "--arg"]})
+
+        assert processor.kind == "command"
+        assert processor.command == ("./tool", "", " --arg ", "--arg")
+        assert processor.batch_by == BatchPolicy.pair
+        assert processor.max_batch_size is None
+        assert processor.timeout is None
+
+    def test_model_validate__accepts_a_positive_batch_timeout(self) -> None:
+        processor = Config.model_validate({**COMMAND, "timeout": "1m0.5s"})
+
+        assert processor.timeout == timedelta(seconds=60.5)
+
+    @pytest.mark.parametrize("value", ["", "0s", "-1s", "1ns", "1", 1, True])
+    def test_model_validate__rejects_invalid_timeouts(self, value: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            Config.model_validate({**COMMAND, "timeout": value})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("timeout",)
+
+    @pytest.mark.parametrize("command", ["tool", [], ["", "arg"], ["tool", 1]])
+    def test_model_validate__requires_an_executable_and_string_arguments(self, command: object) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            Config.model_validate({**COMMAND, "command": command})
+
+    @pytest.mark.parametrize("extra", [{"prompt": "Review."}, {"model": "small"}, {"reasoning_effort": "high"}])
+    def test_model_validate__rejects_codex_settings(self, extra: dict[str, object]) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            Config.model_validate({**COMMAND, **extra})
+
+
+class TestCommandDecision:
+    @pytest.mark.parametrize("status", ["pending", " Passed "])
+    def test_validate_report__accepts_an_omitted_report_and_rejects_explicit_null(self, status: str) -> None:
+        decision = CommandDecision.model_validate({"record_id": 1, "status": status})
+
+        assert (decision.record_id, decision.status, decision.report) == (1, status, None)
+        with pytest.raises(pydantic.ValidationError):
+            CommandDecision.model_validate({"record_id": 1, "status": status, "report": None})
+
+
 @pytest.mark.usefixtures("workspace_scope")
-class TestRunCommand:
+class TestRun:
     @pytest.mark.parametrize("timeout", [None, timedelta(days=30)], ids=["unbounded", "beyond-poll-limit"])
     def test_sends_stored_states_and_reports_in_batch_order_and_accepts_reversed_decisions(
         self, project: PathInput, timeout: timedelta | None
@@ -35,9 +81,12 @@ print('{"record_id":7,"status":"pending"}')
 """
         processor = PROCESSOR.replace(command=(sys.executable, "-c", script), timeout=timeout)
 
-        decisions = run_command(NAME, processor, BATCH).unwrap()
+        decisions = run(NAME, processor, BATCH).unwrap()
 
-        assert decisions == {7: ("pending", None), 3: ("passed", "Résumé")}
+        assert [(decision.record_id, decision.status, decision.report) for decision in decisions] == [
+            (3, "passed", "Résumé"),
+            (7, "pending", None),
+        ]
         data = (project / "request.jsonl").read_bytes()
         assert data.endswith(b"\n")
         assert [json.loads(line.decode("utf-8")) for line in data.splitlines()] == [
@@ -60,7 +109,7 @@ print('{"record_id":7,"status":"pending"}')
             command=(sys.executable, "-c", "import time\ntime.sleep(3)"), timeout=timedelta(milliseconds=50)
         )
 
-        (error,) = run_command(NAME, processor, BATCH).unwrap_err()
+        (error,) = run(NAME, processor, BATCH).unwrap_err()
 
         assert isinstance(error, ProcessorTimedOut)
         assert error.timeout == timedelta(milliseconds=50)
@@ -72,15 +121,8 @@ SECOND_LINE = b'{"record_id":3,"status":"passed"}'
 
 
 class TestParseResponse:
-    def test_empty_output_identifies_all_missing_records(self) -> None:
-        (error,) = _parse_response(b"", NAME, PROCESSOR, BATCH).unwrap_err()
-
-        assert isinstance(error, InvalidProcessorResponse)
-        assert all(fragment in error.reason for fragment in ("missing", "3", "7"))
-        assert "line" not in error.reason
-
     def test_malformed_json_identifies_only_the_offending_line(self) -> None:
-        (error,) = _parse_response(FIRST_LINE + b"not JSON", NAME, PROCESSOR, BATCH).unwrap_err()
+        (error,) = _parse_response(FIRST_LINE + b"not JSON", NAME, BATCH[0]).unwrap_err()
 
         assert isinstance(error, InvalidProcessorResponse)
         assert "line 2" in error.reason
@@ -90,18 +132,16 @@ class TestParseResponse:
     def test_accepts_one_decision_per_record_in_any_order(self, terminator: bytes) -> None:
         output = b'{"record_id":3,"status":"passed","report":""}\r\n{"record_id":7,"status":"pending"}'
 
-        result = _parse_response(output + terminator, NAME, PROCESSOR, BATCH)
+        result = _parse_response(output + terminator, NAME, BATCH[0])
 
-        assert result.unwrap() == {7: ("pending", None), 3: ("passed", "")}
+        assert [(decision.record_id, decision.status, decision.report) for decision in result.unwrap()] == [
+            (3, "passed", ""),
+            (7, "pending", None),
+        ]
 
     @pytest.mark.parametrize(
         "output",
         [
-            pytest.param(FIRST_LINE, id="missing"),
-            pytest.param(FIRST_LINE + FIRST_LINE + SECOND_LINE, id="duplicate"),
-            pytest.param(FIRST_LINE + b'{"record_id":5,"status":"passed"}\n' + SECOND_LINE, id="foreign"),
-            pytest.param(FIRST_LINE + b'{"record_id":3,"status":"failed"}', id="undeclared-output"),
-            pytest.param(FIRST_LINE + b'{"record_id":3,"status":"passed "}', id="extra-space"),
             pytest.param(FIRST_LINE + b'{"record_id":7,"record_id":3,"status":"passed"}', id="duplicate-key"),
             pytest.param(FIRST_LINE + b'{"record_id":3,"status":"passed","report":"\xff"}', id="invalid-utf8"),
             pytest.param(FIRST_LINE + b'{"record_id":3,"status":"passed","report":"\\ud800"}', id="surrogate"),
@@ -110,7 +150,7 @@ class TestParseResponse:
         ],
     )
     def test_rejects_the_entire_response(self, output: bytes) -> None:
-        (error,) = _parse_response(output, NAME, PROCESSOR, BATCH).unwrap_err()
+        (error,) = _parse_response(output, NAME, BATCH[0]).unwrap_err()
 
         assert isinstance(error, InvalidProcessorResponse)
         assert (error.check, error.processor, error.record_id) == ("review", "assess", 7)

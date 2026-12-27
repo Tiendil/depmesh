@@ -6,6 +6,7 @@ from depmesh.checks.entities import CheckName, ProcessorName, RecordId
 from depmesh.processing.errors import (
     AssessmentFailed,
     InvalidProcessorResponse,
+    ProcessorExecutionFailed,
     ProcessorFailed,
     ProcessorIOFailed,
     ProcessorStartFailed,
@@ -30,6 +31,17 @@ class TestAssessmentFailed:
         assert record["record_id"] == 17
         assert all(value in error.format_message() for value in ("audit", "review", "Missing data.", "17"))
         assert error.ways_to_fix
+
+
+class TestProcessorExecutionFailed:
+    def test_as_record__identifies_the_failing_processor_and_reason(self) -> None:
+        error = ProcessorExecutionFailed(
+            check=CheckName("audit"), processor=ProcessorName("review"), record_id=RecordId(17), reason="crashed"
+        )
+
+        record = error.as_record()
+        assert (record["code"], record["reason"]) == ("processor_execution_failed", "crashed")
+        assert all(value in error.format_message() for value in ("audit", "review", "17", "crashed"))
 
 
 class TestProcessorIOFailed:

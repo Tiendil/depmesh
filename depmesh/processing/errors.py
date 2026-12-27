@@ -37,6 +37,16 @@ class AssessmentFailed(ProcessorError):
     reason: str
 
 
+class ProcessorExecutionFailed(ProcessorError):
+    code: str = "processor_execution_failed"
+    message: str = (
+        "Processor `{error.check}.{error.processor}` raised an exception for the batch starting at "
+        "record {error.record_id} ({error.reason!r})."
+    )
+    ways_to_fix: list[str] = ["Check the Python processor module and rerun `checks process` in the same context."]
+    reason: str
+
+
 class ProcessorIOFailed(ProcessorError):
     code: str = "processor_io_failed"
     message: str = (

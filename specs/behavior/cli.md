@@ -402,7 +402,7 @@ The [command and Codex exchanges](./processing.md#external-processors) MUST rema
 Processor failures MUST produce environment errors with `check`, `processor` and the first `record_id` in the batch.
 Each error MUST include the following additional fields for its code.
 
-- `processor_start_failed`, `processor_io_failed`, `invalid_processor_response` and `assessment_failed` — `reason`.
+- `processor_start_failed`, `processor_io_failed`, `processor_execution_failed`, `invalid_processor_response` and `assessment_failed` — `reason`.
 - `processor_failed` — `returncode` and `stderr`.
 - `processor_timed_out` — `timeout`.
 
@@ -634,7 +634,7 @@ The command MUST report the installed version of distribution `depmesh` under th
 
 Commands MUST follow the Command error handling and Exit statuses contracts in `specs/behavior/cli.md` in `llm-tool-cli`.
 Configuration diagnostics MUST propagate unchanged.
-For invalid [automatic transitions](./config.md#automatic-transitions), the command MUST report the configuration failure before running selectors or accessing records.
+For invalid [processor definitions](./config.md#processor-definitions) or [automatic transitions](./config.md#automatic-transitions), the command MUST report the configuration failure before running selectors or accessing records.
 After schema validation, each distinct kind of declaration error MUST have its own code.
 The CLI MUST emit one error cell per reported declaration error in validation order, preserving its context, scope and corrective guidance.
 Protocol-option parsing MUST retain the distinct diagnostics and fallback protocol required by the shared contract.

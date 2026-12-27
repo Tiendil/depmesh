@@ -14,6 +14,8 @@ Configuration versions are independent of Depmesh releases. When a release requi
 
 Depmesh searches the current directory and its parents for `depmesh.toml`. Use `--config PATH` to select a configuration file directly. Its directory is the project root.
 
+Use a trusted configuration. Loading it imports every configured Python processor and runs module initialization code, even for `dependencies` and `checks scan`. Only `checks process` sends records to processors.
+
 `@/` anchors paths at the project root. Relative arguments start at the current directory. Place global options such as `-p llm` and `--config PATH` before the command.
 
 ## List Relations
@@ -333,6 +335,8 @@ Suppose 20 pending records share the same specification. Four batches of five ca
 Resuming without `--stop-on suspected` lets the reviewer run. Each review starts in a new session. A new report replaces the saved text. A null Codex report or an omitted command report preserves it unless the record returns to `pending`. With more work waiting, completion order can change how many batches start before the stop.
 
 If either external processor cannot start, times out, exits unsuccessfully or returns an invalid response, its entire batch stays unchanged. An `assessment_failed` error means Codex could not assess the batch. Check the reason and retry in the same context. A failed review leaves the suspected result and its report available for retry.
+
+A custom Python processor runs inside Depmesh. An exception in its batch operation produces `processor_execution_failed`. An invalid batch result produces `invalid_processor_response`. Both leave the batch unchanged.
 
 On any failure, Depmesh dispatches no further batches and still saves valid results from active batches. It reports all failures in batch dispatch order, even if another batch reached a stopping status. Query the same context to inspect saved results.
 

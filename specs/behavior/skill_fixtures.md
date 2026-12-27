@@ -67,6 +67,7 @@ Usage MUST describe:
 - what `cache clean` removes by default, with `--global` and with `--all`.
 - missing dependency markers in text output and file state in automation records.
 - root discovery and `--config`.
+- when configuration loading imports trusted Python modules and when processing invokes them.
 - root-anchored project artifact ids.
 - access to other skills.
 
@@ -83,7 +84,9 @@ It MUST explain the following.
 - Named check definitions and their choice of relation direction.
 - The project-wide [retention period](./config.md#obsolete-pending-retention), its default, duration syntax and effect on late results.
 - How to describe statuses in declaration order, list final statuses and distinguish `pending` from results that need further assessment.
-- How to declare [processors](./config.md#processor-definitions) of each kind, specify batching and validate automatic transitions without running processors.
+- How to declare [processors](./config.md#processor-definitions) of each built-in kind, specify batching and validate automatic transitions without dispatching a batch.
+- How to select a [Python processor module](./processing.md#python-processor-modules) by name, make it importable and supply its settings and batch operation.
+  Explain when Python initialization runs and why the module must be trusted.
 - How a `constant` processor changes stored results and reports without assessing files.
 - How to set a timeout per batch for either external processor and exchange [command processor](./processing.md#command-processors) input and decisions, including report handling.
 - How to configure [Codex processors](./processing.md#codex-processors) for assessment and independent review, including execution requirements, prompt context, model and reasoning settings, schema enforcement and report handling.

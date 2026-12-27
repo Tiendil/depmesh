@@ -1,7 +1,7 @@
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import Future
-from contextlib import contextmanager
+from pathlib import Path
 from threading import Barrier, Event
 
 import pytest
@@ -17,65 +17,49 @@ from depmesh.check_records.errors import StaleRecord
 from depmesh.check_records.tests.helpers import queue
 from depmesh.checks.entities import (
     BatchPolicy,
-    CheckDefinition,
     CheckName,
     CheckReport,
     CheckStatus,
-    CommandProcessor,
+    ProcessorConfig,
     ProcessorName,
     RecordDetails,
     RecordId,
     RecordLimit,
     RecordUpdate,
 )
+from depmesh.checks.tests.fixtures import custom_processor
 from depmesh.domain.entities import FileState
 from depmesh.processing import process
 from depmesh.processing.application import (
     _ActiveBatches,
-    _Decisions,
-    _dispatch,
     _finish_batches,
     _next_batch,
     _same_group,
 )
-from depmesh.processing.entities import DispatchCount, JobCount, ProcessingLimits, ProcessingOutcome
+from depmesh.processing.entities import (
+    BatchDecisions,
+    DispatchCount,
+    JobCount,
+    ProcessingLimits,
+    ProcessingOutcome,
+    ProcessorDecision,
+)
 from depmesh.processing.errors import InvalidProcessorResponse, ProcessorFailed
-from depmesh.processing.tests.helpers import fake_codex
+from depmesh.processing.tests.helpers import fake_codex, processors
 from depmesh.storage.errors import CheckDatabaseError
 from depmesh.storage.tests.helpers import read_records, seed_completed_result, storage_scope
 from depmesh.workspace import workspace
 from depmesh.workspace.tests.fixtures import project, workspace_scope
 
-__all__ = ["project", "runtime_settings", "storage_scope", "workspace_scope"]
+__all__ = ["custom_processor", "project", "runtime_settings", "storage_scope", "workspace_scope"]
 
 ALL = ProcessingLimits(at_most=None, max_dispatches=None, frontier=False, jobs=JobCount(1))
 PARALLEL = ALL.replace(jobs=JobCount(2))
 FINISH = {"kind": "constant", "input": ["pending"], "output": ["passed"], "batch_by": "frontier"}
 COMMAND = {**FINISH, "kind": "command", "command": ["./assess"], "batch_by": "pair"}
+CUSTOM = {**FINISH, "kind": "depmesh_test_processors.review", "reason": "Evidence"}
 REVIEW = {**FINISH, "output": ["review"]}
 DECIDE = {**FINISH, "input": ["review"]}
-
-
-@contextmanager
-def processors(**definitions: object) -> Iterator[None]:
-    active = workspace.get()
-    checks = dict(active.checks)
-    for name in (CheckName("documentation"), CheckName("review")):
-        checks[name] = CheckDefinition.model_validate(
-            {
-                "relation": checks[name].relation,
-                "statuses": {
-                    "pending": "No result.",
-                    "review": "Needs review.",
-                    "manual": "Needs a decision.",
-                    "passed": "OK.",
-                },
-                "final_statuses": ["passed"],
-                "processors": definitions,
-            }
-        )
-    with workspace.scope(active.replace(checks=checks)):
-        yield
 
 
 def statuses() -> dict[int, str]:
@@ -127,8 +111,8 @@ class TestProcess:
         refilled = Event()
 
         def finish(
-            name: ProcessorName, processor: CommandProcessor, batch: Sequence[RecordDetails]
-        ) -> Result[dict[RecordId, RecordUpdate]]:
+            name: ProcessorName, processor: ProcessorConfig, batch: Sequence[RecordDetails]
+        ) -> Result[Sequence[ProcessorDecision]]:
             (row,) = batch
             if row.record_id in (slow.id, fast.id):
                 started.wait()
@@ -138,9 +122,9 @@ class TestProcess:
                 refilled.set()
             elif row.record_id == blocked.id:
                 assert refilled.is_set()
-            return Ok({row.record_id: (CheckStatus("passed"), None)})
+            return Ok([ProcessorDecision(record_id=row.record_id, status=CheckStatus("passed"), report=None)])
 
-        mocker.patch("depmesh.processing.application.run_command", side_effect=finish)
+        mocker.patch("depmesh.lib.processors.command.run", side_effect=finish)
         with processors(finish=COMMAND):
             result = process(limits=PARALLEL).unwrap()
 
@@ -156,22 +140,22 @@ class TestProcess:
         started = Barrier(2, timeout=5)
 
         def assess(
-            name: ProcessorName, processor: CommandProcessor, batch: Sequence[RecordDetails]
-        ) -> Result[dict[RecordId, RecordUpdate]]:
+            name: ProcessorName, processor: ProcessorConfig, batch: Sequence[RecordDetails]
+        ) -> Result[Sequence[ProcessorDecision]]:
             assert len(batch) == 5
             started.wait()
             return Ok(
-                {
-                    row.record_id: (
-                        (CheckStatus("review"), CheckReport(row.source))
-                        if row.record_id in reviews
-                        else (CheckStatus("passed"), None)
+                [
+                    ProcessorDecision(
+                        record_id=row.record_id,
+                        status=CheckStatus("review" if row.record_id in reviews else "passed"),
+                        report=CheckReport(row.source) if row.record_id in reviews else None,
                     )
                     for row in batch
-                }
+                ]
             )
 
-        mocker.patch("depmesh.processing.application.run_command", side_effect=assess)
+        mocker.patch("depmesh.lib.processors.command.run", side_effect=assess)
         assess_batch = {**COMMAND, "batch_by": "frontier", "max_batch_size": 5, "output": ["passed", "review"]}
         limits = PARALLEL.replace(at_most=RecordLimit(10), max_dispatches=DispatchCount(12))
         with processors(assess=assess_batch, decide={**DECIDE, "batch_by": "pair"}):
@@ -205,13 +189,18 @@ class TestProcess:
         second_applied = Event()
 
         def finish(
-            name: ProcessorName, processor: CommandProcessor, batch: Sequence[RecordDetails]
-        ) -> Result[dict[RecordId, RecordUpdate]]:
+            name: ProcessorName, processor: ProcessorConfig, batch: Sequence[RecordDetails]
+        ) -> Result[Sequence[ProcessorDecision]]:
             if batch[0].record_id == rows[0].id:
                 assert second_applied.wait(5)
                 return Err([first_error])
             assert [row.record_id for row in batch] == [row.id for row in rows[3:6]]
-            return Ok({row.record_id: (CheckStatus("passed"), None) for row in batch})
+            return Ok(
+                [
+                    ProcessorDecision(record_id=row.record_id, status=CheckStatus("passed"), report=None)
+                    for row in batch
+                ]
+            )
 
         def commit(
             batch: Sequence[RecordDetails], decisions: Mapping[RecordId, RecordUpdate], *, verify_files: bool
@@ -220,7 +209,7 @@ class TestProcess:
             second_applied.set()
             return result
 
-        mocker.patch("depmesh.processing.application.run_command", side_effect=finish)
+        mocker.patch("depmesh.lib.processors.command.run", side_effect=finish)
         mocker.patch("depmesh.processing.application.apply_decisions", side_effect=commit)
         with processors(finish={**COMMAND, "batch_by": "frontier", "max_batch_size": 3}):
             result = process(limits=PARALLEL, stop_on=set() if stale else {CheckStatus("passed")})
@@ -239,15 +228,15 @@ class TestProcess:
         started = Barrier(2, timeout=5)
 
         def fail(
-            name: ProcessorName, processor: CommandProcessor, batch: Sequence[RecordDetails]
-        ) -> Result[dict[RecordId, RecordUpdate]]:
+            name: ProcessorName, processor: ProcessorConfig, batch: Sequence[RecordDetails]
+        ) -> Result[Sequence[ProcessorDecision]]:
             (row,) = batch
             started.wait()
             return Err(
                 [ProcessorFailed(check=row.check, processor=name, record_id=row.record_id, returncode=7, stderr="")]
             )
 
-        mocker.patch("depmesh.processing.application.run_command", side_effect=fail)
+        mocker.patch("depmesh.lib.processors.command.run", side_effect=fail)
         with processors(finish=COMMAND):
             errors = process(limits=PARALLEL).unwrap_err()
 
@@ -272,15 +261,15 @@ class TestProcess:
             yield Err([failure])
 
         def finish(
-            name: ProcessorName, processor: CommandProcessor, batch: Sequence[RecordDetails]
-        ) -> Result[dict[RecordId, RecordUpdate]]:
+            name: ProcessorName, processor: ProcessorConfig, batch: Sequence[RecordDetails]
+        ) -> Result[Sequence[ProcessorDecision]]:
             (row,) = batch
             if row.record_id == active.id:
                 assert refreshed.wait(5)
-            return Ok({row.record_id: (CheckStatus("passed"), None)})
+            return Ok([ProcessorDecision(record_id=row.record_id, status=CheckStatus("passed"), report=None)])
 
         mocker.patch("depmesh.processing.application.processing_frontier", side_effect=frontiers())
-        mocker.patch("depmesh.processing.application.run_command", side_effect=finish)
+        mocker.patch("depmesh.lib.processors.command.run", side_effect=finish)
         with processors(finish=COMMAND):
             errors = process(limits=PARALLEL).unwrap_err()
 
@@ -370,6 +359,61 @@ class TestProcess:
         (stored,) = read_records()
         assert (stored.id, stored.status, stored.report) == (record.id, "pending", None)
         assert stored.queued_at is not None
+
+    @pytest.mark.usefixtures("custom_processor")
+    def test_runs_a_dotted_processor_with_custom_settings_and_keeps_reports_across_transitions(self) -> None:
+        first, second = queue(("documentation", "@/a", "@/b"), ("documentation", "@/x", "@/y"))
+
+        with processors(assess={**CUSTOM, "output": ["review"]}, decide=DECIDE):
+            result = process(limits=ALL).unwrap()
+
+        assert result.outcome == ProcessingOutcome.completed
+        assert (result.records_processed, result.dispatches, result.batches) == (2, 4, 2)
+        assert {row.id: (row.status, row.report) for row in read_records()} == {
+            first.id: ("passed", "assess Evidence @/a"),
+            second.id: ("passed", "assess Evidence @/x"),
+        }
+
+    @pytest.mark.usefixtures("custom_processor")
+    def test_verifies_files_before_saving_custom_processor_decisions(self, project: PathInput) -> None:
+        stale, fresh = queue(("documentation", "@/a", "@/b"), ("documentation", "@/x", "@/y"))
+        (project / "b").touch()
+
+        with processors(assess=CUSTOM):
+            result = process(limits=ALL)
+
+        assert result.unwrap_err() == [StaleRecord(record_id=RecordId(stale.id))]
+        assert stale in read_records()
+        assert statuses()[fresh.id] == "passed"
+
+    @pytest.mark.parametrize("kind", ["constant", "depmesh.lib.processors.constant"])
+    def test_builtin_constant_skips_file_verification_under_either_name(self, project: PathInput, kind: str) -> None:
+        (record,) = queue(("documentation", "@/a", "@/b"))
+        (project / "b").touch()
+
+        with processors(finish={**FINISH, "kind": kind}):
+            result = process(limits=ALL).unwrap()
+
+        assert result.outcome == ProcessingOutcome.completed
+        assert statuses() == {record.id: "passed"}
+
+    def test_one_custom_decision_outside_output_rejects_the_whole_batch(self, custom_processor: Path) -> None:
+        before = queue(("documentation", "@/a", "@/b"), ("documentation", "@/x", "@/y"))
+        custom_processor.write_text(custom_processor.read_text() + """
+def run(name, processor, batch):
+    return Ok([
+        ProcessorDecision(record_id=batch[0].record_id, status="passed", report=None),
+        ProcessorDecision(record_id=batch[1].record_id, status="review", report=None),
+    ])
+""")
+
+        with processors(assess=CUSTOM):
+            (error,) = process(limits=ALL).unwrap_err()
+
+        assert isinstance(error, InvalidProcessorResponse)
+        assert "decision 2" in error.reason
+        assert "review" in error.reason
+        assert read_records() == before
 
     def test_invalid_codex_review_preserves_all_earlier_decisions_and_reports(
         self, project: PathInput, monkeypatch: pytest.MonkeyPatch
@@ -491,8 +535,8 @@ class TestFinishBatches:
         with processors(finish=COMMAND):
             first, second = [record for record, _ in processing_frontier().unwrap()]
             processor = workspace.get().checks[first.check].processors[ProcessorName("finish")]
-            one: Future[Result[_Decisions]] = Future()
-            two: Future[Result[_Decisions]] = Future()
+            one: Future[Result[BatchDecisions]] = Future()
+            two: Future[Result[BatchDecisions]] = Future()
             finished = {one, two}
             # Choose dispatch order opposite to the iteration order of this set.
             later, earlier = finished
@@ -519,8 +563,8 @@ class TestFinishBatches:
                 returncode=1,
                 stderr="",
             )
-            failure: Future[Result[_Decisions]] = Future()
-            success: Future[Result[_Decisions]] = Future()
+            failure: Future[Result[BatchDecisions]] = Future()
+            success: Future[Result[BatchDecisions]] = Future()
             active: _ActiveBatches = {failure: (processor, [first]), success: (processor, [second])}
             failure.set_result(Err([error]))
             success.set_result(Ok({second.record_id: (CheckStatus("passed"), None)}))
@@ -609,21 +653,3 @@ class TestSameGroup:
         same_target = first.replace(record_id=RecordId(3), source=ProjectPathId("@/b"))
 
         assert tuple(_same_group(policy, first, row) for row in (first, same_source, same_target)) == matches
-
-
-@pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
-class TestDispatch:
-    def test_constant_returns_decisions_for_only_the_supplied_records_without_writing(self) -> None:
-        first, other, last = queue(
-            ("documentation", "@/a", "@/b"),
-            ("documentation", "@/c", "@/d"),
-            ("documentation", "@/e", "@/f"),
-        )
-        with processors(finish=FINISH):
-            ready = [record for record, _ in processing_frontier().unwrap()]
-            finish = workspace.get().checks[CheckName("documentation")].processors[ProcessorName("finish")]
-
-            decisions = _dispatch(finish, [ready[0], ready[2]]).unwrap()
-
-        assert decisions == {first.id: ("passed", None), last.id: ("passed", None)}
-        assert read_records() == [first, other, last]

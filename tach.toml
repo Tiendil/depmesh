@@ -85,6 +85,15 @@ depends_on = [
 layer = "project"
 
 [[modules]]
+path = "depmesh.lib"
+depends_on = [
+    "depmesh.checks",
+    "depmesh.processing",
+    "depmesh.workspace",
+]
+layer = "project"
+
+[[modules]]
 path = "depmesh.processing"
 depends_on = [
     "depmesh.check_records",

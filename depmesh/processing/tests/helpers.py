@@ -1,7 +1,34 @@
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+
+from depmesh.checks.entities import CheckDefinition, CheckName
+from depmesh.workspace import workspace
+
+
+@contextmanager
+def processors(**definitions: object) -> Iterator[None]:
+    active = workspace.get()
+    checks = dict(active.checks)
+    for name in (CheckName("documentation"), CheckName("review")):
+        checks[name] = CheckDefinition.model_validate(
+            {
+                "relation": checks[name].relation,
+                "statuses": {
+                    "pending": "No result.",
+                    "review": "Needs review.",
+                    "manual": "Needs a decision.",
+                    "passed": "OK.",
+                },
+                "final_statuses": ["passed"],
+                "processors": definitions,
+            }
+        )
+    with workspace.scope(active.replace(checks=checks)):
+        yield
 
 
 def fake_codex(root: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> None:

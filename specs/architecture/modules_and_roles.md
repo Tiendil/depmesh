@@ -32,7 +32,9 @@ The following modules are its direct children.
   Callers MUST be able to share the fileset discovery cache between these operations within a single selection.
 - `depmesh.checks` owns file selector definitions, check definitions, and check mode resolution.
   Each check definition owns its [status definitions](../behavior/config.md#status-definitions) and named processors.
-  It MUST validate the processor settings and [automatic transitions](../behavior/config.md#automatic-transitions) using only the definition.
+  It owns the shared processor configuration model and [processor kind resolution](../behavior/config.md#processor-definitions).
+  It MUST resolve each configured module and use its model to validate the settings without invoking the processor.
+  It MUST validate [automatic transitions](../behavior/config.md#automatic-transitions) using only the definition.
   For a given status it MUST report whether the status is final and return the processor accepting it, or no processor.
   The module defines the type for the [check context](../behavior/check_records.md#check-contexts).
   It MUST represent the immutable record identity and the integer record ID as distinct types.
@@ -92,16 +94,20 @@ The following modules are its direct children.
   When the caller requires current records, the module MUST treat IDs as ordinary filters on current records.
   For manual updates, the module MUST validate allowed statuses and return the changed record count only after success.
   For automatic updates, it MUST accept validated decisions for the current batch under the invocation's exclusive cache lock.
-  It MUST [verify command and Codex decisions](../behavior/processing.md#verifying-processor-decisions) using file digests from `depmesh.filesets` and stored identities from `depmesh.storage`.
+  It MUST [verify processor decisions](../behavior/processing.md#verifying-processor-decisions) using file digests from `depmesh.filesets` and stored identities from `depmesh.storage`.
   Both update paths MUST share report handling and submit only changed results together.
   [Filtered deletion](../behavior/check_records.md#deleting-records) MUST share record selection with queries and request the same current or obsolete records.
   For deletion limited to hidden records, the module MUST supply the complete set of configured check names to preserve.
   It MUST [list and delete contexts](../behavior/check_records.md#managing-contexts) independently of the active workspace.
   The module MUST remain independent of command invocation, output and database representation.
+- `depmesh.lib` owns built-in implementations of the [processor module interface](../behavior/processing.md#python-processor-modules) under `depmesh.lib.processors`.
+  Each built-in processor MUST define its configuration model and batch operation in its own Python module.
+  These modules own the [command exchange](../behavior/processing.md#command-processors) and the [Codex prompt, batch schema and final message](../behavior/processing.md#codex-processors).
+  The external processors MUST share subprocess execution and timeout handling.
 - `depmesh.processing` owns [scheduling](../behavior/processing.md#scheduling), work bounds, batch selection, processor execution and processing outcomes.
   It MUST use the active check definitions from `depmesh.workspace` and the processor definitions from `depmesh.checks`.
-  It MUST run [external processors](../behavior/processing.md#external-processors), enforce timeouts and validate each complete response against the dispatched records and allowed outputs.
-  It owns the [command exchange](../behavior/processing.md#command-processors) and the [Codex prompt, batch schema and final message](../behavior/processing.md#codex-processors).
+  It MUST dispatch all kinds through a single entry point in `depmesh.processing.processors` using the same module resolution as configuration loading.
+  It owns the shared decision model and MUST validate each complete response against the dispatched records and allowed outputs.
   It MUST remain independent of storage, CLI invocation and output projection.
   A single coordinator MUST enforce the concurrency limit and work bounds across all selected checks.
   It MUST obtain the processing frontier and commit each batch through `depmesh.check_records`.
@@ -135,6 +141,9 @@ The following modules are its direct children.
 
 The `depmesh.filesets.selections` package is an internal component family owned directly by `depmesh.filesets`, not a separate architectural module.
 
+The `depmesh.processing.processors` and `depmesh.lib.processors` packages belong to their respective parent modules.
+Configured processor modules MUST be loaded by name without a registry or static imports of individual implementations by checks or scheduling code.
+
 ## Roles
 
 Role placement paths are relative to the root of the most specific owning module.
@@ -143,6 +152,7 @@ Role placement paths are relative to the root of the most specific owning module
 - **Entities** — `entities.py` files outside test directories define the module's types, entities, and semantic values.
 - **Errors** — `errors.py` directly inside a declared module defines its error models and internal exceptions, following `./specs/architecture/errors.md`.
 - **Public** — `__init__.py`, `application.py`, `query.py`, `cells.py`, and `commands.py` directly inside a declared module expose module-specific interfaces.
+  Python modules directly under `depmesh.lib.processors` that implement the processor module interface also have this role and expose `Config` and `run`.
 - **Database Access** — `database.py`, `records.py`, and `migrations.py` in `depmesh.storage` own database setup, queries, writes and migrations.
   Only standalone functions in this role MAY execute SQL in production.
   Record operations MUST obtain the database from the active context.
@@ -207,7 +217,7 @@ The following kinds are ordered from the highest to the lowest dependency layer.
 - Edge — `depmesh.cli`.
 - Coordination — `depmesh.runtime`.
 - Projection — `depmesh.protocol`.
-- Domain-level — `depmesh.workspace`, `depmesh.processing`, `depmesh.check_records`, `depmesh.storage`, `depmesh.discovery`, `depmesh.checks`, `depmesh.expressions`, and `depmesh.filesets`.
+- Domain-level — `depmesh.workspace`, `depmesh.processing`, `depmesh.lib`, `depmesh.check_records`, `depmesh.storage`, `depmesh.discovery`, `depmesh.checks`, `depmesh.expressions`, and `depmesh.filesets`.
 - Foundational — `depmesh.domain`, `depmesh.skills`, and `depmesh.core`.
 
 The root startup module `depmesh` is outside the declared kinds and follows the explicit startup dependency rule below.
