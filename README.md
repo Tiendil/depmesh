@@ -263,19 +263,20 @@ Run `depmesh skill configuration` for configuration syntax and `depmesh skill in
 
 ## Development
 
-Use mise on the host to run the project's Docker-backed development tasks.
+Run the working-tree CLI from the repository root with mise, uv and Python 3.12 or later in the 3.x series installed on the host.
+The task uses `python3` and automatically prepares `.venv` from `uv.lock` without requesting development dependencies.
+Running on the host lets the Codex processor use your local Codex CLI and its sign-in.
 
-Build the development image for initial setup and after changes to Docker configuration or dependencies:
+```bash
+mise run depmesh:cli -- relations
+```
+
+Tests run in Docker.
+Build the development image before the first test run and rebuild it after changes to Docker configuration or dependencies.
 
 ```bash
 mise run docker:build
-```
-
-Run tests and invoke the working-tree CLI:
-
-```bash
 mise run depmesh:test
-mise run depmesh:cli -- relations
 ```
 
 ### Shared harness

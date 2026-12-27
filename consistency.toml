@@ -29,8 +29,8 @@ launch_window_seconds = 300
 # To discard all records for an old comparison base, replace context list with
 # context delete 'incremental:<merge-base>'. Deletion runs without confirmation.
 
-# Both agents run read-only. Codex reads the prompt from stdin and writes the
-# structured response to a separate file for each record and role.
+# Codex reads the prompt from stdin and writes the structured response
+# to a separate file for each record and role.
 [agent_validator]
 cmd = [
   "codex", "exec",
@@ -42,7 +42,6 @@ cmd = [
   "-c", "personality=\"none\"",
   "-c", "web_search=\"disabled\"",
   "--cd", "{project_root}",
-  "--sandbox", "read-only",
   "-c", "approval_policy=\"never\"",
   "--ephemeral",
   "--output-schema", "{schema_path}",
@@ -74,7 +73,6 @@ cmd = [
   "-c", "personality=\"none\"",
   "-c", "web_search=\"disabled\"",
   "--cd", "{project_root}",
-  "--sandbox", "read-only",
   "-c", "approval_policy=\"never\"",
   "--ephemeral",
   "--output-schema", "{schema_path}",

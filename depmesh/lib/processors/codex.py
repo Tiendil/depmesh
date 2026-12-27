@@ -53,8 +53,6 @@ def run(name: ProcessorName, processor: Config, batch: Sequence[RecordDetails]) 
             command = [
                 "codex",
                 "exec",
-                "--sandbox",
-                "read-only",
                 "--ephemeral",
                 "--output-schema",
                 str(schema),

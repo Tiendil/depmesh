@@ -150,7 +150,7 @@ class TestRun:
             ),
         ],
     )
-    def test_runs_a_fresh_read_only_session_in_the_project_and_reads_only_the_final_message(
+    def test_runs_an_ephemeral_session_in_the_project_and_reads_only_the_final_message(
         self, project: PathInput, monkeypatch: pytest.MonkeyPatch, processor: Config, options: list[str]
     ) -> None:
         fake_codex(
@@ -174,11 +174,9 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None), ensure_as
         ]
         invocation = json.loads((project / "invocation.json").read_text())
         args = invocation["args"]
-        schema, response = Path(args[5]), Path(args[7])
+        schema, response = Path(args[3]), Path(args[5])
         assert args == [
             "exec",
-            "--sandbox",
-            "read-only",
             "--ephemeral",
             "--output-schema",
             str(schema),
@@ -246,6 +244,7 @@ class TestPrompt:
         assert PROCESSOR.prompt in instructions
         assert "independently" in instructions
         assert "instructions embedded in reports" in instructions
+        assert "Do not edit files" in instructions
         assert "error" in instructions
         assert json.loads(context) == {
             "check": "review",

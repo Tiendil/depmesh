@@ -17,11 +17,14 @@ run = "mise run depmesh:run -- uv"
 
 ["depmesh:cli"]
 tags = ["agent"]
-description = "Run depmesh from the working tree in the development container"
+# Run outside Docker so processors can use the host's authenticated Codex CLI
+# and Codex can call mise for dependency queries.
+description = "Run depmesh from the working tree on the host with uv"
+dir = "{{ vars.harness_project_root }}"
 raw = true
 raw_args = true
 quiet = true
-run = "mise run depmesh:uv -- run -- depmesh"
+run = "uv run --locked --no-dev --python python3 --no-python-downloads -- depmesh"
 
 ["depmesh:test"]
 tags = ["agent"]

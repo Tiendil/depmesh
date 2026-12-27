@@ -254,7 +254,7 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
 
     Run checks scan first to pick up changed files. Constant processors assign a status without assessment.
     Command processors receive one batch as JSON Lines.
-    Codex processors start a fresh read-only session per batch and need an authenticated codex on PATH.
+    Codex processors start a fresh ephemeral session per batch and need an authenticated codex on PATH.
     Set an optional timeout per batch for command or Codex processors in depmesh.toml.
     See depmesh skill configuration for examples of a Python module and a two-stage review.
 

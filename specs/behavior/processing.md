@@ -189,9 +189,10 @@ The diagnostic MUST identify the line when applicable, counting from one.
 
 ### Codex processors
 
-Depmesh MUST start a fresh `codex exec` session for each batch with `--sandbox read-only` and `--ephemeral`.
+Depmesh MUST start a fresh `codex exec` session for each batch with `--ephemeral`.
 It MUST pass any configured `model` and `reasoning_effort` through `--model` and `--effort` respectively.
-Depmesh MUST send a UTF-8 prompt on standard input with the configured text unchanged and instructions to assess each pair independently.
+Codex controls the session's permissions.
+Depmesh MUST send a UTF-8 prompt on standard input with the configured text unchanged and instructions to assess each pair independently without editing files.
 It MUST include the following batch data as JSON.
 
 - The check name, canonical relation ID and their respective descriptions, using `null` for absent descriptions.

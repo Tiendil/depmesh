@@ -105,7 +105,6 @@ class Run:
 
     @property
     def cache_dir(self) -> Path:
-        # Docker mounts the repository. Pass the same relative directory to every CLI process.
         return self.config.runtime_dir / "depmesh"
 
     def current_targets(self) -> set[str] | None:

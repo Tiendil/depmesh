@@ -400,7 +400,7 @@ the contradiction. Explain the evidence or identify the decision needed.
 """
 ```
 
-Make sure an authenticated `codex` is on `PATH` where Depmesh runs. Each batch starts a fresh, read-only, ephemeral `codex exec` session in the configuration root. Set `model` and `reasoning_effort` to values supported by your Codex CLI, or omit either to use its default.
+Make sure an authenticated `codex` is on `PATH` where Depmesh runs. Each batch starts a fresh ephemeral `codex exec` session in the configuration root. Depmesh asks Codex to leave files unchanged. Codex controls the session's permissions. Set `model` and `reasoning_effort` to values supported by your Codex CLI, or omit either to use its default.
 
 Give each processor a nonempty `prompt`. Depmesh passes it literally and adds the check and canonical relation descriptions, record IDs, paths, file states, current statuses, prior reports and descriptions of current and allowed output statuses. Use this information directly. Nested record commands can time out on the parent's cache lock.
 

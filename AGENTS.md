@@ -85,11 +85,12 @@ Read, edit, and search repository files on the host.
 
 Invoke mise from the host.
 Task definitions determine whether their commands run on the host or in Docker.
-Commands that execute the working-tree depmesh or require its development dependencies MUST run in Docker through the corresponding mise tasks.
+Commands that require development dependencies MUST run in Docker through the corresponding mise tasks.
 
 - `mise run depmesh:run -- <command>` — run a command in the development container.
 - `mise run depmesh:uv -- <arguments>` — run uv in the development container.
-- `mise run depmesh:cli -- <arguments>` — run depmesh from the working tree in the development container.
+- `mise run depmesh:cli -- <arguments>` — run depmesh from the working tree on the host.
+  The task uses the host's `python3` and uv to prepare the locked runtime dependencies automatically.
 - `mise run depmesh:test -- <pytest-arguments>` — run tests, including targeted tests, in the development container.
 
 Run `mise run docker:build` after approved development Docker configuration or dependency changes.
@@ -349,7 +350,7 @@ Both lists include tasks defined in this repository and its vendored files.
 - `mise run check:runtime` — Build package distributions and check the CLI from the built wheel
 - `mise run check:semantics` — Check Python code semantics
 - `mise run check:spelling` — Check Python code spelling
-- `mise run depmesh:cli` — Run depmesh from the working tree in the development container
+- `mise run depmesh:cli` — Run depmesh from the working tree on the host with uv
 - `mise run depmesh:run` — Run a command in the development container
 - `mise run depmesh:test` — Run depmesh tests in the development container
 - `mise run depmesh:uv` — Run uv in the development container
@@ -447,8 +448,7 @@ Agents MUST run `mise run depmesh:cli -- -p llm dependencies @/path/to/artifact`
 `@/path/to/artifact` is a project root-relative path to the artifact being queried.
 Agents MUST follow the applicable requirements in returned relations.
 
-Depmesh uses its own working-tree CLI for harness queries.
-Agents MUST run depmesh through the Docker-backed mise task, not an installed host release.
+Agents MUST use `mise run depmesh:cli` for harness queries so they run the working-tree CLI.
 
 At the start of each work session, read the `depmesh` usage instructions:
 

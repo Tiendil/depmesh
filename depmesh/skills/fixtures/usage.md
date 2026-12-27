@@ -277,7 +277,7 @@ The pending frontier now contains `guide.md → app.py`. Adding `--status skippe
 
 ## Process Check Records
 
-`checks process` advances current records from earlier scans. Run `checks scan` first to pick up changed files. A `constant` processor assigns a status without assessing the files. A `command` processor runs an external program. A `codex` processor starts a fresh read-only session per batch and needs an authenticated `codex` on `PATH` where Depmesh runs. Both external processors can return a different status and report per record.
+`checks process` advances current records from earlier scans. Run `checks scan` first to pick up changed files. A `constant` processor assigns a status without assessing the files. A `command` processor runs an external program. A `codex` processor starts a fresh ephemeral session per batch and needs an authenticated `codex` on `PATH` where Depmesh runs. Both external processors can return a different status and report per record.
 
 This example uses the two-stage `bootstrap` check from `depmesh -p llm skill configuration` in a separate context.
 

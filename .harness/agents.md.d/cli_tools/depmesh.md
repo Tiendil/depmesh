@@ -24,8 +24,7 @@ Agents MUST run `mise run depmesh:cli -- -p llm dependencies @/path/to/artifact`
 `@/path/to/artifact` is a project root-relative path to the artifact being queried.
 Agents MUST follow the applicable requirements in returned relations.
 
-Depmesh uses its own working-tree CLI for harness queries.
-Agents MUST run depmesh through the Docker-backed mise task, not an installed host release.
+Agents MUST use `mise run depmesh:cli` for harness queries so they run the working-tree CLI.
 
 At the start of each work session, read the `depmesh` usage instructions:
 

@@ -491,7 +491,8 @@ If the reviewer confirms the finding, record 17 becomes final with status `incon
 
 ### Codex
 
-Start a fresh, read-only, ephemeral `codex exec` session per batch in the configuration root.
+Start a fresh ephemeral `codex exec` session per batch in the configuration root.
+Leave permissions to Codex and instruct it to assess the files without editing them.
 Use Codex defaults for omitted `model` and `reasoning_effort` settings.
 Use the same optional timeout per batch as for command processors.
 Combine the project's required nonempty `prompt` with the check and relation information, canonical endpoints, observed file states, current results and descriptions of the current and permitted output statuses.
@@ -541,7 +542,8 @@ The cache lock does not protect the workspace files from edits.
 ### Migrating the repository's consistency checks
 
 The temporary consumer consists of `bin/inconsistency-check.py`, `consistency.toml`, `workflows/inconsistency-check.donna.md` and the `check:consistency` mise task.
-The Python coordinator currently invokes working-tree Depmesh through Docker and launches Codex on the host.
+The Python coordinator runs both the working-tree CLI and Codex on the host.
+`mise run depmesh:cli` uses uv and the host's `python3` so processors can use the local Codex CLI and its sign-in.
 Keep this integration working as the project changes.
 Retire its duplicated responsibilities when Depmesh can perform them.
 Keep repository-specific prompts, Git rules, temporary scripts and Donna exit codes out of generic Depmesh specifications.
@@ -673,7 +675,7 @@ Review the existing `governs` rules when adding specifications or modules so dep
 These questions are open.
 They do not reopen the approved command name, explicit final statuses, acyclic transitions or both execution limits.
 
-- **Repository adoption.** Decide how the repository's host and container environments will cooperate, and how the agent learns the exact pinned comparison base.
+- **Repository adoption.** Decide how the agent learns the exact pinned comparison base.
   Avoid adding a general input-command framework in the initial implementation.
 
 ## Project references

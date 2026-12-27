@@ -3049,7 +3049,7 @@ Path("tests/test_b.py").write_text("changed")
 
         assert result.exit_code == 0
         help_text = " ".join(result.stdout.split())
-        assert all(fragment in help_text for fragment in ("Codex", "read-only", "codex on PATH", "timeout"))
+        assert all(fragment in help_text for fragment in ("Codex", "ephemeral", "codex on PATH", "timeout"))
 
     @pytest.fixture
     def codex_processors(self, tmp_path: Path, scanned: list[str]) -> list[str]:
