@@ -283,6 +283,7 @@ class ProcessorName(Identifier):
 
 
 class ProcessorKind(StrEnum):
+    constant = "constant"
     command = "command"
     codex = "codex"
 
@@ -311,7 +312,14 @@ class CodexProcessor(_Processor):
     prompt: ProcessorPrompt
 
 
-ProcessorDefinition = Annotated[CommandProcessor | CodexProcessor, pydantic.Field(discriminator="kind")]
+class ConstantProcessor(_Processor):
+    kind: Literal[ProcessorKind.constant]
+    output: Annotated[StatusList, pydantic.Field(max_length=1)]
+
+
+ProcessorDefinition = Annotated[
+    ConstantProcessor | CommandProcessor | CodexProcessor, pydantic.Field(discriminator="kind")
+]
 
 
 class CheckDefinition(BaseEntity):

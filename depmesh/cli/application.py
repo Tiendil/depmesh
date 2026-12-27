@@ -42,6 +42,7 @@ from depmesh.checks.entities import (
 from depmesh.cli.entities import (
     AllRecordsOption,
     ArtifactsArgument,
+    AtMostOption,
     CheckContextArgument,
     CheckContextOption,
     CheckOption,
@@ -52,10 +53,13 @@ from depmesh.cli.entities import (
     IfCurrentOption,
     LimitOption,
     MatchOption,
+    MaxDispatchesOption,
     ModeOption,
     OlderThanOption,
     OrderByOption,
     OutdatedOption,
+    ProcessAllOption,
+    ProcessFrontierOption,
     RecordArtifactsArgument,
     RecordModeOption,
     RecordOption,
@@ -65,11 +69,13 @@ from depmesh.cli.entities import (
     SourceOption,
     StatusArgument,
     StatusOption,
+    StopOnOption,
     TargetOption,
     UnconfiguredOption,
 )
 from depmesh.cli.errors import FileListReadFailed, ReportReadFailed
 from depmesh.domain.entities import ArtifactId
+from depmesh.processing.entities import DispatchCount, ProcessingLimits
 from depmesh.protocol import SkillDocument
 from depmesh.runtime import commands
 from depmesh.storage import Storage, record_context, selected_cache, storage
@@ -222,6 +228,64 @@ def scan_checks(
     """
     with _check_command_context(context, check_context):
         commands.scan_checks(mode, check_names=check or (), relation_filters=relation or ()).unwrap()
+
+
+@checks_app.command("process")
+def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
+    context: typer.Context,
+    check_context: CheckContextOption,
+    artifacts: RecordArtifactsArgument = None,
+    directory: DirectoryOption = None,
+    selector: SelectorOption = None,
+    files_from: FilesFromOption = None,
+    match: MatchOption = None,
+    mode: RecordModeOption = None,
+    check: CheckOption = None,
+    relation: RelationOption = None,
+    at_most: AtMostOption = None,
+    max_dispatches: MaxDispatchesOption = None,
+    frontier: ProcessFrontierOption = False,
+    process_all: ProcessAllOption = False,
+    stop_on: StopOnOption = None,
+) -> None:
+    """Advance current records from earlier scans using constant processors.
+
+    Run checks scan first to pick up changed files. Constant processors assign their configured status
+    without assessing files. Selecting a command or Codex processor for execution fails.
+    Supply --at-most, --max-dispatches or --frontier in any combination, or use --all alone for the work bound.
+    Each batch is saved before the next one starts. Repeat the command to resume limited work.
+    Inspect stopped or blocked records in the same context with
+    depmesh checks query --context TEXT --record ID.
+    """
+    with _check_command_context(context, check_context) as cwd:
+        bounded = at_most is not None or max_dispatches is not None or frontier
+        if not bounded and not process_all:
+            reason = "checks process requires --at-most, --max-dispatches, --frontier or --all."
+            Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
+        if bounded and process_all:
+            reason = "Use --all without --at-most, --max-dispatches or --frontier."
+            Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
+        limits = ProcessingLimits(
+            at_most=RecordLimit(at_most) if at_most is not None else None,
+            max_dispatches=DispatchCount(max_dispatches) if max_dispatches is not None else None,
+            frontier=frontier,
+        )
+        selection = _record_selection(
+            cwd=cwd,
+            mode=mode,
+            artifacts=artifacts,
+            directory=directory,
+            selector=selector,
+            files_from=files_from,
+            match=match,
+        ).unwrap()
+        commands.process_checks(
+            limits=limits,
+            selection=selection,
+            check_names=check or (),
+            relation_filters=relation or (),
+            stop_on=frozenset(CheckStatus(value) for value in stop_on or ()),
+        ).unwrap()
 
 
 @checks_app.command("summary")

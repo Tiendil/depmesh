@@ -137,7 +137,7 @@ A change between current and obsolete MUST NOT count as a removal or creation on
 ## Record selection
 
 Record filters MUST select each matching [visible record](#visibility-and-currency) once, including records from earlier scans.
-Summaries MUST select only current records.
+Summaries and [automatic processing](./processing.md#scheduling) MUST select only current records.
 Result updates MUST select current records and, by default, allow [late results by record ID](#recording-results).
 Queries and filtered deletions MUST select current records by default and only obsolete records when explicitly requested.
 An obsolete selection MAY match several records for the same check and canonical pair, each with a different record identity.
@@ -289,6 +289,8 @@ The update MUST succeed with zero changes if no IDs match.
 The requested status MUST belong to the [configured statuses](./config.md#status-definitions) of every check with a matching record.
 A disallowed status MUST fail the entire update.
 Manual updates MUST remain independent of finality and [automatic transitions](./config.md#automatic-transitions).
+An [automatic update](./processing.md#execution-and-resumption) MUST apply only to the current IDs dispatched in that batch.
+Each batch is a separate update.
 
 When assigning a result, a supplied report MUST replace the report on every match, including when the supplied text is empty.
 Omitting the report MUST preserve each record's own report, even when the status changes.

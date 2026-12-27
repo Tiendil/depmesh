@@ -220,7 +220,7 @@ Automation includes the requested fields plus `type`, `id` and null `content` in
 
 ### Select Records by File
 
-Use the same file filters with `checks summary`, `query`, `mark` and `delete`. Choose one input and one `--match` policy. This applies the same policy across checks, including checks without a default mode. Omit `--mode` and `--all`.
+Use the same file filters with `checks summary`, `query`, `process`, `mark` and `delete`. Choose one input and one `--match` policy. This applies the same policy across checks, including checks without a default mode. Omit `--mode`. Only `process` allows `--all` with a file selection.
 
 - Pass one or more paths to select those files. For `mark`, put the new status first.
 - Use `--directory PATH` for all stored paths below a directory, including missing files. For example, `@/src` includes `@/src/lib/old.py` even after deletion and excludes `@/src2/old.py`.
@@ -273,6 +273,48 @@ depmesh -p llm checks query --context local --check review --status pending --fr
 
 The pending frontier now contains `guide.md → app.py`. Adding `--status skipped` to that query would include the first pair as unresolved again, so only that pair would appear. If `rules.md` appears, scan again to check the new file versions.
 
+## Process Check Records
+
+`checks process` advances current records from earlier scans. Run `checks scan` first to pick up changed files. Only `constant` processors can run. They assign a configured status without assessing the files. Each record keeps its report unless it returns to `pending`.
+
+This example uses the two-stage `bootstrap` check from `depmesh -p llm skill configuration` in a separate context.
+
+```bash
+depmesh -p llm checks scan --context debug --check bootstrap
+depmesh -p llm checks process --context debug --check bootstrap --at-most 2 --max-dispatches 3
+```
+
+Suppose the scan queued two independent pairs. Both advance to `ready` in one batch. Only one can advance to `skipped` in the next batch. The `-p automation` result shows three dispatches across two batches.
+
+```jsonl
+{"batches":2,"content":null,"dispatches":3,"id":"<id>","outcome":"limited","record_ids":[],"records_processed":2,"type":"check_process"}
+```
+
+Choose at least one bound, or use `--all` for unlimited work within the selection.
+
+- `--at-most N` counts distinct record IDs. An admitted record can advance several times.
+- `--max-dispatches N` counts each record once per batch. A second transition costs another dispatch.
+- `--frontier` admits only IDs on the initial processing frontier, including through later transitions.
+
+Narrow the selection with `--check`, `--relation`, and either `--mode` or a [direct file selection](#select-records-by-file). A scan's selection does not carry over. Processing always respects precedence. It treats unfinished records and exact `--stop-on` matches as unresolved. Repeat `--stop-on` to watch several statuses, including final or removed ones. A stop takes priority over all bounds.
+
+All four outcomes succeed. The counts cover only this invocation. Each batch is one processor invocation.
+
+- `completed` means every selected record is final or none matched. A final result can still report a problem.
+- `stopped` lists the IDs matching a stopping status on the current frontier. Keeping the same stop condition can stop again immediately.
+- `limited` means a bound prevented further processing. Resume with another invocation.
+- `blocked` lists the frontier IDs that need manual action. Review their reports and use `checks mark` to record decisions.
+
+For example, stop on the saved `ready` record, inspect it and resume without that stop condition. Replace `17` with the ID from `Record IDs` or the automation field `record_ids`.
+
+```bash
+depmesh -p llm checks process --context debug --check bootstrap --all --stop-on ready
+depmesh -p llm checks query --context debug --record 17
+depmesh -p llm checks process --context debug --check bootstrap --all
+```
+
+Depmesh saves each batch before selecting the next one. If a later batch fails, including when a `command` or `codex` processor is selected, earlier batches stay saved. Query the same context to see where processing stopped.
+
 ## Record a Result or Requeue Work
 
 Use `checks mark` to record a result, including one that needs further review. You can assign any status allowed by the check, independently of its automatic transitions. Supply the new status after `mark`. Use `--status` to restrict the update to records with a particular previous status.
@@ -290,7 +332,7 @@ depmesh -p automation checks mark failed --context local --record 1 --status pen
 
 `records_changed` counts records whose status or report changed. Repeating this command returns zero because the record is no longer pending. Repeating an identical result also leaves its age unchanged.
 
-Use the same filters as a query of current records. The options `--frontier`, `--order-by`, `--limit` and `--fields` apply only to `checks query`. To update just the records you reviewed, repeat `--record` with their IDs.
+Use the same filters as a query of current records. Marking does not accept `--frontier`, `--order-by`, `--limit` or `--fields`. To update just the records you reviewed, repeat `--record` with their IDs.
 
 **Batch records that share a result.** If you already have the same decision for several records, repeat `--record` in one command so the CLI starts only once. In one benchmark, marking ten IDs together was about 10× faster than running ten commands. This example marks two reviewed records that both passed.
 

@@ -263,7 +263,36 @@ Choose the context on each `checks` command with `--context TEXT`. Contexts need
 
 ### Declare Processors
 
-You can add these optional processor definitions to `incremental_consistency` above. Depmesh validates the declarations when it loads the configuration. The current commands do not execute processors. Use `depmesh -p llm relations` to check the configuration without accessing records.
+Depmesh validates processor definitions when it loads the configuration. Use `depmesh -p llm relations` to check the configuration without accessing records. Only `checks process` runs processors, and only the `constant` kind can run.
+
+For a separate debugging example, add this check to the opening configuration. It advances records in batches without assessing files or launching a checker.
+
+```toml
+[checks.bootstrap]
+relation = "governs"
+final_statuses = ["skipped"]
+
+[checks.bootstrap.statuses]
+pending = "The pair has no result yet."
+ready = "The pair is ready for the second step."
+skipped = "The test run skipped the assessment."
+
+[checks.bootstrap.processors.prepare]
+kind = "constant"
+input = ["pending"]
+output = ["ready"]
+batch_by = "frontier"
+
+[checks.bootstrap.processors.finish]
+kind = "constant"
+input = ["ready"]
+output = ["skipped"]
+batch_by = "frontier"
+```
+
+A `constant` processor assigns its single output status to every record in the batch. It preserves each existing report unless the output is `pending`, which withdraws the result and report. Use a separate context for debugging. Replacing a processor preserves saved results, including final ones. See `depmesh -p llm skill usage` for a bounded run.
+
+The following optional declarations belong to `incremental_consistency` above. Depmesh accepts `command` and `codex` definitions but reports `unsupported_processor` if either is selected for execution.
 
 ```toml
 [checks.incremental_consistency.processors.validate]

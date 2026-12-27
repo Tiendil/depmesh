@@ -264,6 +264,45 @@ FrontierOption = Annotated[
     ),
 ]
 
+AtMostOption = Annotated[
+    int | None,
+    typer.Option("--at-most", metavar="N", min=1, help="Process at most N distinct record IDs across all batches."),
+]
+
+MaxDispatchesOption = Annotated[
+    int | None,
+    typer.Option(
+        "--max-dispatches",
+        metavar="N",
+        min=1,
+        help="Allow at most N transitions. Count each record once per batch, including later transitions.",
+    ),
+]
+
+ProcessFrontierOption = Annotated[
+    bool,
+    typer.Option(
+        "--frontier", help="Advance only IDs on the initial frontier, including through multiple processors."
+    ),
+]
+
+ProcessAllOption = Annotated[
+    bool,
+    typer.Option(
+        "--all", help="Allow unlimited work within the selection. Filters and stopping statuses still apply."
+    ),
+]
+
+StopOnOption = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--stop-on",
+        metavar="STATUS",
+        parser=_parse_status,
+        help="Stop when an exact status reaches the frontier, even if final. Repeat for alternatives.",
+    ),
+]
+
 FieldsOption = Annotated[
     list[str] | None,
     typer.Option(

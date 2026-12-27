@@ -26,6 +26,7 @@ from depmesh.discovery.entities import QueryResult
 from depmesh.domain.entities import FileState, RelationDescription, RelationDirection, RelationId
 from depmesh.filesets import PropertyDefinitions
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
+from depmesh.processing.entities import ProcessingResult
 
 _MISSING_SUFFIX = " (missing)"
 
@@ -228,6 +229,40 @@ class CheckScanCell(CheckSummaryCell):
             "records_created": self.records_created,
             "records_removed": self.records_removed,
         }
+
+
+class CheckProcessCell(LogicCell):
+    _kind: ClassVar[str] = "check_process"
+
+    is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
+    result: ProcessingResult
+
+    def render_human(self) -> list[OutputCell]:
+        return self._render_text(HumanOutputCell)
+
+    def render_llm(self) -> list[OutputCell]:
+        return self._render_text(LLMOutputCell)
+
+    def _render_text(self, cell_type: type[OutputCell]) -> list[OutputCell]:
+        lines = [
+            f"Outcome            {self.result.outcome}",
+            f"Records processed  {self.result.records_processed}",
+            f"Dispatches         {self.result.dispatches}",
+            f"Batches            {self.result.batches}",
+        ]
+        if self.result.record_ids:
+            lines.append("Record IDs         " + ", ".join(map(str, self.result.record_ids)))
+        return [cell_type.build_markdown(kind=self._kind, type=self._kind, content="\n".join(lines))]
+
+    def render_automation(self) -> list[OutputCell]:
+        return [
+            AutomationOutputCell(
+                kind=self._kind,
+                media_type=None,
+                content=None,
+                record={"type": self._kind, **self.result.model_dump(mode="json")},
+            )
+        ]
 
 
 def check_mark_cell(records_changed: RecordCount) -> ContentCell:

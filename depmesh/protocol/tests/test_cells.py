@@ -35,7 +35,9 @@ from depmesh.domain.entities import (
 )
 from depmesh.filesets import PropertyTemplate
 from depmesh.filesets.entities import DeclaredPropertyName, FilesetName, PropertyValue
+from depmesh.processing.entities import BatchCount, DispatchCount, ProcessingOutcome, ProcessingResult
 from depmesh.protocol.cells import (
+    CheckProcessCell,
     CheckRecordsCell,
     CheckScanCell,
     CheckSummaryCell,
@@ -422,6 +424,58 @@ class TestCheckScanCell:
         assert ["Files", "examined", "0"] in lines
         assert ["Records", "created", "0"] in lines
         assert ["Records", "removed", "0"] in lines
+
+
+class TestCheckProcessCell:
+    @pytest.fixture
+    def result(self) -> ProcessingResult:
+        return ProcessingResult(
+            outcome=ProcessingOutcome.stopped,
+            records_processed=RecordCount(3),
+            dispatches=DispatchCount(5),
+            batches=BatchCount(2),
+            record_ids=(RecordId(17), RecordId(4)),
+        )
+
+    def test_model_validate__rejects_journal_delivery(self, result: ProcessingResult) -> None:
+        with pytest.raises(pydantic.ValidationError, match="is_journal"):
+            CheckProcessCell.model_validate({"result": result, "is_journal": True})
+
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__shows_counts_and_ids_in_frontier_order(
+        self, result: ProcessingResult, protocol: Protocol
+    ) -> None:
+        (output,) = CheckProcessCell(result=result).render(protocol)
+
+        assert output.kind == "check_process"
+        assert output.media_type == "text/markdown"
+        assert output.content is not None
+        assert [" ".join(line.split()) for line in output.content.splitlines()] == [
+            "Outcome stopped",
+            "Records processed 3",
+            "Dispatches 5",
+            "Batches 2",
+            "Record IDs 17, 4",
+        ]
+
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__omits_empty_record_ids_in_text(self, result: ProcessingResult, protocol: Protocol) -> None:
+        cell = CheckProcessCell(result=result.replace(outcome=ProcessingOutcome.completed, record_ids=()))
+        assert "Record IDs" not in render_one(cell, protocol)
+
+    def test_render__automation_has_structured_counts_and_ids(self, result: ProcessingResult) -> None:
+        cell = CheckProcessCell(result=result)
+        assert cell_payloads([json.loads(render_one(cell, Protocol.automation))]) == [
+            {
+                "type": "check_process",
+                "outcome": "stopped",
+                "records_processed": 3,
+                "dispatches": 5,
+                "batches": 2,
+                "record_ids": [17, 4],
+                "content": None,
+            }
+        ]
 
 
 class TestCheckMarkCell:

@@ -39,6 +39,8 @@ Usage MUST describe:
 - listing filesets and inspecting artifact memberships.
 - scanning check pairs by mode, check name, and relation, including how to interpret the per-check counts and totals.
 - when a scan runs file selectors, queues work and reuses results without running checkers.
+- how to [process current records](./cli.md#process-check-records) from earlier scans, limit work and stop on a stored status.
+- how to interpret processing outcomes and counts, inspect the reported IDs and resume from committed batches.
 - how to distinguish scan scope from invalidation across configured checks.
 - how scans retain, reactivate and clean up obsolete pending records, including how to interpret the removal count.
 - how to summarize current records across scans, narrow the counts with record filters and interpret zero counts.
@@ -78,6 +80,7 @@ It MUST explain the following.
 - The project-wide [retention period](./config.md#obsolete-pending-retention), its default, duration syntax and effect on late results.
 - How to describe statuses in declaration order, list final statuses and distinguish `pending` from results that need further assessment.
 - How to declare [processors](./config.md#processor-definitions) of each kind, specify batching and validate automatic transitions without running processors.
+- Which processors can run and how a `constant` processor changes stored results and reports without assessing files.
 - How to name prerequisite checks and when a prerequisite declares precedence between assessments.
 - How to define modes for a check, select files, and declare a `default` mode.
 - When a check provides an implicit `default` mode.

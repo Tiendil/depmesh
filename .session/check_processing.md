@@ -15,10 +15,10 @@ Donna can coordinate those actions and subsequent invocations, but Depmesh must 
 ## Starting a fresh session
 
 This file contains the decisions needed to resume the discussion without the previous chat or an earlier session draft.
-The version 3 check definitions on `feature/consistency-checks` support named command and Codex processors.
-The [processing frontier](../specs/behavior/processing.md) is a read-only application operation.
-The next discussion concerns [bounded scheduling with constant processors](#3-bounded-scheduling-with-constant-processors).
-The `constant` kind, execution of processors and `checks process` are planned capabilities.
+Version 3 supports named constant, command and Codex processors.
+`checks process` runs [bounded scheduling](../specs/behavior/processing.md#scheduling) with `constant` processors against current records from earlier scans.
+Selecting a command or Codex processor for execution currently reports `unsupported_processor`.
+The next discussion concerns [command processors and concurrent execution](#4-command-processors-and-concurrent-execution).
 
 - Work incrementally.
   Propose one coherent chunk, discuss it with the developer and let the developer implement it unless they explicitly ask the agent to do so.
@@ -73,6 +73,7 @@ Requeueing current records leaves retained obsolete results available for reuse 
 | Command | Responsibility |
 |---|---|
 | `checks scan` | Discover and reconcile selected pairs without running processors. |
+| `checks process` | Advance selected current records through constant processors and commit each batch. |
 | `checks summary` | Count current records by check and stored status. |
 | `checks query` | Read current or obsolete records, optionally selecting a frontier of current records. |
 | `checks mark` | Assign one status and optional report to matching records, or requeue current records. |
@@ -229,7 +230,7 @@ Depmesh MUST validate these declarations when loading configuration, before runn
 - Validate the adapter-specific settings and batching options.
   Reject unknown kinds and incompatible settings.
   A Codex processor requires a nonempty `prompt`.
-  A [constant processor](#constant) will require exactly one output status.
+  A [constant processor](#constant) requires exactly one output status.
   Report configuration errors with enough context to identify the check, affected processors and invalid statuses or transitions.
 
 A compiled check must answer whether a given status is final and which processor, if any, accepts it.
@@ -248,12 +249,14 @@ It always respects record precedence.
 ```sh
 depmesh checks scan --context local --check consistency
 depmesh checks process --context local --check consistency \
-    --at-most 100 --max-dispatches 120 --jobs 5 \
+    --at-most 100 --max-dispatches 120 \
     --stop-on inconsistent --stop-on needs_decision
 ```
 
 The explicit scan in these examples establishes the current records.
-The exact refresh policy inside `process` is a [remaining choice](#remaining-choices-by-chunk).
+`process` does not scan automatically.
+It accepts check and relation filters and an optional mode or direct file selection.
+The example assumes executable processors for the selected check.
 
 ### Work bounds and control
 
@@ -264,7 +267,7 @@ The exact refresh policy inside `process` is a [remaining choice](#remaining-cho
 | `--frontier` | Admit only members of the initial processing frontier. |
 | `--all` | Explicitly allow processing across the entire selected scope without the preceding bounds. |
 | `--stop-on STATUS` | Stop dispatching when a selected record on the processing frontier has this status. Repeatable. |
-| `--jobs N` | Run at most N processor invocations concurrently. Default to one. |
+| `--jobs N` (planned with command processors) | Run at most N processor invocations concurrently. Default to one. |
 
 A dispatch is one record supplied to one processor.
 One processor invocation handles one batch and consumes as many dispatches as the batch has records.
@@ -381,7 +384,7 @@ Such aggregate assessments are outside this design.
   A change in frontier membership alone does not invalidate an assessment of unchanged inputs.
 - Keep one current result per record.
   A supplied report replaces the previous report.
-  If a final review needs to preserve the candidate evidence, include that evidence in its report.
+  Omitting a report preserves each record's own report when assigning a result.
   `pending` cannot carry a report.
   A processor failure is not an implicit transition to `pending`.
 - Recompute what can advance using the resulting statuses and precedence.
@@ -411,7 +414,7 @@ The coordinator owns scheduling, status validation and persistence.
 
 ### Constant
 
-Use the planned `constant` kind to exercise scheduling without an external tool or to establish an initial result for existing pairs.
+Use the `constant` kind to exercise scheduling without an external tool or to establish an initial result for existing pairs.
 For example, the following definition can replace `validate` in the complete example.
 
 ```toml
@@ -501,9 +504,8 @@ Generic parameter injection, commands for additional inputs and Git-specific con
 - `depmesh.discovery` remains independent of processing.
   `depmesh.check_records` owns selection, precedence, observation, record transitions and reuse.
   The scheduler uses those operations for processing.
-- Keep scheduling and processor execution separate from storage, discovery and output formatting.
-  The scheduler chooses work and invokes adapters through a shared contract.
-  Decide the exact module placement when introducing execution.
+- `depmesh.processing` owns scheduling, work bounds, batch selection, processor execution and outcomes.
+  It obtains the frontier and commits results through `depmesh.check_records`.
 - `depmesh.storage` owns database access.
   Keep the existing record identity, current mapping, queue and result storage.
   Derive processing state from the active definitions and stored records.
@@ -562,7 +564,7 @@ Preserve the following use cases when replacing that integration.
 ## Incremental implementation and project specifications
 
 The following chunks group related decisions.
-The first two chunks establish definitions and read-only frontier selection.
+The first three chunks provide definitions, read-only frontier selection and bounded scheduling with constant processors.
 The remaining boundaries are proposals for discussion as implementation progresses.
 Each chunk includes the applicable `./specs/` changes and verification of its externally observable behavior.
 
@@ -604,9 +606,9 @@ Leave dispatch decisions, file refresh and persistence to subsequent chunks.
 
 ### 3. Bounded scheduling with constant processors
 
-Introduce `checks process` with the [constant processor](#constant) as its first executable kind.
-Use the read-only frontier to select batches, respect both work limits and the initial frontier boundary, handle stopping statuses and manual decisions, commit per-record changes and resume.
-Decide how to report a processor kind that is declared but cannot yet run.
+`checks process` runs the [constant processor](#constant) as its first executable kind.
+It uses the read-only frontier to select batches and recomputes it after each commit.
+The [command contract](../specs/behavior/cli.md#process-check-records) defines the four successful outcomes and how to identify records needing attention.
 
 - Extend `specs/behavior/processing.md` and update the configuration, CLI, record, architecture and skill fixture specifications alongside the implementation.
 - Verify a two-stage constant check with `--at-most 2 --max-dispatches 3`.
@@ -647,10 +649,7 @@ Review the existing `governs` rules when adding specifications or modules so dep
 These questions are open.
 They do not reopen the approved command name, explicit final statuses, acyclic transitions or both execution limits.
 
-- **Selection and refresh.** Settle when `process` scans automatically, how its scan scope relates to its processing scope, and which existing check, relation, mode and direct file filters it accepts.
-  The processing frontier itself only reads stored records.
-- **Execution.** Settle the precise command input schema, the meaning of an omitted report when replacing a non-pending result, refresh timing and the response to a processor failure while other calls are active.
-  Specify outcome fields and exit behavior, including simultaneous stopping reasons, under the shared CLI contract.
+- **Execution.** Settle the command input schema, how to verify the versions assessed by a live processor and the response to a processor failure while other calls are active.
 - **Parallel execution.** Reconcile processing with the [CLI repeatability contract](../specs/behavior/cli.md#general-behavior).
   For example, with `--all --jobs 2 --stop-on inconsistent`, suppose one batch returns `consistent` and the other returns `inconsistent`.
   If the first batch finishes earlier, the scheduler might start a third batch before learning of the inconsistency.

@@ -36,7 +36,9 @@ from depmesh.checks.errors import MissingCheckMode
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
 from depmesh.filesets import FilesetDefinition, GlobSelection, PropertyTemplate
+from depmesh.processing.entities import ProcessingLimits, ProcessingOutcome
 from depmesh.protocol.cells import (
+    CheckProcessCell,
     CheckRecordsCell,
     CheckScanCell,
     CheckSummaryCell,
@@ -218,6 +220,43 @@ class TestScanChecks:
 
         assert result.is_err(InvalidProjectPath)
         assert collected_output.cells == []
+
+
+@pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
+class TestProcessChecks:
+    def test_submits_one_result_for_matching_checks_relations_and_files(
+        self, collected_output: CollectingEmitter
+    ) -> None:
+        before = queue(
+            ("review", "@/a", "@/doc"),
+            ("documentation", "@/a", "@/doc"),
+            ("coverage", "@/a", "@/test"),
+            ("review", "@/b", "@/doc"),
+        )
+        selection = CheckFileSelection(paths=frozenset({ProjectPathId("@/a")}), policy=PairSelectionPolicy.source)
+
+        commands.process_checks(
+            limits=ProcessingLimits(at_most=None, max_dispatches=None, frontier=True),
+            selection=selection,
+            check_names=[CheckName("review"), CheckName("coverage")],
+            relation_filters=[RelationId("docs")],
+            stop_on={PENDING},
+        ).unwrap()
+
+        (cell,) = collected_output.cells
+        assert isinstance(cell, CheckProcessCell)
+        assert cell.result.outcome == ProcessingOutcome.stopped
+        assert cell.result.record_ids == (before[0].id,)
+        assert read_records() == before
+
+    def test_selection_failure_suppresses_summary(self, collected_output: CollectingEmitter) -> None:
+        mode, check = ModeName("feature"), CheckName("review")
+        limits = ProcessingLimits(at_most=RecordLimit(1), max_dispatches=None, frontier=False)
+
+        result = commands.process_checks(limits=limits, selection=mode, check_names=[check])
+
+        assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
+        assert not collected_output.cells
 
 
 @pytest.mark.usefixtures("workspace_scope")

@@ -279,7 +279,7 @@ This index lists the available specifications and their goals.
 - `specs/behavior/cli.md` — Depmesh's command-line interface.
 - `specs/behavior/config.md` — Depmesh configuration and the rules that establish relations between members of named filesets.
 - `specs/behavior/expressions.md` — how Depmesh expressions select files, bind values, and define rule endpoints.
-- `specs/behavior/processing.md` — how Depmesh determines which check records can advance and what action each requires.
+- `specs/behavior/processing.md` — how Depmesh selects and advances check records through automatic transitions.
 - `specs/behavior/skill_fixtures.md` — packaged Markdown documentation printed by `depmesh skill`.
 - `specs/dictionary.md` — project-specific terminology shared by multiple specifications.
 - `specs/documentation/changelog.md` — requirements for changelog documentation.
@@ -598,6 +598,8 @@ The following topics are out of scope:
 - `final status` — a status that the active check definition designates as completing the assessment of the recorded file versions.
 - `processor` — a named part of a check definition that accepts specified input statuses and declares the possible output statuses for each record.
 - `automatic transition` — a change from an input status of a processor to one of its output statuses.
+- `batch` — the check records supplied together to one processor in a single invocation.
+- `dispatch` — one record supplied to a processor as part of a batch.
 - `current record` — a record matched by a scan and still valid according to the observations made so far.
 - `obsolete record` — a record retained after invalidation, with or without a result.
 - `queue` — the current pending records of configured checks in the selected check context, in processing order.
@@ -1011,6 +1013,10 @@ The following modules are its direct children.
   For deletion limited to hidden records, the module MUST supply the complete set of configured check names to preserve.
   It MUST [list and delete contexts](../behavior/check_records.md#managing-contexts) independently of the active workspace.
   The module MUST remain independent of command invocation, output and database representation.
+- `depmesh.processing` owns [scheduling](../behavior/processing.md#scheduling), work bounds, batch selection, processor execution and processing outcomes.
+  It MUST use the active check definitions from `depmesh.workspace` and the processor definitions from `depmesh.checks`.
+  It MUST obtain the processing frontier and commit each batch through `depmesh.check_records`.
+  It MUST remain independent of storage, command invocation and output.
 - `depmesh.storage` owns the [check record database](./storage.md), including cache access and transactions.
   It counts records by context across the project and MUST restrict all other record operations to the active check context.
   It reads stored pairs and records and applies the record changes requested by its caller.
@@ -1025,6 +1031,7 @@ The following modules are its direct children.
 - `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.
   It coordinates fileset listing and inspection.
   It invokes `depmesh.check_records` and orders statuses for both scan statistics and record summaries.
+  It invokes `depmesh.processing` and supplies the processing result to `depmesh.protocol`.
   For record queries it passes the requested ordering and field selection to `depmesh.check_records`.
   It supplies the returned records, their active check and canonical relation descriptions and any field selection to `depmesh.protocol`.
   It normalizes the shared record filters, including explicit artifact and directory arguments, and submits acknowledgements for result updates and deletions.
@@ -1033,6 +1040,7 @@ The following modules are its direct children.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.
 - `depmesh.cli` owns argument parsing, reading reports or file lists from standard input, runtime invocation, and integration with shared output and error handling.
   It MUST validate field lists for ordering and projection before consuming selection input.
+  It MUST validate the choice of [processing bounds](../behavior/cli.md#process-check-records) before consuming selection input.
   It MUST validate the choice of input before reading standard input and use the path list parser from `depmesh.checks`.
 
 The `depmesh.filesets.selections` package is an internal component family owned directly by `depmesh.filesets`, not a separate architectural module.
@@ -1060,8 +1068,8 @@ Introducing a rich domain entity or converting a DTO into one MUST have explicit
 
 Every declared module MAY contain files with the Public, Private, and Tests roles.
 
-- `check_records`, `checks`, `cli`, `domain`, `discovery`, `filesets`, `storage`, `workspace`, and `skills` MAY also use Entities.
-- `check_records`, `checks`, `cli`, `core`, `discovery`, `domain`, `filesets`, and `storage` MAY also use Errors.
+- `check_records`, `checks`, `cli`, `domain`, `discovery`, `filesets`, `processing`, `storage`, `workspace`, and `skills` MAY also use Entities.
+- `check_records`, `checks`, `cli`, `core`, `discovery`, `domain`, `filesets`, `processing`, and `storage` MAY also use Errors.
 - `storage` MAY also use Database Access.
 
 ## Dependencies and public interfaces
@@ -1109,7 +1117,7 @@ The following kinds are ordered from the highest to the lowest dependency layer.
 - Edge — `depmesh.cli`.
 - Coordination — `depmesh.runtime`.
 - Projection — `depmesh.protocol`.
-- Domain-level — `depmesh.workspace`, `depmesh.check_records`, `depmesh.storage`, `depmesh.discovery`, `depmesh.checks`, `depmesh.expressions`, and `depmesh.filesets`.
+- Domain-level — `depmesh.workspace`, `depmesh.processing`, `depmesh.check_records`, `depmesh.storage`, `depmesh.discovery`, `depmesh.checks`, `depmesh.expressions`, and `depmesh.filesets`.
 - Foundational — `depmesh.domain`, `depmesh.skills`, and `depmesh.core`.
 
 The root startup module `depmesh` is outside the declared kinds and follows the explicit startup dependency rule below.

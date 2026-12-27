@@ -39,6 +39,7 @@ Each command MUST have a single accepted name.
 - `filesets list` — List fileset names and their property definitions.
 - `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
 - `checks scan --context TEXT [--mode NAME] [--check NAME]... [--relation ID]...` — Reconcile selected pairs with cached check records.
+- `checks process --context TEXT [OPTIONS] [ARTIFACT]...` — Advance current records through configured processors within explicit work bounds.
 - `checks summary --context TEXT [OPTIONS] [ARTIFACT]...` — Count current records across scans by check and status.
 - `checks query --context TEXT [OPTIONS] [ARTIFACT]...` — Read current or obsolete records of configured checks across scans.
 - `checks mark STATUS --context TEXT [OPTIONS] [ARTIFACT]...` — Record a result or return selected records to the queue.
@@ -350,11 +351,47 @@ The caller MUST supply the selection in one of the following forms.
   An input read failure or invalid stream MUST be an environment error.
 
 A direct selection with its policy MUST satisfy the filter requirement for marking or deleting records.
-The command MUST reject a direct selection together with `--mode` or `--all`.
+The command MUST reject a direct selection together with `--mode`.
+Marking and deletion MUST also reject a direct selection with `--all`.
 It MUST reject repeated or conflicting direct selection options, a missing or repeated policy, and `--match` without a direct selection.
 The command MUST report these invalid combinations as argument errors.
 Unknown policies, undeclared selectors including `all`, and values other than `-` for `--files-from` MUST also be argument errors.
 The command MUST reject conflicting input sources before reading standard input or starting a selector.
+
+### Process check records
+
+`checks process` MUST apply the [scheduling rules](./processing.md#scheduling) without running a scan.
+It MUST accept repeatable `--check NAME` and `-r ID` or `--relation ID` filters, and an optional mode or [direct file selection](#direct-file-selection) as for current record queries.
+Omitting both mode and direct file selection MUST leave the selection unrestricted by file.
+It MUST reject other record filters and query options except for the processing bound `--frontier`.
+The command MUST accept repeatable `--stop-on STATUS` options and match any supplied nonempty status by exact text, including final or removed statuses.
+A stopping status alone MUST NOT count as a work bound.
+
+The caller MUST supply one or more of the following [work bounds](./processing.md#work-bounds) or use `--all` without any of them.
+
+- `--at-most N` limits distinct record IDs.
+- `--max-dispatches N` limits the total number of dispatches.
+- `--frontier` limits dispatch to the initial processing frontier's record IDs.
+
+`--all` MUST allow unbounded work within the requested selection, including with `--mode` or a direct selection.
+It MUST preserve stopping statuses.
+The command MUST reject missing or conflicting bounds and nonpositive or noninteger limits as argument errors before reading standard input, starting selectors or accessing records.
+
+On success every protocol MUST emit one cell of kind and type `check_process`, even when no work ran.
+Human and LLM output MUST show the outcome, work counts and any returned record IDs in a Markdown cell.
+Automation output MUST include the generated `id`, null `content` and the following fields.
+
+- `outcome` — the [processing outcome](./processing.md#scheduling).
+- `records_processed` — number of distinct record IDs processed.
+- `dispatches` — number of records supplied to processors across all batches.
+- `batches` — number of processor invocations.
+- `record_ids` — array of numeric IDs for stopping matches or manual blockers, empty for other outcomes.
+
+```jsonl
+{"batches":2,"content":null,"dispatches":3,"id":"<id-1>","outcome":"limited","record_ids":[],"records_processed":2,"type":"check_process"}
+```
+
+Selecting an unsupported processor MUST produce an environment error with code `unsupported_processor` and fields `check`, `processor`, `processor_kind` and `record_id`.
 
 ### Summarize check records
 
@@ -377,7 +414,7 @@ When no checks participate, the summary MUST contain no check entries, zero pair
 ### Query check records
 
 `checks query` MUST return [matching records](./check_records.md#record-queries) for the supplied [filters](#check-record-filters).
-The query-only flag `--frontier` MUST restrict matches to the [frontier](./check_records.md#frontier) before ordering and limiting them.
+For queries, `--frontier` MUST restrict matches to the [frontier](./check_records.md#frontier) before ordering and limiting them.
 It MUST apply the caller's filters independently of final statuses and processor inputs.
 The command MUST reject `--frontier` with `--outdated` as an argument error.
 Without `--frontier`, precedence MUST NOT restrict the results.

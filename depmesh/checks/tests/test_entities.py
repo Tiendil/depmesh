@@ -21,6 +21,7 @@ from depmesh.checks.entities import (
     CheckStatus,
     CodexProcessor,
     CommandProcessor,
+    ConstantProcessor,
     FileSelectorDefinitions,
     FileSelectorName,
     ModeName,
@@ -41,6 +42,7 @@ EMPTY_FILE_DIGEST = hashlib.sha256(b"").digest()
 CHECK = {"relation": "governs", **STATUS_FIELDS}
 COMMAND = {"kind": "command", "input": ["pending"], "output": ["passed", "failed"], "command": ["tool"]}
 CODEX = {"kind": "codex", "input": ["pending"], "output": ["passed", "failed"], "prompt": "Review."}
+CONSTANT = {"kind": "constant", "input": ["pending"], "output": ["passed"]}
 
 
 class SelectorTable(BaseEntity):
@@ -514,6 +516,35 @@ class TestCodexProcessor:
     def test_model_validate__rejects_command(self) -> None:
         with pytest.raises(pydantic.ValidationError):
             CodexProcessor.model_validate({**CODEX, "command": ["tool"]})
+
+
+class TestConstantProcessor:
+    def test_model_validate__accepts_one_output_and_shared_batch_settings(self) -> None:
+        definition = {**CONSTANT, "batch_by": "target", "max_batch_size": 2}
+        check = CheckDefinition.model_validate({**CHECK, "processors": {"finish": definition}})
+
+        processor = check.processor_for(CheckStatus("pending"))
+        assert isinstance(processor, ConstantProcessor)
+        assert processor.kind == ProcessorKind.constant
+        assert processor.output == ("passed",)
+        assert processor.batch_by == BatchPolicy.target
+        assert processor.max_batch_size == 2
+
+    @pytest.mark.parametrize("output", [[], ["passed", "failed"]])
+    def test_model_validate__requires_exactly_one_output(self, output: list[str]) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            ConstantProcessor.model_validate({**CONSTANT, "output": output})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("output",)
+
+    @pytest.mark.parametrize("extra", [{"command": ["tool"]}, {"prompt": "Review."}])
+    def test_model_validate__rejects_other_processor_fields(self, extra: dict[str, object]) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            ConstantProcessor.model_validate({**CONSTANT, **extra})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == tuple(extra)
 
 
 class TestCheckDefinition:

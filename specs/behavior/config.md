@@ -189,6 +189,7 @@ An absent or empty table declares no processors.
 Each processor MUST declare `input` and `output` as nonempty arrays of distinct status names from the check's `statuses` table.
 Each processor MUST declare one of the following values for `kind` and supply only the settings for that kind in addition to the shared fields.
 
+- `constant` requires exactly one status in `output` and accepts no additional settings.
 - `command` requires `command`, an argument array following the [file selector command constraints](#file-selectors).
 - `codex` requires `prompt`, a nonempty string whose exact text Depmesh MUST preserve.
 
@@ -204,6 +205,7 @@ The optional `max_batch_size` MUST be a positive integer limiting the number of 
 Omission imposes no additional limit.
 Neither setting changes [record identity](#check-record-identity).
 Depmesh MUST validate declarations without looking up executables, starting processors or accessing check records.
+Support for [executing a processor](./processing.md#execution-and-resumption) MUST NOT affect whether its declaration is valid.
 
 ### Automatic transitions
 

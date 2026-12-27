@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Sequence, Set
 from datetime import timedelta
 
 from llm_tool_cli.cli import errors as cli_errors
@@ -45,7 +45,10 @@ from depmesh.discovery.query import collect_dependency_matches, resolve_dependen
 from depmesh.domain.entities import ArtifactId, RelationDirection, RelationId
 from depmesh.filesets import FilesetDiscovery, FilesetMatcher, file_state
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
+from depmesh.processing import process
+from depmesh.processing.entities import ProcessingLimits
 from depmesh.protocol.cells import (
+    CheckProcessCell,
     CheckRecordsCell,
     CheckScanCell,
     CheckSummaryCell,
@@ -101,6 +104,21 @@ def scan_checks(
         records_removed=result.records_removed,
     )
     return output.get().emit([summary])
+
+
+@unwrap_to_error
+def process_checks(
+    *,
+    limits: ProcessingLimits,
+    selection: RecordSelection | None = None,
+    check_names: Sequence[CheckName] = (),
+    relation_filters: Sequence[RelationId] = (),
+    stop_on: Set[CheckStatus] = frozenset(),
+) -> Result[None]:
+    result = process(
+        limits=limits, selection=selection, check_names=check_names, relation_filters=relation_filters, stop_on=stop_on
+    ).unwrap()
+    return output.get().emit([CheckProcessCell(result=result)])
 
 
 @unwrap_to_error

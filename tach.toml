@@ -50,6 +50,7 @@ depends_on = [
     "depmesh.core",
     "depmesh.discovery",
     "depmesh.domain",
+    "depmesh.processing",
     "depmesh.protocol",
     "depmesh.runtime",
     "depmesh.skills",
@@ -67,6 +68,7 @@ depends_on = [
     "depmesh.discovery",
     "depmesh.domain",
     "depmesh.filesets",
+    "depmesh.processing",
     "depmesh.protocol",
     "depmesh.workspace",
 ]
@@ -79,6 +81,17 @@ depends_on = [
     "depmesh.core",
     "depmesh.discovery",
     "depmesh.domain",
+]
+layer = "project"
+
+[[modules]]
+path = "depmesh.processing"
+depends_on = [
+    "depmesh.check_records",
+    "depmesh.checks",
+    "depmesh.core",
+    "depmesh.domain",
+    "depmesh.workspace",
 ]
 layer = "project"
 
@@ -136,6 +149,7 @@ depends_on = [
     "depmesh.discovery",
     "depmesh.domain",
     "depmesh.filesets",
+    "depmesh.processing",
     "depmesh.skills",
     "depmesh.workspace",
 ]
