@@ -1,4 +1,6 @@
+import sys
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from llm_tool_cli.config.runtime import runtime_config
@@ -9,10 +11,13 @@ from llm_tool_cli.paths import PathInput, ProjectPathId
 from pytest_mock import MockerFixture
 
 from depmesh import storage
+from depmesh.check_records import processing_frontier
+from depmesh.check_records.entities import FrontierAction
 from depmesh.check_records.errors import UnknownRecordSelector
 from depmesh.check_records.listing import (
     _order_records,
     _resolve_record_selection,
+    _restrict_to_frontier,
     _select_records,
     _with_reports,
     delete_context,
@@ -27,6 +32,7 @@ from depmesh.checks import FileSelectorCache, file_selector_cache
 from depmesh.checks.entities import (
     PENDING,
     CheckContext,
+    CheckDefinition,
     CheckDescription,
     CheckFileSelection,
     CheckMode,
@@ -45,7 +51,7 @@ from depmesh.checks.entities import (
 )
 from depmesh.checks.errors import FileSelectorFailed, MissingCheckMode, UnknownCheck, UnknownRelationFilter
 from depmesh.checks.tests.make import STATUS_FIELDS
-from depmesh.domain.entities import RelationId
+from depmesh.domain.entities import FileState, RelationId
 from depmesh.storage.errors import CheckDatabaseError
 from depmesh.storage.tests.helpers import deactivate_records, read_records, seed_completed_result, storage_scope
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
@@ -225,6 +231,37 @@ class TestWithReports:
 
         assert _with_reports(details).unwrap() == details
         fetched.assert_not_called()
+
+
+class TestRestrictToFrontier:
+    @pytest.mark.parametrize("single", [False, True])
+    def test_skips_pair_reads_without_competing_records(self, single: bool, mocker: MockerFixture) -> None:
+        if single:
+            queue(("documentation", "@/a", "@/b"))
+        checks = workspace.get().checks
+        records = storage.record_details(checks).unwrap()
+        fetched = mocker.spy(storage, "current_record_pairs")
+
+        assert _restrict_to_frontier(records.copy(), checks).unwrap() == records
+        fetched.assert_not_called()
+
+    def test_preserves_input_order_of_ready_records(self) -> None:
+        queue(("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"), ("review", "@/d", "@/e"))
+        checks = workspace.get().checks
+        upstream, blocked, independent = storage.record_details(checks).unwrap()
+
+        rows = _restrict_to_frontier([independent, blocked, upstream], checks).unwrap()
+
+        assert rows == [independent, upstream]
+
+    def test_propagates_pair_read_failure(self, project: PathInput, mocker: MockerFixture) -> None:
+        queue(("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"))
+        checks = workspace.get().checks
+        records = storage.record_details(checks).unwrap()
+        failure = CheckDatabaseError(path=project / "db.sqlite3", reason="unreadable")
+        mocker.patch.object(storage, "current_record_pairs", return_value=Err([failure]))
+
+        assert _restrict_to_frontier(records, checks).unwrap_err() == [failure]
 
 
 class TestQueryRecords:
@@ -564,6 +601,194 @@ class TestQueryRecords:
         mocker.patch.object(storage, "record_details", return_value=Err([failure]))
 
         assert query_records().unwrap_err() == [failure]
+
+
+class TestProcessingFrontier:
+    @pytest.fixture(autouse=True)
+    def processor_marker(self, workspace_scope: None, project: PathInput) -> Iterator[Path]:
+        marker = project / "processor-ran"
+        active = workspace.get()
+        checks = dict(active.checks)
+        checks[CheckName("documentation")] = CheckDefinition.model_validate(
+            {
+                "relation": "docs",
+                "statuses": {
+                    "failed": "Needs review.",
+                    "pending": "No result.",
+                    "decision": "Needs a decision.",
+                    "passed": "OK.",
+                },
+                "final_statuses": ["passed"],
+                "processors": {
+                    "review": {
+                        "kind": "command",
+                        "input": ["pending", "failed"],
+                        "output": ["passed", "decision"],
+                        "command": [sys.executable, "-c", f"from pathlib import Path\nPath({str(marker)!r}).touch()"],
+                    }
+                },
+            }
+        )
+        with workspace.scope(active.replace(checks=checks)):
+            yield marker
+
+    def test_manual_record_blocks_successors_but_keeps_independent_work_and_stops(
+        self, processor_marker: Path, mocker: MockerFixture
+    ) -> None:
+        manual, _, blocked, pending, review, final, stop = queue(
+            ("documentation", "@/a", "@/b"),
+            ("documentation", "@/b", "@/c"),
+            ("documentation", "@/b", "@/d"),
+            ("documentation", "@/e", "@/f"),
+            ("documentation", "@/g", "@/h"),
+            ("review", "@/g", "@/h"),
+            ("documentation", "@/i", "@/j"),
+        )
+        seed_completed_result(manual.id, "decision", "")
+        seed_completed_result(blocked.id, "passed", "Blocked stop.")
+        seed_completed_result(review.id, "failed", " Review.\nDetails. ")
+        seed_completed_result(final.id, "failed", "Final for this check.")
+        seed_completed_result(stop.id, "passed", "Ready stop.")
+        before = read_records()
+        fetched = mocker.spy(storage, "record_reports")
+
+        rows = processing_frontier(stop_on={CheckStatus("passed")}).unwrap()
+
+        assert [(row.record_id, row.status, row.report, action) for row, action in rows] == [
+            (review.id, "failed", " Review.\nDetails. ", FrontierAction.process),
+            (pending.id, "pending", None, FrontierAction.process),
+            (manual.id, "decision", "", FrontierAction.manual),
+            (stop.id, "passed", "Ready stop.", FrontierAction.stop),
+        ]
+        fetched.assert_called_once()
+        assert set(fetched.call_args.args[0]) == {review.id, manual.id, stop.id}
+        assert not processor_marker.exists()
+        assert read_records() == before
+
+    @pytest.mark.parametrize(
+        ("stops", "expected"),
+        [
+            ({"Failed", "pending ", "Old"}, [FrontierAction.process, FrontierAction.process, FrontierAction.manual]),
+            ({"failed", "pending", " Old "}, [FrontierAction.stop, FrontierAction.stop, FrontierAction.stop]),
+        ],
+    )
+    def test_stops_match_exact_stored_statuses_including_removed_values(
+        self, stops: set[str], expected: list[FrontierAction]
+    ) -> None:
+        removed, pending, failed = queue(
+            ("documentation", "@/a", "@/b"),
+            ("documentation", "@/c", "@/d"),
+            ("documentation", "@/e", "@/f"),
+        )
+        seed_completed_result(removed.id, " Old ", "Retained.")
+        seed_completed_result(failed.id, "failed", None)
+
+        rows = processing_frontier(stop_on=set(map(CheckStatus, stops))).unwrap()
+
+        assert [row.record_id for row, _ in rows] == [failed.id, pending.id, removed.id]
+        assert [action for _, action in rows] == expected
+        assert rows[-1][0].report == "Retained."
+
+    def test_final_predecessor_blocks_an_unfiltered_query_but_only_stops_processing_on_request(self) -> None:
+        first, next_record = queue(("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"))
+        seed_completed_result(first.id, "passed", "Done.")
+
+        ordinary = query_records(scope=RecordQueryScope.frontier).unwrap()
+        assert [row.record_id for row in ordinary] == [first.id]
+        assert processing_frontier(stop_on={CheckStatus("passed")}).unwrap() == [(ordinary[0], FrontierAction.stop)]
+        ((ready, action),) = processing_frontier().unwrap()
+        assert (ready.record_id, action) == (next_record.id, FrontierAction.process)
+
+    def test_pending_only_frontier_keeps_queue_order_after_removing_a_blocked_result(self) -> None:
+        oldest, newer, blocked = queue(
+            ("review", "@/a", "@/b"), ("documentation", "@/x", "@/y"), ("documentation", "@/y", "@/z")
+        )
+        seed_completed_result(blocked.id, "failed", "Blocked.")
+
+        rows = processing_frontier().unwrap()
+
+        assert [(row.record_id, action) for row, action in rows] == [
+            (oldest.id, FrontierAction.manual),
+            (newer.id, FrontierAction.process),
+        ]
+
+    def test_direct_selection_retains_precedence_through_final_and_excluded_records(self) -> None:
+        _, selected, final, _, _ = queue(
+            ("documentation", "@/x", "@/a"),
+            ("documentation", "@/a", "@/b"),
+            ("documentation", "@/b", "@/c"),
+            ("documentation", "@/c", "@/d"),
+            ("documentation", "@/d", "@/e"),
+        )
+        seed_completed_result(final.id, "passed", None)
+        selection = CheckFileSelection(
+            paths=frozenset({ProjectPathId("@/a"), ProjectPathId("@/b"), ProjectPathId("@/d")}),
+            policy=PairSelectionPolicy.source,
+        )
+
+        rows = processing_frontier(selection=selection).unwrap()
+
+        assert [row.record_id for row, _ in rows] == [selected.id]
+
+    def test_applies_mode_and_filters_to_stored_endpoints_after_a_file_change(self, project: PathInput) -> None:
+        _, _, selected, _ = queue(
+            ("coverage", "@/a", "@/test"),
+            ("documentation", "@/a", "@/doc"),
+            ("review", "@/a", "@/doc"),
+            ("review", "@/a", "@/other"),
+        )
+        (project / "doc").touch()
+        (project / "changes.py").write_text("print('a')\nprint('doc')")
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            rows = processing_frontier(
+                selection=ModeName("default"),
+                check_names=[CheckName("coverage"), CheckName("review")],
+                relation_filters=[RelationId("docs")],
+            ).unwrap()
+
+        ((record, action),) = rows
+        assert (record.record_id, action) == (selected.id, FrontierAction.manual)
+        assert (record.source, record.target, record.target_state) == ("@/a", "@/doc", FileState.missing)
+
+    def test_ignores_hidden_obsolete_and_foreign_work_when_all_visible_records_are_final(self) -> None:
+        final, obsolete, _ = queue(
+            ("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"), ("hidden", "@/a", "@/b")
+        )
+        seed_completed_result(final.id, "passed", "Done.")
+        deactivate_records(obsolete.id)
+        with storage.record_context.scope(CheckContext("other")):
+            queue(("documentation", "@/b", "@/c"))
+        before = read_records()
+
+        assert processing_frontier(stop_on={PENDING}).unwrap() == []
+        assert read_records() == before
+
+    def test_empty_selection_leaves_the_cache_untouched(self) -> None:
+        selection = CheckFileSelection(paths=frozenset(), policy=PairSelectionPolicy.either)
+
+        assert processing_frontier(selection=selection).unwrap() == []
+        assert not runtime_config.get().cache_dir.exists()
+
+    def test_selector_failure_precedes_opening_storage(self, project: PathInput) -> None:
+        (project / "changes.py").write_text("raise SystemExit(7)")
+        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
+            result = processing_frontier(selection=ModeName("default"))
+
+        assert result.is_err(FileSelectorFailed)
+        assert not runtime_config.get().cache_dir.exists()
+
+    @pytest.mark.parametrize("operation", ["record_details", "current_record_pairs", "record_reports"])
+    def test_read_failure_returns_no_partial_results(
+        self, project: PathInput, mocker: MockerFixture, operation: str
+    ) -> None:
+        first, _ = queue(("documentation", "@/a", "@/b"), ("documentation", "@/c", "@/d"))
+        seed_completed_result(first.id, "failed", "Retained.")
+        before = read_records()
+        failure = CheckDatabaseError(path=project / "db.sqlite3", reason="unreadable")
+        mocker.patch.object(storage, operation, return_value=Err([failure]))
+
+        assert processing_frontier().unwrap_err() == [failure]
+        assert read_records() == before
 
 
 class TestDeleteRecords:

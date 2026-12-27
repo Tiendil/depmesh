@@ -201,18 +201,10 @@ It MUST report the total number of matches and totals by status across checks.
 When several checks assess the same pair, each matching record MUST contribute separately to the totals.
 The summary MUST leave records, reports and queue order unchanged.
 
-## Record queries
+## Frontier
 
-A query MUST return the [selected records](#record-selection), restricted to the [frontier](#frontier) only when requested.
-It MUST apply [ordering and the limit](#processing-order) before [field selection](#record-contents).
-It MUST leave the records, reports and queue order unchanged.
-Only a query of current records MAY request the frontier.
-
-### Frontier
-
-The query filters determine which records count as unresolved for this query, independently of finality and processor availability.
-Requesting the frontier MUST NOT imply a status filter.
-Depmesh MUST determine precedence using all [visible current records](#visibility-and-currency), including records that do not match the filters.
+[Record queries](#record-queries) and the [processing frontier](./processing.md#processing-frontier) each define which records count as unresolved.
+In both cases, Depmesh MUST determine precedence using all [visible current records](#visibility-and-currency), including records outside the selection.
 An obsolete record, a hidden record or a pair with no current record MUST NOT contribute a dependency.
 
 Depmesh MUST compare normalized endpoint paths and apply the following rules for direct precedence between records.
@@ -221,10 +213,9 @@ Depmesh MUST compare normalized endpoint paths and apply the following rules for
 - Within a check that declares the reverse ID, a record precedes another when its source is the other's target.
 - Between checks, record A precedes record B when B's check lists A's check as a [prerequisite](./config.md#check-definitions) and the records share any endpoint.
 
-Precedence MUST extend through nonmatching records.
+Precedence MUST extend through records outside the unresolved set.
 Depmesh MUST treat mutually reachable records as one group for precedence.
-A matching record belongs to the frontier exactly when no matching record in another group precedes it directly or transitively.
-Depmesh MUST apply [processing order](#processing-order) and the limit to the resulting frontier.
+An unresolved record belongs to the frontier exactly when no unresolved record in another group precedes it directly or transitively.
 
 **Example:** A check in the canonical direction has three pending records `(a, b)`, `(b, c)` and `(x, c)`.
 The pending frontier includes `(a, b)` and `(x, c)`.
@@ -240,6 +231,15 @@ The pending pairs are `(a, b)` and `(b, c)`, and file `a` was missing at scan ti
 The pending frontier contains only `(a, b)`.
 If the caller marks that record `skipped`, the pending frontier advances to `(b, c)`.
 A query that includes both `pending` and `skipped` still returns only `(a, b)` on its frontier.
+
+## Record queries
+
+A query MUST return the [selected records](#record-selection), restricted to the [frontier](#frontier) only when requested.
+Only a query of current records MAY request the frontier.
+The query filters determine which records count as unresolved for this query, independently of finality and processor availability.
+Requesting the frontier MUST NOT imply a status filter.
+The query MUST apply [ordering and the limit](#processing-order) after any frontier restriction and before [field selection](#record-contents).
+It MUST leave the records, reports and queue order unchanged.
 
 ### Processing order
 

@@ -1,11 +1,11 @@
 """Select or delete stored check records without discovering pairs or observing files."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Sequence, Set
 
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
 from depmesh import storage
-from depmesh.check_records.entities import ContextListing, ResolvedRecordSelection
+from depmesh.check_records.entities import ContextListing, FrontierAction, FrontierListing, ResolvedRecordSelection
 from depmesh.check_records.errors import UnknownRecordSelector
 from depmesh.check_records.frontier import frontier_ids
 from depmesh.check_records.query import resolve_check_selections
@@ -15,6 +15,7 @@ from depmesh.checks.entities import (
     CheckDefinitions,
     CheckMode,
     CheckName,
+    CheckStatus,
     DirectorySelection,
     ModeName,
     RecordCount,
@@ -112,11 +113,8 @@ def query_records(  # noqa: CFQ002 - Keep query options separate from shared rec
 
     project = workspace.get()
     checks = project.checks
-    if frontier and len(records) > 1:
-        # A nonmatching record can still connect two matches, even across checks.
-        pairs = storage.current_record_pairs(checks).unwrap()
-        ready = frontier_ids(pairs, {record.record_id for record in records})
-        records = [record for record in records if record.record_id in ready]
+    if frontier:
+        records = _restrict_to_frontier(records, checks).unwrap()
 
     order_by_report = order_by is not None and RecordField.report in order_by
     if order_by_report:
@@ -139,6 +137,55 @@ def query_records(  # noqa: CFQ002 - Keep query options separate from shared rec
     if not order_by_report and (fields is None or RecordField.report in fields):
         return _with_reports(records)
     return Ok(records)
+
+
+@unwrap_to_error
+def processing_frontier(
+    *,
+    selection: RecordSelection | None = None,
+    check_names: Sequence[CheckName] = (),
+    relation_filters: Sequence[RelationId] = (),
+    stop_on: Set[CheckStatus] = frozenset(),
+) -> Result[FrontierListing]:
+    """Return the ordered frontier of unfinished records and exact stop matches without running processors.
+
+    A stop takes priority over processing for that record. Manual records still block their dependents.
+    """
+    records = _select_records(
+        selection=selection,
+        check_names=check_names,
+        relation_filters=relation_filters,
+        filters=RecordFilters(),
+        storage_limit=None,
+    ).unwrap()
+    checks = workspace.get().checks
+    unresolved = [
+        record for record in records if record.status in stop_on or not checks[record.check].is_final(record.status)
+    ]
+    ready = _restrict_to_frontier(unresolved, checks).unwrap()
+    _order_records(ready, checks)
+
+    result: FrontierListing = []
+    for record in _with_reports(ready).unwrap():
+        if record.status in stop_on:
+            action = FrontierAction.stop
+        elif checks[record.check].processor_for(record.status) is not None:
+            action = FrontierAction.process
+        else:
+            action = FrontierAction.manual
+        result.append((record, action))
+    return Ok(result)
+
+
+@unwrap_to_error
+def _restrict_to_frontier(records: list[RecordDetails], checks: CheckDefinitions) -> Result[list[RecordDetails]]:
+    """Preserve input order and use all visible current pairs for paths between unresolved records."""
+    if len(records) < 2:
+        return Ok(records)
+
+    pairs = storage.current_record_pairs(checks).unwrap()
+    ready = frontier_ids(pairs, {record.record_id for record in records})
+    return Ok([record for record in records if record.record_id in ready])
 
 
 @unwrap_to_error

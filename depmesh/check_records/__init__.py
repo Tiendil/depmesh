@@ -5,6 +5,7 @@ from depmesh.check_records.listing import (
     delete_records,
     delete_unconfigured_records,
     list_contexts,
+    processing_frontier,
     query_records,
     summarize_records,
 )
@@ -17,6 +18,7 @@ __all__ = [
     "delete_unconfigured_records",
     "list_contexts",
     "mark_records",
+    "processing_frontier",
     "query_records",
     "scan",
     "summarize_records",

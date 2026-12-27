@@ -15,12 +15,10 @@ Donna can coordinate those actions and subsequent invocations, but Depmesh must 
 ## Starting a fresh session
 
 This file contains the decisions needed to resume the discussion without the previous chat or an earlier session draft.
-At the starting point on `feature/consistency-checks` (commit `47012d7`), the record commands work.
-Named processors and `checks process` have not been implemented.
-Start with [the first implementation chunk](#1-check-definitions-and-automatic-transitions).
-The first discussion concerns the [configuration example](#target-configuration), [validation rules](#named-processors-and-transition-validation) and [open configuration choices](#remaining-choices-by-chunk).
-Use the [processing command](#processing-command) and [adapter contracts](#processor-adapters) to check that the definitions support the intended behavior.
-Leave execution for subsequent chunks.
+The version 3 check definitions on `feature/consistency-checks` support named command and Codex processors.
+The [processing frontier](../specs/behavior/processing.md) is a read-only application operation.
+The next discussion concerns [bounded scheduling with constant processors](#3-bounded-scheduling-with-constant-processors).
+The `constant` kind, execution of processors and `checks process` are planned capabilities.
 
 - Work incrementally.
   Propose one coherent chunk, discuss it with the developer and let the developer implement it unless they explicitly ask the agent to do so.
@@ -178,14 +176,14 @@ rejected = "The maintainer requested changes."
 
 ### Status definitions and finality
 
-- Replace the existing `statuses` array with a check-level table mapping nonempty status names to nonempty text descriptions.
+- Every check MUST explicitly declare a `statuses` table mapping nonempty status names to nonempty text descriptions.
   Define the meaning of each status once.
   Preserve case, whitespace and declaration order.
   Keep the existing rules for ordering mixed statuses and for queue order when all matching current records are pending.
 - Every check MUST include `pending` and at least one result status.
   Only `pending` has built-in storage semantics.
   Names such as `consistent`, `failed` and `skipped` have no universal interpretation.
-- Every check MUST explicitly supply a `final_statuses` list, including a check with no processors.
+- Every check MUST explicitly supply a nonempty `final_statuses` list, including a check with no processors.
   Its entries must be distinct declared statuses.
   `pending` cannot be final.
   Neither declaration order nor absence of a processor implies finality.
@@ -230,6 +228,8 @@ Depmesh MUST validate these declarations when loading configuration, before runn
   Assigning `pending` withdraws the report and requeues the record.
 - Validate the adapter-specific settings and batching options.
   Reject unknown kinds and incompatible settings.
+  A Codex processor requires a nonempty `prompt`.
+  A [constant processor](#constant) will require exactly one output status.
   Report configuration errors with enough context to identify the check, affected processors and invalid statuses or transitions.
 
 A compiled check must answer whether a given status is final and which processor, if any, accepts it.
@@ -299,6 +299,8 @@ For each selected check, derive the following from the active configuration and 
 
 - A record is unfinished when its status is absent from `final_statuses`.
 - A record is processable when one of the check's processors accepts its status.
+- A retained status removed from the check definition is unfinished and has no processor.
+- Match stopping statuses against the exact stored text, even when some or all checks no longer declare that status.
 - For processing, count every selected unfinished record and every selected record matching `--stop-on` as unresolved.
   This includes final results named by the caller.
 - Determine the frontier of that unresolved set before restricting it to processable records or applying execution budgets.
@@ -407,6 +409,29 @@ Adapters receive a batch and return per-record decisions.
 They MUST NOT select the frontier, update the cache directly or edit the assessed artifacts.
 The coordinator owns scheduling, status validation and persistence.
 
+### Constant
+
+Use the planned `constant` kind to exercise scheduling without an external tool or to establish an initial result for existing pairs.
+For example, the following definition can replace `validate` in the complete example.
+
+```toml
+[checks.consistency.processors.bootstrap]
+kind = "constant"
+input = ["pending"]
+output = ["skipped"]
+```
+
+Require exactly one output status and no adapter-specific settings.
+For each dispatched record, return that status without assessing the files, launching an external process or supplying a report.
+Apply the usual transition and batching rules.
+The scheduler still observes precedence, stopping statuses and work bounds, including one dispatch per record.
+Only `checks process` runs this processor.
+Loading the configuration, scanning or querying records MUST NOT trigger an automatic transition.
+
+Use a separate check context for debugging.
+Replacing the processor preserves its stored results, including any final `skipped` results.
+When bootstrapping, choose the status deliberately and requeue current records that should receive a real assessment.
+
 ### Command
 
 The following fragment can replace the `validate` processor in the complete example.
@@ -458,7 +483,7 @@ If the reviewer confirms the finding, record 17 becomes final with status `incon
 ### Codex
 
 Start an isolated, read-only Codex session per batch.
-Combine the project's `prompt` with the check and relation information, canonical endpoints, observed file states, current results and descriptions of the current and permitted output statuses.
+Combine the project's required nonempty `prompt` with the check and relation information, canonical endpoints, observed file states, current results and descriptions of the current and permitted output statuses.
 Depmesh supplies instructions for independent decisions and a structured response that can be checked against the same result contract.
 An inability to assess the records must be distinguishable from a valid finding.
 
@@ -537,8 +562,8 @@ Preserve the following use cases when replacing that integration.
 ## Incremental implementation and project specifications
 
 The following chunks group related decisions.
-The first chunk is the agreed starting point.
-Later boundaries are proposals for discussion as implementation progresses.
+The first two chunks establish definitions and read-only frontier selection.
+The remaining boundaries are proposals for discussion as implementation progresses.
 Each chunk includes the applicable `./specs/` changes and verification of its externally observable behavior.
 
 ### 1. Check definitions and automatic transitions
@@ -566,20 +591,40 @@ For those examples, retain the previous status order, give each status a descrip
 The current repository checks can mark `inconsistent`, `consistent` and `skipped` final while continuing to use the external coordinator.
 They can later add `suspected` and any other non-final status when adopting processors.
 
-### 2. Bounded automatic processing with command processors
+### 2. Read-only processing frontier
 
-Make `checks process` useful end to end with a deterministic command processor.
-Include processing frontier selection, both limits, concurrency, batching, result validation, persistence and resumption.
-Cover early stopping, external decisions, invalid responses and stale records.
+`depmesh.check_records.processing_frontier` selects current records by check, relation and optional mode or direct file selection.
+Use the active definitions and the caller's stopping statuses to decide which records are unresolved before applying shared precedence and default processing order.
+Return the full ordered frontier as pairs of `RecordDetails` and `FrontierAction`.
+The action is `stop` for an exact stop match, otherwise `process` when a processor accepts the status and `manual` for the other unfinished records.
+Leave dispatch decisions, file refresh and persistence to subsequent chunks.
 
-- Specify the execution contract in a proposed `specs/behavior/processing.md`.
-  Update `specs/behavior/cli.md`, `specs/behavior/check_records.md`, `specs/architecture/modules_and_roles.md` and `specs/behavior/skill_fixtures.md` alongside it.
-  Update configuration and error contracts where needed.
-- Verify the worked budget example, saved stopping statuses, blocked dependencies, interrupted reviews and a mixed-result batch.
+- Specify the operation in `specs/behavior/processing.md`, share the precedence rules in `specs/behavior/check_records.md` and update `specs/architecture/modules_and_roles.md`.
+- Verify manual blockers, independent work, exact stop matches, retained results, paths through unselected records and unchanged query behavior.
+
+### 3. Bounded scheduling with constant processors
+
+Introduce `checks process` with the [constant processor](#constant) as its first executable kind.
+Use the read-only frontier to select batches, respect both work limits and the initial frontier boundary, handle stopping statuses and manual decisions, commit per-record changes and resume.
+Decide how to report a processor kind that is declared but cannot yet run.
+
+- Extend `specs/behavior/processing.md` and update the configuration, CLI, record, architecture and skill fixture specifications alongside the implementation.
+- Verify a two-stage constant check with `--at-most 2 --max-dispatches 3`.
+  If both records run together in the first batch, only one can advance to the second processor in this invocation.
+  Verify saved stopping statuses, blocked dependencies and resumption.
+  Check all three CLI protocols and confirm that scans and ordinary queries never run processors.
+
+### 4. Command processors and concurrent execution
+
+Run the [command adapter](#command) through the same scheduler.
+Add bounded parallel execution, response validation, protection against stale assessments and the agreed failure behavior for in-flight work.
+
+- Extend the processing, CLI, record, error, architecture and skill fixture specifications as needed.
+- Verify the [worked budget example](#work-bounds-and-control) with a mixed-result batch, interrupted reviews and malformed responses.
   Verify that a file revert cannot revive a discarded decision and that parallel runs follow the agreed scheduling and output ordering rules.
-  Check all three CLI protocols and confirm that unrelated committed results survive failure.
+  Confirm that unrelated committed results survive failure.
 
-### 3. Codex assessments and independent review
+### 5. Codex assessments and independent review
 
 Implement the Codex adapter with the same scheduling and result semantics.
 Verify the prompt inputs, per-record response validation, isolation and handoff from `validate` to `review`.
@@ -588,7 +633,7 @@ Keep role selection and diff collection in project instructions.
 Update the processing, configuration, architecture and skill fixture specifications for the supported adapter behavior.
 Keep processor names, review criteria and project policy configurable.
 
-### 4. Repository adoption
+### 6. Repository adoption
 
 Exercise strict and incremental consistency checks through the new command and simplify the temporary coordinator and Donna workflow where their responsibilities transfer.
 Verify preview, missing inputs, resumed reviews, stale findings, dismissal and rescanning after a fix.
@@ -602,17 +647,11 @@ Review the existing `governs` rules when adding specifications or modules so dep
 These questions are open.
 They do not reopen the approved command name, explicit final statuses, acyclic transitions or both execution limits.
 
-- **Definitions for chunk 1**
-  - The current implementation supplies `passed`, `failed` and `pending` when `statuses` is absent.
-    Decide whether omission still supplies a described default table or whether every check must declare `statuses`.
-  - Decide whether an explicitly empty `final_statuses` list is valid.
-    The field itself is mandatory in every check.
-  - Decide whether a Codex processor requires a nonempty `prompt` or can rely solely on the check and status descriptions when the prompt is absent or empty.
 - **Selection and refresh.** Settle when `process` scans automatically, how its scan scope relates to its processing scope, and which existing check, relation, mode and direct file filters it accepts.
-  Specify behavior for a requested status unknown to some selected checks and for retained results whose status was removed.
+  The processing frontier itself only reads stored records.
 - **Execution.** Settle the precise command input schema, the meaning of an omitted report when replacing a non-pending result, refresh timing and the response to a processor failure while other calls are active.
   Specify outcome fields and exit behavior, including simultaneous stopping reasons, under the shared CLI contract.
-- **Parallel execution in chunk 2.** Reconcile processing with the [CLI repeatability contract](../specs/behavior/cli.md#general-behavior).
+- **Parallel execution.** Reconcile processing with the [CLI repeatability contract](../specs/behavior/cli.md#general-behavior).
   For example, with `--all --jobs 2 --stop-on inconsistent`, suppose one batch returns `consistent` and the other returns `inconsistent`.
   If the first batch finishes earlier, the scheduler might start a third batch before learning of the inconsistency.
   Decide which dispatches and reported outcomes may depend on processor responses and completion order.
@@ -626,6 +665,7 @@ These are the durable contracts to consult as work progresses.
 All paths are relative to the repository root.
 
 - [Configuration and identity](../specs/behavior/config.md) and [record lifecycle and precedence](../specs/behavior/check_records.md).
+- [Processing frontier](../specs/behavior/processing.md).
 - [Command contracts](../specs/behavior/cli.md) and [packaged skill documentation](../specs/behavior/skill_fixtures.md).
 - [Module responsibilities](../specs/architecture/modules_and_roles.md), [storage lifecycle](../specs/architecture/storage.md) and [terminology](../specs/dictionary.md).
 

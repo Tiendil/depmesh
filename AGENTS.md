@@ -279,6 +279,7 @@ This index lists the available specifications and their goals.
 - `specs/behavior/cli.md` — Depmesh's command-line interface.
 - `specs/behavior/config.md` — Depmesh configuration and the rules that establish relations between members of named filesets.
 - `specs/behavior/expressions.md` — how Depmesh expressions select files, bind values, and define rule endpoints.
+- `specs/behavior/processing.md` — how Depmesh determines which check records can advance and what action each requires.
 - `specs/behavior/skill_fixtures.md` — packaged Markdown documentation printed by `depmesh skill`.
 - `specs/dictionary.md` — project-specific terminology shared by multiple specifications.
 - `specs/documentation/changelog.md` — requirements for changelog documentation.
@@ -992,8 +993,12 @@ The following modules are its direct children.
   [Record summaries](../behavior/check_records.md#record-summaries) MUST share record selection with queries of current records.
   The module MUST preserve the participating checks in declaration order, including those with no matching records.
   [Record queries](../behavior/check_records.md#record-queries) select visible records, apply any resolved pair selection and determine default or explicit processing order before limiting the results.
-  When a query requests the [frontier](../behavior/check_records.md#frontier), the module MUST derive precedence from the active check definitions and the endpoints of all visible current records.
-  It MUST restrict the matches to the frontier before determining processing order.
+  Frontier queries and the [processing frontier](../behavior/processing.md#processing-frontier) MUST share current record selection, [precedence](../behavior/check_records.md#frontier) and default ordering.
+  The module MUST derive precedence from the active check definitions and the endpoints of all visible current records.
+  It MUST restrict the unresolved records to the frontier before determining processing order.
+  For processing, it MUST use each check's definition and the requested stopping statuses to determine which records are unresolved and which action accompanies each returned record.
+  It MUST load reports only for records with results on the processing frontier.
+  For record queries, the caller's filters alone determine which records are unresolved.
   If ordering uses `report`, the module MUST request reports for matches with results after any frontier restriction and before ordering, even when output omits `report`.
   Otherwise, it MUST request reports only for records with results remaining after ordering and any limit, and only when output includes `report`.
   It MUST request the needed reports in one batch and reuse them when ordering and output both need them.
