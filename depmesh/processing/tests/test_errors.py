@@ -2,32 +2,45 @@ from datetime import timedelta
 
 import pytest
 
-from depmesh.checks.entities import CheckName, ProcessorKind, ProcessorName, RecordId
+from depmesh.checks.entities import CheckName, ProcessorName, RecordId
 from depmesh.processing.errors import (
+    AssessmentFailed,
     InvalidProcessorResponse,
     ProcessorFailed,
+    ProcessorIOFailed,
     ProcessorStartFailed,
     ProcessorTimedOut,
-    UnsupportedProcessor,
 )
 
 
-class TestUnsupportedProcessor:
+class TestAssessmentFailed:
     def test_as_record__identifies_the_selected_processor_and_record(self) -> None:
-        error = UnsupportedProcessor(
+        error = AssessmentFailed(
             check=CheckName("audit"),
             processor=ProcessorName("review"),
-            processor_kind=ProcessorKind.codex,
+            reason="Missing data.",
             record_id=RecordId(17),
         )
 
         record = error.as_record()
-        assert record["code"] == "unsupported_processor"
+        assert record["code"] == "assessment_failed"
         assert record["check"] == "audit"
         assert record["processor"] == "review"
-        assert record["processor_kind"] == "codex"
+        assert record["reason"] == "Missing data."
         assert record["record_id"] == 17
-        assert all(value in error.format_message() for value in ("audit", "review", "codex", "17"))
+        assert all(value in error.format_message() for value in ("audit", "review", "Missing data.", "17"))
+        assert error.ways_to_fix
+
+
+class TestProcessorIOFailed:
+    def test_as_record__reports_the_file_error(self) -> None:
+        error = ProcessorIOFailed(
+            check=CheckName("audit"), processor=ProcessorName("review"), record_id=RecordId(17), reason="denied"
+        )
+
+        record = error.as_record()
+        assert (record["code"], record["reason"]) == ("processor_io_failed", "denied")
+        assert all(value in error.format_message() for value in ("audit", "review", "17", "denied"))
         assert error.ways_to_fix
 
 
@@ -42,12 +55,12 @@ class TestProcessorStartFailed:
         assert all(value in error.format_message() for value in ("audit", "review", "17", "denied"))
 
 
-class TestProcessorFailed:
+class TestProcessorError:
     @pytest.mark.parametrize(
         ("stderr", "metadata"),
         [("first\nsecond", '"first\\nsecond"'), ('"quoted"', '"\\"quoted\\""')],
     )
-    def test_serialize_stderr__preserves_diagnostics_on_one_metadata_line(self, stderr: str, metadata: str) -> None:
+    def test_serialize_diagnostic__keeps_stderr_and_reason_on_one_line(self, stderr: str, metadata: str) -> None:
         error = ProcessorFailed(
             check=CheckName("audit"),
             processor=ProcessorName("review"),
@@ -60,6 +73,15 @@ class TestProcessorFailed:
         assert error.stderr == stderr
         assert error.format_message().isprintable()
 
+        assessment = AssessmentFailed(
+            check=error.check, processor=error.processor, record_id=error.record_id, reason=stderr
+        )
+        assert assessment.as_record()["reason"] == metadata
+        assert assessment.reason == stderr
+        assert assessment.format_message().isprintable()
+
+
+class TestProcessorFailed:
     def test_as_record__reports_the_exit_code_and_stderr(self) -> None:
         error = ProcessorFailed(
             check=CheckName("audit"),

@@ -6,7 +6,7 @@ This session specification describes how Depmesh can run a sequence of read-only
 
 ## Scope
 
-This document covers the proposed `depmesh checks process` command and its configuration.
+This document covers the `depmesh checks process` command and its configuration.
 The primary use case is a coding agent checking an artifact against a governing specification, followed by an independent review of suspected inconsistencies.
 A deterministic program can perform an assessment through the same interface.
 The calling agent or developer owns repairs and manual decisions.
@@ -16,10 +16,10 @@ Donna can coordinate those actions and subsequent invocations, but Depmesh must 
 
 This file contains the decisions needed to resume the discussion without the previous chat or an earlier session draft.
 Version 3 supports named constant, command and Codex processors.
-`checks process` runs [bounded scheduling](../specs/behavior/processing.md#scheduling) with `constant` and `command` processors against current records from earlier scans.
+`checks process` runs [bounded scheduling](../specs/behavior/processing.md#scheduling) with all three kinds against current records from earlier scans.
 `--jobs N` allows concurrent batches on the current processing frontier.
-Selecting a Codex processor for execution currently reports `unsupported_processor`.
-The next discussion concerns [Codex assessments and independent review](#5-codex-assessments-and-independent-review).
+Codex processors require an authenticated `codex` executable in Depmesh's environment.
+The next discussion concerns [repository adoption](#6-repository-adoption).
 
 - Work incrementally.
   Propose one coherent chunk, discuss it with the developer and let the developer implement it unless they explicitly ask the agent to do so.
@@ -74,7 +74,7 @@ Requeueing current records leaves retained obsolete results available for reuse 
 | Command | Responsibility |
 |---|---|
 | `checks scan` | Discover and reconcile selected pairs without running processors. |
-| `checks process` | Advance selected current records through constant and command processors and commit each batch. |
+| `checks process` | Advance selected current records through configured processors and commit each batch. |
 | `checks summary` | Count current records by check and stored status. |
 | `checks query` | Read current or obsolete records, optionally selecting a frontier of current records. |
 | `checks mark` | Assign one status and optional report to matching records, or requeue current records. |
@@ -151,6 +151,8 @@ kind = "codex"
 input = ["suspected"]
 output = ["consistent", "inconsistent", "needs_decision"]
 batch_by = "pair"
+reasoning_effort = "medium"
+timeout = "30m"
 prompt = """
 Read both files independently and verify the claims in the supplied report.
 Explain the decisive evidence.
@@ -489,10 +491,14 @@ If the reviewer confirms the finding, record 17 becomes final with status `incon
 
 ### Codex
 
-Start an isolated, read-only Codex session per batch.
+Start a fresh, read-only, ephemeral `codex exec` session per batch in the configuration root.
+Use Codex defaults for omitted `model` and `reasoning_effort` settings.
+Use the same optional timeout per batch as for command processors.
 Combine the project's required nonempty `prompt` with the check and relation information, canonical endpoints, observed file states, current results and descriptions of the current and permitted output statuses.
-Depmesh supplies instructions for independent decisions and a structured response that can be checked against the same result contract.
-An inability to assess the records must be distinguishable from a valid finding.
+Preserve the prompt without substitution.
+Depmesh supplies a mandatory JSON Schema through `--output-schema` and validates the [final response](../specs/behavior/processing.md#codex-processors) from `--output-last-message`.
+Each decision includes a report string or `null`, which acts like an omitted command report.
+An explicit inability to assess any pair rejects the whole batch with `assessment_failed` and leaves prior reports available for retry.
 
 There is no Depmesh `role` setting, custom role loader or mandatory child agent.
 The project can give role or delegation instructions in its prompt.
@@ -569,7 +575,7 @@ Preserve the following use cases when replacing that integration.
 ## Incremental implementation and project specifications
 
 The following chunks group related decisions.
-The implemented chunks through 4b provide definitions, read-only frontier selection and bounded concurrent scheduling with constant and command processors.
+The implemented chunks through 5 provide definitions, read-only frontier selection and bounded concurrent scheduling with constant, command and Codex processors.
 The remaining boundaries are proposals for discussion as implementation progresses.
 Each chunk includes the applicable `./specs/` changes and verification of its externally observable behavior.
 
@@ -646,11 +652,11 @@ The [CLI repeatability contract](../specs/behavior/cli.md#general-behavior) allo
 
 ### 5. Codex assessments and independent review
 
-Implement the Codex adapter with the same scheduling and result semantics.
-Verify the prompt inputs, per-record response validation, isolation and handoff from `validate` to `review`.
+Run the [Codex adapter](#codex) with the same scheduling, verification and result semantics as command processors.
+Verify prompt inputs, mandatory schema constraints, per-record response validation, session isolation and handoff from `validate` to `review` using a simulated executable.
 Keep role selection and diff collection in project instructions.
 
-Update the processing, configuration, architecture and skill fixture specifications for the supported adapter behavior.
+Update the processing, configuration, CLI, record, architecture and skill fixture specifications for the supported adapter behavior.
 Keep processor names, review criteria and project policy configurable.
 
 ### 6. Repository adoption
@@ -667,7 +673,7 @@ Review the existing `governs` rules when adding specifications or modules so dep
 These questions are open.
 They do not reopen the approved command name, explicit final statuses, acyclic transitions or both execution limits.
 
-- **Codex and adoption.** Decide the supported invocation and timeout settings, how the repository's host and container environments will cooperate, and how the agent learns the exact pinned comparison base.
+- **Repository adoption.** Decide how the repository's host and container environments will cooperate, and how the agent learns the exact pinned comparison base.
   Avoid adding a general input-command framework in the initial implementation.
 
 ## Project references

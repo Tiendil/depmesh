@@ -954,7 +954,7 @@ The following modules are its direct children.
   The module defines the type for the [check context](../behavior/check_records.md#check-contexts).
   It MUST represent the immutable record identity and the integer record ID as distinct types.
   It owns the shared types for record query scope, stored record details, per-record updates and filters on stored values.
-  It defines the positive duration type that the configuration schema and CLI MUST use to validate [obsolete pending retention](../behavior/config.md#obsolete-pending-retention), [command timeouts](../behavior/config.md#processor-definitions) and [`--older-than`](../behavior/cli.md#check-record-filters).
+  It defines the positive duration type that the configuration schema and CLI MUST use to validate [obsolete pending retention](../behavior/config.md#obsolete-pending-retention), [processor timeouts](../behavior/config.md#processor-definitions) and [`--older-than`](../behavior/cli.md#check-record-filters).
   It defines the [query fields](../behavior/cli.md#query-fields) and their values for both ordering and projection.
   It validates each check's references to relations, other checks, and file selectors.
   It resolves a requested mode across the supplied checks.
@@ -1009,7 +1009,7 @@ The following modules are its direct children.
   When the caller requires current records, the module MUST treat IDs as ordinary filters on current records.
   For manual updates, the module MUST validate allowed statuses and return the changed record count only after success.
   For automatic updates, it MUST accept validated decisions for the current batch under the invocation's exclusive cache lock.
-  It MUST [verify command decisions](../behavior/processing.md#verifying-command-decisions) using file digests from `depmesh.filesets` and stored identities from `depmesh.storage`.
+  It MUST [verify command and Codex decisions](../behavior/processing.md#verifying-processor-decisions) using file digests from `depmesh.filesets` and stored identities from `depmesh.storage`.
   Both update paths MUST share report handling and submit only changed results together.
   [Filtered deletion](../behavior/check_records.md#deleting-records) MUST share record selection with queries and request the same current or obsolete records.
   For deletion limited to hidden records, the module MUST supply the complete set of configured check names to preserve.
@@ -1017,7 +1017,8 @@ The following modules are its direct children.
   The module MUST remain independent of command invocation, output and database representation.
 - `depmesh.processing` owns [scheduling](../behavior/processing.md#scheduling), work bounds, batch selection, processor execution and processing outcomes.
   It MUST use the active check definitions from `depmesh.workspace` and the processor definitions from `depmesh.checks`.
-  It MUST run [command processors](../behavior/processing.md#command-processors), enforce timeouts and validate the complete response against the dispatched records and allowed outputs.
+  It MUST run [external processors](../behavior/processing.md#external-processors), enforce timeouts and validate each complete response against the dispatched records and allowed outputs.
+  It owns the [command exchange](../behavior/processing.md#command-processors) and the [Codex prompt, batch schema and final message](../behavior/processing.md#codex-processors).
   It MUST remain independent of storage, CLI invocation and output projection.
   A single coordinator MUST enforce the concurrency limit and work bounds across all selected checks.
   It MUST obtain the processing frontier and commit each batch through `depmesh.check_records`.

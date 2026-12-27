@@ -509,9 +509,10 @@ class TestCommandProcessor:
         with pytest.raises(pydantic.ValidationError):
             CommandProcessor.model_validate({**COMMAND, "command": command})
 
-    def test_model_validate__rejects_prompt(self) -> None:
+    @pytest.mark.parametrize("extra", [{"prompt": "Review."}, {"model": "small"}, {"reasoning_effort": "high"}])
+    def test_model_validate__rejects_codex_settings(self, extra: dict[str, object]) -> None:
         with pytest.raises(pydantic.ValidationError):
-            CommandProcessor.model_validate({**COMMAND, "prompt": "Review."})
+            CommandProcessor.model_validate({**COMMAND, **extra})
 
 
 class TestCodexProcessor:
@@ -521,14 +522,34 @@ class TestCodexProcessor:
 
         assert processor.kind == ProcessorKind.codex
         assert processor.prompt == prompt
+        assert processor.model is None
+        assert processor.reasoning_effort is None
+        assert processor.timeout is None
+
+    def test_model_validate__preserves_model_and_effort_and_parses_batch_timeout(self) -> None:
+        processor = CodexProcessor.model_validate(
+            {**CODEX, "model": "custom/model", "reasoning_effort": "future level", "timeout": "1m0.5s"}
+        )
+
+        assert (processor.model, processor.reasoning_effort) == ("custom/model", "future level")
+        assert processor.timeout == timedelta(seconds=60.5)
+
+    @pytest.mark.parametrize("setting", ["model", "reasoning_effort"])
+    @pytest.mark.parametrize("value", ["", " \t\n", 1, b"raw"])
+    def test_model_validate__requires_nonblank_text_for_codex_options(self, setting: str, value: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CodexProcessor.model_validate({**CODEX, setting: value})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == (setting,)
 
     @pytest.mark.parametrize("prompt", ["", b"raw", 42, None])
     def test_model_validate__requires_a_nonempty_string_prompt(self, prompt: object) -> None:
         with pytest.raises(pydantic.ValidationError):
             CodexProcessor.model_validate({**CODEX, "prompt": prompt})
 
-    @pytest.mark.parametrize("extra", [{"command": ["tool"]}, {"timeout": "1s"}])
-    def test_model_validate__rejects_command_fields(self, extra: dict[str, object]) -> None:
+    @pytest.mark.parametrize("extra", [{"command": ["tool"]}, {"timeout": "0s"}, {"timeout": 1}, {"role": "reviewer"}])
+    def test_model_validate__rejects_invalid_settings(self, extra: dict[str, object]) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
             CodexProcessor.model_validate({**CODEX, **extra})
 
@@ -556,7 +577,16 @@ class TestConstantProcessor:
         (error,) = caught.value.errors()
         assert error["loc"] == ("output",)
 
-    @pytest.mark.parametrize("extra", [{"command": ["tool"]}, {"prompt": "Review."}, {"timeout": "1s"}])
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            {"command": ["tool"]},
+            {"prompt": "Review."},
+            {"timeout": "1s"},
+            {"model": "small"},
+            {"reasoning_effort": "high"},
+        ],
+    )
     def test_model_validate__rejects_other_processor_fields(self, extra: dict[str, object]) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
             ConstantProcessor.model_validate({**CONSTANT, **extra})

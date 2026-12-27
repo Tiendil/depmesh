@@ -398,19 +398,18 @@ Automation output MUST include the generated `id`, null `content` and the follow
 {"batches":2,"content":null,"dispatches":3,"id":"<id-1>","outcome":"limited","record_ids":[],"records_processed":2,"type":"check_process"}
 ```
 
-The [command processor protocol](./processing.md#command-processors) MUST remain separate from CLI input and output, including when `--files-from -` supplies the selection.
+The [command and Codex exchanges](./processing.md#external-processors) MUST remain separate from CLI input and output, including when `--files-from -` supplies the selection.
 Processor failures MUST produce environment errors with `check`, `processor` and the first `record_id` in the batch.
 Each error MUST include the following additional fields for its code.
 
-- `unsupported_processor` — `processor_kind`.
-- `processor_start_failed` and `invalid_processor_response` — `reason`.
+- `processor_start_failed`, `processor_io_failed`, `invalid_processor_response` and `assessment_failed` — `reason`.
 - `processor_failed` — `returncode` and `stderr`.
 - `processor_timed_out` — `timeout`.
 
-To keep `stderr` metadata on one line, Depmesh MUST encode the decoded text as a JSON string literal if it contains nonprintable characters or begins with a double quote.
-Otherwise it MUST use the decoded text unchanged.
+To keep `stderr` and `reason` metadata on one line, Depmesh MUST encode the text as a JSON string literal if it contains nonprintable characters or begins with a double quote.
+Otherwise it MUST use the text unchanged.
 
-For [stale decisions](./processing.md#verifying-command-decisions), the command MUST report `stale_record` with the affected `record_id` for each skipped decision.
+For [stale decisions](./processing.md#verifying-processor-decisions), the command MUST report `stale_record` with the affected `record_id` for each skipped decision.
 The diagnostic MUST explain that decisions for matching records were saved and advise rescanning in the same context.
 The command MUST wait for active batches to finish before reporting a stop or failure.
 It MUST report all batch failures in [dispatch order](./processing.md#execution-and-resumption).

@@ -43,7 +43,8 @@ Usage MUST describe:
 - how `--jobs` limits concurrent batches, when newly eligible records can start and how work bounds apply to active batches.
 - how completion order can affect work before a stop, which results are saved and how concurrent failures are reported.
 - how to interpret processing outcomes and counts, inspect the reported IDs and resume from committed batches.
-- how to distinguish a rejected command batch from skipped decisions for stale records and when to scan again.
+- how to pause before independent Codex review and resume with the stored report.
+- how to distinguish a rejected batch, including a Codex assessment failure, from skipped decisions for stale records and when to scan again.
 - how to distinguish scan scope from invalidation across configured checks.
 - how scans retain, reactivate and clean up obsolete pending records, including how to interpret the removal count.
 - how to summarize current records across scans, narrow the counts with record filters and interpret zero counts.
@@ -83,8 +84,9 @@ It MUST explain the following.
 - The project-wide [retention period](./config.md#obsolete-pending-retention), its default, duration syntax and effect on late results.
 - How to describe statuses in declaration order, list final statuses and distinguish `pending` from results that need further assessment.
 - How to declare [processors](./config.md#processor-definitions) of each kind, specify batching and validate automatic transitions without running processors.
-- Which processors can run and how a `constant` processor changes stored results and reports without assessing files.
-- How to set an optional timeout per batch and exchange [command processor](./processing.md#command-processors) input and decisions, including report handling.
+- How a `constant` processor changes stored results and reports without assessing files.
+- How to set a timeout per batch for either external processor and exchange [command processor](./processing.md#command-processors) input and decisions, including report handling.
+- How to configure [Codex processors](./processing.md#codex-processors) for assessment and independent review, including execution requirements, prompt context, model and reasoning settings, schema enforcement and report handling.
 - How to name prerequisite checks and when a prerequisite declares precedence between assessments.
 - How to define modes for a check, select files, and declare a `default` mode.
 - When a check provides an implicit `default` mode.

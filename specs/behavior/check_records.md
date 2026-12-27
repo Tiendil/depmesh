@@ -287,7 +287,7 @@ An absent, hidden or obsolete ID MUST match nothing without preventing other mat
 The update MUST succeed with zero changes if no IDs match.
 
 Manual updates MUST remain independent of finality and [automatic transitions](./config.md#automatic-transitions).
-An [automatic update](./processing.md#execution-and-resumption) MUST apply each decision to its own dispatched current record, excluding [stale records](./processing.md#verifying-command-decisions).
+An [automatic update](./processing.md#execution-and-resumption) MUST apply each decision to its own dispatched current record, excluding [stale records](./processing.md#verifying-processor-decisions).
 Decisions in one batch MAY assign different statuses and reports.
 Each batch is a separate update.
 
@@ -295,6 +295,7 @@ For either kind of update, each requested status MUST belong to the [configured 
 A disallowed status MUST fail the entire update.
 When assigning a result, a supplied report MUST replace that record's report, including when the supplied text is empty.
 Omitting the report MUST preserve each record's own report, even when the status changes.
+A [Codex decision](./processing.md#codex-processors) with a `null` report MUST have the same effect as omitting the report.
 A queued record MUST leave the queue when it receives a result.
 Replacing a result MUST NOT retain the previous result for the same record.
 

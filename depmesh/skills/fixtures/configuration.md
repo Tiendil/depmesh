@@ -263,7 +263,7 @@ Choose the context on each `checks` command with `--context TEXT`. Contexts need
 
 ### Declare Processors
 
-Depmesh validates processor definitions when it loads the configuration. Use `depmesh -p llm relations` to check the configuration without accessing records. Only `checks process` runs processors. It supports `constant` and `command`.
+Depmesh validates processor definitions when it loads the configuration. Use `depmesh -p llm relations` to check the configuration without accessing records. Only `checks process` runs processors. It supports `constant`, `command` and `codex`.
 
 For a separate debugging example, add this check to the opening configuration. It advances records in batches without assessing files or launching a checker.
 
@@ -311,7 +311,7 @@ input = ["suspected"]
 output = ["consistent", "inconsistent", "needs_decision"]
 ```
 
-Choose names within each check. Use only the settings for the selected kind. Depmesh also accepts `kind = "codex"` with a required nonempty `prompt` in place of `command`. Selecting a Codex processor for execution fails with `unsupported_processor`.
+Choose names within each check. Use only the settings for the selected kind. For either `command` or `codex`, set `timeout` to a positive duration such as `"5m"` to limit each batch. Omit it for unlimited time. On timeout, Depmesh stops the process it started. If the executable launches child processes, they may continue running.
 
 Each `input` and `output` list needs at least one declared status, with no repeats. The example assigns `pending` to `validate` and `suspected` to `review`. Each input has at most one processor. Both processors can produce `consistent`. Final statuses cannot be inputs. Here `needs_decision` is unfinished and has no processor.
 
@@ -321,7 +321,7 @@ By default, `batch_by = "pair"` means one record. Within a check and processor o
 
 ### Write a Command Processor
 
-Put the executable name or path first in `command` and supply each argument as a separate string. Depmesh starts the program once per batch in the configuration root without a shell. Set `timeout` to a positive duration such as `"5m"` to limit each batch. Omit it for unlimited time.
+Put the executable name or path first in `command` and supply each argument as a separate string. Depmesh starts the program once per batch in the configuration root without a shell.
 
 The parent `checks process` holds the cache lock while the command runs. Use the records from standard input. Nested record commands using the same cache can time out waiting for the lock.
 
@@ -340,6 +340,47 @@ Write one UTF-8 JSON object per line to standard output in any order. Send diagn
 ```
 
 Exit with code zero to submit the batch. Depmesh checks both files against the stored versions after receiving a valid response. Keep files stable during assessment. A change reverted before this check goes undetected.
+
+### Assess and Review With Codex
+
+To use Codex for both stages, replace the two `incremental_consistency` processor tables above with these. This example assumes a Git project with `main` as the comparison branch.
+
+```toml
+[checks.incremental_consistency.processors.validate]
+kind = "codex"
+input = ["pending"]
+output = ["consistent", "suspected"]
+batch_by = "source"
+max_batch_size = 5
+timeout = "30m"
+prompt = """
+Read the source specification. For each target, inspect the changes since
+the merge base of main and HEAD, including working tree edits.
+Report each suspected new contradiction with the requirement and the changed lines.
+"""
+
+[checks.incremental_consistency.processors.review]
+kind = "codex"
+input = ["suspected"]
+output = ["consistent", "inconsistent", "needs_decision"]
+reasoning_effort = "medium"
+timeout = "30m"
+prompt = """
+Independently verify the saved report against the specification and target.
+Check whether the change since the merge base of main and HEAD introduced
+the contradiction. Explain the evidence or identify the decision needed.
+"""
+```
+
+Make sure an authenticated `codex` is on `PATH` where Depmesh runs. Each batch starts a fresh, read-only, ephemeral `codex exec` session in the configuration root. Set `model` and `reasoning_effort` to values supported by your Codex CLI, or omit either to use its default.
+
+Give each processor a nonempty `prompt`. Depmesh passes it literally and adds the check and canonical relation descriptions, record IDs, paths, file states, current statuses, prior reports and descriptions of current and allowed output statuses. Use this information directly. Nested record commands can time out on the parent's cache lock.
+
+Depmesh supplies a JSON Schema for each batch and checks the final message against the dispatched IDs and allowed statuses. For large groups, use `max_batch_size` to keep the total number of IDs and output statuses within the [Structured Outputs enum limit](https://developers.openai.com/api/docs/guides/structured-outputs/#limitations-on-enum-size).
+
+Each decision includes a report string to replace the saved text or `null` to preserve it. Returning to `pending` requires `null` and clears the report. An inability to assess even one pair leaves the whole batch unchanged.
+
+The reviewer receives the saved report in its own session. For the stop and resume commands, see `depmesh -p llm skill usage`. Use a new context if the comparison base or criteria change and earlier results should stay separate.
 
 ### Keep Pending Records for Late Results
 

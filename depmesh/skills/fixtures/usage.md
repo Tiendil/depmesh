@@ -275,7 +275,7 @@ The pending frontier now contains `guide.md → app.py`. Adding `--status skippe
 
 ## Process Check Records
 
-`checks process` advances current records from earlier scans. Run `checks scan` first to pick up changed files. A `constant` processor assigns a status without assessing the files. A `command` processor runs an external program that can return a different status and report for each record. Omitted reports are preserved unless the record returns to `pending`.
+`checks process` advances current records from earlier scans. Run `checks scan` first to pick up changed files. A `constant` processor assigns a status without assessing the files. A `command` processor runs an external program. A `codex` processor starts a fresh read-only session per batch and needs an authenticated `codex` on `PATH` where Depmesh runs. Both external processors can return a different status and report per record.
 
 This example uses the two-stage `bootstrap` check from `depmesh -p llm skill configuration` in a separate context.
 
@@ -317,22 +317,24 @@ depmesh -p llm checks query --context debug --record 17
 depmesh -p llm checks process --context debug --check bootstrap --all
 ```
 
-### Review Command Results and Resume
+### Pause Before Independent Review and Resume
 
-With the `incremental_consistency` commands and `feature` mode from `depmesh -p llm skill configuration`, stop before a second command reviews suspected contradictions.
+With the `incremental_consistency` Codex processors and `feature` mode from `depmesh -p llm skill configuration`, stop before a second session reviews suspected contradictions. In the query, replace `17` with an ID from the stop result. Repeat `--record` for additional IDs.
 
 ```bash
 depmesh -p llm checks scan --context local --check incremental_consistency --mode feature
 depmesh -p llm checks process --context local --check incremental_consistency --mode feature --all --jobs 4 --stop-on suspected
-depmesh -p llm checks query --context local --check incremental_consistency --mode feature --status suspected
+depmesh -p llm checks query --context local --check incremental_consistency --record 17 --status suspected
 depmesh -p llm checks process --context local --check incremental_consistency --mode feature --all
 ```
 
 Suppose 20 pending records share the same specification. Four batches of five can run at once. If the first batch to finish reports `suspected`, Depmesh starts no more batches. It waits for the other three and saves their valid results. If 18 records are now final and two are `suspected`, the last command reviews only those two, using their saved reports.
 
-With more work waiting, completion order can change how many batches start before the stop.
+Resuming without `--stop-on suspected` lets the reviewer run. Each review starts in a new session. A new report replaces the saved text. A null Codex report or an omitted command report preserves it unless the record returns to `pending`. With more work waiting, completion order can change how many batches start before the stop.
 
-If a command cannot start, times out, exits unsuccessfully or returns an invalid response, its entire batch stays unchanged. Selecting a `codex` processor also fails. On any failure, Depmesh dispatches no further batches and still saves valid results from active batches. It reports all failures in batch dispatch order, even if another batch reached a stopping status. Query the same context to inspect saved results.
+If either external processor cannot start, times out, exits unsuccessfully or returns an invalid response, its entire batch stays unchanged. An `assessment_failed` error means Codex could not assess the batch. Check the reason and retry in the same context. A failed review leaves the suspected result and its report available for retry.
+
+On any failure, Depmesh dispatches no further batches and still saves valid results from active batches. It reports all failures in batch dispatch order, even if another batch reached a stopping status. Query the same context to inspect saved results.
 
 On `stale_record`, one or both files differed from the scan when Depmesh checked the response. Depmesh skipped each reported ID, saved the other decisions and stopped. Repeat the scan in the same context with a mode that covers the affected files, then resume processing.
 

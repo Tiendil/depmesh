@@ -191,10 +191,15 @@ Each processor MUST declare one of the following values for `kind` and supply on
 
 - `constant` requires exactly one status in `output` and accepts no additional settings.
 - `command` requires `command`, an argument array following the [file selector command constraints](#file-selectors).
-  It MAY specify `timeout` as a positive duration string such as `"5m"`, using the [retention duration rules](#obsolete-pending-retention).
-  This limit MUST apply separately to each [command invocation](./processing.md#command-processors).
-  Omitting `timeout` MUST allow unlimited execution time.
 - `codex` requires `prompt`, a nonempty string whose exact text Depmesh MUST preserve.
+  It MAY specify `model` and `reasoning_effort` independently.
+  Each supplied value MUST be a string containing at least one non-whitespace character.
+  Depmesh MUST pass each value unchanged to [Codex](./processing.md#codex-processors) and leave omitted settings at their Codex defaults.
+  Codex determines which models and reasoning levels it supports.
+
+Both `command` and `codex` MAY specify `timeout` as a positive duration string such as `"5m"`, using the [retention duration rules](#obsolete-pending-retention).
+The limit MUST apply separately to each batch.
+Omitting `timeout` MUST allow unlimited execution time.
 
 The optional `batch_by` policy MUST be one of the following values.
 Grouping refers to records of the same check and processor on one frontier.

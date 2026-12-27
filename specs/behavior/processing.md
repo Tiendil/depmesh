@@ -114,23 +114,31 @@ It MUST respect the configured [batch size and grouping](./config.md#processor-d
 ### Execution and resumption
 
 A `constant` processor MUST assign its sole output status to each record without assessing files, starting a program or supplying a report.
-A `command` processor MUST supply one [decision](#command-processors) per record.
+Each [command](#command-processors) or [Codex](#codex-processors) assessment MUST supply one independent decision per record to succeed.
 For each finished batch, Depmesh MUST commit all eligible decisions together using the [result update rules](./check_records.md#recording-results).
 Each batch MUST commit independently of other batches, even when an earlier batch is still running.
 A later invocation MUST resume from the stored statuses and reports under the active check definitions.
 
-Selecting a `codex` processor for execution MUST fail with `unsupported_processor` before running it.
-Merely declaring such a processor or encountering it outside the selected batch MUST NOT cause this failure.
 Processor failures MUST identify the check, processor name and first record ID of the batch.
-An unsupported processor diagnostic MUST also identify its kind.
-Except for [stale records](#verifying-command-decisions), a failed batch MUST leave all its records unchanged.
+Except for [stale records](#verifying-processor-decisions), a failed batch MUST leave all its records unchanged.
 Depmesh MUST preserve successful commits and propagate all failures to the caller, even if a stopping status was reached.
 It MUST report batch failures in dispatch order and record failures within each batch in batch order.
 
+### External processors
+
+For both `command` and `codex`, Depmesh MUST run the executable directly once per batch in the configuration root.
+If the process cannot start, Depmesh MUST report `processor_start_failed` with the reason.
+On nonzero exit it MUST discard the response and report `processor_failed` with the exit code and standard error decoded as UTF-8, replacing invalid sequences with `U+FFFD`.
+If the [configured timeout](./config.md#processor-definitions) expires, Depmesh MUST terminate the process, discard the response and report `processor_timed_out` with the duration.
+
+Depmesh MUST validate the entire response before applying any decisions.
+Decisions MAY arrive in any order.
+Depmesh MUST reject missing, repeated or unexpected IDs, duplicate or unknown fields, invalid UTF-8 and malformed decisions with `invalid_processor_response`.
+The diagnostic MUST explain the failure.
+
 ### Command processors
 
-Depmesh MUST run the configured executable directly once per batch in the configuration root.
-It MUST pass the configured arguments unchanged without invoking a shell.
+Depmesh MUST pass the configured arguments unchanged without invoking a shell.
 It MUST exchange UTF-8 JSON Lines with the command independently of the caller's CLI protocol.
 Depmesh MUST send one object per record in batch order to standard input, terminate each line with LF and then close the stream.
 Each object MUST contain exactly these fields.
@@ -150,20 +158,48 @@ Each line MUST contain one JSON object with exactly the following required field
 - `report` MAY supply a string, including an empty one, for a status other than `pending`.
   The processor MUST omit `report` to preserve an existing report or to return a record to `pending`.
 
-Decisions MAY arrive in any order.
-Depmesh MUST validate the entire response before applying any decisions.
-It MUST reject missing, repeated or unexpected IDs, duplicate or unknown fields, blank lines, invalid UTF-8 and malformed decisions with `invalid_processor_response`.
-The diagnostic MUST explain the failure and identify the line when applicable, counting from one.
+Blank lines MUST fail response validation.
+The diagnostic MUST identify the line when applicable, counting from one.
 
-If the command cannot start, Depmesh MUST report `processor_start_failed` with the reason.
-On nonzero exit it MUST discard standard output and report `processor_failed` with the exit code and standard error decoded as UTF-8, replacing invalid sequences with `U+FFFD`.
-If the [configured timeout](./config.md#processor-definitions) expires, Depmesh MUST terminate the command, discard its output and report `processor_timed_out` with the duration.
+### Codex processors
 
-### Verifying command decisions
+Depmesh MUST start a fresh `codex exec` session for each batch with `--sandbox read-only` and `--ephemeral`.
+It MUST pass any configured `model` and `reasoning_effort` through `--model` and `--effort` respectively.
+Depmesh MUST send a UTF-8 prompt on standard input with the configured text unchanged and instructions to assess each pair independently.
+It MUST include the following batch data as JSON.
 
-After accepting the response and before saving any decisions, Depmesh MUST obtain [file digests](./config.md#file-digests) for both endpoints of every dispatched record, once per distinct path in the batch.
+- The check name, canonical relation ID and their respective descriptions, using `null` for absent descriptions.
+- The names and descriptions of the statuses present in the batch and, separately, those in the processor's `output`.
+- Each record in dispatch order with its ID, check name, canonical paths, observed file states, current status and exact report or `null`.
+
+Depmesh MUST supply a JSON Schema for the batch through `--output-schema`.
+The schema MUST require a single object with a `decisions` array and an `error` string or `null`.
+Each decision MUST require an integer `record_id` from this batch, a `status` from the declared outputs and a `report` that is a string or `null`.
+The schema MUST reject additional fields at both levels.
+Depmesh MUST use separate temporary schema and final message files per batch and clean them up after execution.
+It MUST read only the final message specified by `--output-last-message` after a successful exit.
+It MUST NOT retry without a schema or interpret standard output as a decision.
+
+Depmesh MUST validate the final UTF-8 JSON message independently of Codex.
+It MUST accept exactly the following two forms.
+
+- A completed assessment has `error` set to `null` and one decision per record.
+  A `null` report preserves the previous report when assigning a result.
+  A string replaces the report, including an empty string.
+  Returning to `pending` requires `null` and clears the previous result and report.
+- If Codex cannot assess even one record, it MUST return no decisions and give a nonblank reason in `error`.
+  Depmesh MUST reject the entire batch with `assessment_failed` and that reason.
+
+A missing final message or any other response MUST fail with `invalid_processor_response`.
+Other failures accessing temporary files MUST produce `processor_io_failed` with the reason.
+
+When a processor reviews another processor's result, Depmesh MUST pass the stored report even if a later invocation starts the review.
+
+### Verifying processor decisions
+
+After accepting a command or Codex response and before saving any decisions, Depmesh MUST obtain [file digests](./config.md#file-digests) for both endpoints of every dispatched record, once per distinct path in the batch.
 It MUST compare each observation with the corresponding value in the stored [record identity](./config.md#check-record-identity).
-The command MUST neither receive nor supply digests.
+Depmesh MUST NOT send digests to either processor or accept digests in a response.
 This comparison cannot detect a file edited and restored to its scanned contents before verification.
 
 A record is stale for this batch if either endpoint has become ineligible or differs from its stored value, including a change to or from a missing file.

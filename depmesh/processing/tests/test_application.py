@@ -22,7 +22,6 @@ from depmesh.checks.entities import (
     CheckReport,
     CheckStatus,
     CommandProcessor,
-    ProcessorKind,
     ProcessorName,
     RecordDetails,
     RecordId,
@@ -40,7 +39,8 @@ from depmesh.processing.application import (
     _same_group,
 )
 from depmesh.processing.entities import DispatchCount, JobCount, ProcessingLimits, ProcessingOutcome
-from depmesh.processing.errors import InvalidProcessorResponse, ProcessorFailed, UnsupportedProcessor
+from depmesh.processing.errors import InvalidProcessorResponse, ProcessorFailed
+from depmesh.processing.tests.helpers import fake_codex
 from depmesh.storage.errors import CheckDatabaseError
 from depmesh.storage.tests.helpers import read_records, seed_completed_result, storage_scope
 from depmesh.workspace import workspace
@@ -371,25 +371,52 @@ class TestProcess:
         assert (stored.id, stored.status, stored.report) == (record.id, "pending", None)
         assert stored.queued_at is not None
 
-    def test_unsupported_processor_fails_only_when_selected_and_keeps_earlier_batches(self) -> None:
+    def test_invalid_codex_review_preserves_all_earlier_decisions_and_reports(
+        self, project: PathInput, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         first, second = queue(("documentation", "@/a", "@/b"), ("documentation", "@/x", "@/y"))
+        fake_codex(
+            project,
+            monkeypatch,
+            """import json
+first, second = json.loads(prompt.splitlines()[-1])["records"]
+decision = dict(record_id=first["record_id"], status="passed", report="Replace.")
+write_text(response, json.dumps(dict(decisions=[decision], error=None)))
+""",
+        )
         with processors(review=REVIEW, decide={**DECIDE, "kind": "codex", "prompt": "Review."}):
             result = process(limits=ALL.replace(max_dispatches=DispatchCount(2))).unwrap()
             assert result.outcome == ProcessingOutcome.limited
             assert statuses() == {first.id: "review", second.id: "review"}
+            seed_completed_result(first.id, "review", "Original.")
+            seed_completed_result(second.id, "review", "Second.")
             before = read_records()
 
             failure = process(limits=ALL)
 
-        assert failure.unwrap_err() == [
-            UnsupportedProcessor(
-                check=CheckName("documentation"),
-                processor=ProcessorName("decide"),
-                processor_kind=ProcessorKind.codex,
-                record_id=RecordId(first.id),
-            )
-        ]
+        assert failure.is_err(InvalidProcessorResponse)
         assert read_records() == before
+
+    def test_codex_verifies_live_files_before_saving_only_fresh_decisions(
+        self, project: PathInput, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stale, fresh = queue(("documentation", "@/a", "@/b"), ("documentation", "@/x", "@/y"))
+        fake_codex(
+            project,
+            monkeypatch,
+            """import json
+records = json.loads(prompt.splitlines()[-1])["records"]
+decisions = [dict(record_id=row["record_id"], status="passed", report=None) for row in records]
+write_text(response, json.dumps(dict(decisions=decisions, error=None)))
+write_text("b", "")
+""",
+        )
+        with processors(assess={**FINISH, "kind": "codex", "prompt": "Assess."}):
+            result = process(limits=ALL)
+
+        assert result.unwrap_err() == [StaleRecord(record_id=RecordId(stale.id))]
+        assert stale in read_records()
+        assert statuses()[fresh.id] == "passed"
 
     def test_command_can_requeue_and_complete_records_in_one_batch(self) -> None:
         retry, finish = queue(("documentation", "@/a", "@/b"), ("documentation", "@/c", "@/d"))

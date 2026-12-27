@@ -67,6 +67,7 @@ from depmesh.cli.errors import FileListReadFailed, ReportReadFailed
 from depmesh.core import errors as core_errors
 from depmesh.discovery import errors as discovery_errors
 from depmesh.domain.entities import RelationId
+from depmesh.processing.tests.helpers import fake_codex
 from depmesh.runtime import commands
 from depmesh.skills.entities import SkillDocument
 from depmesh.storage import Storage, known_pairs, record_context, storage
@@ -3043,26 +3044,95 @@ Path("tests/test_b.py").write_text("changed")
         (replacement,) = check_payloads(command_processors, "query", *args, "--status", "pending")
         assert replacement["record_id"] != stale["record_id"]
 
-    def test_unsupported_processor_reports_an_error_without_a_success_summary(
-        self, tmp_path: Path, scanned: list[str]
-    ) -> None:
+    def test_process_help_explains_codex_requirements(self) -> None:
+        result = CliRunner().invoke(app, ["checks", "process", "--help"])
+
+        assert result.exit_code == 0
+        help_text = " ".join(result.stdout.split())
+        assert all(fragment in help_text for fragment in ("Codex", "read-only", "codex on PATH", "timeout"))
+
+    @pytest.fixture
+    def codex_processors(self, tmp_path: Path, scanned: list[str]) -> list[str]:
         path = tmp_path / "depmesh.toml"
-        with path.open("a", encoding="utf-8") as config:
-            config.write(
-                '\nprocessors.run = {kind = "codex", prompt = "Check", input = ["pending"], output = ["passed"]}\n'
-            )
-        before = check_payloads(scanned, "query", "--check", "review")
-        args = [*scanned, "-p", "automation", "checks", "process", "--context", "test", "--all"]
+        custom = """statuses = { pending = "No result.", suspected = "Review needed.", passed = "OK." }
+final_statuses = ["passed"]
+processors.validate.kind = "codex"
+processors.validate.input = ["pending"]
+processors.validate.output = ["passed", "suspected"]
+processors.validate.batch_by = "frontier"
+processors.validate.prompt = "Compare the tests with their sources."
+processors.validate.model = "validator"
+processors.review.kind = "codex"
+processors.review.input = ["suspected"]
+processors.review.output = ["passed"]
+processors.review.prompt = "Review the evidence independently."
+processors.review.model = "reviewer"
+processors.review.reasoning_effort = "high"
+"""
+        path.write_text(path.read_text().replace(CHECK_STATUSES, custom, 1))
+        return scanned
+
+    def test_codex_stops_on_a_candidate_then_resumes_only_that_record_with_its_report(
+        self, tmp_path: Path, codex_processors: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake_codex(
+            tmp_path,
+            monkeypatch,
+            r"""import json
+records = json.loads(prompt.splitlines()[-1])["records"]
+if "--model=validator" in args:
+    assert "Compare the tests with their sources." in prompt
+    first, second = records
+    decisions = [
+        dict(record_id=second["record_id"], status="suspected", report="Résumé\nCheck b.py."),
+        dict(record_id=first["record_id"], status="passed", report=None),
+    ]
+else:
+    assert "--model=reviewer" in args and "--effort=high" in args
+    assert "Review the evidence independently." in prompt
+    (record,) = records
+    assert record["status"] == "suspected"
+    assert record["report"] == "Résumé\nCheck b.py."
+    decisions = [dict(record_id=record["record_id"], status="passed", report=None)]
+write_text(response, json.dumps(dict(decisions=decisions, error=None)))
+""",
+        )
+        args = ["--check", "audit"]
+        first, second = check_payloads(codex_processors, "query", *args)
+
+        (stopped,) = check_payloads(codex_processors, "process", *args, "--all", "--stop-on", "suspected")
+
+        assert stopped["outcome"] == "stopped"
+        assert stopped["record_ids"] == [second["record_id"]]
+        assert (stopped["dispatches"], stopped["batches"]) == (2, 1)
+        candidate = {**second, "status": "suspected", "report": "Résumé\nCheck b.py."}
+        assert check_payloads(codex_processors, "query", *args, "--status", "suspected") == [candidate]
+
+        (resumed,) = check_payloads(codex_processors, "process", *args, "--all")
+
+        assert resumed["outcome"] == "completed"
+        assert (resumed["records_processed"], resumed["dispatches"], resumed["batches"]) == (1, 1, 1)
+        assert check_payloads(codex_processors, "query", *args, "--order-by", "record_id") == [
+            {**first, "status": "passed"},
+            {**candidate, "status": "passed"},
+        ]
+
+    def test_codex_assessment_failure_reports_an_error_without_a_success_summary(
+        self, tmp_path: Path, codex_processors: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake_codex(tmp_path, monkeypatch, """write_text(response, '{"decisions":[],"error":"Missing evidence."}')""")
+        before = check_payloads(codex_processors, "query", "--check", "audit")
+        args = [*codex_processors, "-p", "automation", "checks", "process", "--context", "test", "--all"]
 
         result = CliRunner().invoke(app, args)
 
         assert result.exit_code == 3
         assert not result.stderr
         (error,) = cell_payloads(json_lines(result.stdout))
-        assert (error["type"], error["code"]) == ("error", "unsupported_processor")
-        assert (error["check"], error["processor"], error["processor_kind"]) == ("review", "run", "codex")
+        assert (error["type"], error["code"]) == ("error", "assessment_failed")
+        assert (error["check"], error["processor"], error["reason"]) == ("audit", "validate", "Missing evidence.")
         assert error["record_id"] == before[0]["record_id"]
-        assert check_payloads(scanned, "query", "--check", "review") == before
+        assert check_payloads(codex_processors, "query", "--check", "audit") == before
 
 
 class TestSummarizeChecks:

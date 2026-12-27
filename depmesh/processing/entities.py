@@ -37,18 +37,48 @@ class ProcessingResult(BaseEntity):
     record_ids: tuple[RecordId, ...]
 
 
-class CommandDecision(BaseEntity):
-    """One external decision. Only omission can request preservation of a report."""
+class ProcessorDecision(BaseEntity):
+    """One decision from an external assessment."""
 
     record_id: Annotated[RecordId, pydantic.Field(strict=True, gt=0)]
     status: CheckStatus
+    report: CheckReport | None
+
+    @pydantic.model_validator(mode="after")
+    def validate_pending(self) -> Self:
+        if self.status == PENDING and self.report is not None:
+            raise ValueError("a pending record cannot carry a report")
+        return self
+
+    @pydantic.field_validator("report")
+    @classmethod
+    def validate_report_text(cls, value: CheckReport | None) -> CheckReport | None:
+        if value is not None:
+            # Escaped unpaired surrogates survive JSON decoding but cannot be stored as UTF-8.
+            value.encode("utf-8")
+        return value
+
+
+class CommandDecision(ProcessorDecision):
+    """Only omission can request preservation of a report in JSON Lines."""
+
     report: CheckReport | None = None
 
     @pydantic.model_validator(mode="after")
     def validate_report(self) -> Self:
-        if "report" in self.model_fields_set:
-            if self.report is None:
-                raise ValueError("supply report as text or omit it")
-            if self.status == PENDING:
-                raise ValueError("omit report when returning to pending")
+        if "report" in self.model_fields_set and self.report is None:
+            raise ValueError("supply report as text or omit it")
+        return self
+
+
+class CodexResponse(BaseEntity):
+    decisions: list[ProcessorDecision]
+    error: str | None
+
+    @pydantic.model_validator(mode="after")
+    def validate_failure(self) -> Self:
+        if self.error is not None:
+            if not self.error.strip() or self.decisions:
+                raise ValueError("an assessment failure requires a reason and no decisions")
+            self.error.encode("utf-8")
         return self

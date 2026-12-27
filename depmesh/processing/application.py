@@ -24,6 +24,7 @@ from depmesh.checks.entities import (
     RecordUpdate,
 )
 from depmesh.domain.entities import RelationId
+from depmesh.processing.codex import run_codex
 from depmesh.processing.command import run_command
 from depmesh.processing.entities import (
     BatchCount,
@@ -32,7 +33,6 @@ from depmesh.processing.entities import (
     ProcessingOutcome,
     ProcessingResult,
 )
-from depmesh.processing.errors import UnsupportedProcessor
 from depmesh.workspace import workspace
 
 type _Decisions = dict[RecordId, RecordUpdate]
@@ -126,7 +126,9 @@ def _finish_batches(active: _ActiveBatches, *, drain: bool) -> Result[None]:
             if decisions.is_err():
                 failures[index] = decisions.unwrap_err()
                 continue
-            saved = apply_decisions(batch, decisions.unwrap(), verify_files=isinstance(processor, CommandProcessor))
+            saved = apply_decisions(
+                batch, decisions.unwrap(), verify_files=not isinstance(processor, ConstantProcessor)
+            )
             if saved.is_err():
                 failures[index] = saved.unwrap_err()
         if not drain and not failures:
@@ -195,10 +197,4 @@ def _dispatch(processor: ProcessorDefinition, batch: Sequence[RecordDetails]) ->
     if isinstance(processor, CommandProcessor):
         return run_command(name, processor, batch)
 
-    return Err(
-        [
-            UnsupportedProcessor(
-                check=first.check, processor=name, processor_kind=processor.kind, record_id=first.record_id
-            )
-        ]
-    )
+    return run_codex(name, processor, batch)

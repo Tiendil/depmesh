@@ -309,9 +309,16 @@ class CommandProcessor(_Processor):
     timeout: PositiveDuration | None = None
 
 
+CodexModel = NewType("CodexModel", str)
+ReasoningEffort = NewType("ReasoningEffort", str)
+
+
 class CodexProcessor(_Processor):
     kind: Literal[ProcessorKind.codex]
     prompt: ProcessorPrompt
+    model: Annotated[CodexModel, pydantic.StringConstraints(strict=True, pattern=r"\S")] | None = None
+    reasoning_effort: Annotated[ReasoningEffort, pydantic.StringConstraints(strict=True, pattern=r"\S")] | None = None
+    timeout: PositiveDuration | None = None
 
 
 class ConstantProcessor(_Processor):

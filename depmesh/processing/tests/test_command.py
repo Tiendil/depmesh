@@ -1,29 +1,14 @@
 import json
-import subprocess  # noqa: S404
 import sys
 from datetime import timedelta
 
 import pytest
-from llm_tool_cli.paths import PathInput, ProjectPathId
-from pytest_mock import MockerFixture
+from llm_tool_cli.paths import PathInput
 
-from depmesh.checks.entities import (
-    CheckName,
-    CheckReport,
-    CheckStatus,
-    CommandProcessor,
-    ProcessorName,
-    RecordDetails,
-    RecordId,
-)
-from depmesh.domain.entities import FileState
-from depmesh.processing.command import _communicate, _parse_response, _unique_fields, run_command
-from depmesh.processing.errors import (
-    InvalidProcessorResponse,
-    ProcessorFailed,
-    ProcessorStartFailed,
-    ProcessorTimedOut,
-)
+from depmesh.checks.entities import CommandProcessor, ProcessorName
+from depmesh.processing.command import _parse_response, run_command
+from depmesh.processing.errors import InvalidProcessorResponse, ProcessorTimedOut
+from depmesh.processing.tests.make import review_batch
 from depmesh.workspace.tests.fixtures import project, workspace_scope
 
 __all__ = ["project", "workspace_scope"]
@@ -32,18 +17,7 @@ NAME = ProcessorName("assess")
 PROCESSOR = CommandProcessor.model_validate(
     {"kind": "command", "command": ["./missing"], "input": ["review"], "output": ["passed", "pending"]}
 )
-FIRST = RecordDetails(
-    record_id=RecordId(7),
-    check=CheckName("review"),
-    source=ProjectPathId("@/src/é.py"),
-    source_state=FileState.missing,
-    target=ProjectPathId("@/README.md"),
-    target_state=FileState.present,
-    status=CheckStatus("review"),
-    report=CheckReport("Check.\n"),
-)
-SECOND = FIRST.replace(record_id=RecordId(3), source=ProjectPathId("@/src/module.py"), report=None)
-BATCH = (FIRST, SECOND)
+BATCH = review_batch()
 
 
 @pytest.mark.usefixtures("workspace_scope")
@@ -81,26 +55,6 @@ print('{"record_id":7,"status":"pending"}')
             for row in BATCH
         ]
 
-    @pytest.mark.parametrize("program", ["./missing", "invalid\x00path"])
-    def test_reports_start_failure(self, program: str) -> None:
-        processor = PROCESSOR.replace(command=(program,))
-
-        (error,) = run_command(NAME, processor, BATCH).unwrap_err()
-
-        assert isinstance(error, ProcessorStartFailed)
-        assert (error.check, error.processor, error.record_id) == ("review", "assess", 7)
-        assert error.reason
-
-    def test_nonzero_exit_precedes_response_errors_and_reports_stderr(self) -> None:
-        script = "import sys\nprint('invalid')\nprint('échec', file=sys.stderr, end='')\nraise SystemExit(7)"
-        processor = PROCESSOR.replace(command=(sys.executable, "-c", script))
-
-        (error,) = run_command(NAME, processor, BATCH).unwrap_err()
-
-        assert isinstance(error, ProcessorFailed)
-        assert (error.check, error.processor, error.record_id) == ("review", "assess", 7)
-        assert (error.returncode, error.stderr) == (7, "échec")
-
     def test_enforces_a_per_batch_timeout(self) -> None:
         processor = PROCESSOR.replace(
             command=(sys.executable, "-c", "import time\ntime.sleep(3)"), timeout=timedelta(milliseconds=50)
@@ -111,25 +65,6 @@ print('{"record_id":7,"status":"pending"}')
         assert isinstance(error, ProcessorTimedOut)
         assert error.timeout == timedelta(milliseconds=50)
         assert (error.check, error.processor, error.record_id) == ("review", "assess", 7)
-
-
-class TestCommunicate:
-    def test_continues_waiting_without_resending_the_request(self, mocker: MockerFixture) -> None:
-        mocker.patch("depmesh.processing.command._MAX_WAIT_SECONDS", 2)
-        process = mocker.Mock(spec=subprocess.Popen)
-        process.communicate.side_effect = [subprocess.TimeoutExpired("tool", 2), (b"output", b"diagnostic")]
-
-        assert _communicate(process, b"request", timedelta(seconds=3)) == (b"output", b"diagnostic")
-        assert process.communicate.call_args_list == [mocker.call(b"request", timeout=2), mocker.call(None, timeout=1)]
-
-
-class TestUniqueFields:
-    def test_preserves_fields_with_distinct_names(self) -> None:
-        assert _unique_fields([("Status", 1), ("status", 2)]) == {"Status": 1, "status": 2}
-
-    def test_rejects_repeated_names_even_when_the_values_match(self) -> None:
-        with pytest.raises(ValueError, match="duplicate"):
-            _unique_fields([("status", "passed"), ("status", "passed")])
 
 
 FIRST_LINE = b'{"record_id":7,"status":"passed"}\n'

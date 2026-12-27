@@ -13,6 +13,7 @@
 - Added `checks process` to advance current records through `constant` processors without assessing files. Supported work limits, stopping statuses and resumption from saved batches.
 - Added `command` processors with per-record JSON Lines decisions and optional timeouts per batch. Depmesh checked file versions on receipt, saved matching decisions and reported stale record IDs for rescanning.
 - Added `checks process --jobs N` to run up to N batches concurrently. Depmesh started newly eligible work as batches finished and saved valid results from active batches after a stop or failure.
+- Added `codex` execution with a fresh read-only session and a required JSON Schema per batch. Supported optional model, reasoning effort and timeout settings. Independent reviews resumed from saved reports.
 - Added optional `prerequisites` to check definitions and validated references to other checks during configuration loading.
 - Added the optional `file_selectors` table for declaring named commands without running them during configuration loading.
 - Added per-check modes with a file selector or `all` and a pair selection policy. Only checks without declared modes received an implicit `default`.
