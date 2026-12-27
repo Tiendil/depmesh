@@ -138,7 +138,7 @@ A change between current and obsolete MUST NOT count as a removal or creation on
 
 Record filters MUST select each matching [visible record](#visibility-and-currency) once, including records from earlier scans.
 Summaries and [automatic processing](./processing.md#scheduling) MUST select only current records.
-Result updates MUST select current records and, by default, allow [late results by record ID](#recording-results).
+Manual result updates MUST select current records and, by default, allow [late results by record ID](#recording-results).
 Queries and filtered deletions MUST select current records by default and only obsolete records when explicitly requested.
 An obsolete selection MAY match several records for the same check and canonical pair, each with a different record identity.
 Selection MUST NOT discover relation pairs, observe file versions or run checkers.
@@ -273,11 +273,11 @@ Omitting a field from the output MUST NOT prevent filtering or ordering by that 
 
 ## Recording results
 
-A result update MUST apply one requested status to all [selected records](#record-selection).
+A manual result update MUST apply one requested status and any supplied report to all [selected records](#record-selection).
 It MUST determine the matches using the stored values before the update.
 An update MUST preserve whether each record is current or obsolete.
 
-By default, an update MUST consider an obsolete record only when the caller explicitly supplies its record ID, the record is pending and the requested status is a result.
+By default, a manual update MUST consider an obsolete record only when the caller explicitly supplies its record ID, the record is pending and the requested status is a result.
 Every explicitly requested ID MUST identify a visible record eligible under these rules, even when other filters exclude it.
 An ineligible ID MUST fail the entire default update.
 
@@ -286,13 +286,14 @@ In that case, the update MUST select exactly the records a query of current reco
 An absent, hidden or obsolete ID MUST match nothing without preventing other matches.
 The update MUST succeed with zero changes if no IDs match.
 
-The requested status MUST belong to the [configured statuses](./config.md#status-definitions) of every check with a matching record.
-A disallowed status MUST fail the entire update.
 Manual updates MUST remain independent of finality and [automatic transitions](./config.md#automatic-transitions).
-An [automatic update](./processing.md#execution-and-resumption) MUST apply only to the current IDs dispatched in that batch.
+An [automatic update](./processing.md#execution-and-resumption) MUST apply each decision to its own dispatched current record, excluding [stale records](./processing.md#verifying-command-decisions).
+Decisions in one batch MAY assign different statuses and reports.
 Each batch is a separate update.
 
-When assigning a result, a supplied report MUST replace the report on every match, including when the supplied text is empty.
+For either kind of update, each requested status MUST belong to the [configured statuses](./config.md#status-definitions) of the record's check.
+A disallowed status MUST fail the entire update.
+When assigning a result, a supplied report MUST replace that record's report, including when the supplied text is empty.
 Omitting the report MUST preserve each record's own report, even when the status changes.
 A queued record MUST leave the queue when it receives a result.
 Replacing a result MUST NOT retain the previous result for the same record.

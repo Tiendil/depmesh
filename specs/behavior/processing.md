@@ -43,7 +43,7 @@ If `failed` is a stopping status, `(a, b)` instead appears with `stop` and still
 ## Scheduling
 
 A processing invocation MUST use the caller's selection and stopping statuses throughout.
-It MUST use current records from earlier scans without discovering pairs or refreshing file versions.
+It MUST use current records from earlier scans without discovering pairs or changing the stored file versions.
 It MUST compute the full processing frontier before the first batch and again after each committed batch.
 It MUST apply the following rules in order on every frontier.
 
@@ -91,13 +91,61 @@ It MUST respect the configured [batch size and grouping](./config.md#processor-d
 
 ### Execution and resumption
 
+Depmesh MUST execute one batch at a time.
 A `constant` processor MUST assign its sole output status to each record without assessing files, starting a program or supplying a report.
-Depmesh MUST commit the batch together using the [result update rules](./check_records.md#recording-results) for current records.
+A `command` processor MUST supply one [decision](#command-processors) per record.
+Depmesh MUST commit all eligible decisions together using the [result update rules](./check_records.md#recording-results).
 A later invocation MUST resume from the stored statuses and reports under the active check definitions.
 
-Selecting a `command` or `codex` processor for execution MUST fail with `unsupported_processor` before running it.
-The failure MUST identify the check, processor name, kind and first record ID of the batch.
+Selecting a `codex` processor for execution MUST fail with `unsupported_processor` before running it.
 Merely declaring such a processor or encountering it outside the selected batch MUST NOT cause this failure.
+Processor failures MUST identify the check, processor name and first record ID of the batch.
+An unsupported processor diagnostic MUST also identify its kind.
 Any failure MUST stop processing and propagate to the caller.
-The failed batch MUST leave its records unchanged.
+Except for [stale records](#verifying-command-decisions), a failed batch MUST leave all its records unchanged.
 Earlier committed batches MUST remain available.
+
+### Command processors
+
+Depmesh MUST run the configured executable directly once per batch in the configuration root.
+It MUST pass the configured arguments unchanged without invoking a shell.
+It MUST exchange UTF-8 JSON Lines with the command independently of the caller's CLI protocol.
+Depmesh MUST send one object per record in batch order to standard input, terminate each line with LF and then close the stream.
+Each object MUST contain exactly these fields.
+
+- `record_id` — the integer record ID.
+- `check` and `relation` — the check name and the canonical relation ID, even when the check uses the reverse ID.
+- `source` and `target` — normalized project paths in canonical order.
+- `source_state` and `target_state` — `present` or `missing` as observed by the scan.
+- `status` and `report` — the stored status and the exact report text, with `null` for an absent report.
+
+On exit code zero, Depmesh MUST read decisions only from standard output.
+It MUST accept LF or CRLF and an optional final line ending.
+Each line MUST contain one JSON object with exactly the following required fields and optional report.
+
+- `record_id` MUST be the integer ID of a dispatched record.
+- `status` MUST exactly match a status in the processor's `output`.
+- `report` MAY supply a string, including an empty one, for a status other than `pending`.
+  The processor MUST omit `report` to preserve an existing report or to return a record to `pending`.
+
+Decisions MAY arrive in any order.
+Depmesh MUST validate the entire response before applying any decisions.
+It MUST reject missing, repeated or unexpected IDs, duplicate or unknown fields, blank lines, invalid UTF-8 and malformed decisions with `invalid_processor_response`.
+The diagnostic MUST explain the failure and identify the line when applicable, counting from one.
+
+If the command cannot start, Depmesh MUST report `processor_start_failed` with the reason.
+On nonzero exit it MUST discard standard output and report `processor_failed` with the exit code and standard error decoded as UTF-8, replacing invalid sequences with `U+FFFD`.
+If the [configured timeout](./config.md#processor-definitions) expires, Depmesh MUST terminate the command, discard its output and report `processor_timed_out` with the duration.
+
+### Verifying command decisions
+
+After accepting the response and before saving any decisions, Depmesh MUST obtain [file digests](./config.md#file-digests) for both endpoints of every dispatched record, once per distinct path in the batch.
+It MUST compare each observation with the corresponding value in the stored [record identity](./config.md#check-record-identity).
+The command MUST neither receive nor supply digests.
+This comparison cannot detect a file edited and restored to its scanned contents before verification.
+
+A record is stale for this batch if either endpoint has become ineligible or differs from its stored value, including a change to or from a missing file.
+Depmesh MUST leave each stale record unchanged and save decisions for the remaining records together.
+It MUST then stop with one `stale_record` error per stale record in dispatch order, identifying its ID and recommending a new scan.
+Verification MUST NOT invalidate records, queue replacements or affect records outside this batch.
+If a digest read or comparison fails, Depmesh MUST propagate that failure without applying any decisions.

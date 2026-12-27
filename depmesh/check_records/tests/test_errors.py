@@ -1,7 +1,7 @@
 import pytest
 from llm_tool_cli.core.entities import ExitCode
 
-from depmesh.check_records.errors import RecordNotCurrent, StatusNotAllowed, UnknownRecordSelector
+from depmesh.check_records.errors import RecordNotCurrent, StaleRecord, StatusNotAllowed, UnknownRecordSelector
 from depmesh.checks.entities import CheckName, CheckStatus, FileSelectorName, RecordId
 
 
@@ -27,6 +27,18 @@ class TestRecordNotCurrent:
         assert record["record_id"] == 17
         assert "17" in error.format_message()
         assert error.ways_to_fix
+
+
+class TestStaleRecord:
+    def test_as_record__identifies_the_outdated_assessment_and_recommends_a_scan(self) -> None:
+        error = StaleRecord(record_id=RecordId(17))
+
+        record = error.as_record()
+        assert error.cli_exit_code == ExitCode.environment_error
+        assert (record["code"], record["record_id"]) == ("stale_record", 17)
+        assert "17" in error.format_message()
+        guidance = " ".join(error.ways_to_fix)
+        assert all(fragment in guidance for fragment in ("checks scan", "--context", "--mode"))
 
 
 class TestStatusNotAllowed:

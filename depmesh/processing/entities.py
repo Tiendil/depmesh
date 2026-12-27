@@ -1,10 +1,10 @@
 from enum import StrEnum
-from typing import Annotated, NewType
+from typing import Annotated, NewType, Self
 
 import pydantic
 from llm_tool_cli.core.entities import BaseEntity
 
-from depmesh.checks.entities import RecordCount, RecordId, RecordLimit
+from depmesh.checks.entities import PENDING, CheckReport, CheckStatus, RecordCount, RecordId, RecordLimit
 
 DispatchCount = NewType("DispatchCount", int)
 BatchCount = NewType("BatchCount", int)
@@ -33,3 +33,20 @@ class ProcessingResult(BaseEntity):
     dispatches: DispatchCount
     batches: BatchCount
     record_ids: tuple[RecordId, ...]
+
+
+class CommandDecision(BaseEntity):
+    """One external decision. Only omission can request preservation of a report."""
+
+    record_id: Annotated[RecordId, pydantic.Field(strict=True, gt=0)]
+    status: CheckStatus
+    report: CheckReport | None = None
+
+    @pydantic.model_validator(mode="after")
+    def validate_report(self) -> Self:
+        if "report" in self.model_fields_set:
+            if self.report is None:
+                raise ValueError("supply report as text or omit it")
+            if self.status == PENDING:
+                raise ValueError("omit report when returning to pending")
+        return self

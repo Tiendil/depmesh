@@ -94,6 +94,7 @@ An unchanged match MUST leave the mapping in place.
 The `check_reports` table MUST contain one row per result with a report, keyed by `record_id` and containing the text in `report`.
 Pending records MUST have no report.
 Storage MUST apply each supplied status and its resulting report to the existing record without creating or removing a current mapping.
+One transaction MUST support different statuses and reports by record ID, including requeuing some records while assigning results to others.
 Withdrawing a result MUST remove its report.
 Deleting a record MUST remove its mapping and any report.
 For [filtered deletion](../behavior/check_records.md#deleting-records), storage MUST distinguish current and obsolete records by the presence or absence of the mapping for that record ID.

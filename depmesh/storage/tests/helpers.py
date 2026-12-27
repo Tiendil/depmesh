@@ -72,4 +72,4 @@ def deactivate_records(*record_ids: int) -> None:
 def seed_completed_result(record_id: int, status: str, report: str | None) -> None:
     """Prepare a result, including one whose status the active configuration no longer accepts."""
     result = CheckReport(report) if report is not None else None
-    update_results(CheckStatus(status), {RecordId(record_id): result}).unwrap()
+    update_results({RecordId(record_id): (CheckStatus(status), result)}).unwrap()

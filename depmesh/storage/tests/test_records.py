@@ -28,6 +28,7 @@ from depmesh.checks.entities import (
     RecordId,
     RecordIdentity,
     RecordLimit,
+    RecordUpdate,
 )
 from depmesh.discovery.entities import RelationPair
 from depmesh.domain.entities import FileDigest, FileState
@@ -252,7 +253,7 @@ class TestDeleteObsoletePending:
         queue(FIRST, SECOND)
         reset, untouched = read_records()
         seed_completed_result(reset.id, "failed", "details")
-        update_results(PENDING, {RecordId(reset.id): None}).unwrap()
+        update_results({RecordId(reset.id): (PENDING, None)}).unwrap()
         deactivate_records(reset.id, untouched.id)
         _, updated = read_records()
         db = get_database().unwrap()
@@ -1249,7 +1250,7 @@ class TestUpdateResults:
             (other,) = record_details([REVIEW]).unwrap()
             seed_completed_result(other.record_id, "failed", "other")
 
-            update_results(status, {RecordId(original.id): report, other.record_id: report}).unwrap()
+            update_results({RecordId(original.id): (status, report), other.record_id: (status, report)}).unwrap()
 
         stored = {row.id: row for row in read_records()}
         assert stored[original.id] == original
@@ -1258,25 +1259,27 @@ class TestUpdateResults:
         assert (changed.queued_at is not None) == (status == PENDING)
 
     def test_empty_batch_leaves_storage_unopened(self) -> None:
-        update_results(PENDING, {}).unwrap()
+        update_results({}).unwrap()
 
         assert not database_path().exists()
 
     def test_persists_each_report_and_preserves_input_versions_and_creation_times(self) -> None:
         queue(FIRST, SECOND)
         first, second = read_records()
-        reports = {RecordId(first.id): CheckReport(""), RecordId(second.id): CheckReport(" first\nsecond\n")}
+        changes = {
+            RecordId(first.id): (CheckStatus(" needs review "), CheckReport("")),
+            RecordId(second.id): (CheckStatus("failed"), CheckReport(" first\nsecond\n")),
+        }
 
-        update_results(CheckStatus(" needs review "), reports).unwrap()
+        update_results(changes).unwrap()
 
         stored = {row.id: row for row in read_records()}
-        assert stored.keys() == reports.keys()
+        assert stored.keys() == changes.keys()
         for original in (first, second):
             row = stored[original.id]
             assert row.updated_at > original.updated_at
-            assert row == original._replace(
-                status=" needs review ", report=reports[RecordId(row.id)], updated_at=row.updated_at, queued_at=None
-            )
+            status, report = changes[RecordId(row.id)]
+            assert row == original._replace(status=status, report=report, updated_at=row.updated_at, queued_at=None)
 
     def test_replaces_a_report_and_advances_the_timestamp_even_if_the_clock_moves_back(
         self, mocker: MockerFixture
@@ -1287,7 +1290,7 @@ class TestUpdateResults:
         (before,) = read_records()
         mocker.patch("depmesh.storage.records.time.time_ns", return_value=(before.updated_at - 1) * 1000)
 
-        update_results(CheckStatus("failed"), {RecordId(before.id): CheckReport("new")}).unwrap()
+        update_results({RecordId(before.id): (CheckStatus("failed"), CheckReport("new"))}).unwrap()
 
         (after,) = read_records()
         assert after.updated_at > before.updated_at
@@ -1308,7 +1311,7 @@ class TestUpdateResults:
         survivors = [row for row in before.values() if row.status == PENDING]
         clock.return_value = (first.created_at - 1) * 1000
 
-        update_results(PENDING, {RecordId(second.id): None, RecordId(first.id): None}).unwrap()
+        update_results({RecordId(second.id): (PENDING, None), RecordId(first.id): (PENDING, None)}).unwrap()
 
         rows = {row.id: row for row in read_records()}
         assert [rows[row.id] for row in survivors] == survivors
@@ -1324,10 +1327,15 @@ class TestUpdateResults:
         assert [row.record_id for row in ordered] == [survivors[0].id, survivors[1].id, first.id, second.id]
 
     def test_rolls_back_results_reports_and_catalog_on_failure_and_can_retry(self) -> None:
-        queue(FIRST, SECOND)
+        queue(FIRST, SECOND, FIRST.replace(check=AUDIT))
+        first, second, reset = read_records()
+        seed_completed_result(reset.id, "failed", "old")
         before = read_records()
-        status = CheckStatus("waived")
-        reports = {RecordId(before[0].id): None, RecordId(before[1].id): CheckReport("details")}
+        changes: dict[RecordId, RecordUpdate] = {
+            RecordId(reset.id): (PENDING, None),
+            RecordId(first.id): (CheckStatus("waived"), None),
+            RecordId(second.id): (CheckStatus("reviewed"), CheckReport("details")),
+        }
         connection = get_database().unwrap().conn
         connection.set_authorizer(
             lambda action, table, *_: (
@@ -1337,7 +1345,7 @@ class TestUpdateResults:
             )
         )
         try:
-            result = update_results(status, reports)
+            result = update_results(changes)
         finally:
             connection.set_authorizer(None)
 
@@ -1346,13 +1354,13 @@ class TestUpdateResults:
         assert error.path == database_path()
         assert isinstance(error.cause, sqlite3.DatabaseError)
         assert read_records() == before
-        assert status not in get_catalog().ids
-        assert status not in get_catalog().words.values()
-        update_results(status, reports).unwrap()
-        assert {row.id: (row.status, row.report) for row in read_records()} == {
-            before[0].id: (status, None),
-            before[1].id: (status, "details"),
-        }
+        for status in ("waived", "reviewed"):
+            assert status not in get_catalog().ids
+            assert status not in get_catalog().words.values()
+        update_results(changes).unwrap()
+        rows = read_records()
+        assert {row.id: (row.status, row.report) for row in rows} == changes
+        assert [row.id for row in rows if row.queued_at is not None] == [reset.id]
 
 
 class TestEnqueue:

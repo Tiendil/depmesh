@@ -27,6 +27,7 @@ from depmesh.checks.entities import (
     RecordId,
     RecordIdentity,
     RecordLimit,
+    RecordUpdate,
 )
 from depmesh.discovery.entities import RelationPair
 from depmesh.domain.entities import FileDigest, FileState
@@ -542,44 +543,41 @@ def delete_records_except(checks: Collection[CheckName]) -> Result[RecordCount]:
     return _write(write)
 
 
-def update_results(status: CheckStatus, reports: Mapping[RecordId, CheckReport | None]) -> Result[None]:
-    """Apply the new status and final reports for the records that changed."""
-    if not reports:
+def update_results(changes: Mapping[RecordId, RecordUpdate]) -> Result[None]:
+    """Apply each changed record's status and final report in one transaction."""
+    if not changes:
         return Ok(None)
 
     def write(db: Database) -> None:
         # Restrict the entire batch once, including report writes keyed only by database-wide record ID.
         rows = db.execute(
             "SELECT id FROM check_records WHERE context_id = ? AND id IN (SELECT value FROM json_each(?))",
-            (_context_id(), json.dumps(list(reports))),
+            (_context_id(), json.dumps(list(changes))),
         )
-        selected = {key: reports[key] for (key,) in rows}
+        selected = {key: changes[key] for (key,) in rows}
         if not selected:
             return
-        status_id = _id_for(status)
         timestamp = time.time_ns() // 1000
-        queued_at = _queue_timestamp(db, timestamp) if status == PENDING else None
+        requeue = any(status == PENDING for status, _ in selected.values())
+        queued_at = _queue_timestamp(db, timestamp) if requeue else None
         db.conn.executemany(
             "UPDATE check_records SET status_id = ?, updated_at = max(updated_at + 1, ?) WHERE id = ?",
-            ((status_id, timestamp, record_id) for record_id in selected),
+            ((_id_for(status), timestamp, record_id) for record_id, (status, _) in selected.items()),
         )
-        db.execute(
-            """
-            UPDATE current_records SET queued_at = :queued_at
-            WHERE record_id IN (SELECT value FROM json_each(:records)) AND queued_at IS NOT :queued_at
-            """,
-            {"queued_at": queued_at, "records": json.dumps(list(selected))},
+        db.conn.executemany(
+            "UPDATE current_records SET queued_at = ?1 WHERE record_id = ?2 AND queued_at IS NOT ?1",
+            ((queued_at if status == PENDING else None, record_id) for record_id, (status, _) in selected.items()),
         )
         db.conn.executemany(
             "DELETE FROM check_reports WHERE record_id = ?",
-            ((record_id,) for record_id, report in selected.items() if report is None),
+            ((record_id,) for record_id, (_, report) in selected.items() if report is None),
         )
         db.conn.executemany(
             """
             INSERT INTO check_reports (record_id, report) VALUES (?, ?)
             ON CONFLICT (record_id) DO UPDATE SET report = excluded.report
             """,
-            ((record_id, report) for record_id, report in selected.items() if report is not None),
+            ((record_id, report) for record_id, (_, report) in selected.items() if report is not None),
         )
 
     return _write(write)

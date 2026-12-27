@@ -5,21 +5,23 @@ from typing import assert_never
 
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
-from depmesh.check_records import mark_records, processing_frontier
+from depmesh.check_records import apply_decisions, processing_frontier
 from depmesh.check_records.entities import FrontierAction
 from depmesh.checks.entities import (
     BatchPolicy,
     CheckName,
     CheckStatus,
+    CommandProcessor,
     ConstantProcessor,
     ProcessorDefinition,
     RecordCount,
     RecordDetails,
-    RecordFilters,
     RecordId,
     RecordSelection,
+    RecordUpdate,
 )
 from depmesh.domain.entities import RelationId
+from depmesh.processing.command import run_command
 from depmesh.processing.entities import (
     BatchCount,
     DispatchCount,
@@ -133,19 +135,22 @@ def _same_group(policy: BatchPolicy, first: RecordDetails, record: RecordDetails
 
 @unwrap_to_error
 def _dispatch(processor: ProcessorDefinition, batch: Sequence[RecordDetails]) -> Result[None]:
-    """Commit the selected batch together, preserving each existing report unless requeueing."""
-    if not isinstance(processor, ConstantProcessor):
-        first = batch[0]
-        check = workspace.get().checks[first.check]
-        name = next(name for name, definition in check.processors.items() if definition == processor)
-        return Err(
-            [
-                UnsupportedProcessor(
-                    check=first.check, processor=name, processor_kind=processor.kind, record_id=first.record_id
-                )
-            ]
-        )
+    """Validate the entire response before applying any decisions."""
+    if isinstance(processor, ConstantProcessor):
+        decisions: dict[RecordId, RecordUpdate] = {record.record_id: (processor.output[0], None) for record in batch}
+        return apply_decisions(batch, decisions, verify_files=False)
 
-    ids = frozenset(record.record_id for record in batch)
-    mark_records(processor.output[0], if_current=True, filters=RecordFilters(record_ids=ids)).unwrap()
-    return Ok(None)
+    first = batch[0]
+    check = workspace.get().checks[first.check]
+    name = next(name for name, definition in check.processors.items() if definition == processor)
+    if isinstance(processor, CommandProcessor):
+        decisions = run_command(name, processor, batch).unwrap()
+        return apply_decisions(batch, decisions, verify_files=True)
+
+    return Err(
+        [
+            UnsupportedProcessor(
+                check=first.check, processor=name, processor_kind=processor.kind, record_id=first.record_id
+            )
+        ]
+    )

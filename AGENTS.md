@@ -953,8 +953,8 @@ The following modules are its direct children.
   For a given status it MUST report whether the status is final and return the processor accepting it, or no processor.
   The module defines the type for the [check context](../behavior/check_records.md#check-contexts).
   It MUST represent the immutable record identity and the integer record ID as distinct types.
-  It owns the shared types for record query scope, stored record details and filters on stored values.
-  It defines the positive duration type that the configuration schema and CLI MUST use to validate [obsolete pending retention](../behavior/config.md#obsolete-pending-retention) and [`--older-than`](../behavior/cli.md#check-record-filters).
+  It owns the shared types for record query scope, stored record details, per-record updates and filters on stored values.
+  It defines the positive duration type that the configuration schema and CLI MUST use to validate [obsolete pending retention](../behavior/config.md#obsolete-pending-retention), [command timeouts](../behavior/config.md#processor-definitions) and [`--older-than`](../behavior/cli.md#check-record-filters).
   It defines the [query fields](../behavior/cli.md#query-fields) and their values for both ordering and projection.
   It validates each check's references to relations, other checks, and file selectors.
   It resolves a requested mode across the supplied checks.
@@ -983,7 +983,7 @@ The following modules are its direct children.
   It combines check and mode selection from `depmesh.workspace` with file selection from `depmesh.checks` independently of pair discovery.
   For [direct file selection](../behavior/check_records.md#direct-file-selection), it validates requested selector names and supplies one selection and policy across the participating checks.
   It MUST resolve selections before requesting records from `depmesh.storage`.
-  Only the [incremental scan](../behavior/check_records.md) discovers pairs and observes file versions.
+  Only the [incremental scan](../behavior/check_records.md) discovers pairs and reconciles stored file versions.
   The scan determines which stored pairs and additional paths to examine.
   For each participating check, it combines relation discovery from `depmesh.discovery` with pair matching from `depmesh.checks` using the check's resolved file selection.
   It MUST share one fileset discovery cache across path and pair discovery for all checks in a single selection.
@@ -1004,11 +1004,13 @@ The following modules are its direct children.
   If ordering uses `report`, the module MUST request reports for matches with results after any frontier restriction and before ordering, even when output omits `report`.
   Otherwise, it MUST request reports only for records with results remaining after ordering and any limit, and only when output includes `report`.
   It MUST request the needed reports in one batch and reuse them when ordering and output both need them.
-  [Result updates](../behavior/check_records.md#recording-results) MUST share record selection with queries.
+  Manual [result updates](../behavior/check_records.md#recording-results) MUST share record selection with queries.
   By default, the module MUST validate explicit record IDs and restrict late results to explicitly identified obsolete pending records.
   When the caller requires current records, the module MUST treat IDs as ordinary filters on current records.
-  The module MUST validate allowed statuses, determine which statuses or reports change and submit only those changes together.
-  It MUST return the changed record count only after the changes succeed.
+  For manual updates, the module MUST validate allowed statuses and return the changed record count only after success.
+  For automatic updates, it MUST accept validated decisions for the current batch under the invocation's exclusive cache lock.
+  It MUST [verify command decisions](../behavior/processing.md#verifying-command-decisions) using file digests from `depmesh.filesets` and stored identities from `depmesh.storage`.
+  Both update paths MUST share report handling and submit only changed results together.
   [Filtered deletion](../behavior/check_records.md#deleting-records) MUST share record selection with queries and request the same current or obsolete records.
   For deletion limited to hidden records, the module MUST supply the complete set of configured check names to preserve.
   It MUST [list and delete contexts](../behavior/check_records.md#managing-contexts) independently of the active workspace.
@@ -1016,10 +1018,12 @@ The following modules are its direct children.
 - `depmesh.processing` owns [scheduling](../behavior/processing.md#scheduling), work bounds, batch selection, processor execution and processing outcomes.
   It MUST use the active check definitions from `depmesh.workspace` and the processor definitions from `depmesh.checks`.
   It MUST obtain the processing frontier and commit each batch through `depmesh.check_records`.
-  It MUST remain independent of storage, command invocation and output.
+  It MUST run [command processors](../behavior/processing.md#command-processors), enforce timeouts and validate the complete response against the dispatched records and allowed outputs.
+  It MUST remain independent of storage, CLI invocation and output projection.
 - `depmesh.storage` owns the [check record database](./storage.md), including cache access and transactions.
   It counts records by context across the project and MUST restrict all other record operations to the active check context.
   It reads stored pairs and records and applies the record changes requested by its caller.
+  It MUST apply different statuses and reports by record ID in a single transaction.
   It cleans up obsolete pending records after applying the scan changes in the same transaction and returns the removal count.
   It supplies reports separately by record ID.
   It deletes matching records or records outside a supplied set of checks and returns the committed removal count.

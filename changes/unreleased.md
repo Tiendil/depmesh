@@ -11,6 +11,7 @@
 - Required each check to describe its statuses in declaration order and list at least one final status. Reserved `pending` for records without a result.
 - Added optional named `constant`, `command` and `codex` processor definitions. Configuration loading validated batching and automatic transitions without running processors.
 - Added `checks process` to advance current records through `constant` processors without assessing files. Supported work limits, stopping statuses and resumption from saved batches.
+- Added `command` processors with per-record JSON Lines decisions and optional timeouts per batch. Depmesh checked file versions on receipt, saved matching decisions and reported stale record IDs for rescanning.
 - Added optional `prerequisites` to check definitions and validated references to other checks during configuration loading.
 - Added the optional `file_selectors` table for declaring named commands without running them during configuration loading.
 - Added per-check modes with a file selector or `all` and a pair selection policy. Only checks without declared modes received an implicit `default`.

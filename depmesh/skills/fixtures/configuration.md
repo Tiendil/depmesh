@@ -263,7 +263,7 @@ Choose the context on each `checks` command with `--context TEXT`. Contexts need
 
 ### Declare Processors
 
-Depmesh validates processor definitions when it loads the configuration. Use `depmesh -p llm relations` to check the configuration without accessing records. Only `checks process` runs processors, and only the `constant` kind can run.
+Depmesh validates processor definitions when it loads the configuration. Use `depmesh -p llm relations` to check the configuration without accessing records. Only `checks process` runs processors. It supports `constant` and `command`.
 
 For a separate debugging example, add this check to the opening configuration. It advances records in batches without assessing files or launching a checker.
 
@@ -292,31 +292,54 @@ batch_by = "frontier"
 
 A `constant` processor assigns its single output status to every record in the batch. It preserves each existing report unless the output is `pending`, which withdraws the result and report. Use a separate context for debugging. Replacing a processor preserves saved results, including final ones. See `depmesh -p llm skill usage` for a bounded run.
 
-The following optional declarations belong to `incremental_consistency` above. Depmesh accepts `command` and `codex` definitions but reports `unsupported_processor` if either is selected for execution.
+The following optional declarations belong to `incremental_consistency` above. In this example the project supplies two executables. The first assesses up to five files against the same specification. The second reviews each suspected contradiction separately.
 
 ```toml
 [checks.incremental_consistency.processors.validate]
 kind = "command"
 command = ["./bin/check-changes"]
+timeout = "5m"
 input = ["pending"]
 output = ["consistent", "suspected"]
-batch_by = "target"
+batch_by = "source"
 max_batch_size = 5
 
 [checks.incremental_consistency.processors.review]
-kind = "codex"
-prompt = "Check the reported contradiction independently against the specification and the changed lines."
+kind = "command"
+command = ["./bin/review-changes"]
 input = ["suspected"]
 output = ["consistent", "inconsistent", "needs_decision"]
 ```
 
-Choose names within each check. A `command` processor needs an argument array starting with a nonempty executable name or path. A `codex` processor needs a nonempty `prompt`. Use only the settings for the selected kind.
+Choose names within each check. Use only the settings for the selected kind. Depmesh also accepts `kind = "codex"` with a required nonempty `prompt` in place of `command`. Selecting a Codex processor for execution fails with `unsupported_processor`.
 
 Each `input` and `output` list needs at least one declared status, with no repeats. The example assigns `pending` to `validate` and `suspected` to `review`. Each input has at most one processor. Both processors can produce `consistent`. Final statuses cannot be inputs. Here `needs_decision` is unfinished and has no processor.
 
 Every input can lead to every output of its processor. These automatic transitions must be acyclic, including transitions outside the path from `pending`. A processor can produce `pending` if that creates no cycle. Manual `checks mark` updates can still assign any allowed status.
 
 By default, `batch_by = "pair"` means one record. Within a check and processor on one frontier, `source` or `target` groups records by that canonical endpoint. Use `frontier` to group without a shared endpoint. An optional positive integer `max_batch_size` caps each batch. Each record keeps its own result.
+
+### Write a Command Processor
+
+Put the executable name or path first in `command` and supply each argument as a separate string. Depmesh starts the program once per batch in the configuration root without a shell. Set `timeout` to a positive duration such as `"5m"` to limit each batch. Omit it for unlimited time.
+
+The parent `checks process` holds the cache lock while the command runs. Use the records from standard input. Nested record commands using the same cache can time out waiting for the lock.
+
+Read UTF-8 JSON Lines from standard input until end of file. Each object describes one record. The relation ID and paths follow the canonical direction. Remove the `@/` prefix to open a path from the configuration root. File states reflect the scan. A missing report arrives as `null`.
+
+```jsonl
+{"record_id":17,"check":"incremental_consistency","relation":"governs","source":"@/specs/python.md","source_state":"present","target":"@/src/app.py","target_state":"present","status":"pending","report":null}
+{"record_id":18,"check":"incremental_consistency","relation":"governs","source":"@/specs/python.md","source_state":"present","target":"@/src/lib.py","target_state":"present","status":"pending","report":null}
+```
+
+Write one UTF-8 JSON object per line to standard output in any order. Send diagnostics to standard error. Return every numeric `record_id` exactly once with a `status` from `output`. The only optional field is `report`. Supply a string to replace the report or omit it to keep the current text. For `pending`, omit `report` and Depmesh clears it.
+
+```jsonl
+{"record_id":18,"status":"suspected","report":"Missing input validation."}
+{"record_id":17,"status":"consistent"}
+```
+
+Exit with code zero to submit the batch. Depmesh checks both files against the stored versions after receiving a valid response. Keep files stable during assessment. A change reverted before this check goes undetected.
 
 ### Keep Pending Records for Late Results
 

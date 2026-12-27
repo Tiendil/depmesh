@@ -275,7 +275,7 @@ The pending frontier now contains `guide.md → app.py`. Adding `--status skippe
 
 ## Process Check Records
 
-`checks process` advances current records from earlier scans. Run `checks scan` first to pick up changed files. Only `constant` processors can run. They assign a configured status without assessing the files. Each record keeps its report unless it returns to `pending`.
+`checks process` advances current records from earlier scans. Run `checks scan` first to pick up changed files. A `constant` processor assigns a status without assessing the files. A `command` processor runs an external program that can return a different status and report for each record. Omitted reports are preserved unless the record returns to `pending`.
 
 This example uses the two-stage `bootstrap` check from `depmesh -p llm skill configuration` in a separate context.
 
@@ -313,7 +313,22 @@ depmesh -p llm checks query --context debug --record 17
 depmesh -p llm checks process --context debug --check bootstrap --all
 ```
 
-Depmesh saves each batch before selecting the next one. If a later batch fails, including when a `command` or `codex` processor is selected, earlier batches stay saved. Query the same context to see where processing stopped.
+### Review Command Results and Resume
+
+With the `incremental_consistency` commands and `feature` mode from `depmesh -p llm skill configuration`, stop before a second command reviews suspected contradictions.
+
+```bash
+depmesh -p llm checks scan --context local --check incremental_consistency --mode feature
+depmesh -p llm checks process --context local --check incremental_consistency --mode feature --all --stop-on suspected
+depmesh -p llm checks query --context local --check incremental_consistency --mode feature --status suspected
+depmesh -p llm checks process --context local --check incremental_consistency --mode feature --all
+```
+
+If three of five records are already final, the last command resumes the two suspected records with their saved reports. Depmesh saves each batch before selecting the next one.
+
+If a command cannot start, times out, exits unsuccessfully or returns an invalid response, its entire batch stays unchanged. Selecting a `codex` processor also fails. Earlier batches stay saved. Query the same context to see where processing stopped.
+
+On `stale_record`, one or both files differed from the scan when Depmesh checked the response. Depmesh skipped each reported ID, saved the other decisions and stopped. Repeat the scan in the same context with a mode that covers the affected files, then resume processing.
 
 ## Record a Result or Requeue Work
 

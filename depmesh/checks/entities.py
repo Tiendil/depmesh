@@ -129,6 +129,7 @@ RecordCount = NewType("RecordCount", int)
 RecordCutoff = NewType("RecordCutoff", int)
 type RecordCounts = dict[CheckName, dict[CheckStatus, RecordCount]]
 CheckReport = NewType("CheckReport", str)
+type RecordUpdate = tuple[CheckStatus, CheckReport | None]
 
 
 def _duration_input(value: object) -> timedelta:
@@ -305,6 +306,7 @@ class _Processor(BaseEntity):
 class CommandProcessor(_Processor):
     kind: Literal[ProcessorKind.command]
     command: CommandArguments
+    timeout: PositiveDuration | None = None
 
 
 class CodexProcessor(_Processor):

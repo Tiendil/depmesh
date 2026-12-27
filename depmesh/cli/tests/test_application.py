@@ -2875,13 +2875,147 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         assert result["dispatches"] == 0
         assert check_payloads(scanned, "query") == before
 
+    @pytest.fixture
+    def command_processors(self, tmp_path: Path, scanned: list[str]) -> list[str]:
+        path = tmp_path / "depmesh.toml"
+        start = [sys.executable, "assess.py", "check $HOME", ""]
+        finish = [sys.executable, "review.py"]
+        custom = f"""statuses = {{ pending = "No result.", suspected = "Review needed.", passed = "OK." }}
+final_statuses = ["passed"]
+processors.start.kind = "command"
+processors.start.command = {json.dumps(start)}
+processors.start.input = ["pending"]
+processors.start.output = ["passed", "suspected"]
+processors.start.batch_by = "frontier"
+processors.finish.kind = "command"
+processors.finish.command = {json.dumps(finish)}
+processors.finish.input = ["suspected"]
+processors.finish.output = ["passed"]
+processors.finish.batch_by = "frontier"
+"""
+        path.write_text(path.read_text().replace(CHECK_STATUSES, custom, 1))
+        return scanned
+
+    def test_mixed_command_batch_stops_and_resumes_with_each_records_report(
+        self, tmp_path: Path, command_processors: list[str]
+    ) -> None:
+        for module in "cde":
+            touch(tmp_path / f"src/{module}.py")
+            touch(tmp_path / f"tests/test_{module}.py")
+        args = ["--check", "audit"]
+        check_payloads(command_processors, "scan", *args, "--mode", "full")
+        before = check_payloads(command_processors, "query", *args)
+        (tmp_path / "assess.py").write_text(
+            r"""import json
+import sys
+
+assert sys.argv[1:] == ["check $HOME", ""]
+for line in reversed(list(sys.stdin.buffer)):
+    record = json.loads(line)
+    decision = {"record_id": record["record_id"], "status": "passed"}
+    if record["source"] in ("@/src/b.py", "@/src/e.py"):
+        decision.update(status="suspected", report="Résumé\n" + record["source"])
+    print(json.dumps(decision, ensure_ascii=False))
+""",
+            encoding="utf-8",
+        )
+
+        (stopped,) = check_payloads(command_processors, "process", *args, "--all", "--stop-on", "suspected")
+
+        assert stopped["outcome"] == "stopped"
+        assert (stopped["records_processed"], stopped["dispatches"], stopped["batches"]) == (5, 5, 1)
+        assert stopped["record_ids"] == [before[1]["record_id"], before[4]["record_id"]]
+        assert check_payloads(command_processors, "query", *args, "--status", "passed") == [
+            {**before[i], "status": "passed"} for i in (0, 2, 3)
+        ]
+        (tmp_path / "review.py").write_text(
+            """import json
+import sys
+from pathlib import Path
+
+data = sys.stdin.buffer.read()
+Path("review.jsonl").write_bytes(data)
+first, second = map(json.loads, data.splitlines())
+print(json.dumps({"record_id": second["record_id"], "status": "passed", "report": ""}))
+print(json.dumps({"record_id": first["record_id"], "status": "passed"}), end="")
+""",
+            encoding="utf-8",
+        )
+
+        (resumed,) = check_payloads(command_processors, "process", *args, "--all")
+
+        assert resumed["outcome"] == "completed"
+        assert (resumed["records_processed"], resumed["dispatches"], resumed["batches"]) == (2, 2, 1)
+        review = json_lines((tmp_path / "review.jsonl").read_text(encoding="utf-8"))
+        assert [(row["record_id"], row["status"], row["report"]) for row in review] == [
+            (before[1]["record_id"], "suspected", "Résumé\n@/src/b.py"),
+            (before[4]["record_id"], "suspected", "Résumé\n@/src/e.py"),
+        ]
+        assert check_payloads(command_processors, "query", *args, "--order-by", "record_id") == [
+            {**row, "status": "passed", "report": report}
+            for row, report in zip(before, [None, "Résumé\n@/src/b.py", None, None, ""], strict=True)
+        ]
+
+    def test_timeout_reports_the_first_id_and_leaves_the_batch_unchanged(
+        self, tmp_path: Path, command_processors: list[str]
+    ) -> None:
+        path = tmp_path / "depmesh.toml"
+        option = 'processors.start.timeout = "50ms"'
+        path.write_text(path.read_text().replace("[checks.audit]", f"[checks.audit]\n{option}"))
+        (tmp_path / "assess.py").write_text("import time\ntime.sleep(3)", encoding="utf-8")
+        before = check_payloads(command_processors, "query")
+        options = [*command_processors, "-p", "automation", "checks", "process", "--context", "test", "--all"]
+
+        result = CliRunner().invoke(app, options)
+
+        assert result.exit_code == 3
+        assert not result.stderr
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert (error["type"], error["code"]) == ("error", "processor_timed_out")
+        assert (error["check"], error["processor"], error["record_id"]) == ("audit", "start", before[0]["record_id"])
+        assert check_payloads(command_processors, "query") == before
+
+    def test_command_changes_a_file_and_only_unaffected_decisions_are_saved_before_rescan(
+        self, tmp_path: Path, command_processors: list[str]
+    ) -> None:
+        args = ["--check", "audit"]
+        first, stale = check_payloads(command_processors, "query", *args)
+        (tmp_path / "assess.py").write_text(
+            """import json
+import sys
+from pathlib import Path
+
+for line in sys.stdin:
+    print(json.dumps({"record_id": json.loads(line)["record_id"], "status": "passed"}))
+Path("tests/test_b.py").write_text("changed")
+""",
+            encoding="utf-8",
+        )
+        options = [*command_processors, "-p", "automation", "checks", "process", "--context", "test", "--all"]
+
+        result = CliRunner().invoke(app, [*options, *args])
+
+        assert result.exit_code == 3
+        assert not result.stderr
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert (error["type"], error["code"], error["record_id"]) == ("error", "stale_record", stale["record_id"])
+        assert "checks scan" in str(error["content"])
+        assert check_payloads(command_processors, "query", *args, "--order-by", "record_id") == [
+            {**first, "status": "passed"},
+            stale,
+        ]
+        check_payloads(command_processors, "scan", "--mode", "full", *args)
+        assert check_payloads(command_processors, "query", *args, "--outdated") == [stale]
+        (replacement,) = check_payloads(command_processors, "query", *args, "--status", "pending")
+        assert replacement["record_id"] != stale["record_id"]
+
     def test_unsupported_processor_reports_an_error_without_a_success_summary(
         self, tmp_path: Path, scanned: list[str]
     ) -> None:
         path = tmp_path / "depmesh.toml"
         with path.open("a", encoding="utf-8") as config:
             config.write(
-                '\nprocessors.run = {kind = "command", command = ["tool"], input = ["pending"], output = ["passed"]}\n'
+                '\nprocessors.run = {kind = "codex", prompt = "Check", input = ["pending"], output = ["passed"]}\n'
             )
         before = check_payloads(scanned, "query", "--check", "review")
         args = [*scanned, "-p", "automation", "checks", "process", "--context", "test", "--all"]
@@ -2892,7 +3026,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         assert not result.stderr
         (error,) = cell_payloads(json_lines(result.stdout))
         assert (error["type"], error["code"]) == ("error", "unsupported_processor")
-        assert (error["check"], error["processor"], error["processor_kind"]) == ("review", "run", "command")
+        assert (error["check"], error["processor"], error["processor_kind"]) == ("review", "run", "codex")
         assert error["record_id"] == before[0]["record_id"]
         assert check_payloads(scanned, "query", "--check", "review") == before
 

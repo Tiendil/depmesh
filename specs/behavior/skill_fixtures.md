@@ -41,6 +41,7 @@ Usage MUST describe:
 - when a scan runs file selectors, queues work and reuses results without running checkers.
 - how to [process current records](./cli.md#process-check-records) from earlier scans, limit work and stop on a stored status.
 - how to interpret processing outcomes and counts, inspect the reported IDs and resume from committed batches.
+- how to distinguish a rejected command batch from skipped decisions for stale records and when to scan again.
 - how to distinguish scan scope from invalidation across configured checks.
 - how scans retain, reactivate and clean up obsolete pending records, including how to interpret the removal count.
 - how to summarize current records across scans, narrow the counts with record filters and interpret zero counts.
@@ -67,7 +68,7 @@ Usage MUST describe:
 - access to other skills.
 
 Usage MUST recommend repeating `--record` in one `checks mark` command to avoid repeated startup costs when reviewed records share a new status.
-It MUST explain that a supplied report applies to every match and that a failed update leaves the entire batch unchanged.
+It MUST explain that a supplied report applies to every match and that a failed manual update leaves the entire batch unchanged.
 
 ## Configuration fixture
 
@@ -81,6 +82,7 @@ It MUST explain the following.
 - How to describe statuses in declaration order, list final statuses and distinguish `pending` from results that need further assessment.
 - How to declare [processors](./config.md#processor-definitions) of each kind, specify batching and validate automatic transitions without running processors.
 - Which processors can run and how a `constant` processor changes stored results and reports without assessing files.
+- How to set an optional timeout per batch and exchange [command processor](./processing.md#command-processors) input and decisions, including report handling.
 - How to name prerequisite checks and when a prerequisite declares precedence between assessments.
 - How to define modes for a check, select files, and declare a `default` mode.
 - When a check provides an implicit `default` mode.

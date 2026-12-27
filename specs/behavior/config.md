@@ -191,6 +191,9 @@ Each processor MUST declare one of the following values for `kind` and supply on
 
 - `constant` requires exactly one status in `output` and accepts no additional settings.
 - `command` requires `command`, an argument array following the [file selector command constraints](#file-selectors).
+  It MAY specify `timeout` as a positive duration string such as `"5m"`, using the [retention duration rules](#obsolete-pending-retention).
+  This limit MUST apply separately to each [command invocation](./processing.md#command-processors).
+  Omitting `timeout` MUST allow unlimited execution time.
 - `codex` requires `prompt`, a nonempty string whose exact text Depmesh MUST preserve.
 
 The optional `batch_by` policy MUST be one of the following values.

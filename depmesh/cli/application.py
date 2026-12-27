@@ -248,14 +248,16 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
     process_all: ProcessAllOption = False,
     stop_on: StopOnOption = None,
 ) -> None:
-    """Advance current records from earlier scans using constant processors.
+    """Advance current records from earlier scans using constant or command processors.
 
-    Run checks scan first to pick up changed files. Constant processors assign their configured status
-    without assessing files. Selecting a command or Codex processor for execution fails.
+    Run checks scan first to pick up changed files. Constant processors assign a status without assessment.
+    Command processors receive one batch as JSON Lines. Set an optional timeout per batch in depmesh.toml.
+    If files no longer match the scan, Depmesh skips affected decisions, saves the rest and stops with an error.
+    Rescan in the same context before resuming. Codex processors cannot run yet.
+
     Supply --at-most, --max-dispatches or --frontier in any combination, or use --all alone for the work bound.
     Each batch is saved before the next one starts. Repeat the command to resume limited work.
-    Inspect stopped or blocked records in the same context with
-    depmesh checks query --context TEXT --record ID.
+    Inspect stopped or blocked records with depmesh checks query --context TEXT --record ID.
     """
     with _check_command_context(context, check_context) as cwd:
         bounded = at_most is not None or max_dispatches is not None or frontier

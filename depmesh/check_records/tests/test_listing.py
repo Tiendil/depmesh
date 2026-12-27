@@ -403,7 +403,7 @@ class TestQueryRecords:
             ("review", "@/a", "@/doc"), ("review", "@/b", "@/doc"), ("review", "@/c", "@/doc")
         )
         seed_completed_result(reset.id, "failed", "details")
-        storage.update_results(PENDING, {RecordId(reset.id): None}).unwrap()
+        storage.update_results({RecordId(reset.id): (PENDING, None)}).unwrap()
         deactivate_records(reset.id, second.id)
         deactivate_records(first.id)
 

@@ -7,7 +7,8 @@ from llm_tool_cli.paths import PathInput, ProjectPathId
 from pytest_mock import MockerFixture
 
 from depmesh import storage
-from depmesh.check_records.errors import RecordNotCurrent, StatusNotAllowed
+from depmesh.check_records import apply_decisions, query_records
+from depmesh.check_records.errors import RecordNotCurrent, StaleRecord, StatusNotAllowed
 from depmesh.check_records.marking import _calculate_result_changes, _resolve_mark_targets, mark_records
 from depmesh.check_records.tests.helpers import queue
 from depmesh.checks import FileSelectorCache, file_selector_cache
@@ -386,6 +387,74 @@ class TestResolveMarkTargets:
         assert read_records() == before
 
 
+@pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
+class TestApplyDecisions:
+    def test_saves_unaffected_results_and_reports_each_stale_id_once_in_batch_order(self, project: PathInput) -> None:
+        first, valid, last, outside = queue(
+            ("review", "@/a", "@/b"),
+            ("review", "@/x", "@/y"),
+            ("review", "@/a", "@/c"),
+            ("review", "@/a", "@/d"),
+        )
+        batch = list(reversed(query_records().unwrap()[:3]))
+        (project / "a").touch()
+        (project / "b").touch()
+        decisions = {row.record_id: (CheckStatus("failed"), CheckReport("details")) for row in batch}
+
+        result = apply_decisions(batch, decisions, verify_files=True)
+
+        assert result.unwrap_err() == [
+            StaleRecord(record_id=RecordId(last.id)),
+            StaleRecord(record_id=RecordId(first.id)),
+        ]
+        after = {row.id: row for row in read_records()}
+        assert after[first.id] == first
+        assert after[last.id] == last
+        assert after[outside.id] == outside
+        assert (after[valid.id].status, after[valid.id].report, after[valid.id].queued_at) == (
+            "failed",
+            "details",
+            None,
+        )
+
+    def test_ineligible_endpoint_invalidates_the_decision_even_for_an_initially_missing_file(
+        self, project: PathInput
+    ) -> None:
+        before = queue(("review", "@/x", "@/y"))
+        batch = query_records().unwrap()
+        record_id = batch[0].record_id
+        (project / "y").mkdir()
+
+        result = apply_decisions(batch, {record_id: (CheckStatus("passed"), None)}, verify_files=True)
+
+        assert result.unwrap_err() == [StaleRecord(record_id=record_id)]
+        assert read_records() == before
+
+    @pytest.mark.parametrize("operation", ["differing_current_records", "update_results"])
+    def test_storage_failure_leaves_the_batch_unchanged(self, operation: str, mocker: MockerFixture) -> None:
+        before = queue(("review", "@/x", "@/y"))
+        batch = query_records().unwrap()
+        error = CheckDatabaseError(path=database_path(), reason="storage unavailable")
+        mocker.patch.object(storage, operation, return_value=Err([error]))
+
+        result = apply_decisions(batch, {batch[0].record_id: (CheckStatus("passed"), None)}, verify_files=True)
+
+        assert result.unwrap_err() == [error]
+        assert read_records() == before
+
+    def test_without_file_verification_requeues_even_after_a_file_appears(self, project: PathInput) -> None:
+        (row,) = queue(("review", "@/x", "@/y"))
+        seed_completed_result(row.id, "review", "withdraw")
+        batch = query_records().unwrap()
+        (project / "y").touch()
+
+        apply_decisions(batch, {RecordId(row.id): (PENDING, None)}, verify_files=False).unwrap()
+
+        (stored,) = read_records()
+        assert (stored.status, stored.report) == ("pending", None)
+        assert stored.queued_at is not None
+
+
 class TestCalculateResultChanges:
     @pytest.mark.parametrize(
         ("status", "report", "expected"),
@@ -413,7 +482,8 @@ class TestCalculateResultChanges:
             record_id=RecordId(2), source=ProjectPathId("@/src/b.py"), status=PENDING, report=None
         )
 
-        assert _calculate_result_changes([failed, pending], status=status, report=report) == expected
+        updates = ((record, (status, report)) for record in (failed, pending))
+        assert _calculate_result_changes(updates) == {key: (status, text) for key, text in expected.items()}
 
     def test_no_targets(self) -> None:
-        assert _calculate_result_changes([], status=CheckStatus("passed"), report=None) == {}
+        assert _calculate_result_changes([]) == {}

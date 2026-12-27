@@ -16,9 +16,9 @@ Donna can coordinate those actions and subsequent invocations, but Depmesh must 
 
 This file contains the decisions needed to resume the discussion without the previous chat or an earlier session draft.
 Version 3 supports named constant, command and Codex processors.
-`checks process` runs [bounded scheduling](../specs/behavior/processing.md#scheduling) with `constant` processors against current records from earlier scans.
-Selecting a command or Codex processor for execution currently reports `unsupported_processor`.
-The next discussion concerns [command processors and concurrent execution](#4-command-processors-and-concurrent-execution).
+`checks process` runs [bounded scheduling](../specs/behavior/processing.md#scheduling) with `constant` and `command` processors against current records from earlier scans, one batch at a time.
+Selecting a Codex processor for execution currently reports `unsupported_processor`.
+The next discussion concerns [concurrent execution](#4b-concurrent-execution).
 
 - Work incrementally.
   Propose one coherent chunk, discuss it with the developer and let the developer implement it unless they explicitly ask the agent to do so.
@@ -73,7 +73,7 @@ Requeueing current records leaves retained obsolete results available for reuse 
 | Command | Responsibility |
 |---|---|
 | `checks scan` | Discover and reconcile selected pairs without running processors. |
-| `checks process` | Advance selected current records through constant processors and commit each batch. |
+| `checks process` | Advance selected current records through constant and command processors and commit each batch. |
 | `checks summary` | Count current records by check and stored status. |
 | `checks query` | Read current or obsolete records, optionally selecting a frontier of current records. |
 | `checks mark` | Assign one status and optional report to matching records, or requeue current records. |
@@ -267,7 +267,7 @@ The example assumes executable processors for the selected check.
 | `--frontier` | Admit only members of the initial processing frontier. |
 | `--all` | Explicitly allow processing across the entire selected scope without the preceding bounds. |
 | `--stop-on STATUS` | Stop dispatching when a selected record on the processing frontier has this status. Repeatable. |
-| `--jobs N` (planned with command processors) | Run at most N processor invocations concurrently. Default to one. |
+| `--jobs N` (planned) | Run at most N processor invocations concurrently. Default to one. |
 
 A dispatch is one record supplied to one processor.
 One processor invocation handles one batch and consumes as many dispatches as the batch has records.
@@ -375,12 +375,12 @@ Such aggregate assessments are outside this design.
 - Commit valid decisions for the original records as processor calls complete.
   A batch may return different statuses and reports for its records.
   Do not require a separate public bulk-update command or delay all writes until every processor finishes.
-- Before storing a decision based on live files, Depmesh MUST establish that the processor assessed the source and target versions identified by the dispatched record.
-  If either version is uncertain, Depmesh MUST discard that decision, including for the original record ID.
-  For example, a processor dispatched for version A might read version B after an edit.
-  Saving its decision as a late result for A would allow a later revert to reuse the wrong assessment.
+- When a valid response arrives, Depmesh MUST compare both live endpoint digests against the stored identity.
+  Leave stale records unchanged, commit the remaining decisions together, then stop with the stale IDs and recommend a scan.
+  A read failure prevents the entire update.
+  The processor neither receives nor reports digests.
+  Detecting edits reverted before the comparison is out of scope, even if the processor read the intervening version.
   A decision MUST NOT be applied to a replacement ID or overwrite a record that has already advanced from the assessed input.
-  Retain valid results for unaffected records.
   A change in frontier membership alone does not invalidate an assessment of unchanged inputs.
 - Keep one current result per record.
   A supplied report replaces the previous report.
@@ -448,17 +448,20 @@ output = ["consistent", "suspected"]
 batch_by = "target"
 max_batch_size = 5
 command = ["./bin/check-consistency"]
+timeout = "5m"
 ```
 
 Use a nonempty argument array with a nonempty executable name or path.
 Run it directly from the configuration root.
+Use an optional positive `timeout` per batch, unlimited when omitted.
+Terminate the command and reject the batch on timeout.
 Use UTF-8 JSON Lines on standard input and standard output, one record per line in each direction.
 Keep diagnostic output separate.
 Match decisions by numeric `record_id`, independently of response order.
 The CLI protocol's generated cell `id` has a different purpose.
 
 The following example illustrates the exchange.
-The exact input fields beyond the core record information are still to be specified.
+The [command contract](../specs/behavior/processing.md#command-processors) specifies the complete fields.
 
 ```jsonl
 {"record_id":17,"check":"consistency","relation":"governs","source":"@/specs/errors.md","source_state":"present","target":"@/src/app.py","target_state":"present","status":"pending","report":null}
@@ -564,7 +567,7 @@ Preserve the following use cases when replacing that integration.
 ## Incremental implementation and project specifications
 
 The following chunks group related decisions.
-The first three chunks provide definitions, read-only frontier selection and bounded scheduling with constant processors.
+The implemented chunks through 4a provide definitions, read-only frontier selection and bounded sequential scheduling with constant and command processors.
 The remaining boundaries are proposals for discussion as implementation progresses.
 Each chunk includes the applicable `./specs/` changes and verification of its externally observable behavior.
 
@@ -616,15 +619,20 @@ The [command contract](../specs/behavior/cli.md#process-check-records) defines t
   Verify saved stopping statuses, blocked dependencies and resumption.
   Check all three CLI protocols and confirm that scans and ordinary queries never run processors.
 
-### 4. Command processors and concurrent execution
+### 4a. Sequential command processors
 
-Run the [command adapter](#command) through the same scheduler.
-Add bounded parallel execution, response validation, protection against stale assessments and the agreed failure behavior for in-flight work.
+Run the [command adapter](#command) through the same scheduler with an optional timeout per batch.
+Validate the entire response, verify live files on receipt and apply eligible decisions together.
 
-- Extend the processing, CLI, record, error, architecture and skill fixture specifications as needed.
-- Verify the [worked budget example](#work-bounds-and-control) with a mixed-result batch, interrupted reviews and malformed responses.
-  Verify that a file revert cannot revive a discarded decision and that parallel runs follow the agreed scheduling and output ordering rules.
-  Confirm that unrelated committed results survive failure.
+- Update the processing, configuration, CLI, record, storage, module and skill fixture specifications.
+- Verify that three final results and two candidates in one batch allow a stop and resumption of only the candidates.
+  Verify malformed responses, timeout, nonzero exit, stale records, report handling and preservation of earlier batches.
+
+### 4b. Concurrent execution
+
+Add bounded parallel execution and agree how to handle failures, stopping statuses and other batches already in flight.
+Update the processing, CLI, architecture and skill fixture specifications.
+Verify the [worked budget example](#work-bounds-and-control) and the agreed dispatch and output ordering rules.
 
 ### 5. Codex assessments and independent review
 
@@ -649,7 +657,7 @@ Review the existing `governs` rules when adding specifications or modules so dep
 These questions are open.
 They do not reopen the approved command name, explicit final statuses, acyclic transitions or both execution limits.
 
-- **Execution.** Settle the command input schema, how to verify the versions assessed by a live processor and the response to a processor failure while other calls are active.
+- **Execution.** Settle the response to a processor failure while other calls are active.
 - **Parallel execution.** Reconcile processing with the [CLI repeatability contract](../specs/behavior/cli.md#general-behavior).
   For example, with `--all --jobs 2 --stop-on inconsistent`, suppose one batch returns `consistent` and the other returns `inconsistent`.
   If the first batch finishes earlier, the scheduler might start a third batch before learning of the inconsistency.

@@ -32,6 +32,20 @@ class RecordNotCurrent(EnvironmentError):
     record_id: RecordId
 
 
+class StaleRecord(EnvironmentError):
+    cli_exit_code: ClassVar[ExitCode] = ExitCode.environment_error
+    code: str = "stale_record"
+    message: str = (
+        "Files for record {error.record_id} no longer match the scan. Depmesh skipped this decision "
+        "and saved decisions for matching records."
+    )
+    ways_to_fix: list[str] = [
+        "Run `depmesh checks scan` in the same `--context` with a `--mode` that covers the affected pairs. "
+        "Then resume `checks process`."
+    ]
+    record_id: RecordId
+
+
 class StatusNotAllowed(EnvironmentError):
     code: str = "status_not_allowed"
     message: str = "Check `{error.check}` does not allow status {error.status!r}."

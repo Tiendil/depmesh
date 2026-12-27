@@ -1,12 +1,12 @@
 """Record results for assessed versions or requeue current records."""
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 from llm_tool_cli.core.errors import EnvironmentErrors
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
 from depmesh import storage
-from depmesh.check_records.errors import RecordNotCurrent, StatusNotAllowed
+from depmesh.check_records.errors import RecordNotCurrent, StaleRecord, StatusNotAllowed
 from depmesh.check_records.listing import query_records
 from depmesh.checks.entities import (
     PENDING,
@@ -19,8 +19,10 @@ from depmesh.checks.entities import (
     RecordId,
     RecordQueryScope,
     RecordSelection,
+    RecordUpdate,
 )
 from depmesh.domain.entities import RelationId
+from depmesh.filesets import read_file_digests
 from depmesh.workspace import workspace
 
 
@@ -44,9 +46,34 @@ def mark_records(  # noqa: CFQ002 - Keep the handling of late results separate f
         relation_filters=relation_filters,
         filters=filters,
     ).unwrap()
-    changes = _calculate_result_changes(records, status=status, report=report)
-    storage.update_results(status, changes).unwrap()
+    changes = _calculate_result_changes((record, (status, report)) for record in records)
+    storage.update_results(changes).unwrap()
     return Ok(RecordCount(len(changes)))
+
+
+@unwrap_to_error
+def apply_decisions(
+    batch: Sequence[RecordDetails], decisions: Mapping[RecordId, RecordUpdate], *, verify_files: bool
+) -> Result[None]:
+    """Apply validated decisions for the current frontier batch under the invocation's cache lock."""
+    stale: set[RecordId] = set()
+    if verify_files:
+        paths = {path for record in batch for path in (record.source, record.target)}
+        digests = read_file_digests(paths).unwrap()
+        differing = storage.differing_current_records(
+            {record.check for record in batch}, digests=digests, ineligible=paths.difference(digests)
+        ).unwrap()
+        # Other records in the same check can share an endpoint with this batch.
+        stale = {stored.id for stored in differing.values()}
+
+    changes = _calculate_result_changes(
+        (record, decisions[record.record_id]) for record in batch if record.record_id not in stale
+    )
+    storage.update_results(changes).unwrap()
+    errors: EnvironmentErrors = [
+        StaleRecord(record_id=record.record_id) for record in batch if record.record_id in stale
+    ]
+    return Err(errors) if errors else Ok(None)
 
 
 @unwrap_to_error
@@ -98,16 +125,14 @@ def _resolve_mark_targets(
     return Ok(records)
 
 
-def _calculate_result_changes(
-    records: Sequence[RecordDetails], *, status: CheckStatus, report: CheckReport | None
-) -> dict[RecordId, CheckReport | None]:
-    """Return the resulting report for each record whose status or report changes."""
-    changes: dict[RecordId, CheckReport | None] = {}
-    for record in records:
+def _calculate_result_changes(updates: Iterable[tuple[RecordDetails, RecordUpdate]]) -> dict[RecordId, RecordUpdate]:
+    """Preserve omitted reports except when requeueing, and skip unchanged results."""
+    changes: dict[RecordId, RecordUpdate] = {}
+    for record, (status, report) in updates:
         if status == PENDING:
             result_report = None
         else:
             result_report = record.report if report is None else report
         if status != record.status or result_report != record.report:
-            changes[record.record_id] = result_report
+            changes[record.record_id] = (status, result_report)
     return changes

@@ -391,7 +391,21 @@ Automation output MUST include the generated `id`, null `content` and the follow
 {"batches":2,"content":null,"dispatches":3,"id":"<id-1>","outcome":"limited","record_ids":[],"records_processed":2,"type":"check_process"}
 ```
 
-Selecting an unsupported processor MUST produce an environment error with code `unsupported_processor` and fields `check`, `processor`, `processor_kind` and `record_id`.
+The [command processor protocol](./processing.md#command-processors) MUST remain separate from CLI input and output, including when `--files-from -` supplies the selection.
+Processor failures MUST produce environment errors with `check`, `processor` and the first `record_id` in the batch.
+Each error MUST include the following additional fields for its code.
+
+- `unsupported_processor` — `processor_kind`.
+- `processor_start_failed` and `invalid_processor_response` — `reason`.
+- `processor_failed` — `returncode` and `stderr`.
+- `processor_timed_out` — `timeout`.
+
+To keep `stderr` metadata on one line, Depmesh MUST encode the decoded text as a JSON string literal if it contains nonprintable characters or begins with a double quote.
+Otherwise it MUST use the decoded text unchanged.
+
+For [stale decisions](./processing.md#verifying-command-decisions), the command MUST report `stale_record` with the affected `record_id` for each skipped decision.
+The diagnostic MUST explain that decisions for matching records were saved and advise rescanning in the same context.
+Processing failures MUST suppress the `check_process` cell.
 
 ### Summarize check records
 

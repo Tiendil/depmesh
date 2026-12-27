@@ -489,6 +489,20 @@ class TestCommandProcessor:
         assert processor.command == ("./tool", "", " --arg ", "--arg")
         assert processor.batch_by == BatchPolicy.pair
         assert processor.max_batch_size is None
+        assert processor.timeout is None
+
+    def test_model_validate__accepts_a_positive_batch_timeout(self) -> None:
+        processor = CommandProcessor.model_validate({**COMMAND, "timeout": "1m0.5s"})
+
+        assert processor.timeout == timedelta(seconds=60.5)
+
+    @pytest.mark.parametrize("value", ["", "0s", "-1s", "1ns", "1", 1, True])
+    def test_model_validate__rejects_invalid_timeouts(self, value: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CommandProcessor.model_validate({**COMMAND, "timeout": value})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("timeout",)
 
     @pytest.mark.parametrize("command", ["tool", [], ["", "arg"], ["tool", 1]])
     def test_model_validate__requires_an_executable_and_string_arguments(self, command: object) -> None:
@@ -513,9 +527,13 @@ class TestCodexProcessor:
         with pytest.raises(pydantic.ValidationError):
             CodexProcessor.model_validate({**CODEX, "prompt": prompt})
 
-    def test_model_validate__rejects_command(self) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            CodexProcessor.model_validate({**CODEX, "command": ["tool"]})
+    @pytest.mark.parametrize("extra", [{"command": ["tool"]}, {"timeout": "1s"}])
+    def test_model_validate__rejects_command_fields(self, extra: dict[str, object]) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CodexProcessor.model_validate({**CODEX, **extra})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == tuple(extra)
 
 
 class TestConstantProcessor:
@@ -538,7 +556,7 @@ class TestConstantProcessor:
         (error,) = caught.value.errors()
         assert error["loc"] == ("output",)
 
-    @pytest.mark.parametrize("extra", [{"command": ["tool"]}, {"prompt": "Review."}])
+    @pytest.mark.parametrize("extra", [{"command": ["tool"]}, {"prompt": "Review."}, {"timeout": "1s"}])
     def test_model_validate__rejects_other_processor_fields(self, extra: dict[str, object]) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
             ConstantProcessor.model_validate({**CONSTANT, **extra})

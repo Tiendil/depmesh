@@ -1,3 +1,4 @@
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -25,7 +26,7 @@ from depmesh.domain.entities import FileState
 from depmesh.processing import process
 from depmesh.processing.application import _dispatch, _next_batch, _same_group
 from depmesh.processing.entities import DispatchCount, ProcessingLimits, ProcessingOutcome
-from depmesh.processing.errors import UnsupportedProcessor
+from depmesh.processing.errors import InvalidProcessorResponse, ProcessorFailed, UnsupportedProcessor
 from depmesh.storage.errors import CheckDatabaseError
 from depmesh.storage.tests.helpers import read_records, seed_completed_result, storage_scope
 from depmesh.workspace import workspace
@@ -181,15 +182,9 @@ class TestProcess:
         assert (stored.id, stored.status, stored.report) == (record.id, "pending", None)
         assert stored.queued_at is not None
 
-    @pytest.mark.parametrize(
-        ("kind", "settings"),
-        [(ProcessorKind.command, {"command": ["tool"]}), (ProcessorKind.codex, {"prompt": "Review."})],
-    )
-    def test_unsupported_processor_fails_only_when_selected_and_keeps_earlier_batches(
-        self, kind: ProcessorKind, settings: dict[str, object]
-    ) -> None:
+    def test_unsupported_processor_fails_only_when_selected_and_keeps_earlier_batches(self) -> None:
         first, second = queue(("documentation", "@/a", "@/b"), ("documentation", "@/x", "@/y"))
-        with processors(review=REVIEW, decide={**DECIDE, "kind": kind, **settings}):
+        with processors(review=REVIEW, decide={**DECIDE, "kind": "codex", "prompt": "Review."}):
             result = process(limits=ALL.replace(max_dispatches=DispatchCount(2))).unwrap()
             assert result.outcome == ProcessingOutcome.limited
             assert statuses() == {first.id: "review", second.id: "review"}
@@ -201,19 +196,64 @@ class TestProcess:
             UnsupportedProcessor(
                 check=CheckName("documentation"),
                 processor=ProcessorName("decide"),
-                processor_kind=kind,
+                processor_kind=ProcessorKind.codex,
                 record_id=RecordId(first.id),
             )
         ]
         assert read_records() == before
 
-    def test_failed_second_processor_leaves_first_batch_committed(self) -> None:
-        (record,) = queue(("documentation", "@/a", "@/b"))
-        with processors(review=REVIEW, decide={**DECIDE, "kind": "codex", "prompt": "Review."}):
+    def test_command_can_requeue_and_complete_records_in_one_batch(self) -> None:
+        retry, finish = queue(("documentation", "@/a", "@/b"), ("documentation", "@/c", "@/d"))
+        seed_completed_result(retry.id, "review", "withdraw")
+        seed_completed_result(finish.id, "review", "keep")
+        script = """import json
+import sys
+for line in sys.stdin:
+    record = json.loads(line)
+    status = "pending" if record["source"] == "@/a" else "passed"
+    print(json.dumps({"record_id": record["record_id"], "status": status}))
+"""
+        decide = {
+            **DECIDE,
+            "kind": "command",
+            "command": [sys.executable, "-c", script],
+            "output": ["passed", "pending"],
+        }
+
+        with processors(decide=decide):
+            result = process(limits=ALL).unwrap()
+
+        assert result.outcome == ProcessingOutcome.blocked
+        assert result.record_ids == (retry.id,)
+        assert (result.batches, result.dispatches) == (1, 2)
+        assert {row.id: (row.status, row.report, row.queued_at is not None) for row in read_records()} == {
+            retry.id: ("pending", None, True),
+            finish.id: ("passed", "keep", False),
+        }
+
+    @pytest.mark.parametrize(
+        ("failure", "error"),
+        [
+            ("print('unexpected output')", InvalidProcessorResponse),
+            ("raise SystemExit(7)", ProcessorFailed),
+        ],
+    )
+    def test_command_failure_rejects_all_decisions_and_keeps_the_earlier_batch_committed(
+        self, failure: str, error: type[InvalidProcessorResponse | ProcessorFailed]
+    ) -> None:
+        first, second = queue(("documentation", "@/a", "@/b"), ("documentation", "@/x", "@/y"))
+        script = """import json
+import sys
+for line in sys.stdin:
+    print(json.dumps({"record_id": json.loads(line)["record_id"], "status": "passed"}), flush=True)
+"""
+        decide = {**DECIDE, "kind": "command", "command": [sys.executable, "-c", script + failure]}
+
+        with processors(review=REVIEW, decide=decide):
             result = process(limits=ALL)
 
-        assert result.is_err(UnsupportedProcessor)
-        assert statuses() == {record.id: "review"}
+        assert result.is_err(error)
+        assert statuses() == {first.id: "review", second.id: "review"}
 
     @pytest.mark.parametrize("operation", ["record_details", "update_results"])
     def test_storage_failure_leaves_the_batch_unchanged(
