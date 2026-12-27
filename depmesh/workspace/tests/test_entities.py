@@ -8,7 +8,6 @@ from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.checks import errors as check_errors
 from depmesh.checks.entities import (
-    CheckDefinition,
     CheckDescription,
     CheckMode,
     CheckName,
@@ -17,6 +16,7 @@ from depmesh.checks.entities import (
     ModeName,
     PairSelectionPolicy,
 )
+from depmesh.checks.tests.make import STATUS_FIELDS, make_check
 from depmesh.discovery.entities import Relation, Rule, RuleExpressionText
 from depmesh.discovery.tests.make import make_relation
 from depmesh.domain.entities import RelationDescription, RelationDirection, RelationId
@@ -118,7 +118,7 @@ class TestConfig:
                 "filesets": {"docs": {"files": "@/README.md", "properties": {"Doc_kind": "docs"}}},
                 "relations": {"Doc_links": {"reverse_id": "linked_by"}},
                 "file_selectors": {"Doc_changes": ["changed-files"]},
-                "checks": {"Doc_audit": {"relation": "linked_by"}},
+                "checks": {"Doc_audit": {"relation": "linked_by", **STATUS_FIELDS}},
             }
         )
 
@@ -246,8 +246,8 @@ class TestConfig:
     @pytest.mark.parametrize(
         "checks",
         [
-            [{"relation": "governs"}],
-            {"2_audit": {"relation": "governs"}},
+            [{"relation": "governs", **STATUS_FIELDS}],
+            {"2_audit": {"relation": "governs", **STATUS_FIELDS}},
             {"audit": "governs"},
         ],
     )
@@ -421,19 +421,19 @@ class TestWorkspace:
             ),
             file_selectors={changes: ("tool",)},
             checks={
-                CheckName("review"): CheckDefinition(
+                CheckName("review"): make_check(
                     relation=RelationId("governed_by"), modes={ModeName("feature"): source}
                 ),
-                CheckName("coverage"): CheckDefinition(relation=RelationId("tested_by")),
-                CheckName("audit"): CheckDefinition(
+                CheckName("coverage"): make_check(relation=RelationId("tested_by")),
+                CheckName("audit"): make_check(
                     relation=RelationId("governs"),
                     modes={
                         ModeName("default"): source,
                         ModeName("feature"): CheckMode(files=changes, policy=PairSelectionPolicy.target),
                     },
                 ),
-                CheckName("links"): CheckDefinition(relation=RelationId("links")),
-                CheckName("strict"): CheckDefinition(relation=RelationId("governed_by")),
+                CheckName("links"): make_check(relation=RelationId("links")),
+                CheckName("strict"): make_check(relation=RelationId("governed_by")),
             },
         )
 
@@ -455,9 +455,9 @@ class TestWorkspace:
             obsolete_pending_retention=timedelta(days=1),
             relations=(relation,),
             checks={
-                review: CheckDefinition(relation=relation.reverse_id, description=CheckDescription("Check coverage.")),
-                audit: CheckDefinition(relation=relation.id),
-                CheckName("other"): CheckDefinition(relation=relation.id),
+                review: make_check(relation=relation.reverse_id, description=CheckDescription("Check coverage.")),
+                audit: make_check(relation=relation.id),
+                CheckName("other"): make_check(relation=relation.id),
             },
         )
 

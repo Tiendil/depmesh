@@ -50,9 +50,17 @@ Filtering out a configured check or selecting a mode it lacks MUST NOT hide its 
 
 For each check name and ordered pair of paths, at most one record MAY be current.
 A current record represents the versions last matched by a scan until another scan invalidates it.
-Pending and completed records MAY each be current or obsolete.
+Pending records and records with results MAY each be current or obsolete.
 The queue MUST contain exactly the visible current pending records.
 Removing a status from a check definition MUST preserve results with that status.
+
+Every status other than `pending` represents a result, including a result that needs further assessment.
+Depmesh MUST derive finality from the active check's [status definitions](./config.md#status-definitions).
+Changing final statuses, descriptions or processors MUST leave record identities, stored results and queue positions unchanged.
+
+**Example:** A record marked `suspected` can carry a report and await review outside the queue.
+A scan of the same file versions reuses the result and report.
+A final `inconsistent` result can still require a repair.
 
 ## Scan scope
 
@@ -77,7 +85,7 @@ A scan MUST invalidate a visible current record when either condition holds.
 
 The scan MUST make each invalidated record obsolete.
 It MUST remove invalidated pending records from the queue.
-It MUST retain each completed record's result.
+It MUST retain every existing result.
 It MUST NOT replace a record outside the scan scope.
 
 **Example:** A specification governs two implementations with pending records.
@@ -92,12 +100,12 @@ For each discovered pair in scope, the scan MUST use [record identity](./config.
 |---|---|
 | Current pending record | Preserve the record and its queue position. |
 | Obsolete pending record | Make it current and append it to the queue. |
-| Completed record | Make it current and reuse its result, including after a file revert. |
+| Record with a result | Make it current and reuse its result, including after a file revert. |
 | No match | Create a current pending record with a fresh record ID and append it to the queue. |
 
 A scan MUST preserve the record ID, creation time and last update time of every retained record, including records it invalidates or reactivates.
-It MUST preserve each completed record's original status and optional report, even when the status is no longer configured.
-It MUST NOT delete completed records or run checkers.
+It MUST preserve each result's original status and optional report, even when the status is no longer configured.
+It MUST NOT delete records with results or run checkers.
 
 The queue MUST preserve the relative order of all surviving pending records across checks and scans.
 The scan MUST append reactivated pending records in ascending record ID order after all surviving current pending records, including hidden ones.
@@ -132,7 +140,7 @@ Record filters MUST select each matching [visible record](#visibility-and-curren
 Summaries MUST select only current records.
 Result updates MUST select current records and, by default, allow [late results by record ID](#recording-results).
 Queries and filtered deletions MUST select current records by default and only obsolete records when explicitly requested.
-An obsolete selection MAY match several pending or completed records for the same check and canonical pair, each with a different record identity.
+An obsolete selection MAY match several records for the same check and canonical pair, each with a different record identity.
 Selection MUST NOT discover relation pairs, observe file versions or run checkers.
 
 Without a mode, Depmesh MUST [filter configured checks by name and relation](./config.md#filtering-checks-by-name-and-relation) without resolving modes.
@@ -177,7 +185,7 @@ Records targeting `@/src` or `@/src2/old.py` do not match.
 
 ### Result age
 
-An age filter MUST match a completed record exactly when the time elapsed since its [status or report last changed](#recording-results) exceeds the supplied duration.
+An age filter MUST match a record with a result exactly when the time elapsed since its [status or report last changed](#recording-results) exceeds the supplied duration.
 Depmesh MUST use one reference time for all records in an invocation.
 Pending records MUST NOT match an age filter.
 
@@ -202,7 +210,7 @@ Only a query of current records MAY request the frontier.
 
 ### Frontier
 
-The query filters determine which records count as unresolved for this query.
+The query filters determine which records count as unresolved for this query, independently of finality and processor availability.
 Requesting the frontier MUST NOT imply a status filter.
 Depmesh MUST determine precedence using all [visible current records](#visibility-and-currency), including records that do not match the filters.
 An obsolete record, a hidden record or a pair with no current record MUST NOT contribute a dependency.
@@ -238,8 +246,8 @@ A query that includes both `pending` and `skipped` still returns only `(a, b)` o
 The default processing order depends on the records remaining after selection and any frontier restriction.
 When all remaining records are pending, the default MUST be [queue order](#matching-and-reuse) for current records and last update time, oldest first, for obsolete records.
 Depmesh MUST break ties by ascending record ID.
-This order MUST apply across checks regardless of the position of `pending` in each check's status list.
-Otherwise, the default MUST order records by the position of their status in their own check's [configured statuses](./config.md#check-definitions), earliest first.
+This order MUST apply across checks regardless of the position of `pending` in each check's status table.
+Otherwise, the default MUST order records by the declaration position of their status in their own check's [status table](./config.md#status-definitions), earliest first.
 All records with removed statuses MUST form a final group after every configured position.
 Within each position and within the final group, Depmesh MUST order records by time, earliest first, breaking ties by ascending record ID.
 It MUST use the most recent queue entry time for current pending records and the last update time for all other records.
@@ -278,15 +286,16 @@ In that case, the update MUST select exactly the records a query of current reco
 An absent, hidden or obsolete ID MUST match nothing without preventing other matches.
 The update MUST succeed with zero changes if no IDs match.
 
-The requested status MUST belong to the [configured statuses](./config.md#check-definitions) of every check with a matching record.
+The requested status MUST belong to the [configured statuses](./config.md#status-definitions) of every check with a matching record.
 A disallowed status MUST fail the entire update.
+Manual updates MUST remain independent of finality and [automatic transitions](./config.md#automatic-transitions).
 
-For a completed assessment, a supplied report MUST replace the report on every match, including when the supplied text is empty.
+When assigning a result, a supplied report MUST replace the report on every match, including when the supplied text is empty.
 Omitting the report MUST preserve each record's own report, even when the status changes.
 A queued record MUST leave the queue when it receives a result.
 Replacing a result MUST NOT retain the previous result for the same record.
 
-Setting a current completed record to `pending` MUST withdraw its result and report.
+Setting a current record with a result to `pending` MUST withdraw its result and report.
 The update MUST append these records in ascending record ID order after all current pending records, including hidden ones.
 Records already pending MUST keep their positions relative to one another.
 

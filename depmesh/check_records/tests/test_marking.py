@@ -22,6 +22,7 @@ from depmesh.checks.entities import (
     RecordDetails,
     RecordFilters,
     RecordId,
+    StatusDescription,
 )
 from depmesh.checks.errors import FileSelectorFailed, MissingCheckMode
 from depmesh.domain.entities import FileState, RelationId
@@ -230,7 +231,10 @@ class TestMarkRecords:
         filters = RecordFilters(record_ids=frozenset(RecordId(row.id) for row in before))
         check = CheckName("coverage")
         active = workspace.get()
-        restricted = active.checks[check].replace(statuses=(PENDING, CheckStatus("Passed")))
+        restricted = active.checks[check].replace(
+            statuses={PENDING: StatusDescription("No result."), CheckStatus("Passed"): StatusDescription("OK.")},
+            final_statuses=(CheckStatus("Passed"),),
+        )
         with workspace.scope(active.replace(checks={**active.checks, check: restricted})):
             result = mark_records(CheckStatus("passed"), filters=filters, if_current=if_current)
 

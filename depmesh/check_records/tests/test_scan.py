@@ -20,6 +20,7 @@ from depmesh.check_records.scan import _reconcile
 from depmesh.checks import FileSelectorCache, file_selector_cache
 from depmesh.checks.entities import CheckName, ModeName, RecordCutoff
 from depmesh.checks.errors import FileSelectorFailed
+from depmesh.checks.tests.make import STATUS_FIELDS
 from depmesh.discovery.entities import RelationPair
 from depmesh.domain.entities import FileDigest, RelationId
 from depmesh.filesets.errors import FileReadFailed
@@ -409,7 +410,7 @@ class TestScan:
                 "version": 3,
                 "filesets": {"code": "@/src/a.py", "docs": "@/README.md"},
                 "relations": {"links": {"reverse_id": "linked_by", "rules": ["code => docs"]}},
-                "checks": {"audit": {"relation": "links"}},
+                "checks": {"audit": {"relation": "links", **STATUS_FIELDS}},
             }
         )
         validate_declarations(config).unwrap()
@@ -450,7 +451,7 @@ class TestScan:
             {
                 "version": 3,
                 "relations": {"docs": {"reverse_id": "docs_for"}},
-                "checks": {name: {"relation": "docs"}},
+                "checks": {name: {"relation": "docs", **STATUS_FIELDS}},
             }
         )
         validate_declarations(config).unwrap()

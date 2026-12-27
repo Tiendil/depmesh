@@ -35,7 +35,7 @@ Storage MUST NOT add catalog entries merely to look up a context.
 It MUST provide typed access to current and obsolete records, previously stored pairs and individual record identities.
 For [record selection](../behavior/check_records.md#record-selection), storage MUST apply the same filters to record details, current record counts and filtered deletions.
 It MUST restrict matches to the supplied checks and apply the supplied ID, status and endpoint filters.
-For a [result age](../behavior/check_records.md#result-age) filter, storage MUST select only completed records whose `updated_at` is strictly earlier than the cutoff supplied by the caller.
+For a [result age](../behavior/check_records.md#result-age) filter, storage MUST select only records with results whose `updated_at` is strictly earlier than the cutoff supplied by the caller.
 Storage MUST support indexed lookups by record ID and by either canonical endpoint within a check so that a narrow selection does not require scanning all of that check's records.
 A supplied status or endpoint filter with no values in the [catalog](#catalog) MUST match no records.
 When the caller supplies [resolved mode selections](../behavior/config.md#resolving-file-selections) or a [direct file selection](../behavior/check_records.md#direct-file-selection), storage MUST restrict the rows to matches for each check's selection before counting, constructing record details or deleting records.
@@ -110,7 +110,7 @@ Storage MUST advance `updated_at` on each [result change](../behavior/check_reco
 Invalidation and reactivation MUST leave the row unchanged.
 
 For a pending record, `current_records.queued_at` MUST record when it most recently entered the queue, in integer microseconds since the Unix epoch.
-For a completed record, `queued_at` MUST be SQL NULL.
+For a record with a result, `queued_at` MUST be SQL NULL regardless of finality.
 Current pending records MUST be ordered by ascending `(queued_at, record_id)`.
 Newly queued and requeued records MUST use a timestamp later than every existing current pending timestamp in the same context, including those of hidden records.
 Records created together MAY share a timestamp.

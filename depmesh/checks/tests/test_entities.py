@@ -9,6 +9,7 @@ from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.checks.entities import (
+    BatchPolicy,
     CheckContext,
     CheckDefinition,
     CheckDescription,
@@ -18,20 +19,28 @@ from depmesh.checks.entities import (
     CheckRecordContext,
     CheckReport,
     CheckStatus,
+    CodexProcessor,
+    CommandProcessor,
     FileSelectorDefinitions,
     FileSelectorName,
     ModeName,
     PairSelectionPolicy,
     PositiveDuration,
+    ProcessorKind,
+    ProcessorName,
     RecordDetails,
     RecordField,
     RecordId,
     RecordIdentity,
     _duration_input,
 )
+from depmesh.checks.tests.make import STATUS_FIELDS
 from depmesh.domain.entities import FileState, RelationDescription, RelationDirection, RelationId
 
 EMPTY_FILE_DIGEST = hashlib.sha256(b"").digest()
+CHECK = {"relation": "governs", **STATUS_FIELDS}
+COMMAND = {"kind": "command", "input": ["pending"], "output": ["passed", "failed"], "command": ["tool"]}
+CODEX = {"kind": "codex", "input": ["pending"], "output": ["passed", "failed"], "prompt": "Review."}
 
 
 class SelectorTable(BaseEntity):
@@ -65,7 +74,7 @@ class TestValidateDeclaredFileSelectorName:
         assert table.file_selectors == {FileSelectorName(name): ("tool",)}
 
 
-class TestValidateFileSelectorCommand:
+class TestValidateCommand:
     @pytest.mark.parametrize("command", [["tool"], [" ", "", " --arg ", "--arg", "--arg"]])
     def test_preserves_each_command_item(self, command: list[str]) -> None:
         table = SelectorTable.model_validate({"file_selectors": {"changed": command}})
@@ -93,9 +102,7 @@ class TestModeName:
     @pytest.mark.parametrize("name", ["", "2_feature", "feature ", "a/b", "a.b", "a-b"])
     def test_model_validate__rejects_invalid_mode_names(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
-            CheckDefinition.model_validate(
-                {"relation": "governs", "modes": {name: {"files": "all", "policy": "either"}}}
-            )
+            CheckDefinition.model_validate({**CHECK, "modes": {name: {"files": "all", "policy": "either"}}})
 
         (error,) = caught.value.errors()
         assert error["loc"] == ("modes", name, "[key]")
@@ -336,121 +343,353 @@ class TestCheckContext:
 class TestCheckDescription:
     @pytest.mark.parametrize("description", ["  Check changed lines.  ", " \n "])
     def test_model_validate__preserves_nonempty_text(self, description: str) -> None:
-        check = CheckDefinition.model_validate({"relation": "governs", "description": description})
+        check = CheckDefinition.model_validate({**CHECK, "description": description})
 
         assert check.description == description
 
     @pytest.mark.parametrize("description", ["", 42, b"description"])
     def test_model_validate__requires_nonempty_text(self, description: object) -> None:
         with pytest.raises(pydantic.ValidationError):
-            CheckDefinition.model_validate({"relation": "governs", "description": description})
+            CheckDefinition.model_validate({**CHECK, "description": description})
 
 
 class TestCheckStatus:
     def test_model_validate__preserves_case_and_whitespace(self) -> None:
-        check = CheckDefinition.model_validate(
-            {"relation": "governs", "statuses": ["pending", "Pending", " pending ", " "]}
-        )
+        statuses = {"pending": "No result.", "Pending": " Pending ", " pending ": " \n ", " ": "Blank."}
+        check = CheckDefinition.model_validate({**CHECK, "statuses": statuses, "final_statuses": ["Pending"]})
 
-        assert check.statuses == ("pending", "Pending", " pending ", " ")
+        assert list(check.statuses.items()) == list(statuses.items())
+        assert check.is_final(CheckStatus("Pending"))
+        assert not check.is_final(CheckStatus("pending"))
 
     @pytest.mark.parametrize("status", ["", 42, b"passed"])
     def test_model_validate__requires_nonempty_strings(self, status: object) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
-            CheckDefinition.model_validate({"relation": "governs", "statuses": ["pending", status]})
+            CheckDefinition.model_validate({**CHECK, "statuses": {"pending": "No result.", status: "Done."}})
 
         (error,) = caught.value.errors()
-        assert error["loc"] == ("statuses", 1)
+        assert error["loc"][0] == "statuses"
+        assert error["loc"][-1] == "[key]"
 
 
-class TestCheckDefinition:
-    def test_model_validate__allows_omitted_description(self) -> None:
-        assert CheckDefinition.model_validate({"relation": "governs"}).description is None
-
-    def test_model_validate__uses_default_status_order(self) -> None:
-        check = CheckDefinition.model_validate({"relation": "governs"})
-
-        assert check.statuses == ("passed", "failed", "pending")
-
-    @pytest.mark.parametrize("field", ["statuses", "prerequisites"])
-    @pytest.mark.parametrize("value", ["pending", {"pending": "passed"}, {"pending", "passed"}, None])
-    def test_validate_array__rejects_non_arrays(self, field: str, value: object) -> None:
+class TestStatusDescription:
+    @pytest.mark.parametrize("description", ["", 42, b"raw"])
+    def test_model_validate__requires_nonempty_strings(self, description: object) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
-            CheckDefinition.model_validate({"relation": "governs", field: value})
+            CheckDefinition.model_validate(
+                {**CHECK, "statuses": {"pending": description, "passed": "OK", "failed": "Error"}}
+            )
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("statuses", "pending")
+
+
+class TestValidateArray:
+    @pytest.mark.parametrize("field", ["final_statuses", "prerequisites"])
+    @pytest.mark.parametrize("value", ["pending", {"pending": "passed"}, {"pending", "passed"}, None])
+    def test_rejects_non_arrays(self, field: str, value: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({**CHECK, field: value})
 
         (error,) = caught.value.errors()
         assert error["loc"] == (field,)
-        assert "array of strings" in error["msg"]
 
-    @pytest.mark.parametrize(
-        "statuses", [("pending", "done"), ("inconsistent", "pending", "consistent"), ("done", "pending")]
-    )
-    def test_validate_statuses__replaces_defaults_in_declared_order(self, statuses: tuple[str, ...]) -> None:
-        check = CheckDefinition.model_validate({"relation": "governs", "statuses": list(statuses)})
 
-        assert check.statuses == statuses
-
-    @pytest.mark.parametrize(
-        "statuses",
-        [
-            [],
-            ["pending"],
-            ["passed", "failed"],
-            ["Pending", "done"],
-        ],
-    )
-    def test_validate_statuses__rejects_invalid_status_lists(self, statuses: list[str]) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            CheckDefinition.model_validate({"relation": "governs", "statuses": statuses})
-
-    @pytest.mark.parametrize("definition", [{}, {"relation": ""}, {"relation": "2_links"}, {"relation": ["governs"]}])
-    def test_model_validate__requires_one_relation_id(self, definition: object) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            CheckDefinition.model_validate(definition)
-
-    def test_model_validate__rejects_unknown_fields(self) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            CheckDefinition.model_validate({"relation": "governs", "unknown": True})
-
-    def test_model_validate__defaults_to_no_prerequisites(self) -> None:
-        assert CheckDefinition.model_validate({"relation": "governs"}).prerequisites == ()
-
+class TestValidateUnique:
     @pytest.mark.parametrize("names", [[], ["review", "Review"]])
-    def test_validate_unique__accepts_distinct_prerequisite_names(self, names: list[str]) -> None:
-        check = CheckDefinition.model_validate({"relation": "governs", "prerequisites": names})
+    def test_accepts_distinct_prerequisite_names(self, names: list[str]) -> None:
+        check = CheckDefinition.model_validate({**CHECK, "prerequisites": names})
 
         assert set(check.prerequisites) == set(names)
-
-    @pytest.mark.parametrize("name", ["", "2_review", "review ", 42])
-    def test_model_validate__identifies_invalid_prerequisite_name(self, name: object) -> None:
-        with pytest.raises(pydantic.ValidationError) as caught:
-            CheckDefinition.model_validate({"relation": "governs", "prerequisites": ["audit", name]})
-
-        (error,) = caught.value.errors()
-        assert error["loc"] == ("prerequisites", 1)
 
     @pytest.mark.parametrize(
         ("field", "values"),
         [
-            ("statuses", ["pending", "done", "pending"]),
-            ("statuses", ["done", "pending", "done"]),
+            ("final_statuses", ["passed", "failed", "passed"]),
             ("prerequisites", ["audit", "review", "audit"]),
         ],
     )
-    def test_validate_unique__identifies_duplicate_value(self, field: str, values: list[str]) -> None:
+    def test_identifies_duplicate_value(self, field: str, values: list[str]) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
-            CheckDefinition.model_validate({"relation": "governs", field: values})
+            CheckDefinition.model_validate({**CHECK, field: values})
 
         (error,) = caught.value.errors()
         assert error["loc"] == (field,)
+        assert "duplicate" in error["msg"]
         assert values[-1] in error["msg"]
+
+
+class TestProcessorName:
+    @pytest.mark.parametrize("name", ["", "2_review", "review ", "a.b", "a-b", "ñ", 42])
+    def test_model_validate__rejects_invalid_names(self, name: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({**CHECK, "processors": {name: COMMAND}})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("processors", name, "[key]")
+
+
+class TestProcessorDefinition:
+    @pytest.mark.parametrize("field", ["kind", "input", "output", "command", "prompt"])
+    def test_model_validate__requires_kind_status_lists_and_adapter_fields(self, field: str) -> None:
+        definition = CODEX if field == "prompt" else COMMAND
+        processor = {key: value for key, value in definition.items() if key != field}
+
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({**CHECK, "processors": {"review": processor}})
+
+        (error,) = caught.value.errors()
+        assert error["loc"][:2] == ("processors", "review")
+        assert field in error["loc"] or field in error["msg"]
+
+    @pytest.mark.parametrize("field", ["input", "output"])
+    @pytest.mark.parametrize("value", ["pending", {"pending"}, [], [""], [42], ["pending", "pending"]])
+    def test_model_validate__requires_nonempty_arrays_of_distinct_statuses(self, field: str, value: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CommandProcessor.model_validate({**COMMAND, field: value})
+
+        (error,) = caught.value.errors()
+        assert error["loc"][0] == field
+
+    @pytest.mark.parametrize("policy", ["pair", "source", "target", "frontier"])
+    def test_model_validate__preserves_batch_settings(self, policy: str) -> None:
+        processor = CodexProcessor.model_validate({**CODEX, "batch_by": policy, "max_batch_size": 1})
+
+        assert processor.batch_by == BatchPolicy(policy)
+        assert processor.max_batch_size == 1
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"kind": "Command"},
+            {"batch_by": "both"},
+            {"max_batch_size": 0},
+            {"max_batch_size": -1},
+            {"max_batch_size": "2"},
+            {"max_batch_size": 1.0},
+            {"max_batch_size": True},
+            {"unknown": True},
+        ],
+    )
+    def test_model_validate__rejects_invalid_settings(self, change: dict[str, object]) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({**CHECK, "processors": {"review": {**COMMAND, **change}}})
+
+        (error,) = caught.value.errors()
+        assert error["loc"][:2] == ("processors", "review")
+
+
+class TestCommandProcessor:
+    def test_model_validate__preserves_arguments_and_applies_batch_defaults(self) -> None:
+        processor = CommandProcessor.model_validate({**COMMAND, "command": ["./tool", "", " --arg ", "--arg"]})
+
+        assert processor.kind == ProcessorKind.command
+        assert processor.command == ("./tool", "", " --arg ", "--arg")
+        assert processor.batch_by == BatchPolicy.pair
+        assert processor.max_batch_size is None
+
+    @pytest.mark.parametrize("command", ["tool", [], ["", "arg"], ["tool", 1]])
+    def test_model_validate__requires_an_executable_and_string_arguments(self, command: object) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            CommandProcessor.model_validate({**COMMAND, "command": command})
+
+    def test_model_validate__rejects_prompt(self) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            CommandProcessor.model_validate({**COMMAND, "prompt": "Review."})
+
+
+class TestCodexProcessor:
+    @pytest.mark.parametrize("prompt", ["  Compare.\nExplain.  ", " \n "])
+    def test_model_validate__preserves_prompt(self, prompt: str) -> None:
+        processor = CodexProcessor.model_validate({**CODEX, "prompt": prompt})
+
+        assert processor.kind == ProcessorKind.codex
+        assert processor.prompt == prompt
+
+    @pytest.mark.parametrize("prompt", ["", b"raw", 42, None])
+    def test_model_validate__requires_a_nonempty_string_prompt(self, prompt: object) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            CodexProcessor.model_validate({**CODEX, "prompt": prompt})
+
+    def test_model_validate__rejects_command(self) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            CodexProcessor.model_validate({**CODEX, "command": ["tool"]})
+
+
+class TestCheckDefinition:
+    def test_model_validate__allows_omitted_description(self) -> None:
+        assert CheckDefinition.model_validate(CHECK).description is None
+
+    @pytest.mark.parametrize("field", ["statuses", "final_statuses"])
+    def test_model_validate__requires_explicit_status_fields(self, field: str) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({key: value for key, value in CHECK.items() if key != field})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == (field,)
+
+    @pytest.mark.parametrize(
+        "statuses", [("pending", "done"), ("inconsistent", "pending", "consistent"), ("done", "pending")]
+    )
+    def test_validate_statuses__preserves_declaration_order(self, statuses: tuple[str, ...]) -> None:
+        check = CheckDefinition.model_validate(
+            {
+                **CHECK,
+                "statuses": dict.fromkeys(statuses, "Description"),
+                "final_statuses": [status for status in statuses if status != "pending"],
+            }
+        )
+
+        assert tuple(check.statuses) == statuses
+
+    @pytest.mark.parametrize(
+        "statuses",
+        [
+            ["pending", "passed", "failed"],
+            {},
+            {"pending": "Awaiting decision."},
+            {"passed": "OK", "failed": "Error"},
+            {"Pending": "Awaiting decision.", "passed": "OK", "failed": "Error"},
+        ],
+    )
+    def test_validate_statuses__rejects_invalid_declarations(self, statuses: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({**CHECK, "statuses": statuses})
+
+        assert caught.value.errors()[0]["loc"] == ("statuses",)
+
+    @pytest.mark.parametrize("final", [[], [""], [False]])
+    def test_model_validate__requires_a_nonempty_array_of_final_status_names(self, final: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({**CHECK, "final_statuses": final})
+
+        (error,) = caught.value.errors()
+        assert error["loc"][0] == "final_statuses"
+
+    @pytest.mark.parametrize("status", ["pending", "Passed", "failed "])
+    def test_validate_final_statuses__requires_declared_results(self, status: str) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({**CHECK, "final_statuses": ["passed", status]})
+
+        (error,) = caught.value.errors()
+        assert "final" in error["msg"]
+        assert status in error["msg"]
+
+    def test_is_final__distinguishes_intermediate_results_in_manual_checks(self) -> None:
+        check = CheckDefinition.model_validate({**CHECK, "final_statuses": ["passed"]})
+
+        assert check.is_final(CheckStatus("passed"))
+        assert not check.is_final(CheckStatus("failed"))
+        assert not check.is_final(CheckStatus("pending"))
+        assert not check.is_final(CheckStatus("removed"))
+        assert check.processors == {}
+        assert check.processor_for(CheckStatus("failed")) is None
+
+    @pytest.mark.parametrize("processors", [[], "review", {"review": "command"}])
+    def test_model_validate__requires_named_processor_tables(self, processors: object) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            CheckDefinition.model_validate({**CHECK, "processors": processors})
+
+    @pytest.mark.parametrize(
+        ("field", "status", "reason"),
+        [("input", "Pending", "input"), ("output", "passed ", "output"), ("input", "failed", "final")],
+    )
+    def test_validate_processor_statuses__identifies_processor_and_status(
+        self, field: str, status: str, reason: str
+    ) -> None:
+        processor = {**COMMAND, field: ["pending" if field == "input" else "passed", status]}
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({**CHECK, "processors": {"review": processor}})
+
+        (error,) = caught.value.errors()
+        assert all(fragment in error["msg"] for fragment in ("review", status, reason))
+
+    def test_processor_for__accepts_shared_outputs_and_acyclic_transitions_to_pending(self) -> None:
+        processors = {
+            "Review_2": {**COMMAND, "input": [" retry ", "Review"], "output": ["passed", "pending"]},
+            "review_2": CODEX,
+        }
+        statuses = dict.fromkeys(["pending", "Review", " retry ", "passed", "failed", "manual"], "Description")
+        check = CheckDefinition.model_validate({**CHECK, "statuses": statuses, "processors": processors})
+
+        retry = check.processors[ProcessorName("Review_2")]
+        assert isinstance(retry, CommandProcessor)
+        assert retry.input == (" retry ", "Review")
+        assert retry.output == ("passed", "pending")
+        assert check.processor_for(CheckStatus("Review")) == retry
+        assert check.processor_for(CheckStatus(" retry ")) == retry
+        assert check.processor_for(CheckStatus("retry")) is None
+        assert check.processor_for(CheckStatus("pending")) == check.processors[ProcessorName("review_2")]
+        assert check.processor_for(CheckStatus("manual")) is None
+        assert check.processor_for(CheckStatus("passed")) is None
+
+    def test_validate_transitions__identifies_both_processors_accepting_one_status(self) -> None:
+        processors = {"first": COMMAND, "second": {**CODEX, "output": ["passed"]}}
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({**CHECK, "processors": processors})
+
+        (error,) = caught.value.errors()
+        assert all(fragment in error["msg"] for fragment in ("first", "second", "pending"))
+
+    @pytest.mark.parametrize(
+        ("processors", "cycle"),
+        [
+            ({"retry": {**COMMAND, "output": ["passed", "pending"]}}, ["retry", "pending"]),
+            (
+                {
+                    "first": {**COMMAND, "input": ["manual", "pending"], "output": ["passed", "suspected"]},
+                    "second": {**CODEX, "input": ["suspected"], "output": ["pending"]},
+                },
+                ["first", "second", "pending", "suspected"],
+            ),
+            (
+                {
+                    "one": {**COMMAND, "input": ["manual"], "output": ["suspected"]},
+                    "two": {**CODEX, "input": ["suspected"], "output": ["retry"]},
+                    "three": {**COMMAND, "input": ["retry"], "output": ["manual"]},
+                },
+                ["one", "two", "three", "manual", "suspected", "retry"],
+            ),
+        ],
+        ids=["self", "second-input-and-output", "unreachable"],
+    )
+    def test_validate_transitions__rejects_cycles_on_any_automatic_path(
+        self, processors: dict[str, object], cycle: list[str]
+    ) -> None:
+        statuses = dict.fromkeys(["pending", "suspected", "manual", "retry", "passed", "failed"], "Description")
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({**CHECK, "statuses": statuses, "processors": processors})
+
+        (error,) = caught.value.errors()
+        assert "cycle" in error["msg"]
+        assert all(fragment in error["msg"] for fragment in cycle)
+
+    @pytest.mark.parametrize("definition", [{}, {"relation": ""}, {"relation": "2_links"}, {"relation": ["governs"]}])
+    def test_model_validate__requires_one_relation_id(self, definition: dict[str, object]) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            CheckDefinition.model_validate({**STATUS_FIELDS, **definition})
+
+    def test_model_validate__rejects_unknown_fields(self) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            CheckDefinition.model_validate({**CHECK, "unknown": True})
+
+    def test_model_validate__defaults_to_no_prerequisites(self) -> None:
+        assert CheckDefinition.model_validate(CHECK).prerequisites == ()
+
+    @pytest.mark.parametrize("name", ["", "2_review", "review ", 42])
+    def test_model_validate__identifies_invalid_prerequisite_name(self, name: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({**CHECK, "prerequisites": ["audit", name]})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("prerequisites", 1)
 
     @pytest.mark.parametrize("modes", [[], "feature", {"feature": "changed"}])
     def test_model_validate__requires_named_mode_tables(self, modes: object) -> None:
         with pytest.raises(pydantic.ValidationError):
-            CheckDefinition.model_validate({"relation": "governs", "modes": modes})
+            CheckDefinition.model_validate({**CHECK, "modes": modes})
 
-    @pytest.mark.parametrize("data", [{"relation": "governs"}, {"relation": "governs", "modes": {}}])
+    @pytest.mark.parametrize("data", [CHECK, {**CHECK, "modes": {}}])
     def test_resolve_mode__supplies_default_without_adding_a_declaration(self, data: object) -> None:
         check = CheckDefinition.model_validate(data)
 
@@ -461,22 +700,20 @@ class TestCheckDefinition:
 
     def test_resolve_mode__does_not_add_default_to_declared_modes(self) -> None:
         check = CheckDefinition.model_validate(
-            {"relation": "governs", "modes": {"feature": {"files": "branch", "policy": "target"}}}
+            {**CHECK, "modes": {"feature": {"files": "branch", "policy": "target"}}}
         )
 
         assert check.resolve_mode(ModeName("default")) is None
 
     @pytest.mark.parametrize("name", ["default", "Feature_changed2"])
     def test_resolve_mode__uses_explicit_definition(self, name: str) -> None:
-        check = CheckDefinition.model_validate(
-            {"relation": "governs", "modes": {name: {"files": "branch", "policy": "target"}}}
-        )
+        check = CheckDefinition.model_validate({**CHECK, "modes": {name: {"files": "branch", "policy": "target"}}})
 
         assert check.resolve_mode(ModeName(name)) == CheckMode(
             files=FileSelectorName("branch"), policy=PairSelectionPolicy.target
         )
 
     def test_resolve_mode__returns_none_for_undeclared_name(self) -> None:
-        check = CheckDefinition(relation=RelationId("governs"))
+        check = CheckDefinition.model_validate(CHECK)
 
         assert check.resolve_mode(ModeName("Default")) is None

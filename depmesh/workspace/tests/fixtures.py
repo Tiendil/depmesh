@@ -29,13 +29,19 @@ rules = ["code => readme"]
 
 [checks.documentation]
 relation = "docs"
+statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+final_statuses = ["passed", "failed"]
 
 [checks.review]
 relation = "docs_for"
+statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+final_statuses = ["passed", "failed"]
 modes.default = { files = "changes", policy = "target" }
 
 [checks.coverage]
 relation = "tests"
+statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+final_statuses = ["passed", "failed"]
 modes.default = { files = "changes", policy = "source" }
 modes.feature = { files = "changes", policy = "both" }
 

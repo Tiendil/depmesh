@@ -7,6 +7,7 @@ from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.check_records.frontier import _finish_order, _Node, _source_nodes, frontier_ids
 from depmesh.checks.entities import CheckName, RecordId
+from depmesh.checks.tests.make import STATUS_FIELDS
 from depmesh.discovery.entities import RelationPair
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
@@ -46,11 +47,11 @@ class TestFrontierIds:
                 "version": 3,
                 "relations": {"links": {"reverse_id": "linked_by"}},
                 "checks": {
-                    "forward": {"relation": "links"},
-                    "reverse": {"relation": "linked_by"},
-                    "dependent": {"relation": "linked_by", "prerequisites": ["forward"]},
-                    "review": {"relation": "links", "prerequisites": ["audit"]},
-                    "audit": {"relation": "links", "prerequisites": ["review"]},
+                    "forward": {"relation": "links", **STATUS_FIELDS},
+                    "reverse": {"relation": "linked_by", **STATUS_FIELDS},
+                    "dependent": {"relation": "linked_by", "prerequisites": ["forward"], **STATUS_FIELDS},
+                    "review": {"relation": "links", "prerequisites": ["audit"], **STATUS_FIELDS},
+                    "audit": {"relation": "links", "prerequisites": ["review"], **STATUS_FIELDS},
                 },
             }
         )

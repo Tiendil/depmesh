@@ -8,7 +8,8 @@
 
 - Allowed uppercase ASCII letters in relation IDs and property names and required each name to start with an ASCII letter or underscore.
 - Added optional named checks for either direction of a relation, with validation during configuration loading.
-- Added an optional ordered `statuses` array to each check and reserved `pending` for assessments without a result.
+- Required each check to describe its statuses in declaration order and list at least one final status. Reserved `pending` for records without a result.
+- Added optional named `command` and `codex` processor definitions. Configuration loading validated batching and automatic transitions without running processors.
 - Added optional `prerequisites` to check definitions and validated references to other checks during configuration loading.
 - Added the optional `file_selectors` table for declaring named commands without running them during configuration loading.
 - Added per-check modes with a file selector or `all` and a pair selection policy. Only checks without declared modes received an implicit `default`.

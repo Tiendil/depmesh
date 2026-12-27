@@ -3,7 +3,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import timedelta
 from enum import StrEnum
-from typing import Annotated, NewType, assert_never
+from graphlib import CycleError, TopologicalSorter
+from typing import Annotated, Literal, NewType, Self, assert_never
 
 import durationpy
 import pydantic
@@ -15,10 +16,16 @@ from depmesh.domain.entities import FileDigest, FileState, RelationDescription, 
 _CheckContext = NewType("_CheckContext", str)
 _CheckDescription = NewType("_CheckDescription", str)
 _CheckStatus = NewType("_CheckStatus", str)
+_StatusDescription = NewType("_StatusDescription", str)
+_ProcessorPrompt = NewType("_ProcessorPrompt", str)
+_BatchSize = NewType("_BatchSize", int)
 
 CheckContext = Annotated[_CheckContext, pydantic.StringConstraints(strict=True, min_length=1)]
 CheckDescription = Annotated[_CheckDescription, pydantic.StringConstraints(strict=True, min_length=1)]
 CheckStatus = Annotated[_CheckStatus, pydantic.StringConstraints(strict=True, min_length=1)]
+StatusDescription = Annotated[_StatusDescription, pydantic.StringConstraints(strict=True, min_length=1)]
+ProcessorPrompt = Annotated[_ProcessorPrompt, pydantic.StringConstraints(strict=True, min_length=1)]
+BatchSize = Annotated[_BatchSize, pydantic.Field(strict=True, gt=0)]
 
 PENDING = CheckStatus("pending")
 
@@ -36,19 +43,20 @@ def _validate_declared_file_selector_name(name: FileSelectorName) -> FileSelecto
     return name
 
 
-def _validate_file_selector_command(value: object) -> object:
+def _validate_command(value: object) -> object:
     if not isinstance(value, (list, tuple)) or not value:
-        raise ValueError("a file selector command must be a nonempty array of strings")
+        raise ValueError("a command must be a nonempty array of strings")
     if value[0] == "":
-        raise ValueError("a file selector command must start with a nonempty executable name or path")
+        raise ValueError("a command must start with a nonempty executable name or path")
     return value
 
 
 DeclaredFileSelectorName = Annotated[FileSelectorName, pydantic.AfterValidator(_validate_declared_file_selector_name)]
-FileSelectorDefinition = Annotated[
+CommandArguments = Annotated[
     tuple[pydantic.StrictStr, ...],
-    pydantic.BeforeValidator(_validate_file_selector_command),
+    pydantic.BeforeValidator(_validate_command),
 ]
+FileSelectorDefinition = CommandArguments
 FileSelectorDefinitions = Mapping[DeclaredFileSelectorName, FileSelectorDefinition]
 
 
@@ -246,39 +254,137 @@ class RecordDetails(BaseEntity):
         assert_never(field)
 
 
+def _validate_array(value: object) -> object:
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("expected an array of strings")
+    return value
+
+
+def _validate_unique[T: str](values: tuple[T, ...], info: pydantic.ValidationInfo) -> tuple[T, ...]:
+    seen: set[T] = set()
+    for value in values:
+        if value in seen:
+            label = "prerequisite" if info.field_name == "prerequisites" else "status"
+            raise ValueError(f"duplicate {label} {value!r}")
+        seen.add(value)
+    return values
+
+
+StatusList = Annotated[
+    tuple[CheckStatus, ...],
+    pydantic.BeforeValidator(_validate_array),
+    pydantic.AfterValidator(_validate_unique),
+    pydantic.Field(min_length=1),
+]
+
+
+class ProcessorName(Identifier):
+    __slots__ = ()
+
+
+class ProcessorKind(StrEnum):
+    command = "command"
+    codex = "codex"
+
+
+class BatchPolicy(StrEnum):
+    pair = "pair"
+    source = "source"
+    target = "target"
+    frontier = "frontier"
+
+
+class _Processor(BaseEntity):
+    input: StatusList
+    output: StatusList
+    batch_by: BatchPolicy = BatchPolicy.pair
+    max_batch_size: BatchSize | None = None
+
+
+class CommandProcessor(_Processor):
+    kind: Literal[ProcessorKind.command]
+    command: CommandArguments
+
+
+class CodexProcessor(_Processor):
+    kind: Literal[ProcessorKind.codex]
+    prompt: ProcessorPrompt
+
+
+ProcessorDefinition = Annotated[CommandProcessor | CodexProcessor, pydantic.Field(discriminator="kind")]
+
+
 class CheckDefinition(BaseEntity):
     """An assessment whose declared relation ID sets the processing order within the check."""
 
     relation: RelationId
     description: CheckDescription | None = None
-    statuses: tuple[CheckStatus, ...] = (CheckStatus("passed"), CheckStatus("failed"), PENDING)
-    prerequisites: tuple[CheckName, ...] = ()
+    statuses: Mapping[CheckStatus, StatusDescription]
+    final_statuses: StatusList
+    processors: Mapping[ProcessorName, ProcessorDefinition] = pydantic.Field(default_factory=dict)
+    prerequisites: Annotated[
+        tuple[CheckName, ...], pydantic.BeforeValidator(_validate_array), pydantic.AfterValidator(_validate_unique)
+    ] = ()
     modes: Mapping[ModeName, CheckMode] = pydantic.Field(default_factory=dict)
-
-    @pydantic.field_validator("statuses", "prerequisites", mode="before")
-    @classmethod
-    def validate_array(cls, value: object, info: pydantic.ValidationInfo) -> object:
-        if not isinstance(value, (list, tuple)):
-            raise ValueError(f"check {info.field_name} must be an array of strings")
-        return value
-
-    @pydantic.field_validator("statuses", "prerequisites")
-    @classmethod
-    def validate_unique[T: str](cls, values: tuple[T, ...], info: pydantic.ValidationInfo) -> tuple[T, ...]:
-        seen: set[T] = set()
-        for value in values:
-            if value in seen:
-                label = "check status" if info.field_name == "statuses" else "prerequisite"
-                raise ValueError(f"duplicate {label} {value!r}")
-            seen.add(value)
-        return values
 
     @pydantic.field_validator("statuses")
     @classmethod
-    def validate_statuses(cls, statuses: tuple[CheckStatus, ...]) -> tuple[CheckStatus, ...]:
+    def validate_statuses(
+        cls, statuses: Mapping[CheckStatus, StatusDescription]
+    ) -> Mapping[CheckStatus, StatusDescription]:
         if PENDING not in statuses or len(statuses) < 2:
             raise ValueError(f"check statuses must include {PENDING!r} and at least one result status")
         return statuses
+
+    @pydantic.model_validator(mode="after")
+    def validate_final_statuses(self) -> Self:
+        for status in self.final_statuses:
+            if status == PENDING:
+                raise ValueError(f"{PENDING!r} cannot be a final status")
+            if status not in self.statuses:
+                raise ValueError(f"unknown status {status!r} in final_statuses")
+        return self
+
+    @pydantic.model_validator(mode="after")
+    def validate_processor_statuses(self) -> Self:
+        for name, processor in self.processors.items():
+            for status in processor.input:
+                if status not in self.statuses:
+                    raise ValueError(f"processor {name!r} has unknown input status {status!r}")
+                if self.is_final(status):
+                    raise ValueError(f"processor {name!r} cannot accept final status {status!r}")
+            for status in processor.output:
+                if status not in self.statuses:
+                    raise ValueError(f"processor {name!r} has unknown output status {status!r}")
+        return self
+
+    @pydantic.model_validator(mode="after")
+    def validate_transitions(self) -> Self:
+        owners: dict[CheckStatus, ProcessorName] = {}
+        transitions: TopologicalSorter[CheckStatus] = TopologicalSorter()
+        for name, processor in self.processors.items():
+            for status in processor.input:
+                if status in owners:
+                    raise ValueError(f"processors {owners[status]!r} and {name!r} both accept status {status!r}")
+                owners[status] = name
+            for status in processor.output:
+                transitions.add(status, *processor.input)
+
+        try:
+            transitions.prepare()
+        except CycleError as error:
+            cycle = error.args[1]
+            path = " ".join(f"{status!r} --{owners[status]}-->" for status in cycle[:-1])
+            raise ValueError(f"automatic transition cycle {path} {cycle[-1]!r}") from error
+        return self
+
+    def is_final(self, status: CheckStatus) -> bool:
+        """Return whether this definition considers the assessment complete."""
+        return status in self.final_statuses
+
+    def processor_for(self, status: CheckStatus) -> ProcessorDefinition | None:
+        """Return the sole processor accepting this status, if any."""
+        return next((processor for processor in self.processors.values() if status in processor.input), None)
 
     def resolve_mode(self, name: ModeName) -> CheckMode | None:
         """Only checks without declared modes have an implicit default."""

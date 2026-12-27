@@ -44,6 +44,7 @@ from depmesh.checks.entities import (
     RecordQueryScope,
 )
 from depmesh.checks.errors import FileSelectorFailed, MissingCheckMode, UnknownCheck, UnknownRelationFilter
+from depmesh.checks.tests.make import STATUS_FIELDS
 from depmesh.domain.entities import RelationId
 from depmesh.storage.errors import CheckDatabaseError
 from depmesh.storage.tests.helpers import deactivate_records, read_records, seed_completed_result, storage_scope
@@ -62,8 +63,12 @@ def status_order(workspace_scope: None) -> Iterator[None]:
             "version": 3,
             "relations": {"docs": {"reverse_id": "docs_for"}},
             "checks": {
-                "review": {"relation": "docs_for"},
-                "audit": {"relation": "docs", "statuses": ["pending", "failed", "passed", "waived"]},
+                "review": {"relation": "docs_for", **STATUS_FIELDS},
+                "audit": {
+                    "relation": "docs",
+                    "statuses": {"pending": "No result.", "failed": "Error.", "passed": "OK.", "waived": "Skipped."},
+                    "final_statuses": ["failed", "passed", "waived"],
+                },
             },
         }
     )

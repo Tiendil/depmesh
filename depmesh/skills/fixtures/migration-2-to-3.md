@@ -49,6 +49,10 @@ reverse_id = "linked_by"
 rules = ['readme => documents[doc_kind="guide"]']
 ```
 
+## Add Checks Separately
+
+Version 2 had no check definitions. You can finish the migration without adding checks. To add a check in version 3, run `depmesh -p llm skill configuration` for examples. Give each check an ordered `statuses` table with a description for every status, including `pending`. List at least one other status in `final_statuses`. Processors are optional.
+
 ## Verify the Result
 
 ```bash

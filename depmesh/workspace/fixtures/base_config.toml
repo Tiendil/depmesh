@@ -20,3 +20,9 @@ reverse_description = "Specifications that apply to the artifact."
 # [checks.conformance]
 # relation = "governed_by"
 # description = "Check that each artifact follows its specification."
+# final_statuses = ["passed", "failed"]
+#
+# [checks.conformance.statuses]
+# passed = "The artifact follows the specification."
+# failed = "The artifact contradicts the specification."
+# pending = "The pair has no result yet."

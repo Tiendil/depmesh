@@ -76,7 +76,8 @@ It MUST explain the following.
 - How to declare file selector commands, the reserved name `all`, and what Depmesh validates without running them.
 - Named check definitions and their choice of relation direction.
 - The project-wide [retention period](./config.md#obsolete-pending-retention), its default, duration syntax and effect on late results.
-- The default check statuses, how to replace them for one check, and the meaning of `pending`.
+- How to describe statuses in declaration order, list final statuses and distinguish `pending` from results that need further assessment.
+- How to declare [processors](./config.md#processor-definitions) of each kind, specify batching and validate automatic transitions without running processors.
 - How to name prerequisite checks and when a prerequisite declares precedence between assessments.
 - How to define modes for a check, select files, and declare a `default` mode.
 - When a check provides an implicit `default` mode.
@@ -136,3 +137,4 @@ It MUST address asymmetric directions, overlapping predicates, missing dependenc
 
 The version 2 to 3 step MUST explain which identifiers need renaming and when changing only the version is sufficient.
 It MUST show how to update declarations and references while preserving both query directions and property selection.
+It MUST explain that version 2 had no checks and that adding checks in version 3 is optional.

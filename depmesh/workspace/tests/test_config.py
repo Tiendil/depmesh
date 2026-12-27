@@ -11,14 +11,16 @@ from llm_tool_cli.core.errors import EnvironmentError
 
 from depmesh.checks import errors as check_errors
 from depmesh.checks.entities import (
-    CheckDefinition,
     CheckDescription,
     CheckMode,
     CheckName,
+    CheckStatus,
     FileSelectorName,
     ModeName,
     PairSelectionPolicy,
+    ProcessorName,
 )
+from depmesh.checks.tests.make import STATUS_FIELDS, make_check
 from depmesh.discovery import errors as discovery_errors
 from depmesh.discovery.entities import Rule, RuleExpressionText
 from depmesh.discovery.query import query_fileset_dependencies
@@ -174,7 +176,7 @@ reverse_id = "links"
         assert validate_declarations(config).is_err(error_type)
 
     def test_rejects_check_referencing_an_undeclared_relation(self) -> None:
-        config = Config.model_validate({"version": 3, "checks": {"audit": {"relation": "unknown"}}})
+        config = Config.model_validate({"version": 3, "checks": {"audit": {"relation": "unknown", **STATUS_FIELDS}}})
 
         assert validate_declarations(config).unwrap_err() == [
             check_errors.UnknownRelation(scope=("check `audit`",), relation=RelationId("unknown")),
@@ -185,7 +187,7 @@ reverse_id = "links"
             {
                 "version": 3,
                 "relations": {"links": {"reverse_id": "links"}},
-                "checks": {"audit": {"relation": "unknown"}},
+                "checks": {"audit": {"relation": "unknown", **STATUS_FIELDS}},
             }
         )
 
@@ -262,10 +264,14 @@ reverse_id = "governed_by"
 
 [checks.incremental]
 relation = "governs"
+statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+final_statuses = ["passed", "failed"]
 modes.feature = { files = "changed", policy = "target" }
 
 [checks.strict]
 relation = "governed_by"
+statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+final_statuses = ["passed", "failed"]
 modes.feature = { files = "all", policy = "both" }
 
 [file_selectors]
@@ -291,13 +297,19 @@ changed = ["./missing"]
             """version = 3
 [checks.Review_docs2]
 relation = "Docs_links"
+statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+final_statuses = ["passed", "failed"]
 description = "Check changed lines."
 
 [checks.strict]
 relation = "Docs_links"
+statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+final_statuses = ["passed", "failed"]
 
 [checks.review_docs2]
 relation = "docs_links"
+statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+final_statuses = ["passed", "failed"]
 
 [relations.docs_links]
 reverse_id = "Docs_links"
@@ -309,11 +321,11 @@ reverse_id = "Docs_links"
         validate_declarations(config).unwrap()
 
         assert construct_workspace(config).checks == {
-            CheckName("Review_docs2"): CheckDefinition(
+            CheckName("Review_docs2"): make_check(
                 relation=RelationId("Docs_links"), description=CheckDescription("Check changed lines.")
             ),
-            CheckName("strict"): CheckDefinition(relation=RelationId("Docs_links")),
-            CheckName("review_docs2"): CheckDefinition(relation=RelationId("docs_links")),
+            CheckName("strict"): make_check(relation=RelationId("Docs_links")),
+            CheckName("review_docs2"): make_check(relation=RelationId("docs_links")),
         }
 
     def test_preserves_statuses_per_check_on_the_same_relation(self, tmp_path: Path) -> None:
@@ -325,10 +337,13 @@ reverse_id = "governed_by"
 
 [checks.incremental]
 relation = "governed_by"
-statuses = ["inconsistent", "pending", "consistent"]
+statuses = { inconsistent = "Conflict.", pending = "No result.", consistent = "No conflict." }
+final_statuses = ["inconsistent", "consistent"]
 
 [checks.strict]
 relation = "governed_by"
+statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+final_statuses = ["passed", "failed"]
 """,
             encoding="utf-8",
         )
@@ -337,8 +352,51 @@ relation = "governed_by"
         validate_declarations(config).unwrap()
         checks = construct_workspace(config).checks
 
-        assert checks[CheckName("incremental")].statuses == ("inconsistent", "pending", "consistent")
-        assert checks[CheckName("strict")].statuses == ("passed", "failed", "pending")
+        assert tuple(checks[CheckName("incremental")].statuses) == ("inconsistent", "pending", "consistent")
+        assert tuple(checks[CheckName("strict")].statuses) == ("passed", "failed", "pending")
+
+    def test_compiles_processors_without_executable_lookup_or_execution(self, tmp_path: Path) -> None:
+        path = tmp_path / "depmesh.toml"
+        path.write_text(
+            """version = 3
+[relations.governs]
+reverse_id = "governed_by"
+
+[checks.review]
+relation = "governs"
+final_statuses = ["consistent", "inconsistent"]
+
+[checks.review.statuses]
+inconsistent = "Confirmed conflict."
+suspected = "Needs review."
+pending = "No result yet."
+consistent = "No conflict."
+
+[checks.review.processors.validate]
+kind = "command"
+command = ["./missing", "--strict"]
+input = ["pending"]
+output = ["consistent", "suspected"]
+batch_by = "target"
+max_batch_size = 5
+
+[checks.review.processors.review]
+kind = "codex"
+prompt = "Verify the evidence."
+input = ["suspected"]
+output = ["consistent", "inconsistent"]
+""",
+            encoding="utf-8",
+        )
+
+        config = load_config(path, Config).unwrap()
+        validate_declarations(config).unwrap()
+        check = construct_workspace(config).checks[CheckName("review")]
+
+        assert check.processor_for(CheckStatus("pending")) == check.processors[ProcessorName("validate")]
+        assert check.processor_for(CheckStatus("suspected")) == check.processors[ProcessorName("review")]
+        assert not check.is_final(CheckStatus("suspected"))
+        assert check.is_final(CheckStatus("inconsistent"))
 
     @pytest.mark.usefixtures("project_settings")
     @pytest.mark.parametrize(
@@ -440,13 +498,19 @@ reverse_id = "tested_by"
 
 [checks.coverage]
 relation = "tested_by"
+statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+final_statuses = ["passed", "failed"]
 prerequisites = ["Review_docs2", "review_docs2"]
 
 [checks.review_docs2]
 relation = "governs"
+statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+final_statuses = ["passed", "failed"]
 
 [checks.Review_docs2]
 relation = "governed_by"
+statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+final_statuses = ["passed", "failed"]
 """,
             encoding="utf-8",
         )

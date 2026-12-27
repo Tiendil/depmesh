@@ -291,7 +291,7 @@ On success, the command MUST emit one `check_scan` cell with the following [scan
 Only statuses with positive counts MUST appear.
 When no checks participate, the command MUST succeed with no per-check entries, no statuses and all totals equal to zero.
 Human and LLM output MUST show a Markdown cell with the check names, pair counts and counts by status followed by the totals.
-Within each check, text output MUST list statuses in configured order followed by any removed statuses in lexicographic order.
+Within each check, text output MUST list statuses in [status table](./config.md#status-definitions) declaration order followed by any removed statuses in lexicographic order.
 Totals MUST use the order in which the statuses first appear across those rows.
 Automation MUST emit one record with `type = check_scan`, null `content`, and the generated `id`.
 Its `checks` array MUST contain one object with `check`, `pairs` and `statuses` per participating check.
@@ -378,6 +378,7 @@ When no checks participate, the summary MUST contain no check entries, zero pair
 
 `checks query` MUST return [matching records](./check_records.md#record-queries) for the supplied [filters](#check-record-filters).
 The query-only flag `--frontier` MUST restrict matches to the [frontier](./check_records.md#frontier) before ordering and limiting them.
+It MUST apply the caller's filters independently of final statuses and processor inputs.
 The command MUST reject `--frontier` with `--outdated` as an argument error.
 Without `--frontier`, precedence MUST NOT restrict the results.
 The check's declared relation ID MUST determine precedence within the check regardless of which ID the caller uses to filter records.
@@ -559,7 +560,7 @@ The generated TOML MUST contain the following.
 
 - The [required configuration version](./config.md#toml-structure).
 - A single relation declaration with canonical ID `governs` and reverse ID `governed_by`.
-- Commented examples of filesets, rules, and a [check definition](./config.md#check-definitions).
+- Commented examples of filesets, rules, and a [check definition](./config.md#check-definitions) with explicit statuses and final statuses.
 
 Success MUST emit the shared creation acknowledgement with the created configuration path to stdout under the selected protocol.
 The command MUST accept no positional arguments or command-specific options.
@@ -574,6 +575,7 @@ The command MUST report the installed version of distribution `depmesh` under th
 
 Commands MUST follow the Command error handling and Exit statuses contracts in `specs/behavior/cli.md` in `llm-tool-cli`.
 Configuration diagnostics MUST propagate unchanged.
+For invalid [automatic transitions](./config.md#automatic-transitions), the command MUST report the configuration failure before running selectors or accessing records.
 After schema validation, each distinct kind of declaration error MUST have its own code.
 The CLI MUST emit one error cell per reported declaration error in validation order, preserving its context, scope and corrective guidance.
 Protocol-option parsing MUST retain the distinct diagnostics and fallback protocol required by the shared contract.

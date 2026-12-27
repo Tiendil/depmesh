@@ -4,7 +4,6 @@ import pytest
 
 from depmesh.checks import errors, resolve_check_modes
 from depmesh.checks.entities import (
-    CheckDefinition,
     CheckDefinitions,
     CheckMode,
     CheckName,
@@ -12,6 +11,7 @@ from depmesh.checks.entities import (
     ModeName,
     PairSelectionPolicy,
 )
+from depmesh.checks.tests.make import make_check
 from depmesh.domain.entities import RelationId
 
 
@@ -21,7 +21,7 @@ class TestResolveCheckModes:
 
     def test_default_returns_empty_when_no_check_supports_it(self) -> None:
         mode = CheckMode(files=FileSelectorName("changes"), policy=PairSelectionPolicy.target)
-        check = CheckDefinition(relation=RelationId("governs"), modes={ModeName("feature"): mode})
+        check = make_check(relation=RelationId("governs"), modes={ModeName("feature"): mode})
 
         assert resolve_check_modes({CheckName("review"): check}, ModeName("default")).unwrap() == {}
 
@@ -29,9 +29,9 @@ class TestResolveCheckModes:
         default = ModeName("default")
         changes = CheckMode(files=FileSelectorName("changes"), policy=PairSelectionPolicy.target)
         checks = {
-            CheckName("review"): CheckDefinition(relation=RelationId("governs")),
-            CheckName("coverage"): CheckDefinition(relation=RelationId("tests"), modes={ModeName("feature"): changes}),
-            CheckName("audit"): CheckDefinition(relation=RelationId("governed_by"), modes={default: changes}),
+            CheckName("review"): make_check(relation=RelationId("governs")),
+            CheckName("coverage"): make_check(relation=RelationId("tests"), modes={ModeName("feature"): changes}),
+            CheckName("audit"): make_check(relation=RelationId("governed_by"), modes={default: changes}),
         }
 
         assert resolve_check_modes(checks, default).unwrap() == {
@@ -45,9 +45,9 @@ class TestResolveCheckModes:
         both = CheckMode(files=FileSelectorName("branch"), policy=PairSelectionPolicy.both)
         relation = RelationId("governs")
         checks = {
-            CheckName("review"): CheckDefinition(relation=relation, modes={feature: source}),
-            CheckName("coverage"): CheckDefinition(relation=relation),
-            CheckName("audit"): CheckDefinition(relation=relation, modes={feature: both}),
+            CheckName("review"): make_check(relation=relation, modes={feature: source}),
+            CheckName("coverage"): make_check(relation=relation),
+            CheckName("audit"): make_check(relation=relation, modes={feature: both}),
         }
 
         assert resolve_check_modes(checks, feature, []).unwrap() == {
@@ -55,7 +55,7 @@ class TestResolveCheckModes:
             CheckName("audit"): both,
         }
 
-    @pytest.mark.parametrize("checks", [{}, {CheckName("review"): CheckDefinition(relation=RelationId("governs"))}])
+    @pytest.mark.parametrize("checks", [{}, {CheckName("review"): make_check(relation=RelationId("governs"))}])
     def test_reports_unknown_mode_when_no_check_declares_it(self, checks: CheckDefinitions) -> None:
         mode = ModeName("Default")
 
@@ -66,8 +66,8 @@ class TestResolveCheckModes:
         mode = CheckMode(files=FileSelectorName("changes"), policy=PairSelectionPolicy.target)
         audit = CheckName("audit")
         checks = {
-            CheckName("review"): CheckDefinition(relation=RelationId("governs"), modes={feature: mode}),
-            audit: CheckDefinition(relation=RelationId("governed_by"), modes={feature: mode}),
+            CheckName("review"): make_check(relation=RelationId("governs"), modes={feature: mode}),
+            audit: make_check(relation=RelationId("governed_by"), modes={feature: mode}),
         }
 
         assert resolve_check_modes(checks, feature, [audit, audit]).unwrap() == {audit: mode}
@@ -77,8 +77,8 @@ class TestResolveCheckModes:
         mode = CheckMode(files=FileSelectorName("changes"), policy=PairSelectionPolicy.either)
         review, audit = CheckName("review"), CheckName("audit")
         checks = {
-            review: CheckDefinition(relation=RelationId("governs"), modes={feature: mode}),
-            audit: CheckDefinition(relation=RelationId("governs")),
+            review: make_check(relation=RelationId("governs"), modes={feature: mode}),
+            audit: make_check(relation=RelationId("governs")),
         }
         unknown = CheckName("Review")
 
@@ -93,7 +93,7 @@ class TestResolveCheckModes:
     def test_reports_missing_mode_for_a_named_check_even_when_no_check_declares_it(self) -> None:
         audit = CheckName("audit")
         feature = ModeName("feature")
-        checks = {audit: CheckDefinition(relation=RelationId("governs"))}
+        checks = {audit: make_check(relation=RelationId("governs"))}
 
         assert resolve_check_modes(checks, feature, [audit]).unwrap_err() == [
             errors.MissingCheckMode(check=audit, mode=feature),

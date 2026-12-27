@@ -379,6 +379,13 @@ When you run Donna workflows: Donna controls workflow state and execution flow, 
 For an action request, choose one command from the completion block. Keep its request id and destination unchanged.
 For both startup and completion, replace typed placeholders with values. Omit unused optional arguments and remove square brackets around the ones you supply.
 
+Whenever you need input from the developer for a workflow, you MUST follow these rules.
+
+- Finish all relevant investigation and checks before asking. Wait for any relevant delegated work to finish and assess its results.
+- Provide the context the developer needs to respond and ask your question in one formatted chat response that ends your turn.
+- Do not use asynchronous tools to ask the developer for input.
+- Leave any current action request pending and stop work until the developer replies.
+
 Run `donna -p llm skill usage` when:
 
 - You list, describe or run workflows for the first time in a session.
@@ -586,7 +593,10 @@ The following topics are out of scope:
 - `check record` — one named check applied to a canonical source and target with their observed file digests.
 - `record identity` — the combination of check name, ordered paths, and file digests used to match a check record within a check context.
 - `record ID` — the integer a database assigns to a stored check record.
-- `check result` — a completed assessment with a status and an optional report.
+- `check result` — a status other than `pending` and an optional report for a check record.
+- `final status` — a status that the active check definition designates as completing the assessment of the recorded file versions.
+- `processor` — a named part of a check definition that accepts specified input statuses and declares the possible output statuses for each record.
+- `automatic transition` — a change from an input status of a processor to one of its output statuses.
 - `current record` — a record matched by a scan and still valid according to the observations made so far.
 - `obsolete record` — a record retained after invalidation, with or without a result.
 - `queue` — the current pending records of configured checks in the selected check context, in processing order.
@@ -935,7 +945,10 @@ The following modules are its direct children.
   These operations MUST remain independent of checks and their pair selection policies.
   Callers MUST be able to share the fileset discovery cache between these operations within a single selection.
 - `depmesh.checks` owns file selector definitions, check definitions, and check mode resolution.
-  It defines the type for the [check context](../behavior/check_records.md#check-contexts).
+  Each check definition owns its [status definitions](../behavior/config.md#status-definitions) and named processors.
+  It MUST validate the processor settings and [automatic transitions](../behavior/config.md#automatic-transitions) using only the definition.
+  For a given status it MUST report whether the status is final and return the processor accepting it, or no processor.
+  The module defines the type for the [check context](../behavior/check_records.md#check-contexts).
   It MUST represent the immutable record identity and the integer record ID as distinct types.
   It owns the shared types for record query scope, stored record details and filters on stored values.
   It defines the positive duration type that the configuration schema and CLI MUST use to validate [obsolete pending retention](../behavior/config.md#obsolete-pending-retention) and [`--older-than`](../behavior/cli.md#check-record-filters).
@@ -981,8 +994,8 @@ The following modules are its direct children.
   [Record queries](../behavior/check_records.md#record-queries) select visible records, apply any resolved pair selection and determine default or explicit processing order before limiting the results.
   When a query requests the [frontier](../behavior/check_records.md#frontier), the module MUST derive precedence from the active check definitions and the endpoints of all visible current records.
   It MUST restrict the matches to the frontier before determining processing order.
-  If ordering uses `report`, the module MUST request reports for completed matches after any frontier restriction and before ordering, even when output omits `report`.
-  Otherwise, it MUST request reports only for completed records remaining after ordering and any limit, and only when output includes `report`.
+  If ordering uses `report`, the module MUST request reports for matches with results after any frontier restriction and before ordering, even when output omits `report`.
+  Otherwise, it MUST request reports only for records with results remaining after ordering and any limit, and only when output includes `report`.
   It MUST request the needed reports in one batch and reuse them when ordering and output both need them.
   [Result updates](../behavior/check_records.md#recording-results) MUST share record selection with queries.
   By default, the module MUST validate explicit record IDs and restrict late results to explicitly identified obsolete pending records.
@@ -1143,6 +1156,7 @@ It MUST compile the validated configuration loaded from the active project.
 Compiled workspaces MUST contain relations with their compiled rules, independent of the input file shape and without copies of the active project path or root.
 Compiled workspaces MUST retain each file selector's command by selector name.
 Compiled workspaces MUST retain each check definition by name, including the relation ID as declared.
+They MUST preserve the order of the status table, the final statuses and each named processor.
 Each check definition MUST store only its explicitly declared modes.
 Each configuration-dependent command MUST bind one compiled workspace through a shared context value.
 The workspace binding MUST remain active through command execution and output finalization.

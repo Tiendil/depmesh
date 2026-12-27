@@ -143,7 +143,7 @@ depmesh -p llm checks summary --context local --check strict_consistency --statu
 
 Suppose a scan queues 500 records and a later `feature` scan matches 20 of them with no changes. The later scan reports 20 pending records. The first summary counts all 500. The second runs the mode's selectors again and counts 20 if they return the same paths.
 
-Each check counts its own pairs. Only statuses with positive counts appear. Without a status filter, a positive total with no `pending` records means every match has a result.
+Each check counts its own pairs. Only statuses with positive counts appear. Without a status filter, a positive total with no `pending` records means every match has a result. Some results may still need review. The active check defines which statuses are final.
 
 A check with zero pairs participated but had no matching records. A total with no check rows means no checks participated.
 
@@ -169,7 +169,7 @@ Both relation IDs select the same records. The `source` and `target` always foll
 
 Omit `--mode` to include work across modes. Supply a single mode such as `--mode feature` to apply each check's current file selection and pair policy to stored endpoints. A query never discovers new pairs.
 
-By default, current pending records appear in queue order when all matches are pending. With `--outdated --status pending`, Depmesh orders records by last update, oldest first. For mixed or completed matches, each status takes its position in its check's configured list. Removed statuses remain searchable and come last in this default order. The limit applies after ordering. With `--older-than`, a later query can return a different batch as more results cross the age threshold.
+By default, current pending records appear in queue order when all matches are pending. With `--outdated --status pending`, Depmesh orders records by last update, oldest first. When any match has a result, each status takes its position in its check's declaration order. Removed statuses remain searchable and come last in this default order. The limit applies after ordering. With `--older-than`, a later query can return a different batch as more results cross the age threshold.
 
 In `human` and `llm`, one `check_records` cell lists the matches in processing order. In the full output, each check names its canonical relation above the table. Descriptions appear once per check and relation. A ` (missing)` suffix marks a file that was missing at scan time. Each report appears indented below its row.
 
@@ -241,7 +241,7 @@ For the single pending pair above, each command matches one record. With only `s
 
 ### Find Records That Can Run First
 
-Add `--frontier` to return the matches that can run first. Your filters decide which records count as unresolved. Without `--status`, even completed records can block dependent work. The first query considers only pending work. The second also counts failed checks.
+Add `--frontier` to return the matches that can run first. Your filters decide which records count as unresolved, regardless of finality or processor declarations. Without `--status`, even final results can block dependent work. The first query considers only pending work. The second also counts failed checks.
 
 ```bash
 depmesh -p llm checks query --context local --status pending --frontier --limit 10
@@ -275,7 +275,7 @@ The pending frontier now contains `guide.md → app.py`. Adding `--status skippe
 
 ## Record a Result or Requeue Work
 
-Use `checks mark` after a checker completes an assessment. Supply the new status after `mark`. Use `--status` to restrict the update to records with a particular previous status.
+Use `checks mark` to record a result, including one that needs further review. You can assign any status allowed by the check, independently of its automatic transitions. Supply the new status after `mark`. Use `--status` to restrict the update to records with a particular previous status.
 
 For example, suppose the checker found missing validation for record 1 above and the check allows `failed`. Preview the selection, then record the finding in the same project, cache and context.
 
@@ -302,7 +302,7 @@ With `--status pending`, Depmesh skips current records that already have results
 
 Supply at least one filter or use `--all` for all visible current records. Choose at most one of `--all`, `--mode` and a direct file selection with `--match`. Other filters still narrow the selection. Marking uses stored file versions without scanning.
 
-One supplied report applies to every match. Use separate commands for different statuses or different new reports. For a completed result, omit `--report` to keep each record's report, even when changing its status. Use `--report -` to read a UTF-8 report from standard input.
+One supplied report applies to every match. Use separate commands for different statuses or different new reports. When assigning a result, omit `--report` to keep each record's report, even when changing its status. Use `--report -` to read a UTF-8 report from standard input.
 
 To withdraw a current result and remove its report, mark the record pending without `--report`.
 
@@ -323,7 +323,7 @@ depmesh -p llm checks scan --context local &&
 
 Suppose the scan replaced 17 with 18 and left 16 current and pending. Only 16 receives the result. Depmesh skips 17 even if it is still pending and leaves 18 untouched. If neither original ID matches, the command succeeds with zero changes.
 
-Use `--if-current` with one or more `--record` IDs. It uses stored records and cannot detect a file edit until a scan observes it. Keep `--status pending` to avoid replacing an existing result. A completed record can still be current.
+Use `--if-current` with one or more `--record` IDs. It uses stored records and cannot detect a file edit until a scan observes it. Keep `--status pending` to avoid replacing an existing result. A record with a result can still be current.
 
 ### Record a Late Result
 

@@ -174,7 +174,11 @@ ReportOption = Annotated[
     typer.Option(
         "--report",
         metavar="TEXT",
-        help="Omit to keep each report. Supply text or use - for UTF-8 stdin unless --files-from - reads it.",
+        help=(
+            "Supply text or use - for UTF-8 stdin unless --files-from - reads it. "
+            "Omit to keep existing reports when recording a result. "
+            "Marking pending clears reports and disallows this option."
+        ),
     ),
 ]
 
@@ -248,7 +252,7 @@ OlderThanOption = Annotated[
         "--older-than",
         metavar="DURATION",
         parser=_parse_duration,
-        help=f"Match completed results whose status or report last changed more than DURATION ago. {_DURATION_HINT}",
+        help=f"Match results whose status or report last changed more than DURATION ago. {_DURATION_HINT}",
     ),
 ]
 

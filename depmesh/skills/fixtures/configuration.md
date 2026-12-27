@@ -37,7 +37,7 @@ The `production` fileset selects Python files under `src/` outside `tests/` dire
 
 ### Identifiers
 
-Relation IDs and the names of file selectors, checks, modes, properties, variables, and glob captures follow the same rule. Start with an ASCII letter or underscore. Use only ASCII letters, digits, and underscores after that. Names are case-sensitive, so `docs_Links` and `docs_links` are distinct IDs. Use the same spelling in declarations, references, and CLI filters.
+Relation IDs and the names of file selectors, checks, processors, modes, properties, variables, and glob captures follow the same rule. Start with an ASCII letter or underscore. Use only ASCII letters, digits, and underscores after that. Names are case-sensitive, so `docs_Links` and `docs_links` are distinct IDs. Use the same spelling in declarations, references, and CLI filters.
 
 Fileset names are case-sensitive, must be nonempty, and cannot start with `@/`. They can contain dots and hyphens. Quote dotted fileset keys in TOML, as in `[filesets."docs.guides"]`. In a selector, write `docs.guides[doc_kind=$K]` to bind the `doc_kind` property to `K`.
 
@@ -225,11 +225,24 @@ A check definition names one assessment of a relation. Several checks can use th
 [checks.incremental_consistency]
 relation = "governed_by"
 description = "Check for inconsistencies introduced by the current changes."
-statuses = ["inconsistent", "pending", "consistent"]
+final_statuses = ["inconsistent", "consistent"]
+
+[checks.incremental_consistency.statuses]
+inconsistent = "A reviewer confirmed a new contradiction."
+pending = "The pair has no result yet."
+consistent = "The changes introduced no confirmed contradiction."
+suspected = "A possible new contradiction needs independent review."
+needs_decision = "A maintainer must resolve conflicting requirements."
 
 [checks.strict_consistency]
 relation = "governs"
 description = "Check for all inconsistencies between an artifact and its specification."
+final_statuses = ["passed", "failed"]
+
+[checks.strict_consistency.statuses]
+passed = "The artifact follows the specification."
+failed = "The artifact contradicts the specification."
+pending = "The pair has no result yet."
 ```
 
 Set `relation` to the canonical ID or the reverse ID to specify processing order within the check. For a chain `a → b → c`, `governs` gives `(a, b)` precedence over `(b, c)`. With `governed_by`, `(b, c)` takes precedence. The source and target of each pair stay the same.
@@ -238,13 +251,43 @@ Use `depmesh -p llm checks query --context local --status pending --frontier` to
 
 If you include `description`, supply a nonempty string explaining what the check assesses.
 
-`strict_consistency` uses the default statuses `["passed", "failed", "pending"]`. The `statuses` array replaces that list for `incremental_consistency` alone. Its possible results are `inconsistent` and `consistent`.
+Every check needs its own `statuses` table and `final_statuses` list, including a check assessed entirely by hand. Put `final_statuses` in the check table before opening the status table. List at least one final status, use each name once and exclude `pending`.
 
-Use distinct, nonempty strings. Depmesh preserves their order, case, and whitespace. Include at least one result status and exactly one `pending` in any position. The reserved status `pending` means an assessment has no result yet.
+Give every status a nonempty name and description. Depmesh preserves case and whitespace. Quote keys containing spaces or dots. The order of the status table determines the default order for mixed results. Current pending records alone follow queue order.
 
-Within one check context, scans reuse records by check name, canonical source and target paths, and both file versions. Changing the description, mode or direction of the same relation preserves matching records. Removing a check hides its records until you restore its name.
+Include `pending` in any position. It is the only status without a result. A result can still need work. For example, `suspected` can carry a report for a reviewer. Both `consistent` and `inconsistent` finish the assessment, even though the latter may call for a repair.
+
+Within one check context, scans reuse records by check name, canonical source and target paths, and both file versions. Changing descriptions, final statuses, processors, modes or the direction of the same relation preserves matching records. Removing a check hides its records until you restore its name.
 
 Choose the context on each `checks` command with `--context TEXT`. Contexts need no configuration. Different contexts keep independent records even for the same check and file versions.
+
+### Declare Processors
+
+You can add these optional processor definitions to `incremental_consistency` above. Depmesh validates the declarations when it loads the configuration. The current commands do not execute processors. Use `depmesh -p llm relations` to check the configuration without accessing records.
+
+```toml
+[checks.incremental_consistency.processors.validate]
+kind = "command"
+command = ["./bin/check-changes"]
+input = ["pending"]
+output = ["consistent", "suspected"]
+batch_by = "target"
+max_batch_size = 5
+
+[checks.incremental_consistency.processors.review]
+kind = "codex"
+prompt = "Check the reported contradiction independently against the specification and the changed lines."
+input = ["suspected"]
+output = ["consistent", "inconsistent", "needs_decision"]
+```
+
+Choose names within each check. A `command` processor needs an argument array starting with a nonempty executable name or path. A `codex` processor needs a nonempty `prompt`. Use only the settings for the selected kind.
+
+Each `input` and `output` list needs at least one declared status, with no repeats. The example assigns `pending` to `validate` and `suspected` to `review`. Each input has at most one processor. Both processors can produce `consistent`. Final statuses cannot be inputs. Here `needs_decision` is unfinished and has no processor.
+
+Every input can lead to every output of its processor. These automatic transitions must be acyclic, including transitions outside the path from `pending`. A processor can produce `pending` if that creates no cycle. Manual `checks mark` updates can still assign any allowed status.
+
+By default, `batch_by = "pair"` means one record. Within a check and processor on one frontier, `source` or `target` groups records by that canonical endpoint. Use `frontier` to group without a shared endpoint. An optional positive integer `max_batch_size` caps each batch. Each record keeps its own result.
 
 ### Keep Pending Records for Late Results
 
@@ -261,7 +304,7 @@ Use a positive duration such as `30m`, `1.5h` or `2w`. A day is 24 hours and a w
 
 Age starts at creation or when you reset a result to `pending`. Leaving or reentering the queue during a scan preserves that age. With the example setting, a record pending for more than 36 hours is deleted in the scan that makes it obsolete.
 
-Scans reuse matching records before cleanup. They keep current records and completed results regardless of age.
+Scans reuse matching records before cleanup. They keep current records and all results regardless of age or finality.
 
 ### Declare Prerequisites
 
@@ -271,6 +314,12 @@ Use `prerequisites` to declare which checks should come first when two assessmen
 [checks.test_coverage]
 relation = "tested_by"
 prerequisites = ["strict_consistency"]
+final_statuses = ["passed", "failed"]
+
+[checks.test_coverage.statuses]
+passed = "The tests cover the module's required behavior."
+failed = "The tests omit required behavior."
+pending = "The pair has no result yet."
 ```
 
 For `@/src/app.py`, checking the module against `@/specs/python.md` takes precedence over checking its coverage in `@/src/tests/test_app.py`. A consistency check for `@/src/worker.py` shares no file with that coverage check.

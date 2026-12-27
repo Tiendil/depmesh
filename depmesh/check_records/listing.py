@@ -143,12 +143,12 @@ def query_records(  # noqa: CFQ002 - Keep query options separate from shared rec
 
 @unwrap_to_error
 def _with_reports(records: list[RecordDetails]) -> Result[list[RecordDetails]]:
-    """Load reports together for completed records and preserve the input order."""
-    completed = [record.record_id for record in records if record.status != PENDING]
-    if not completed:
+    """Load reports for records with results, preserving the input order."""
+    ids_with_results = [record.record_id for record in records if record.status != PENDING]
+    if not ids_with_results:
         return Ok(records)
 
-    reports = storage.record_reports(completed).unwrap()
+    reports = storage.record_reports(ids_with_results).unwrap()
     return Ok(
         [
             record.model_copy(update={"report": reports[record.record_id]}) if record.record_id in reports else record

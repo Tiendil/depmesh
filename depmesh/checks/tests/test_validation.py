@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from depmesh.checks import errors
 from depmesh.checks.entities import (
-    CheckDefinition,
     CheckMode,
     CheckName,
     FileSelectorName,
     ModeName,
     PairSelectionPolicy,
 )
+from depmesh.checks.tests.make import make_check
 from depmesh.checks.validation import validate_checks
 from depmesh.domain.entities import RelationId
 
@@ -20,17 +20,17 @@ class TestValidateChecks:
     def test_accepts_multiple_checks_for_one_direction(self) -> None:
         relation = RelationId("governed_by")
         checks = {
-            CheckName("incremental"): CheckDefinition(relation=relation),
-            CheckName("strict"): CheckDefinition(relation=relation),
+            CheckName("incremental"): make_check(relation=relation),
+            CheckName("strict"): make_check(relation=relation),
         }
 
         assert validate_checks(checks, {relation}, {}).unwrap() is None
 
     def test_reports_only_unknown_relations_in_check_declaration_order(self) -> None:
         checks = {
-            CheckName("z"): CheckDefinition(relation=RelationId("missing")),
-            CheckName("valid"): CheckDefinition(relation=RelationId("governs")),
-            CheckName("a"): CheckDefinition(relation=RelationId("absent")),
+            CheckName("z"): make_check(relation=RelationId("missing")),
+            CheckName("valid"): make_check(relation=RelationId("governs")),
+            CheckName("a"): make_check(relation=RelationId("absent")),
         }
 
         assert validate_checks(checks, {RelationId("governs")}, {}).unwrap_err() == [
@@ -41,7 +41,7 @@ class TestValidateChecks:
     def test_accepts_builtin_and_declared_file_selectors(self) -> None:
         relation = RelationId("governs")
         selector = FileSelectorName("changes")
-        check = CheckDefinition(
+        check = make_check(
             relation=relation,
             modes={
                 ModeName("default"): CheckMode(files=FileSelectorName("all"), policy=PairSelectionPolicy.target),
@@ -55,8 +55,8 @@ class TestValidateChecks:
         relation = RelationId("governs")
         first, second = CheckName("review"), CheckName("audit")
         checks = {
-            first: CheckDefinition(relation=relation, prerequisites=(second,)),
-            second: CheckDefinition(relation=relation, prerequisites=(first,)),
+            first: make_check(relation=relation, prerequisites=(second,)),
+            second: make_check(relation=relation, prerequisites=(first,)),
         }
 
         assert validate_checks(checks, {relation}, {}).unwrap() is None
@@ -64,7 +64,7 @@ class TestValidateChecks:
     def test_rejects_self_reference(self) -> None:
         relation = RelationId("governs")
         name = CheckName("review")
-        checks = {name: CheckDefinition(relation=relation, prerequisites=(name,))}
+        checks = {name: make_check(relation=relation, prerequisites=(name,))}
 
         assert validate_checks(checks, {relation}, {}).unwrap_err() == [
             errors.SelfPrerequisite(scope=("check `review`",)),
@@ -76,12 +76,12 @@ class TestValidateChecks:
         selector = FileSelectorName("Changes")
         mode = CheckMode(files=selector, policy=PairSelectionPolicy.either)
         checks = {
-            CheckName("coverage"): CheckDefinition(
+            CheckName("coverage"): make_check(
                 relation=RelationId("missing"),
                 prerequisites=(CheckName("Review"), review, CheckName("absent")),
                 modes={ModeName("feature"): mode, ModeName("default"): mode},
             ),
-            review: CheckDefinition(relation=relation),
+            review: make_check(relation=relation),
         }
 
         result = validate_checks(checks, {relation}, {FileSelectorName("changes"): ("tool",)})

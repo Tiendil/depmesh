@@ -826,7 +826,11 @@ rules = [
 ]
 [checks.incremental_consistency]
 relation = "governs"
-statuses = ["inconsistent", "pending", "consistent", "skipped"]
+final_statuses = ["inconsistent", "consistent", "skipped"]
+statuses.inconsistent = "The changes introduced a confirmed contradiction with the specification."
+statuses.pending = "The pair has no result yet."
+statuses.consistent = "The changes introduced no confirmed contradiction with the specification."
+statuses.skipped = "The checker skipped the pair and recorded the reason."
 """,
                     encoding="utf-8",
                 )
@@ -1077,7 +1081,11 @@ reverse_id = "governed_by"
 rules = ["rules => app"]
 [checks.strict_consistency]
 relation = "governs"
-statuses = ["inconsistent", "pending", "consistent", "skipped"]
+final_statuses = ["inconsistent", "consistent", "skipped"]
+statuses.inconsistent = "The artifact has a confirmed contradiction with the specification."
+statuses.pending = "The pair has no result yet."
+statuses.consistent = "The artifact has no confirmed contradiction with the specification."
+statuses.skipped = "The checker skipped the pair and recorded the reason."
 """,
                     encoding="utf-8",
                 )

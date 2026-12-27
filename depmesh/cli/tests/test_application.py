@@ -72,6 +72,9 @@ from depmesh.skills.entities import SkillDocument
 from depmesh.storage import Storage, known_pairs, record_context, storage
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
+CHECK_STATUSES = """statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+final_statuses = ["passed", "failed"]"""
+
 
 def normalize_cell_ids(text: str) -> str:
     return re.sub(
@@ -290,7 +293,7 @@ class TestCommandContext:
         write_project(tmp_path)
         path = tmp_path / "depmesh.toml"
         with path.open("a", encoding="utf-8") as config:
-            config.write('\n[checks.audit]\nrelation = "tests"\n')
+            config.write(f'\n[checks.audit]\nrelation = "tests"\n{CHECK_STATUSES}\n')
         cache = ToolCache(root=CacheRootPath(tmp_path / "cache"), timeout=0)
         options = ["--config", str(path), "--cache-dir", str(cache.root), "-p", "automation"]
         arguments = [*options, "checks", "scan", "--context", "test"]
@@ -751,7 +754,8 @@ class TestDependencies:
         "check",
         [
             "",
-            '[checks.coverage]\nrelation = "tested_by"\nmodes.default = { files = "probe", policy = "either" }\n',
+            f'[checks.coverage]\nrelation = "tested_by"\n{CHECK_STATUSES}\n'
+            'modes.default = { files = "probe", policy = "either" }\n',
         ],
         ids=["unused", "default_mode"],
     )
@@ -1457,7 +1461,7 @@ target = 'glob("~/tests/*.py")'
                 "Invalid RelationId 'tested_by '",
             ),
             (
-                'version = 3\n[checks.2_audit]\nrelation = "governs"\n',
+                f'version = 3\n[checks.2_audit]\nrelation = "governs"\n{CHECK_STATUSES}\n',
                 "Invalid CheckName '2_audit'",
             ),
             (
@@ -1469,13 +1473,21 @@ target = 'glob("~/tests/*.py")'
                 "nonempty executable name or path",
             ),
             (
-                'version = 3\n[checks.audit]\nrelation = "governs"\nmodes.default = { files = "all" }\n',
+                f'version = 3\n[checks.audit]\nrelation = "governs"\n{CHECK_STATUSES}\n'
+                'modes.default = { files = "all" }\n',
                 "checks.audit.modes.default.policy",
             ),
             (
                 'version = 3\n[relations.governs]\nreverse_id = "governed_by"\n'
-                '[checks.audit]\nrelation = "governs"\nstatuses = ["passed", "failed"]\n',
+                '[checks.audit]\nrelation = "governs"\nstatuses = { passed = "OK", failed = "Error" }\n'
+                'final_statuses = ["passed", "failed"]\n',
                 "checks.audit.statuses",
+            ),
+            (
+                'version = 3\n[relations.governs]\nreverse_id = "governed_by"\n'
+                f'[checks.audit]\nrelation = "governs"\n{CHECK_STATUSES}\n'
+                '[checks.audit.processors.review]\nkind = "codex"\ninput = ["pending"]\noutput = ["passed"]\n',
+                "checks.audit.processors.review.codex.prompt",
             ),
             (
                 'version = 3\n[filesets.docs]\nfiles = "@/README.md"\nproperties = { 2_kind = "docs" }\n',
@@ -1523,21 +1535,21 @@ target = 'glob("~/tests/*.py")'
             ),
             (
                 'version = 3\n[relations.tests]\nreverse_id = "tested_by"\n'
-                '[checks.coverage]\nrelation = "tested_by"\nprerequisites = ["review"]\n',
+                f'[checks.coverage]\nrelation = "tested_by"\n{CHECK_STATUSES}\nprerequisites = ["review"]\n',
                 {"code": "unknown_check_prerequisite", "prerequisite": "review"},
                 "check `coverage`",
                 "Declare the referenced check",
             ),
             (
                 'version = 3\n[relations.tests]\nreverse_id = "tested_by"\n'
-                '[checks.coverage]\nrelation = "tested_by"\nprerequisites = ["coverage"]\n',
+                f'[checks.coverage]\nrelation = "tested_by"\n{CHECK_STATUSES}\nprerequisites = ["coverage"]\n',
                 {"code": "check_self_prerequisite"},
                 "check `coverage`",
                 "Remove the check's own name",
             ),
             (
                 'version = 3\n[relations.tests]\nreverse_id = "tested_by"\n'
-                '[checks.coverage]\nrelation = "tested_by"\n'
+                f'[checks.coverage]\nrelation = "tested_by"\n{CHECK_STATUSES}\n'
                 '[checks.coverage.modes.feature]\nfiles = "changed"\npolicy = "source"\n',
                 {"code": "unknown_file_selector", "selector": "changed"},
                 "check `coverage` > mode `feature`",
@@ -2163,6 +2175,39 @@ properties = { package = "{package}" }
 
 
 class TestScanChecks:
+    def test_invalid_transitions_prevent_selector_and_cache_access(self, tmp_path: Path) -> None:
+        write_project(tmp_path)
+        path = tmp_path / "depmesh.toml"
+        marker = tmp_path / "selector-ran"
+        selector = [sys.executable, "-c", f"from pathlib import Path\nPath({str(marker)!r}).touch()"]
+        with path.open("a", encoding="utf-8") as config:
+            config.write(f"""
+[file_selectors]
+probe = {json.dumps(selector)}
+[checks.audit]
+relation = "tests"
+{CHECK_STATUSES}
+modes.default = {{files = "probe", policy = "source"}}
+[checks.audit.processors.retry]
+kind = "command"
+command = ["./unused"]
+input = ["pending"]
+output = ["passed", "pending"]
+""")
+        cache = tmp_path / "cache"
+        options = ["--config", str(path), "--cache-dir", str(cache), "-p", "automation"]
+
+        result = CliRunner().invoke(app, [*options, "checks", "scan", "--context", "test"])
+
+        assert result.exit_code == 2
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert error["code"] == "config_validation_failed"
+        reason = error["reason"]
+        assert isinstance(reason, str)
+        assert all(fragment in reason for fragment in ("checks.audit", "cycle", "retry", "pending"))
+        assert not marker.exists()
+        assert not cache.exists()
+
     def test_exact_context_separates_results_for_identical_inputs(self, scanned: list[str]) -> None:
         check_payloads(scanned, "mark", "failed", "--all", "--report", "details")
         original = check_payloads(scanned, "query")
@@ -2244,7 +2289,8 @@ class TestScanChecks:
         write_project(tmp_path)
         path = tmp_path / "depmesh.toml"
         with path.open("a", encoding="utf-8") as config:
-            config.write('\n[checks.review]\nrelation = "tested_by"\n[checks.audit]\nrelation = "tests"\n')
+            config.write(f'\n[checks.review]\nrelation = "tested_by"\n{CHECK_STATUSES}\n')
+            config.write(f'[checks.audit]\nrelation = "tests"\n{CHECK_STATUSES}\n')
         cache = tmp_path / "cache"
 
         result = CliRunner().invoke(
@@ -2282,18 +2328,23 @@ rules = ["sources => tests"]
 reverse_id = "other_reverse"
 [checks.zero]
 relation = "tested_by"
+{CHECK_STATUSES}
 modes.feature = {{files = "changes", policy = "target"}}
 [checks.coverage]
 relation = "tests"
+{CHECK_STATUSES}
 modes.feature = {{files = "changes", policy = "source"}}
 [checks.links]
 relation = "links"
+{CHECK_STATUSES}
 modes.feature = {{files = "changes", policy = "either"}}
 [checks.excluded]
 relation = "other"
+{CHECK_STATUSES}
 modes.feature = {{files = "unused", policy = "either"}}
 [checks.unnamed]
 relation = "tests"
+{CHECK_STATUSES}
 modes.feature = {{files = "unused", policy = "either"}}
 """)
         options = ["--config", str(path), "--cache-dir", str(tmp_path / "cache"), "-p", "automation"]
@@ -2346,6 +2397,7 @@ modes.feature = {{files = "unused", policy = "either"}}
 changes = {json.dumps([sys.executable, "-c", "print('src/b.py')"])}
 [checks.audit]
 relation = "tested_by"
+{CHECK_STATUSES}
 modes.default = {{files = "all", policy = "either"}}
 modes.feature = {{files = "changes", policy = "source"}}
 """)
@@ -2378,10 +2430,12 @@ modes.feature = {{files = "changes", policy = "source"}}
 changes = {json.dumps([sys.executable, "-c", "print('src/a.py')"])}
 [checks.review]
 relation = "tests"
+{CHECK_STATUSES}
 modes.default = {{files = "all", policy = "either"}}
 modes.feature = {{files = "changes", policy = "target"}}
 [checks.audit]
 relation = "tested_by"
+{CHECK_STATUSES}
 """)
         options = ["--config", str(path), "--cache-dir", str(tmp_path / "cache"), "-p", "automation"]
         args = [*options, "checks", "scan", "--context", "test"]
@@ -2411,7 +2465,7 @@ relation = "tested_by"
         write_project(tmp_path)
         path = tmp_path / "depmesh.toml"
         with path.open("a", encoding="utf-8") as config:
-            config.write('\n[checks.audit]\nrelation = "tests"\n')
+            config.write(f'\n[checks.audit]\nrelation = "tests"\n{CHECK_STATUSES}\n')
         cache = tmp_path / "cache"
         cache.write_text("unrelated")
         options = ["--config", str(path), "--cache-dir", str(cache), "-p", "automation"]
@@ -2451,7 +2505,8 @@ relation = "tested_by"
     def test_reports_check_and_mode_errors_before_relation_errors(self, tmp_path: Path) -> None:
         path = tmp_path / "depmesh.toml"
         path.write_text(
-            'version = 3\n[relations.tests]\nreverse_id = "tested_by"\n[checks.audit]\nrelation = "tests"\n'
+            'version = 3\n[relations.tests]\nreverse_id = "tested_by"\n'
+            f'[checks.audit]\nrelation = "tests"\n{CHECK_STATUSES}\n'
         )
         filters = ["--check", "unknown", "--check", "audit", "--relation", "missing"]
         cache = tmp_path / "cache"
@@ -2480,7 +2535,7 @@ relation = "tested_by"
         command = [sys.executable, "-c", "raise SystemExit(7)"]
         path.write_text(
             f"version = 3\n[file_selectors]\nchanges = {json.dumps(command)}\n"
-            '[relations.tests]\nreverse_id = "tested_by"\n[checks.audit]\nrelation = "tests"\n'
+            f'[relations.tests]\nreverse_id = "tested_by"\n[checks.audit]\nrelation = "tests"\n{CHECK_STATUSES}\n'
             'modes.default = {files = "changes", policy = "either"}\n'
         )
 
@@ -2511,10 +2566,12 @@ reverse_id = "linked_by"
 [checks.audit]
 relation = "tested_by"
 description = "Check coverage."
+{CHECK_STATUSES}
 modes.full = {{files = "all", policy = "either"}}
 modes.feature = {{files = "changes", policy = "source"}}
 [checks.review]
 relation = "tests"
+{CHECK_STATUSES}
 modes.full = {{files = "all", policy = "either"}}
 """)
     options = ["--config", str(path), "--cache-dir", str(tmp_path / "cache")]
@@ -3193,7 +3250,10 @@ class TestQueryChecks:
         original = path.read_text()
         status = " needs REVIEW "
         report = "Check the first line.\nSee the second line."
-        path.write_text(original.replace("[checks.audit]", f'[checks.audit]\nstatuses = ["pending", "{status}"]'))
+        custom = (
+            f'statuses = {{ pending = "No result.", "{status}" = "Needs review." }}\n' f'final_statuses = ["{status}"]'
+        )
+        path.write_text(original.replace(CHECK_STATUSES, custom, 1))
         (first,) = check_payloads(scanned, "query", "--check", "audit", "--limit", "1")
         check_payloads(scanned, "mark", status, "--record", str(first["record_id"]), "--report", report)
         path.write_text(original)
@@ -3326,6 +3386,31 @@ class TestReadReport:
 
 
 class TestMarkChecks:
+    def test_nonfinal_result_survives_rescan_until_manual_requeue(
+        self, tmp_path: Path, scanned: list[str], mocker: MockerFixture
+    ) -> None:
+        path = tmp_path / "depmesh.toml"
+        custom = """statuses = { pending = "No result.", suspected = "Review needed.", passed = "OK." }
+final_statuses = ["passed"]
+processors.review = { kind = "command", command = ["./unused"], input = ["suspected"], output = ["passed"] }"""
+        path.write_text(path.read_text().replace(CHECK_STATUSES, custom, 1))
+        (original,) = check_payloads(scanned, "query", "--mode", "feature")
+        record = ["--record", str(original["record_id"])]
+        check_payloads(scanned, "mark", "suspected", *record, "--report", "Check the example.")
+        expected = {**original, "status": "suspected", "report": "Check the example."}
+        advance_two_days(mocker)
+
+        (scan,) = check_payloads(scanned, "scan", "--mode", "feature")
+
+        assert scan["records_created"] == 0
+        assert scan["statuses"] == {"suspected": 1}
+        assert check_payloads(scanned, "query", "--status", "pending", *record) == []
+        assert check_payloads(scanned, "query", "--older-than", "1d", *record) == [expected]
+        assert check_payloads(scanned, "query", "--frontier", *record) == [expected]
+        (marked,) = check_payloads(scanned, "mark", "pending", *record)
+        assert marked["records_changed"] == 1
+        assert check_payloads(scanned, "query", *record) == [original]
+
     def test_if_current_updates_only_matching_pending_ids_in_the_selected_context(
         self, scanned: list[str], tmp_path: Path
     ) -> None:
@@ -4097,7 +4182,7 @@ class TestCacheClean:
         for root in (first, second):
             write_project(root)
             with (root / "depmesh.toml").open("a", encoding="utf-8") as config:
-                config.write('\n[checks.audit]\nrelation = "tests"\n')
+                config.write(f'\n[checks.audit]\nrelation = "tests"\n{CHECK_STATUSES}\n')
             assert scan(root) == 2
 
         with ToolCache(root=cache, timeout=0).global_entry() as acquired:

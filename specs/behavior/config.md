@@ -53,7 +53,12 @@ rules = [
 [checks.conformance]
 relation = "governed_by"
 description = "Check that each Python file follows its specification."
-statuses = ["needs_changes", "pending", "approved"]
+final_statuses = ["needs_changes", "approved"]
+
+[checks.conformance.statuses]
+needs_changes = "The file contradicts the specification."
+pending = "The pair has no result yet."
+approved = "The file follows the specification."
 ```
 
 ## Obsolete pending retention
@@ -149,18 +154,6 @@ For a chain `a → b → c`, the canonical ID gives `(a, b)` precedence over `(b
 The source and target of each pair MUST follow the [canonical rule](#rules) in both directions.
 An optional `description` MUST be a nonempty string describing what the check assesses.
 
-Each check MAY declare its allowed statuses in the `statuses` array.
-If omitted, the array MUST default to `["passed", "failed", "pending"]`.
-An explicit array MUST replace the entire default for that check.
-Depmesh MUST preserve the order of the statuses.
-
-The array MUST contain distinct, nonempty strings.
-Depmesh MUST compare them exactly, including case and surrounding whitespace.
-The reserved status `pending` means an assessment has no result yet.
-It MUST occur exactly once and MAY occupy any position.
-Every other status represents a completed assessment.
-The array MUST include at least one such result status.
-
 Each check MAY list other checks by name in a `prerequisites` array.
 Omitting the array MUST be equivalent to specifying `prerequisites = []`.
 A prerequisite declares that the named check takes precedence when the two assessments share an artifact.
@@ -174,6 +167,58 @@ Depmesh MUST validate check definitions when loading the configuration without r
 For each unknown relation reference, the diagnostic MUST identify the check name and the supplied relation ID.
 For each unknown prerequisite or self-reference, the diagnostic MUST identify the declaring check and the offending name.
 Declaring a check MUST leave relation rules and dependency query results unchanged.
+
+### Status definitions
+
+Every check MUST declare a `statuses` table mapping nonempty status names to nonempty text descriptions.
+Depmesh MUST preserve declaration order and the exact text of names and descriptions, including case and surrounding whitespace.
+Status references MUST match names exactly.
+Each table MUST include `pending` in any position and at least one other status.
+Only `pending` denotes the absence of a [check result](./check_records.md#visibility-and-currency).
+
+Every check MUST declare `final_statuses` as a nonempty array of distinct status names from its own table, even when it has no processors.
+The array MUST exclude `pending`.
+Exactly these statuses count as final for the check.
+The order of `final_statuses` MUST NOT affect [processing order](./check_records.md#processing-order).
+
+### Processor definitions
+
+A check MAY declare a `processors` table keyed by names local to that check.
+Processor names MUST follow the case-sensitive [identifier syntax](#identifier-syntax).
+An absent or empty table declares no processors.
+Each processor MUST declare `input` and `output` as nonempty arrays of distinct status names from the check's `statuses` table.
+Each processor MUST declare one of the following values for `kind` and supply only the settings for that kind in addition to the shared fields.
+
+- `command` requires `command`, an argument array following the [file selector command constraints](#file-selectors).
+- `codex` requires `prompt`, a nonempty string whose exact text Depmesh MUST preserve.
+
+The optional `batch_by` policy MUST be one of the following values.
+Grouping refers to records of the same check and processor on one frontier.
+
+- `pair` — one record, the default.
+- `source` — records sharing the canonical source.
+- `target` — records sharing the canonical target.
+- `frontier` — records grouped without requiring a shared endpoint.
+
+The optional `max_batch_size` MUST be a positive integer limiting the number of records per batch.
+Omission imposes no additional limit.
+Neither setting changes [record identity](#check-record-identity).
+Depmesh MUST validate declarations without looking up executables, starting processors or accessing check records.
+
+### Automatic transitions
+
+Within a check, a status MUST occur in the input of at most one processor.
+Final statuses MUST NOT occur in any input.
+Different processors MAY declare the same output status.
+A status MAY have no processor that accepts it or no processor that produces it.
+
+Each processor defines an automatic transition from every input status to every output status.
+Depmesh MUST reject every cycle of automatic transitions within a check, including self-transitions and cycles unreachable from `pending`.
+This restriction MUST NOT apply to prerequisites between checks or to [manual result updates](./check_records.md#recording-results).
+Diagnostics MUST identify the check and the offending declaration, including the processors and statuses involved in a conflict or cycle.
+
+**Example:** A processor can declare `retry_requested` as input and `pending` as output if no automatic path leads from `pending` back to `retry_requested`.
+Adding a processor with `pending` as input and `retry_requested` among its outputs creates a cycle.
 
 ### Filtering checks by name and relation
 
@@ -519,7 +564,8 @@ Configuration loading MUST enforce the declaration constraints in the following 
 - [Identifier syntax](#identifier-syntax).
 - [Relations](#relations), including distinct IDs in both directions.
 - [File selectors](#file-selectors), including selector names and command arrays.
-- [Check definitions](#check-definitions), including [check modes](#check-modes) and references to relations, prerequisite checks, and file selectors.
+- [Check definitions](#check-definitions), including [status definitions](#status-definitions), [processor definitions](#processor-definitions) and [automatic transitions](#automatic-transitions).
+- [Check modes](#check-modes) and check references to relations, prerequisite checks and file selectors.
 - [Filesets](#filesets), including declared names and acyclic references.
 - [Selection and rule expressions](./expressions.md), including context restrictions and binding availability.
 - [Property definitions and values](#property-definitions-and-values), including template references to available bindings.

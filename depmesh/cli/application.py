@@ -389,7 +389,7 @@ def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
 
     Supply a filter or --all. Preview current matches with checks query in the same context and with the same filters.
     Every matching check must allow the new STATUS. --status filters by the previous status.
-    Use pending to requeue completed records and remove their reports.
+    Use pending to withdraw a result and its report, even when the status is final.
     Only current records can be requeued. Use --record ID to give an obsolete pending record a late result.
     Preview these records with checks query --outdated --status pending. They stay obsolete after marking.
     Add --if-current --status pending to update only the IDs that are still current and pending.
