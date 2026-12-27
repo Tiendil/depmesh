@@ -8,6 +8,7 @@ from depmesh.checks.entities import PENDING, CheckReport, CheckStatus, RecordCou
 
 DispatchCount = NewType("DispatchCount", int)
 BatchCount = NewType("BatchCount", int)
+JobCount = NewType("JobCount", int)
 
 
 class ProcessingLimits(BaseEntity):
@@ -16,6 +17,7 @@ class ProcessingLimits(BaseEntity):
     at_most: Annotated[RecordLimit, pydantic.Field(gt=0)] | None
     max_dispatches: Annotated[DispatchCount, pydantic.Field(gt=0)] | None
     frontier: bool
+    jobs: Annotated[JobCount, pydantic.Field(strict=True, gt=0)]
 
 
 class ProcessingOutcome(StrEnum):

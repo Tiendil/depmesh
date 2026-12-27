@@ -16,9 +16,10 @@ Donna can coordinate those actions and subsequent invocations, but Depmesh must 
 
 This file contains the decisions needed to resume the discussion without the previous chat or an earlier session draft.
 Version 3 supports named constant, command and Codex processors.
-`checks process` runs [bounded scheduling](../specs/behavior/processing.md#scheduling) with `constant` and `command` processors against current records from earlier scans, one batch at a time.
+`checks process` runs [bounded scheduling](../specs/behavior/processing.md#scheduling) with `constant` and `command` processors against current records from earlier scans.
+`--jobs N` allows concurrent batches on the current processing frontier.
 Selecting a Codex processor for execution currently reports `unsupported_processor`.
-The next discussion concerns [concurrent execution](#4b-concurrent-execution).
+The next discussion concerns [Codex assessments and independent review](#5-codex-assessments-and-independent-review).
 
 - Work incrementally.
   Propose one coherent chunk, discuss it with the developer and let the developer implement it unless they explicitly ask the agent to do so.
@@ -267,7 +268,7 @@ The example assumes executable processors for the selected check.
 | `--frontier` | Admit only members of the initial processing frontier. |
 | `--all` | Explicitly allow processing across the entire selected scope without the preceding bounds. |
 | `--stop-on STATUS` | Stop dispatching when a selected record on the processing frontier has this status. Repeatable. |
-| `--jobs N` (planned) | Run at most N processor invocations concurrently. Default to one. |
+| `--jobs N` | Run at most N processor invocations concurrently. Default to one. |
 
 A dispatch is one record supplied to one processor.
 One processor invocation handles one batch and consumes as many dispatches as the batch has records.
@@ -508,7 +509,8 @@ Generic parameter injection, commands for additional inputs and Git-specific con
   `depmesh.check_records` owns selection, precedence, observation, record transitions and reuse.
   The scheduler uses those operations for processing.
 - `depmesh.processing` owns scheduling, work bounds, batch selection, processor execution and outcomes.
-  It obtains the frontier and commits results through `depmesh.check_records`.
+  One coordinator obtains the frontier and commits results through `depmesh.check_records`.
+  Concurrent processor calls return decisions or failures to that coordinator.
 - `depmesh.storage` owns database access.
   Keep the existing record identity, current mapping, queue and result storage.
   Derive processing state from the active definitions and stored records.
@@ -567,7 +569,7 @@ Preserve the following use cases when replacing that integration.
 ## Incremental implementation and project specifications
 
 The following chunks group related decisions.
-The implemented chunks through 4a provide definitions, read-only frontier selection and bounded sequential scheduling with constant and command processors.
+The implemented chunks through 4b provide definitions, read-only frontier selection and bounded concurrent scheduling with constant and command processors.
 The remaining boundaries are proposals for discussion as implementation progresses.
 Each chunk includes the applicable `./specs/` changes and verification of its externally observable behavior.
 
@@ -630,9 +632,17 @@ Validate the entire response, verify live files on receipt and apply eligible de
 
 ### 4b. Concurrent execution
 
-Add bounded parallel execution and agree how to handle failures, stopping statuses and other batches already in flight.
-Update the processing, CLI, architecture and skill fixture specifications.
-Verify the [worked budget example](#work-bounds-and-control) and the agreed dispatch and output ordering rules.
+`--jobs N` limits active batches across the selection.
+After one or more batches finish, commit eligible decisions and recompute the full frontier before filling free slots.
+Keep active records in the precedence graph and exclude them from new batches.
+Newly unblocked records can start immediately unless a work bound such as `--frontier` excludes them.
+
+On a stopping status or a failure, stop dispatching, wait for active batches and preserve their valid results.
+Report stopping IDs in the final frontier order or, if any operation failed, report all batch failures in dispatch order.
+The [CLI repeatability contract](../specs/behavior/cli.md#general-behavior) allows the work done before a stop to depend on completion timing.
+
+- Update the processing, CLI, architecture and skill fixture specifications.
+- Verify the [worked budget example](#work-bounds-and-control), newly eligible work while another batch runs, stopping and failure handling, and output order.
 
 ### 5. Codex assessments and independent review
 
@@ -657,12 +667,6 @@ Review the existing `governs` rules when adding specifications or modules so dep
 These questions are open.
 They do not reopen the approved command name, explicit final statuses, acyclic transitions or both execution limits.
 
-- **Execution.** Settle the response to a processor failure while other calls are active.
-- **Parallel execution.** Reconcile processing with the [CLI repeatability contract](../specs/behavior/cli.md#general-behavior).
-  For example, with `--all --jobs 2 --stop-on inconsistent`, suppose one batch returns `consistent` and the other returns `inconsistent`.
-  If the first batch finishes earlier, the scheduler might start a third batch before learning of the inconsistency.
-  Decide which dispatches and reported outcomes may depend on processor responses and completion order.
-  Specify which output ordering must remain deterministic across runs.
 - **Codex and adoption.** Decide the supported invocation and timeout settings, how the repository's host and container environments will cooperate, and how the agent learns the exact pinned comparison base.
   Avoid adding a general input-command framework in the initial implementation.
 

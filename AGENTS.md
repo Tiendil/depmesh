@@ -1017,9 +1017,11 @@ The following modules are its direct children.
   The module MUST remain independent of command invocation, output and database representation.
 - `depmesh.processing` owns [scheduling](../behavior/processing.md#scheduling), work bounds, batch selection, processor execution and processing outcomes.
   It MUST use the active check definitions from `depmesh.workspace` and the processor definitions from `depmesh.checks`.
-  It MUST obtain the processing frontier and commit each batch through `depmesh.check_records`.
   It MUST run [command processors](../behavior/processing.md#command-processors), enforce timeouts and validate the complete response against the dispatched records and allowed outputs.
   It MUST remain independent of storage, CLI invocation and output projection.
+  A single coordinator MUST enforce the concurrency limit and work bounds across all selected checks.
+  It MUST obtain the processing frontier and commit each batch through `depmesh.check_records`.
+  Concurrent processor calls MUST return decisions or failures to the coordinator without accessing the record database.
 - `depmesh.storage` owns the [check record database](./storage.md), including cache access and transactions.
   It counts records by context across the project and MUST restrict all other record operations to the active check context.
   It reads stored pairs and records and applies the record changes requested by its caller.

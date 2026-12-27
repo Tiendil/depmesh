@@ -25,6 +25,8 @@ Framework parsing MAY use ordinary non-JSON stderr diagnostics even under automa
 
 For a fixed configuration, filesystem state and initial cache contents, the same arguments, working directory, and invocation environment MUST produce the same payloads and order.
 For [result age](./check_records.md#result-age) filters and [retention](./check_records.md#retention-of-obsolete-pending-records), the invocation environment includes the reference time.
+For `checks process`, the invocation environment includes processor responses and the timing of concurrent batch completions.
+Completion order can change which batches start before a stop or a work limit.
 Cell IDs MUST follow `specs/behavior/protocol.md` in `llm-tool-cli` and MAY vary per invocation.
 Configuration-dependent commands MUST select and validate the configuration before performing their requested work.
 Skill, init, version, context management and cache cleanup MUST NOT read existing configuration contents.
@@ -367,6 +369,11 @@ It MUST reject other record filters and query options except for the processing 
 The command MUST accept repeatable `--stop-on STATUS` options and match any supplied nonempty status by exact text, including final or removed statuses.
 A stopping status alone MUST NOT count as a work bound.
 
+The command MUST accept `--jobs N` to run up to N batches concurrently across the selection.
+It MUST default to one and reject nonpositive or noninteger values as argument errors before reading standard input, starting selectors or accessing records.
+`--jobs` MUST work with any valid choice of bounds, including `--all`.
+It MUST NOT satisfy the work bound requirement.
+
 The caller MUST supply one or more of the following [work bounds](./processing.md#work-bounds) or use `--all` without any of them.
 
 - `--at-most N` limits distinct record IDs.
@@ -405,7 +412,9 @@ Otherwise it MUST use the decoded text unchanged.
 
 For [stale decisions](./processing.md#verifying-command-decisions), the command MUST report `stale_record` with the affected `record_id` for each skipped decision.
 The diagnostic MUST explain that decisions for matching records were saved and advise rescanning in the same context.
-Processing failures MUST suppress the `check_process` cell.
+The command MUST wait for active batches to finish before reporting a stop or failure.
+It MUST report all batch failures in [dispatch order](./processing.md#execution-and-resumption).
+Processing failures MUST suppress the `check_process` cell even when another batch reached a stopping status.
 
 ### Summarize check records
 

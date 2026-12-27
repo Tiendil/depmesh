@@ -44,8 +44,28 @@ If `failed` is a stopping status, `(a, b)` instead appears with `stop` and still
 
 A processing invocation MUST use the caller's selection and stopping statuses throughout.
 It MUST use current records from earlier scans without discovering pairs or changing the stored file versions.
-It MUST compute the full processing frontier before the first batch and again after each committed batch.
-It MUST apply the following rules in order on every frontier.
+The caller MAY set a positive integer limit on the number of active batches across all selected checks.
+The default MUST be one batch at a time.
+A batch is active from dispatch until Depmesh has handled its decisions or failure.
+Active records MUST participate in precedence calculations and MUST NOT be dispatched again while active.
+
+Depmesh MUST compute the full processing frontier before the first dispatch.
+As batches finish, it MUST handle their results and recompute the frontier before dispatching more work.
+It MAY handle several finished batches together before recomputing.
+When handling several finished batches together, it MUST commit them in dispatch order to break ties in subsequent processing order.
+It MUST fill available slots from the current frontier without waiting for unrelated batches to finish.
+If no further batch can start while work is active, it MUST wait for a completion.
+
+When any record on the frontier has action `stop` or an operation fails, Depmesh MUST stop dispatching immediately.
+It MUST let all active batches finish and apply the [normal result and failure rules](#execution-and-resumption) to each one.
+If no operation failed, it MUST use the frontier after the last commit to report the outcome.
+
+**Example:** With two slots, `(a, b)` and `(x, y)` start in separate batches.
+Only `(a, b)` blocks `(b, c)`.
+If `(a, b)` becomes final without a stop, `(b, c)` can start while `(x, y)` is still active.
+Restricting dispatch to the initial frontier leaves `(b, c)` for another invocation.
+
+When no batches remain active and no operation failed, Depmesh MUST apply the following rules in order.
 
 1. If the frontier is empty, return `completed`.
    This includes an empty selection and does not imply a favorable assessment.
@@ -53,7 +73,7 @@ It MUST apply the following rules in order on every frontier.
    This applies even when a bound prevents dispatching those records.
 3. If all records have action `manual`, return `blocked` with their IDs.
 4. If the work bounds exclude every record with action `process`, return `limited`.
-5. Otherwise, dispatch the next batch.
+5. Otherwise, continue dispatching eligible batches.
    Manual records MUST NOT prevent independent work.
 
 All four outcomes MUST be successful.
@@ -64,6 +84,8 @@ It MUST list IDs in frontier order for `stopped` and `blocked` and return no IDs
 
 The caller MUST specify one or more bounds or explicitly allow unbounded work.
 The bounds MUST apply together and only to this invocation.
+Depmesh MUST count each batch against the bounds at dispatch, including all records still active.
+The concurrency limit MUST NOT count as a work bound.
 
 - A positive record limit MUST cap the number of distinct IDs dispatched.
   Reaching it MUST leave previously dispatched IDs eligible for later transitions.
@@ -79,8 +101,8 @@ A later invocation can resume the other record at `review`.
 
 ### Batch selection
 
-Depmesh MUST choose the first record with action `process` allowed by the bounds, in frontier order.
-It MUST fill the batch in that order with records from the same frontier, check and processor that fit the remaining bounds.
+For each batch, Depmesh MUST choose the first inactive record with action `process` allowed by the bounds, in frontier order.
+It MUST fill the batch in that order with other inactive records from the same frontier, check and processor that fit the remaining bounds.
 Records with different input statuses MAY share a batch if that processor accepts them.
 Depmesh MUST skip ineligible records without excluding eligible records later in the order.
 It MUST respect the configured [batch size and grouping](./config.md#processor-definitions).
@@ -91,19 +113,19 @@ It MUST respect the configured [batch size and grouping](./config.md#processor-d
 
 ### Execution and resumption
 
-Depmesh MUST execute one batch at a time.
 A `constant` processor MUST assign its sole output status to each record without assessing files, starting a program or supplying a report.
 A `command` processor MUST supply one [decision](#command-processors) per record.
-Depmesh MUST commit all eligible decisions together using the [result update rules](./check_records.md#recording-results).
+For each finished batch, Depmesh MUST commit all eligible decisions together using the [result update rules](./check_records.md#recording-results).
+Each batch MUST commit independently of other batches, even when an earlier batch is still running.
 A later invocation MUST resume from the stored statuses and reports under the active check definitions.
 
 Selecting a `codex` processor for execution MUST fail with `unsupported_processor` before running it.
 Merely declaring such a processor or encountering it outside the selected batch MUST NOT cause this failure.
 Processor failures MUST identify the check, processor name and first record ID of the batch.
 An unsupported processor diagnostic MUST also identify its kind.
-Any failure MUST stop processing and propagate to the caller.
 Except for [stale records](#verifying-command-decisions), a failed batch MUST leave all its records unchanged.
-Earlier committed batches MUST remain available.
+Depmesh MUST preserve successful commits and propagate all failures to the caller, even if a stopping status was reached.
+It MUST report batch failures in dispatch order and record failures within each batch in batch order.
 
 ### Command processors
 

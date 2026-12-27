@@ -51,6 +51,7 @@ from depmesh.cli.entities import (
     FilesFromOption,
     FrontierOption,
     IfCurrentOption,
+    JobsOption,
     LimitOption,
     MatchOption,
     MaxDispatchesOption,
@@ -75,7 +76,7 @@ from depmesh.cli.entities import (
 )
 from depmesh.cli.errors import FileListReadFailed, ReportReadFailed
 from depmesh.domain.entities import ArtifactId
-from depmesh.processing.entities import DispatchCount, ProcessingLimits
+from depmesh.processing.entities import DispatchCount, JobCount, ProcessingLimits
 from depmesh.protocol import SkillDocument
 from depmesh.runtime import commands
 from depmesh.storage import Storage, record_context, selected_cache, storage
@@ -247,6 +248,7 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
     frontier: ProcessFrontierOption = False,
     process_all: ProcessAllOption = False,
     stop_on: StopOnOption = None,
+    jobs: JobsOption = 1,
 ) -> None:
     """Advance current records from earlier scans using constant or command processors.
 
@@ -256,7 +258,9 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
     Rescan in the same context before resuming. Codex processors cannot run yet.
 
     Supply --at-most, --max-dispatches or --frontier in any combination, or use --all alone for the work bound.
-    Each batch is saved before the next one starts. Repeat the command to resume limited work.
+    Use --jobs N to run up to N batches at once. Each completion can unlock new work on the frontier.
+    On a stopping status or error, Depmesh starts no more batches and saves valid results from active batches.
+    Repeat the command to resume limited work.
     Inspect stopped or blocked records with depmesh checks query --context TEXT --record ID.
     """
     with _check_command_context(context, check_context) as cwd:
@@ -268,6 +272,7 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
             reason = "Use --all without --at-most, --max-dispatches or --frontier."
             Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
         limits = ProcessingLimits(
+            jobs=JobCount(jobs),
             at_most=RecordLimit(at_most) if at_most is not None else None,
             max_dispatches=DispatchCount(max_dispatches) if max_dispatches is not None else None,
             frontier=frontier,

@@ -5,16 +5,24 @@ from depmesh.processing.entities import CommandDecision, ProcessingLimits
 
 
 class TestProcessingLimits:
-    @pytest.mark.parametrize("name", ["at_most", "max_dispatches"])
+    @pytest.mark.parametrize("name", ["at_most", "max_dispatches", "jobs"])
     @pytest.mark.parametrize("value", [0, -1])
-    def test_model_validate__requires_positive_bounds(self, name: str, value: int) -> None:
-        limits = {"at_most": None, "max_dispatches": None, "frontier": False, name: value}
+    def test_model_validate__requires_positive_counts(self, name: str, value: int) -> None:
+        limits = {"at_most": None, "max_dispatches": None, "frontier": False, "jobs": 1, name: value}
 
         with pytest.raises(pydantic.ValidationError) as caught:
             ProcessingLimits.model_validate(limits)
 
         (error,) = caught.value.errors()
         assert error["loc"] == (name,)
+
+    @pytest.mark.parametrize("extra", [{}, {"jobs": None}, {"jobs": True}, {"jobs": 1.0}, {"jobs": "1"}])
+    def test_model_validate__requires_an_explicit_integer_job_count(self, extra: dict[str, object]) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            ProcessingLimits.model_validate({"at_most": None, "max_dispatches": None, "frontier": False, **extra})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("jobs",)
 
 
 class TestCommandDecision:

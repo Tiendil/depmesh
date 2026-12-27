@@ -279,6 +279,16 @@ MaxDispatchesOption = Annotated[
     ),
 ]
 
+JobsOption = Annotated[
+    int,
+    typer.Option(
+        "--jobs",
+        metavar="N",
+        min=1,
+        help="Run up to N batches at once. Supply a work bound or --all as well.",
+    ),
+]
+
 ProcessFrontierOption = Annotated[
     bool,
     typer.Option(

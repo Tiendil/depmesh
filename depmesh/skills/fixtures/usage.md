@@ -296,6 +296,10 @@ Choose at least one bound, or use `--all` for unlimited work within the selectio
 - `--max-dispatches N` counts each record once per batch. A second transition costs another dispatch.
 - `--frontier` admits only IDs on the initial processing frontier, including through later transitions.
 
+Use `--jobs N` with those bounds or `--all` to run up to N batches at once across all selected checks. The default is one. Work counts against the bounds as soon as a batch starts.
+
+As batches finish, Depmesh saves their results and recalculates the frontier. Newly eligible records can start while unrelated batches are still running, unless `--frontier` excludes their IDs. Active records still block their dependents.
+
 Narrow the selection with `--check`, `--relation`, and either `--mode` or a [direct file selection](#select-records-by-file). A scan's selection does not carry over. Processing always respects precedence. It treats unfinished records and exact `--stop-on` matches as unresolved. Repeat `--stop-on` to watch several statuses, including final or removed ones. A stop takes priority over all bounds.
 
 All four outcomes succeed. The counts cover only this invocation. Each batch is one processor invocation.
@@ -319,14 +323,16 @@ With the `incremental_consistency` commands and `feature` mode from `depmesh -p 
 
 ```bash
 depmesh -p llm checks scan --context local --check incremental_consistency --mode feature
-depmesh -p llm checks process --context local --check incremental_consistency --mode feature --all --stop-on suspected
+depmesh -p llm checks process --context local --check incremental_consistency --mode feature --all --jobs 4 --stop-on suspected
 depmesh -p llm checks query --context local --check incremental_consistency --mode feature --status suspected
 depmesh -p llm checks process --context local --check incremental_consistency --mode feature --all
 ```
 
-If three of five records are already final, the last command resumes the two suspected records with their saved reports. Depmesh saves each batch before selecting the next one.
+Suppose 20 pending records share the same specification. Four batches of five can run at once. If the first batch to finish reports `suspected`, Depmesh starts no more batches. It waits for the other three and saves their valid results. If 18 records are now final and two are `suspected`, the last command reviews only those two, using their saved reports.
 
-If a command cannot start, times out, exits unsuccessfully or returns an invalid response, its entire batch stays unchanged. Selecting a `codex` processor also fails. Earlier batches stay saved. Query the same context to see where processing stopped.
+With more work waiting, completion order can change how many batches start before the stop.
+
+If a command cannot start, times out, exits unsuccessfully or returns an invalid response, its entire batch stays unchanged. Selecting a `codex` processor also fails. On any failure, Depmesh dispatches no further batches and still saves valid results from active batches. It reports all failures in batch dispatch order, even if another batch reached a stopping status. Query the same context to inspect saved results.
 
 On `stale_record`, one or both files differed from the scan when Depmesh checked the response. Depmesh skipped each reported ID, saved the other decisions and stopped. Repeat the scan in the same context with a mode that covers the affected files, then resume processing.
 
@@ -515,6 +521,6 @@ For `filesets inspect`, `memberships` maps each fileset name to its resolved pro
 
 Depmesh writes results, warnings, and errors to stdout in every protocol. The argument parser may report errors as plain text on stderr.
 
-On success, Depmesh prints results and exits with `0`. On failure, it discards pending results, reports errors, and exits with a nonzero status. Warnings follow the results or errors and do not affect the exit status.
+On success, Depmesh prints results and exits with `0`. On failure, it suppresses ordinary output, reports errors and exits with a nonzero status. For `checks process`, saved results remain available even when the command prints no summary. Warnings follow the results or errors and do not affect the exit status.
 
 In `llm` and `automation`, check `type` for `warning` or `error`. Error messages include suggested fixes when available.

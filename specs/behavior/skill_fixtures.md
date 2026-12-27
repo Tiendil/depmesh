@@ -40,6 +40,8 @@ Usage MUST describe:
 - scanning check pairs by mode, check name, and relation, including how to interpret the per-check counts and totals.
 - when a scan runs file selectors, queues work and reuses results without running checkers.
 - how to [process current records](./cli.md#process-check-records) from earlier scans, limit work and stop on a stored status.
+- how `--jobs` limits concurrent batches, when newly eligible records can start and how work bounds apply to active batches.
+- how completion order can affect work before a stop, which results are saved and how concurrent failures are reported.
 - how to interpret processing outcomes and counts, inspect the reported IDs and resume from committed batches.
 - how to distinguish a rejected command batch from skipped decisions for stale records and when to scan again.
 - how to distinguish scan scope from invalidation across configured checks.

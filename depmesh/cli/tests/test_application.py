@@ -2723,7 +2723,9 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             ["--max-dispatches", "-1"],
             ["--max-dispatches", "0"],
             ["--stop-on", ""],
-            ["--jobs", "2"],
+            ["--jobs", "0"],
+            ["--jobs", "-1"],
+            ["--jobs", "1.5"],
             ["--status", "pending"],
             ["--record", "1"],
             ["--outdated"],
@@ -2741,6 +2743,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         [
             [],
             ["--stop-on", "passed"],
+            ["--jobs", "2"],
             ["--all", "--frontier"],
             ["--all", "--at-most", "1"],
             ["--all", "--max-dispatches", "2"],
@@ -2843,7 +2846,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         path.write_text(path.read_text().replace(CHECK_STATUSES, f"{CHECK_STATUSES}\n{finish}"))
         audit_a, audit_b, review_a, review_b = check_payloads(dependent_checks, "query")
 
-        (result,) = check_payloads(dependent_checks, "process", "--frontier")
+        (result,) = check_payloads(dependent_checks, "process", "--frontier", "--jobs", "2")
 
         assert result["outcome"] == "limited"
         assert check_payloads(dependent_checks, "query", "--order-by", "record_id") == [
@@ -2855,7 +2858,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
 
     def test_repeatable_stops_take_priority_over_combined_limits(self, automatic: list[str]) -> None:
         first, second = check_payloads(automatic, "query", "--check", "audit")
-        args = ["process", "--frontier", "--at-most", "1", "--max-dispatches", "1"]
+        args = ["process", "--frontier", "--at-most", "1", "--max-dispatches", "1", "--jobs", "2"]
         (result,) = check_payloads(automatic, *args, "--stop-on", "suspected", "--stop-on", "passed")
 
         assert result["outcome"] == "stopped"
@@ -2895,6 +2898,37 @@ processors.finish.batch_by = "frontier"
 """
         path.write_text(path.read_text().replace(CHECK_STATUSES, custom, 1))
         return scanned
+
+    @pytest.mark.parametrize(("options", "jobs"), [([], 1), (["--jobs", "2"], 2)])
+    def test_runs_one_command_by_default_and_drains_overlapping_commands_after_a_stop(
+        self, tmp_path: Path, command_processors: list[str], options: list[str], jobs: int
+    ) -> None:
+        path = tmp_path / "depmesh.toml"
+        settings = 'processors.start.batch_by = "pair"\nprocessors.start.timeout = "5s"'
+        path.write_text(path.read_text().replace('processors.start.batch_by = "frontier"', settings))
+        (tmp_path / "assess.py").write_text(
+            f"""import json
+import sys
+import time
+from pathlib import Path
+
+record = json.load(sys.stdin)
+Path(str(record["record_id"]) + ".ready").touch()
+while len(list(Path().glob("*.ready"))) < {jobs}:
+    time.sleep(0.01)
+print(json.dumps(dict(record_id=record["record_id"], status="suspected")))
+""",
+            encoding="utf-8",
+        )
+        args = ["--check", "audit"]
+
+        (result,) = check_payloads(command_processors, "process", *args, "--all", "--stop-on", "suspected", *options)
+
+        assert result["outcome"] == "stopped"
+        assert (result["records_processed"], result["dispatches"], result["batches"]) == (jobs, jobs, jobs)
+        stopped = check_payloads(command_processors, "query", *args, "--status", "suspected")
+        assert len(stopped) == jobs
+        assert result["record_ids"] == [row["record_id"] for row in stopped]
 
     def test_mixed_command_batch_stops_and_resumes_with_each_records_report(
         self, tmp_path: Path, command_processors: list[str]
