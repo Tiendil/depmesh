@@ -20,6 +20,7 @@
 - Removed the repository coordinator's preview and dismissal commands. The consistency processors assessed missing and non-text artifacts.
 - Moved changed-target selection into `depmesh.toml`. Incremental checks used a fixed `incremental` context and compared the working tree directly with local `main` for selection, validation and review.
 - Allowed consistency cycles to start newly eligible pairs within the same launch window.
+- Moved the consistency cycle and its exit codes into Donna and removed the standalone script.
 - Added optional `prerequisites` to check definitions and validated references to other checks during configuration loading.
 - Added the optional `file_selectors` table for declaring named commands without running them during configuration loading.
 - Added per-check modes with a file selector or `all` and a pair selection policy. Only checks without declared modes received an implicit `default`.

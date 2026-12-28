@@ -4,8 +4,7 @@ version = 3
 application_python = "@/depmesh/**/*.py"
 application_tests = "@/depmesh/**/tests/**/*.py | @/depmesh/**/conftest.py"
 production_python = "application_python - application_tests"
-# Exclude the coordinator and its embedded tests from the checks they launch.
-utility_python = "@/bin/**/*.py - @/bin/inconsistency-check.py"
+utility_python = "@/bin/**/*.py"
 project_python = "application_python | utility_python"
 
 readme = "@/README.md"

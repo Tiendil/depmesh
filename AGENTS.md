@@ -339,7 +339,6 @@ Both lists include tasks defined in this repository and its vendored files.
 
 #### Tasks tagged `agent`
 
-- `mise run check:consistency` — Run a live Codex cycle with --mode and --jobs, or use self-check to test without Codex
 - `mise run check:depmesh:autoflake` — Check for unused Python imports and variables
 - `mise run check:depmesh:black` — Check Python code formatting
 - `mise run check:depmesh:flake8` — Check Python code conventions

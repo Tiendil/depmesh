@@ -89,6 +89,9 @@ It MUST list IDs in frontier order for `stopped` and `blocked` and return no IDs
 **Example:** Two active reviews confirm inconsistencies before processing returns `stopped`.
 The caller can use the returned IDs to read both reports in the same check context.
 
+**Example:** Both `completed` and `limited` indicate success.
+A workflow script can inspect the outcome and return different exit codes to finish the workflow or start another cycle.
+
 ### Work bounds
 
 The caller MUST specify one or more bounds or explicitly allow unbounded work.
@@ -264,3 +267,6 @@ Depmesh MUST leave each stale record unchanged and save decisions for the remain
 It MUST then stop with one `stale_record` error per stale record in dispatch order, identifying its ID and recommending a new scan.
 Verification MUST NOT invalidate records, queue replacements or affect records outside this batch.
 If a digest read or comparison fails, Depmesh MUST propagate that failure without applying any decisions.
+
+**Example:** A workflow can rescan and retry when every error is `stale_record`.
+If another batch also failed because its processor timed out, the workflow reports the failure for investigation.

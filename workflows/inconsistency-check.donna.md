@@ -35,9 +35,56 @@ on_failure = "failure()"
 timeout = 7800
 ```
 
-```bash donna script
-#!/usr/bin/env bash
-exec mise run check:consistency -- --mode="$1" --jobs="$2"
+```python donna script
+#!/usr/bin/env python3
+import json
+import subprocess
+import sys
+
+mode, jobs = sys.argv[1:]
+if mode not in ("incremental", "strict"):
+    sys.exit("Use mode=incremental or mode=strict.")
+if int(jobs) < 1:
+    sys.exit("Use a positive number of jobs.")
+
+cache = ".session/inconsistency-check/depmesh"
+check = f"{mode}_consistency"
+checks = ["mise", "run", "depmesh:cli", "--", "-p", "automation", "--cache-dir", cache, "checks"]
+scope = ["--context", mode, "--check", check]
+print(f"check: {check}\ncontext: {mode}\ncache directory: {cache}", flush=True)
+
+# Scan the full check so unchanged pairs can carry precedence between changed targets.
+if subprocess.run([*checks, "scan", *scope]).returncode:
+    sys.exit(1)
+
+selection = ["--selector", "changed_targets", "--match", "target"] if mode == "incremental" else []
+result = subprocess.run(
+    [*checks, "process", *scope, *selection, "--jobs", jobs, "--launch-window", "5m", "--stop-on", "inconsistent"],
+    stdout=subprocess.PIPE, encoding="utf-8",
+)
+print(result.stdout, end="")
+try:
+    cells = (json.loads(line) for line in result.stdout.split("\n") if line)
+    messages = [cell for cell in cells if cell["type"] != "warning"]
+except (ValueError, KeyError, TypeError):
+    sys.exit("Invalid Depmesh output")
+
+if result.returncode:
+    if messages and all(cell["type"] == "error" and cell.get("code") == "stale_record" for cell in messages):
+        sys.exit(20)
+    sys.exit(1)
+
+match messages:
+    case [{"type": "check_process", "outcome": "completed"}]:
+        sys.exit(0)
+    case [{"type": "check_process", "outcome": "stopped", "record_ids": [_, *_]}]:
+        sys.exit(10)
+    case [{"type": "check_process", "outcome": "limited"}]:
+        sys.exit(20)
+    case [{"type": "check_process", "outcome": "blocked"}]:
+        sys.exit(1)
+    case _:
+        sys.exit("Expected one valid check_process result")
 ```
 
 ## Resolve a Finding

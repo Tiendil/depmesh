@@ -70,12 +70,3 @@ echo "check that package reports version"
 
 mise run depmesh:run -- uvx --from "$PACKAGE" depmesh version
 '''
-
-["check:consistency"]
-tags = ["agent"]
-description = "Run a live Codex cycle with --mode and --jobs, or use self-check to test without Codex"
-dir = "{{ vars.harness_project_root }}"
-raw = true
-raw_args = true
-quiet = true
-run = "python3 ./bin/inconsistency-check.py"
