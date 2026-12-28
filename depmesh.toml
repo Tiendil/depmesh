@@ -168,18 +168,7 @@ rules = [
 ]
 
 [file_selectors]
-# Git's -z preserves literal names. Depmesh accepts one path per line.
-changed_targets = ["python3", "-c", '''
-import subprocess
-import sys
-
-names = subprocess.check_output(["git", "diff", "--name-only", "-z", "--diff-filter=ACDMR", "main", "--"])
-for name in names.split(b"\0"):
-    if b"\n" in name or b"\r" in name:
-        sys.exit(f"Cannot select a path containing a line break: {name!r}")
-    if name:
-        sys.stdout.buffer.write(b"@/" + name + b"\n")
-''']
+changed_targets = ["git", "diff", "--name-only", "--diff-filter=ACDMR", "main", "--"]
 
 [checks.incremental_consistency]
 relation = "governs"
