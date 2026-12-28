@@ -175,9 +175,75 @@ final_statuses = ["inconsistent", "consistent", "skipped"]
 
 [checks.incremental_consistency.statuses]
 inconsistent = "The changes introduced a confirmed contradiction with the specification."
+suspected = "A validator reported a possible new contradiction that needs independent review."
 pending = "The pair has no result yet."
 consistent = "The changes introduced no confirmed contradiction with the specification."
 skipped = "The checker skipped the pair and recorded the reason."
+
+[checks.incremental_consistency.processors.validate]
+kind = "codex_cli"
+input = ["pending"]
+output = ["consistent", "suspected"]
+model = "gpt-6.2-sol"
+reasoning_effort = "medium"
+timeout = "1h"
+prompt = """
+Check whether changes to the target introduced a contradiction with its governing specification (source).
+
+Follow AGENTS.md.
+Query dependencies with `mise run depmesh:cli -- -p llm dependencies '<source>' '<target>'` using the actual paths, then read both artifacts in full.
+Read additional files if needed.
+
+Compare the working tree, including staged and unstaged changes, with the merge base of HEAD and the first available ref in consistency.toml's comparison_base_refs (main, falling back to origin/main).
+Use difft with `git --no-pager --literal-pathspecs diff '<merge-base>' -- '<target>'` from the project root.
+Remove the @/ prefix for Git and quote each path as one argument.
+If the file appears new, check the project-wide name-status diff with --find-renames and include both paths when inspecting a rename.
+
+Check changed behavior, public contracts, names, defaults, examples and structure.
+Report only contradictions introduced by a specific change.
+Exclude pre-existing issues, even when nearby lines changed or the change exposed an old problem.
+Exclude claims with unclear attribution.
+
+Return consistent with a null report if no such contradiction exists.
+Otherwise return suspected with a Markdown report.
+Give each claim a ## heading, cite the changed hunk and the applicable source rule with paths and line numbers, and explain how the change introduced the contradiction.
+
+If you cannot obtain the comparison base or complete the assessment, report an assessment error.
+"""
+
+[checks.incremental_consistency.processors.review]
+kind = "codex_cli"
+input = ["suspected"]
+output = ["consistent", "inconsistent"]
+model = "gpt-6.3-astra"
+reasoning_effort = "high"
+timeout = "1h"
+prompt = """
+Independently verify only the claims in the saved validator report against the complete current files.
+
+Follow AGENTS.md.
+Query dependencies with `mise run depmesh:cli -- -p llm dependencies '<source>' '<target>'` using the actual paths, then read the governing specification (source) and target in full.
+
+Compare the working tree, including staged and unstaged changes, with the merge base of HEAD and the first available ref in consistency.toml's comparison_base_refs (main, falling back to origin/main).
+Use difft with `git --no-pager --literal-pathspecs diff '<merge-base>' -- '<target>'` from the project root.
+Remove the @/ prefix for Git and quote each path as one argument.
+If the file appears new, check the project-wide name-status diff with --find-renames and include both paths when inspecting a rename.
+
+Verify that each cited changed hunk introduced the contradiction.
+Reject pre-existing or unrelated issues, including ones only exposed by nearby edits.
+Read additional files if needed.
+
+Check which rules apply, module ownership, dependency direction, duplication and unnecessary abstractions.
+Confirm only clear, actionable contradictions whose correction improves consistency.
+Reject speculation, inapplicable rules and unnecessary refactoring.
+For conflicting requirements or unclear precedence, reject the claim and identify the conflict and needed clarification under ## Ambiguous specification.
+
+Return inconsistent if any claim is confirmed, otherwise consistent.
+Write a self-contained Markdown report with ## headings.
+Identify confirmed and rejected claims, cite the decisive evidence with paths and line numbers, and include the validator's candidate report for reference.
+
+If the candidate report is missing or you cannot obtain the comparison base or complete the review, report an assessment error.
+"""
 
 [checks.strict_consistency]
 relation = "governs"
@@ -200,12 +266,17 @@ reasoning_effort = "medium"
 timeout = "1h"
 prompt = """
 Check the entire target against its governing specification (source), including pre-existing issues.
-Follow AGENTS.md. Query dependencies with `mise run depmesh:cli -- -p llm dependencies '<source>' '<target>'`
-using the actual paths, then read both artifacts in full. Read additional files if needed.
+
+Follow AGENTS.md.
+Query dependencies with `mise run depmesh:cli -- -p llm dependencies '<source>' '<target>'` using the actual paths, then read both artifacts in full.
+Read additional files if needed.
+
 Check the applicable requirements, public contracts, names, defaults, examples and structure.
-Return consistent with a null report if the target complies. For a possible contradiction return suspected
-with a Markdown report. Give each claim a ## heading, cite the source requirement and conflicting target
-behavior with paths and line numbers, and explain the contradiction.
+
+Return consistent with a null report if the target complies.
+For a possible contradiction return suspected with a Markdown report.
+Give each claim a ## heading, cite the source requirement and conflicting target behavior with paths and line numbers, and explain the contradiction.
+
 If you cannot complete the assessment, report an assessment error.
 """
 
@@ -218,15 +289,20 @@ reasoning_effort = "high"
 timeout = "1h"
 prompt = """
 Independently verify only the claims in the saved validator report against the complete current files.
-Follow AGENTS.md. Query dependencies with `mise run depmesh:cli -- -p llm dependencies '<source>' '<target>'`
-using the actual paths, then read the governing specification (source) and target in full.
-Read additional files if needed. Pre-existing contradictions count.
+
+Follow AGENTS.md.
+Query dependencies with `mise run depmesh:cli -- -p llm dependencies '<source>' '<target>'` using the actual paths, then read the governing specification (source) and target in full.
+Read additional files if needed.
+
+Pre-existing contradictions count.
 Check which rules apply, module ownership, dependency direction, duplication and unnecessary abstractions.
 Confirm only clear, actionable contradictions whose correction improves consistency.
-Reject speculation, inapplicable rules and unnecessary refactoring. For conflicting requirements or unclear
-precedence, reject the claim and identify the conflict and needed clarification under ## Ambiguous specification.
+Reject speculation, inapplicable rules and unnecessary refactoring.
+For conflicting requirements or unclear precedence, reject the claim and identify the conflict and needed clarification under ## Ambiguous specification.
+
 Return inconsistent if any claim is confirmed, otherwise consistent.
-Write a self-contained Markdown report with ## headings. Identify confirmed and rejected claims, cite the
-decisive evidence with paths and line numbers, and include the validator's candidate report for reference.
+Write a self-contained Markdown report with ## headings.
+Identify confirmed and rejected claims, cite the decisive evidence with paths and line numbers, and include the validator's candidate report for reference.
+
 If the candidate report is missing or you cannot complete the review, report an assessment error.
 """

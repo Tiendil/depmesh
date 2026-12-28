@@ -1,195 +1,26 @@
-# Shared cycle settings. Strict processors are configured in depmesh.toml.
+# The validate and review processors for both modes are in depmesh.toml.
 version = 2
 mode = "incremental"
 runtime_dir = ".session/inconsistency-check"
-# Only incremental runs need a Git comparison base.
+
+# Incremental selection and both incremental prompts use the first available
+# ref to find the merge base with HEAD. Strict checks run independently of Git.
 comparison_base_refs = ["main", "origin/main"]
 
-# Strict mode counts concurrent processor batches. Incremental mode counts pairs.
+# Start up to this many processor batches concurrently. Each validation and
+# review runs separately. When the launch window closes, active batches finish.
+# A saved suspected result can be reviewed in the next cycle.
 agent_jobs = 20
-# Start work for up to five minutes, then finish active jobs. In strict mode
-# a review is a separate batch and can resume in the next cycle.
-# Donna allows 7,800 seconds per cycle, including up to 7,200 seconds for
-# an incremental validator and reviewer and 300 seconds for scans and updates.
 launch_window_seconds = 300
 
-# Both modes scan the full check. Depmesh selects the frontier of pending and
-# inconsistent records in scope, plus suspected records in strict mode.
-# A cycle marks a pending pair as skipped if either file was missing at scan time.
-# It runs no agents for that pair. A file that disappears during assessment
-# requires a fresh scan before the coordinator can record a result.
-# Independent records for a single target can become ready in different cycles.
-# Both modes share one Depmesh cache. Incremental runs assess changes to targets
-# in a separate context per Git merge base (incremental:<merge-base>).
-# Strict runs use the strict context and assess every applicable pair independently of Git.
-# Preview with mise run check:consistency -- --mode strict frontier. This refreshes the
-# cache without recording results or starting agents. The flag applies to one command.
-# Donna uses the mode setting above for every cycle.
+# Both modes scan the full check. Incremental mode limits the frontier to
+# changed targets. A cycle skips pairs with missing files before starting Codex.
+# Both modes share one cache, with separate contexts for strict checks (strict)
+# and each incremental comparison base (incremental:<merge-base>).
+# Preview with mise run check:consistency -- frontier. Add --mode strict before
+# frontier for a one-time strict preview. Previews refresh the cache without
+# starting Codex or recording results. Donna reads mode above on every cycle.
 # To review saved contexts, use the cache directory printed by the preview.
 # mise run depmesh:cli -- --cache-dir '<cache>' context list
 # To discard all records for an old comparison base, replace context list with
 # context delete 'incremental:<merge-base>'. Deletion runs without confirmation.
-
-# The settings below apply only to incremental consistency checks.
-[agent_validator]
-cmd = [
-  "codex", "exec",
-  "--strict-config",
-  "--model", "gpt-6.2-sol",
-  "-c", "model_reasoning_effort=\"medium\"",
-  "-c", "model_verbosity=\"low\"",
-  "-c", "model_reasoning_summary=\"none\"",
-  "-c", "personality=\"none\"",
-  "-c", "web_search=\"disabled\"",
-  "--cd", "{project_root}",
-  "-c", "approval_policy=\"never\"",
-  "--ephemeral",
-  "--output-schema", "{schema_path}",
-  "--output-last-message", "{output_path}",
-  "-"
-]
-timeout_seconds = 3600
-
-[agent_validator.output_schema]
-type = "object"
-additionalProperties = false
-required = ["check_status", "report"]
-
-[agent_validator.output_schema.properties.check_status]
-type = "string"
-enum = ["consistent", "inconsistent", "failed"]
-
-[agent_validator.output_schema.properties.report]
-type = "string"
-
-[agent_reviewer]
-cmd = [
-  "codex", "exec",
-  "--strict-config",
-  "--model", "gpt-6.3-astra",
-  "-c", "model_reasoning_effort=\"high\"",
-  "-c", "model_verbosity=\"low\"",
-  "-c", "model_reasoning_summary=\"none\"",
-  "-c", "personality=\"none\"",
-  "-c", "web_search=\"disabled\"",
-  "--cd", "{project_root}",
-  "-c", "approval_policy=\"never\"",
-  "--ephemeral",
-  "--output-schema", "{schema_path}",
-  "--output-last-message", "{output_path}",
-  "-"
-]
-timeout_seconds = 3600
-
-[agent_reviewer.prompt]
-template = """
-You are the final reviewer for a candidate consistency finding produced by another agent.
-Your decision determines whether the project workflow asks a developer to change source files.
-
-Active consistency mode: {mode}
-Check: {check}
-Check description: {check_description}
-Relation: {relation}
-Relation description: {relation_description}
-
-Target artifact: {target}
-Governing specification (related file, source): {source}
-
-Comparison base: {merge_base}
-Inspect changes with `{diff_command}` and verify that the cited changed hunk introduced the contradiction.
-Reject findings that are pre-existing, unrelated to changed hunks, or only made visible by nearby edits.
-
-{validator_report}
-
-Review instructions:
-- Follow the repository's agent instructions while gathering evidence.
-- Independently read the current files in full.
-- Review only the reported candidate. Do not turn this into a broad audit or introduce unrelated findings.
-- Verify that the cited related-file rule applies and the claimed contradiction follows.
-- If evidence encountered while reviewing the reported candidate exposes genuinely conflicting applicable specifications or unclear precedence, do not broaden the review or choose an interpretation. Reject the candidate and use a `## Ambiguous specification` report that identifies the conflict and required human clarification.
-- Consider the whole design before confirming. In particular, check natural module ownership, dependency direction, duplicated definitions, unnecessary abstractions, and whether the implied fix would improve rather than merely rearrange the architecture.
-- Confirm only a clear, actionable inconsistency whose correction is justified by the governing artifact and improves overall consistency.
-- Reject candidates that are ambiguous, speculative, non-actionable, based on an inapplicable rule, or likely to cause unnecessary refactoring or a worse design.
-- You may read additional project files when necessary.
-- Do not edit files.
-- Return JSON only, matching the provided schema.
-- If an operational problem prevents the review, return `review_status: "failed"` and explain the blocker in `report`.
-- For a completed review, `review_status` must be `"confirmed"` or `"rejected"`.
-- For a completed review, `report` MUST be Markdown with at least one level-2 heading line starting with `## `.
-- Explain the decisive evidence and why a source change is or is not warranted.
-
-Consistency criteria:
-{criteria}
-"""
-
-[agent_reviewer.output_schema]
-type = "object"
-additionalProperties = false
-required = ["review_status", "report"]
-
-[agent_reviewer.output_schema.properties.review_status]
-type = "string"
-enum = ["confirmed", "rejected", "failed"]
-
-[agent_reviewer.output_schema.properties.report]
-type = "string"
-
-[criteria]
-common = [
-  "The implementation or artifact must follow the governing specification's behavior and public contract.",
-  "Follow AGENTS.md. Use `mise run depmesh:cli -- -p llm dependencies @/path/to/artifact` from the project root for dependency queries.",
-  "No stale names, missing cases, contradictory defaults, or incompatible examples.",
-]
-
-[agent_validator.prompt]
-template = """
-You are an incremental consistency checker.
-Your task is to decide whether the current diff introduced a new inconsistency between the changed file and the related file.
-
-Check: {check}
-Check description: {check_description}
-Relation: {relation}
-Relation description: {relation_description}
-
-Changed file (target): {target}
-
-Governing specification (related file, source): {source}
-
-Comparison base: {merge_base}
-
-Instructions:
-- Read the files in full from the workspace.
-- Inspect changes with `{diff_command}`.
-- Identify the behavior, public contracts, names, defaults, examples, and structure introduced or changed by the diff.
-- Use the full changed file, related file, and additional project files only as context for those diff-introduced or diff-changed facts.
-- Do not perform a full consistency audit of unrelated parts of the changed file.
-- For every possible inconsistency you notice, classify it as one of:
-  - introduced by a changed hunk in the current diff;
-  - pre-existing and still present;
-  - unrelated to the changed hunks;
-  - unclear.
-- A possible inconsistency is reportable only when you can point to both:
-  - a changed hunk that introduces the inconsistency;
-  - a related-file requirement, statement, example, or contract contradicted by that introduced hunk.
-- A pre-existing inconsistency is not reportable unless a changed hunk introduces a new, independently identifiable contradiction with the related file.
-- Do not report a pre-existing inconsistency merely because the current diff is nearby, touches the same function or section, depends on surrounding context, or leaves the old inconsistency unresolved.
-- When the link between a changed hunk and an inconsistency is unclear, treat that possible inconsistency as not reportable.
-- You may read additional project files when necessary.
-- Do not edit files.
-- If an operational problem prevents the assessment, return `check_status: "failed"` and explain the blocker in `report`.
-- Return `check_status: "inconsistent"` only when there is at least one reportable inconsistency.
-- Return `check_status: "consistent"` when there are no reportable inconsistencies, even if you noticed pre-existing, unrelated, or unclear issues.
-- Return JSON only, matching the provided schema.
-- If `check_status` is `"consistent"`, `report` MUST be an empty string.
-- If `check_status` is `"inconsistent"`, `report` MUST be a Markdown string with at least one level-2 heading line starting with `## `.
-- For each reportable inconsistency, format `report` as:
-
-  ## <short finding title>
-
-  Changed hunk: `<changed file>:<line>` introduces <specific changed behavior>.
-  Related rule: `<related file>:<line>` requires <specific rule>.
-  Problem: <why the introduced change contradicts the related rule>.
-
-Consistency criteria:
-{criteria}
-"""

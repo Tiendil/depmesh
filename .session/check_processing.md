@@ -19,7 +19,7 @@ Version 3 supports the built-in processor kinds `constant`, `command` and `codex
 `checks process` runs [bounded scheduling](../specs/behavior/processing.md#scheduling) with all three kinds against current records from earlier scans.
 `--jobs N` allows concurrent batches on the current processing frontier.
 `codex_cli` requires an authenticated `codex` executable in Depmesh's environment.
-Strict consistency now uses `checks process`. The next discussion concerns [incremental consistency](#6-repository-adoption).
+Both strict and incremental consistency use `checks process` as described in [repository adoption](#6-repository-adoption).
 
 - Work incrementally.
   Propose one coherent chunk, discuss it with the developer and let the developer implement it unless they explicitly ask the agent to do so.
@@ -33,9 +33,7 @@ Strict consistency now uses `checks process`. The next discussion concerns [incr
   For decisions already implemented, the current working tree and project specifications take precedence over this session document.
   Check how far implementation has progressed before proposing the next chunk.
   If a decision changes, use the revised contract in later chunks.
-- The target behavior below replaces the earlier assumption that an external coordinator always runs assessments.
-  The sections on current behavior and the temporary integration describe the starting point.
-  The [remaining choices](#remaining-choices-by-chunk) identify questions that were not settled.
+- Depmesh runs assessments. The caller selects the work and handles findings.
   Examples illustrate the design and do not prescribe project-specific status names, prompts or limits.
 
 ## Existing behavior to preserve
@@ -504,8 +502,8 @@ An explicit inability to assess any pair rejects the whole batch with `assessmen
 
 There is no Depmesh `role` setting, custom role loader or mandatory child agent.
 The project can give role or delegation instructions in its prompt.
-For incremental assessments, start by instructing the agent how to obtain the relevant Git diff.
-Generic parameter injection, commands for additional inputs and Git-specific configuration are deferred.
+For incremental assessments, the prompt tells each agent how to obtain the relevant Git diff.
+The check context selects stored records and stays out of processor inputs.
 
 ## Architecture and integration boundaries
 
@@ -542,23 +540,24 @@ The cache lock does not protect the workspace files from edits.
 
 ### Migrating the repository's consistency checks
 
-The temporary consumer consists of `bin/inconsistency-check.py`, `consistency.toml`, `workflows/inconsistency-check.donna.md` and the `check:consistency` mise task.
+The repository uses `bin/inconsistency-check.py`, `consistency.toml`, `workflows/inconsistency-check.donna.md` and the `check:consistency` mise task.
 The Python coordinator runs the working-tree CLI on the host.
-Depmesh launches Codex for strict assessments. The coordinator still launches Codex for incremental assessments.
+Depmesh launches Codex for both checks using the processors in `depmesh.toml`.
 `mise run depmesh:cli` uses uv and the host's `python3` so processors can use the local Codex CLI and its sign-in.
 Keep this integration working as the project changes.
-Retire its duplicated responsibilities when Depmesh can perform them.
-Keep repository-specific prompts, Git rules, temporary scripts and Donna exit codes out of generic Depmesh specifications.
+Keep repository-specific prompts, Git rules and Donna exit codes out of generic Depmesh specifications.
 
-Preserve the following use cases when replacing that integration.
+Preserve the following behavior.
 
 - Both `strict_consistency` and `incremental_consistency` check `governs`.
   Strict assessment checks the full pair in context `strict` without relying on Git.
-  Incremental assessment checks contradictions introduced by changes to the target since a pinned Git merge base.
-  It uses `incremental:<merge-base>` as a separate context.
-  The caller keeps the selected base and the evidence used by the agent consistent.
-- Both currently scan the full check.
-  Incremental selection then restricts the frontier to changed targets.
+  Incremental assessment checks only contradictions introduced by changes to the target since the Git merge base, including staged and unstaged changes.
+  The coordinator uses `incremental:<merge-base>` to isolate results.
+  The coordinator and each processor independently find the merge base of `HEAD` and the first available ref in `comparison_base_refs`, by default `main` then `origin/main`.
+  The base can change between selection, validation and review.
+  Before presenting a newly confirmed finding, the coordinator checks the base again and refreshes the target selection.
+- Both modes scan the full check.
+  Incremental selection then restricts both preview and processing to changed targets.
   Preserve paths through unselected records, even on a fresh cache.
   A restricted scan alone can miss an intermediate pair needed for precedence.
 - Preview refreshes the cache and lists ready targets without running agents.
@@ -566,20 +565,20 @@ Preserve the following use cases when replacing that integration.
   A file disappearing during assessment requires a refresh.
   Skipping missing files is a project policy.
 - A validator reports a candidate and a separate reviewer confirms or rejects it.
-  Strict checks use the non-final `suspected` status to resume this handoff. Incremental checks still pass the report in memory.
+  Both checks save the non-final `suspected` status and the report so a later cycle can resume review.
   The caller can stop at `inconsistent`, inspect the evidence and fix, dismiss or escalate the finding.
 - After a repair, rescan and let the changed file versions determine the next records.
   Before dismissing a report, verify the original context, versions, record ID, status, report and current frontier eligibility.
   The report can change without changing the ID.
   A stale dismissal must never resolve a replacement finding.
-- Strict checks pass the configured launch window to Depmesh and wait for active batches.
-  Incremental checks still apply the window to complete validation and review jobs in the coordinator.
+- Both checks pass the configured launch window to Depmesh and wait for active batches.
+  A review that has yet to start when the window closes waits for the next cycle.
 
 ## Incremental implementation and project specifications
 
 The following chunks group related decisions.
-The implemented chunks through 5 provide definitions, read-only frontier selection and bounded concurrent scheduling with constant, command and Codex processors.
-The remaining boundaries are proposals for discussion as implementation progresses.
+Chunks 1 through 5 provide definitions, read-only frontier selection and bounded concurrent scheduling with constant, command and Codex processors.
+Chunk 6 applies them to both repository checks.
 Each chunk includes the applicable `./specs/` changes and verification of its externally observable behavior.
 
 ### 1. Check definitions and automatic transitions
@@ -664,23 +663,12 @@ Keep processor names, review criteria and project policy configurable.
 
 ### 6. Repository adoption
 
-Strict checks now use the `validate` and `review` processors in `depmesh.toml` with `--frontier`, `--stop-on inconsistent`, `--jobs` and `--launch-window`.
+Both checks use the `validate` and `review` processors in `depmesh.toml` with `--frontier`, `--stop-on inconsistent`, `--jobs` and `--launch-window`.
 The coordinator owns scanning, preview, missing-file skips, refreshed findings, dismissal and Donna exit codes.
-Move incremental consistency checks to the same command once the comparison base handoff is settled.
-Remove the remaining duplicated scheduling and agent execution from the coordinator then.
-Verify preview, missing inputs, resumed reviews, stale findings, dismissal and rescanning after a fix.
-
-Update the affected project specifications and packaged guidance for any additional generic Depmesh behavior discovered in this chunk.
-Keep the repository integration details in its own instructions and workflow.
-Review the existing `governs` rules when adding specifications or modules so dependency discovery covers the new artifacts.
-
-## Remaining choices by chunk
-
-These questions are open.
-They do not reopen the approved command name, explicit final statuses, acyclic transitions or work bounds.
-
-- **Repository adoption.** Decide how the agent learns the exact pinned comparison base.
-  Avoid adding a general input-command framework in the initial implementation.
+For incremental checks the coordinator passes the same changed target paths to `checks query` and `checks process` using `--files-from - --match target`.
+The project prompts explain the comparison rule without adding Git logic or prompt parameters to Depmesh.
+The [external processor contract](../specs/behavior/processing.md#external-processors) keeps check contexts separate from processor inputs.
+Verify both modes with `mise run check:consistency -- self-check` using isolated records and simulated Codex sessions.
 
 ## Project references
 

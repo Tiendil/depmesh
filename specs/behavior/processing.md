@@ -160,6 +160,9 @@ If a third-party module raises an exception during its batch operation, Depmesh 
 
 ### External processors
 
+The [check context](./check_records.md#check-contexts) selects the records available for processing.
+Depmesh MUST NOT interpret the context name as assessment instructions or add it to external processor inputs.
+
 For both `command` and `codex_cli`, Depmesh MUST run the executable directly once per batch in the configuration root.
 If the process cannot start, Depmesh MUST report `processor_start_failed` with the reason.
 On nonzero exit it MUST discard the response and report `processor_failed` with the exit code and standard error decoded as UTF-8, replacing invalid sequences with `U+FFFD`.
