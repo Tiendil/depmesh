@@ -18,6 +18,8 @@
 - Moved the repository's incremental and strict consistency checks to `checks process` and saved suspected inconsistencies for independent review across runs.
 - Replaced `consistency.toml` with Donna inputs for the check mode and concurrency. The workflow used the record IDs returned by `checks process` to review findings.
 - Removed the repository coordinator's preview and dismissal commands. The consistency processors assessed missing and non-text artifacts.
+- Moved changed-target selection into `depmesh.toml`. Incremental checks used a fixed `incremental` context and compared the working tree directly with local `main` for selection, validation and review.
+- Allowed consistency cycles to start newly eligible pairs within the same launch window.
 - Added optional `prerequisites` to check definitions and validated references to other checks during configuration loading.
 - Added the optional `file_selectors` table for declaring named commands without running them during configuration loading.
 - Added per-check modes with a file selector or `all` and a pair selection policy. Only checks without declared modes received an implicit `default`.

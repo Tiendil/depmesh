@@ -339,7 +339,7 @@ Both lists include tasks defined in this repository and its vendored files.
 
 #### Tasks tagged `agent`
 
-- `mise run check:consistency` — Manage the specification consistency queue
+- `mise run check:consistency` — Run a live Codex cycle with --mode and --jobs, or use self-check to test without Codex
 - `mise run check:depmesh:autoflake` — Check for unused Python imports and variables
 - `mise run check:depmesh:black` — Check Python code formatting
 - `mise run check:depmesh:flake8` — Check Python code conventions
@@ -407,7 +407,8 @@ Here is a list of available workflows.
 Run `donna -p llm run @/workflows/inconsistency-check.donna.md` to execute the workflow.
 
 Check artifacts against their specifications and repeat after each fix or dismissal.
-The default incremental mode checks changes to tracked targets since the Git merge base, including staged and unstaged edits.
+The default incremental mode compares tracked targets in the working tree directly with the local `main` branch, including staged and unstaged edits.
+The `incremental` context reuses results for unchanged file pairs even when `main` moves.
 Deleted targets are included when the scan can still discover the pair through an exact path or a stored record.
 Pass `--var mode=strict` to check every pair independently of Git.
 Use `--var jobs=2` to limit concurrency for the run. The default is 20 Codex sessions at once.

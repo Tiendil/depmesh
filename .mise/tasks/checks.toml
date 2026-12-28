@@ -73,7 +73,7 @@ mise run depmesh:run -- uvx --from "$PACKAGE" depmesh version
 
 ["check:consistency"]
 tags = ["agent"]
-description = "Manage the specification consistency queue"
+description = "Run a live Codex cycle with --mode and --jobs, or use self-check to test without Codex"
 dir = "{{ vars.harness_project_root }}"
 raw = true
 raw_args = true

@@ -64,10 +64,12 @@ When any record on the frontier has action `stop` or an operation fails, Depmesh
 It MUST let all active batches finish and apply the [normal result and failure rules](#execution-and-resumption) to each one.
 If no operation failed, it MUST use the frontier after the last commit to report the outcome.
 
-**Example:** With two slots, `(a, b)` and `(x, y)` start in separate batches.
-Only `(a, b)` blocks `(b, c)`.
-If `(a, b)` becomes final without a stop, `(b, c)` can start while `(x, y)` is still active.
-Restricting dispatch to the initial frontier leaves `(b, c)` for another invocation.
+**Example:** A full scan records the chain `(a, b)`, `(b, c)`, `(c, d)` and an independent pair `(x, y)`.
+For processing, a [file selector](./config.md#file-selectors) lists only changed targets `b`, `d` and `y`.
+With two slots, `(a, b)` and `(x, y)` start in separate batches.
+The unselected pair `(b, c)` still carries precedence from `(a, b)` to `(c, d)`.
+If `(a, b)` becomes final without a stop while the launch window is open, `(c, d)` can start while `(x, y)` is still active.
+Restricting dispatch to the initial frontier leaves `(c, d)` for another invocation.
 
 When no batches remain active and no operation failed, Depmesh MUST apply the following rules in order.
 
@@ -170,8 +172,8 @@ If a third-party module raises an exception during its batch operation, Depmesh 
 The [check context](./check_records.md#check-contexts) selects the records available for processing.
 Depmesh MUST NOT interpret the context name as assessment instructions or add it to external processor inputs.
 
-**Example:** A prompt tells Codex to compare the working tree with the merge base of `HEAD` and `main`.
-Changing the check context can select different records while the comparison rule in the prompt stays the same.
+**Example:** A project stores records in the `incremental` context and uses a file selector to list targets that differ from `main`.
+Changing the context selects a different set of records without changing the selector or the assessment criteria.
 
 For both `command` and `codex_cli`, Depmesh MUST run the executable directly once per batch in the configuration root.
 If the process cannot start, Depmesh MUST report `processor_start_failed` with the reason.
@@ -242,6 +244,12 @@ A missing final message or any other response MUST fail with `invalid_processor_
 Other failures accessing temporary files MUST produce `processor_io_failed` with the reason.
 
 When a processor reviews another processor's result, Depmesh MUST pass the stored report even if a later invocation starts the review.
+
+**Example:** A check description asks processors to compare the working tree directly with the local `main` branch.
+Only contradictions introduced by changes to the target count.
+The validator's prompt asks for possible contradictions within that scope.
+The reviewer's prompt asks for independent verification of the saved claims.
+Both sessions receive the same comparison rule in `check_description`.
 
 ### Verifying processor decisions
 
