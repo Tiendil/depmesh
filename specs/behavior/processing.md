@@ -80,6 +80,11 @@ All four outcomes MUST be successful.
 The result MUST include the counts of distinct record IDs processed, dispatches and batches in this invocation.
 It MUST list IDs in frontier order for `stopped` and `blocked` and return no IDs for other outcomes.
 
+**Example:** A check uses the canonical relation direction and processing stops on an `inconsistent` result for `(b, c)`.
+A new scan queues `(a, b)`, which takes precedence over `(b, c)`.
+To find the next eligible record, the caller queries the [frontier](./check_records.md#frontier) across all unfinished and stopping statuses in the selected scope.
+Filtering the query to the previous ID or to `inconsistent` alone would exclude the pending predecessor and show the finding too early.
+
 ### Work bounds
 
 The caller MUST specify one or more bounds or explicitly allow unbounded work.
@@ -162,6 +167,9 @@ If a third-party module raises an exception during its batch operation, Depmesh 
 
 The [check context](./check_records.md#check-contexts) selects the records available for processing.
 Depmesh MUST NOT interpret the context name as assessment instructions or add it to external processor inputs.
+
+**Example:** A prompt tells Codex to compare the working tree with the merge base of `HEAD` and `main`.
+Changing the check context can select different records while the comparison rule in the prompt stays the same.
 
 For both `command` and `codex_cli`, Depmesh MUST run the executable directly once per batch in the configuration root.
 If the process cannot start, Depmesh MUST report `processor_start_failed` with the reason.

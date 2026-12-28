@@ -4,7 +4,7 @@ version = 3
 application_python = "@/depmesh/**/*.py"
 application_tests = "@/depmesh/**/tests/**/*.py | @/depmesh/**/conftest.py"
 production_python = "application_python - application_tests"
-# Keep the temporary checker out of all consistency runs until native relation checks replace it.
+# Exclude the coordinator and its embedded tests from the checks they launch.
 utility_python = "@/bin/**/*.py - @/bin/inconsistency-check.py"
 project_python = "application_python | utility_python"
 
@@ -194,7 +194,8 @@ Follow AGENTS.md.
 Query dependencies with `mise run depmesh:cli -- -p llm dependencies '<source>' '<target>'` using the actual paths, then read both artifacts in full.
 Read additional files if needed.
 
-Compare the working tree, including staged and unstaged changes, with the merge base of HEAD and the first available ref in consistency.toml's comparison_base_refs (main, falling back to origin/main).
+Compare the working tree, including staged and unstaged changes, with the merge base of HEAD and main.
+Fall back to origin/main if main is unavailable.
 Use difft with `git --no-pager --literal-pathspecs diff '<merge-base>' -- '<target>'` from the project root.
 Remove the @/ prefix for Git and quote each path as one argument.
 If the file appears new, check the project-wide name-status diff with --find-renames and include both paths when inspecting a rename.
@@ -224,7 +225,8 @@ Independently verify only the claims in the saved validator report against the c
 Follow AGENTS.md.
 Query dependencies with `mise run depmesh:cli -- -p llm dependencies '<source>' '<target>'` using the actual paths, then read the governing specification (source) and target in full.
 
-Compare the working tree, including staged and unstaged changes, with the merge base of HEAD and the first available ref in consistency.toml's comparison_base_refs (main, falling back to origin/main).
+Compare the working tree, including staged and unstaged changes, with the merge base of HEAD and main.
+Fall back to origin/main if main is unavailable.
 Use difft with `git --no-pager --literal-pathspecs diff '<merge-base>' -- '<target>'` from the project root.
 Remove the @/ prefix for Git and quote each path as one argument.
 If the file appears new, check the project-wide name-status diff with --find-renames and include both paths when inspecting a rename.

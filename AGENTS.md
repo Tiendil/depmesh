@@ -406,12 +406,11 @@ Here is a list of available workflows.
 
 Run `donna -p llm run @/workflows/inconsistency-check.donna.md` to execute the workflow.
 
-Check artifacts against their governing specifications using Depmesh from the working tree.
-Donna reads `mode` from `consistency.toml` each cycle. Use `mode = "incremental"` to check changes since the Git comparison base.
-Set `mode = "strict"` to check every applicable pair independently of Git.
-The workflow runs up to 20 concurrent Codex checks by default and repeats after each fix or dismissal.
-Preview ready targets without starting Codex using `mise run check:consistency -- frontier`.
-Use `mise run check:consistency -- --mode strict frontier` for a one-time strict preview. It leaves Donna’s mode unchanged.
+Check artifacts against their specifications and repeat after each fix or dismissal.
+The default incremental mode checks changes to tracked targets since the Git merge base, including staged and unstaged edits.
+Pass `--var mode=strict` to check every pair independently of Git.
+Use `--var jobs=2` to limit concurrency for the run. The default is 20 Codex sessions at once.
+Preview ready targets without starting Codex using `mise run check:consistency -- frontier` or `mise run check:consistency -- --mode strict frontier`.
 
 
 #### Polishing Workflow

@@ -16,6 +16,7 @@
 - Added `codex_cli` execution with a fresh ephemeral session and a required JSON Schema per batch. Supported optional model, reasoning effort and timeout settings. Independent reviews resumed from saved reports.
 - Added `checks process --launch-window DURATION` to limit when new batches could start while allowing active batches to finish.
 - Moved the repository's incremental and strict consistency checks to `checks process` and saved suspected inconsistencies for independent review across runs.
+- Replaced `consistency.toml` with Donna inputs for the check mode and concurrency. The workflow refreshed the frontier before presenting each finding.
 - Added optional `prerequisites` to check definitions and validated references to other checks during configuration loading.
 - Added the optional `file_selectors` table for declaring named commands without running them during configuration loading.
 - Added per-check modes with a file selector or `all` and a pair selection policy. Only checks without declared modes received an implicit `default`.
