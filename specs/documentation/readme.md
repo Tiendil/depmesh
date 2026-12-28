@@ -58,7 +58,7 @@ Helpful lower-level subsections MAY appear; deep implementation details SHOULD b
 
 The README MUST explain:
 
-- Depmesh is a CLI discovering dependencies between project artifacts.
+- Depmesh is a CLI for discovering dependencies between project artifacts and running checks on related files.
 - Useful results require useful project-specific `depmesh.toml` configuration.
 - This repository uses Depmesh; its `depmesh.toml` is a real example.
 - `depmesh init` creates starter configuration that should be reviewed and edited.
@@ -92,6 +92,20 @@ It MUST mention and illustrate these primary workflows:
 - Query dependencies — command example: `depmesh dependencies ...`.
 - Initialize configuration — command example: `depmesh init`.
 - Read built-in skills — command example: `depmesh skill usage`.
+
+The introduction and `Features` MUST explain that configured checks can automate assessments of related files.
+`Quick Usage` MUST illustrate a two-stage check using this repository's `codex_cli` processors and link to their configuration.
+The walkthrough MUST identify the prerequisites for running Codex and which commands can start a session.
+It MUST show how to do the following in one [check context](../behavior/check_records.md#check-contexts).
+
+- Scan the check without starting processors.
+- Limit [processing](../behavior/cli.md#process-check-records) to a specific target and stop before independent review.
+- Inspect the saved result and explain when review is needed.
+- Resume from the saved report and inspect the reviewer's decision.
+
+The README MUST explain [result reuse](../behavior/check_records.md#matching-and-reuse) when the file versions match.
+It MUST explain how to reassess the same files after changing the assessment criteria.
+It MUST distinguish suppressed output on failure from [processor results already saved](../behavior/processing.md#execution-and-resumption).
 
 Human-facing examples SHOULD use command defaults.
 Captured output MUST identify its protocol and follow the selected protocol's current formatting.

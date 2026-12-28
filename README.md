@@ -1,10 +1,13 @@
 # depmesh
 
-`depmesh` is a CLI tool for making relationships between project files and artifacts an explicit part of your architecture.
+`depmesh` is a CLI for discovering dependencies between project artifacts and running checks on related files.
 
-Instead of leaving coding agents to infer context from filenames, source code, search results, or embeddings, define those relationships explicitly in `depmesh.toml`: tests that verify a module, specifications that govern it, artifacts affected by a document, import chains, or any project-specific relation that matters to development.
+When you change a command, its specification, tests and usage examples may live in different directories.
+Define those relationships once in `depmesh.toml` so developers and coding agents can find the affected files before editing.
 
-Agents and developers can then query those relations through a single stable interface to find related artifacts, inspect change impact, locate tests or specifications, and follow the project structure in a unified, deterministic way. So no dependency, no constraint, and no project-specific convention is forgotten or overlooked.
+You can also configure a check to compare each file with its specification.
+For example, one Codex session can flag a possible contradiction and a second session can independently review the evidence.
+Depmesh saves the result for those file versions.
 
 ## Example
 
@@ -68,6 +71,7 @@ For example, a project can define relations such as:
 - **Configurable filesets** — Name individual files and groups defined by glob patterns, set operations, or file properties.
 - **Reverse lookups** — Query either direction of a relation from the same rules.
 - **Incremental scans** — Queue new file versions for review and reuse matching check records across scans.
+- **Automated checks** — Run a command or Codex on related files, inspect findings and resume from saved reports.
 
 ## Quick Usage
 
@@ -98,29 +102,68 @@ depmesh dependencies @/src/app.py @/src/service.py
 You can query a path before the file exists. Exact paths can select missing dependencies. Depmesh merges results across inputs, deduplicates entries within each relation, and sorts by relation and dependency.
 Run separate queries when you need to know which input produced each dependency.
 
-For a project with configured checks, choose a context, scan related pairs and inspect pending work.
+### Review this README with Codex
+
+This repository's [`depmesh.toml`](./depmesh.toml) defines a `strict_consistency` check with two `codex_cli` processors, `validate` and `review`.
+Try it from the repository root with the [development setup](#development).
+For the working-tree CLI, replace `depmesh` at the start of each command with `mise run depmesh:cli --`.
+
+Every `checks` command requires `--context`.
+Use `depmesh context list` to choose an unused name such as `demo` and keep it throughout the example.
+First, scan all pairs for this check to record their file versions without starting Codex.
 
 ```bash
-depmesh checks scan --context local
-depmesh checks query --context local --status pending
+depmesh checks scan --context demo --check strict_consistency
 ```
 
-The scan reports counts by check and status, files examined, and records created and removed. It does not run checkers.
+The following `checks process` commands can start live Codex sessions.
+You need an authenticated `codex` on `PATH` with access to the configured models.
+Limit processing to one record for this README and its [governing specification](./specs/documentation/readme.md).
+Pause before independent review to inspect the validator's result.
+
+```bash
+depmesh checks process --context demo --check strict_consistency \
+    --at-most 1 --stop-on suspected --match target @/README.md
+depmesh checks query --context demo --check strict_consistency --target @/README.md
+```
+
+If the query shows `consistent`, you're done.
+If processing returns `stopped`, the query shows `suspected` and the validator's evidence under `Report`.
+Omit `--stop-on suspected` to let a fresh Codex session review the saved report without repeating validation.
+
+```bash
+depmesh checks process --context demo --check strict_consistency \
+    --at-most 1 --match target @/README.md
+depmesh checks query --context demo --check strict_consistency --target @/README.md
+```
+
+Once processing returns `completed`, check the status in the query output.
+The reviewer returns `inconsistent` if it confirms a contradiction or `consistent` if it rejects every claim.
+Read the report before deciding what to fix.
+After editing either file, scan again before processing.
+
+Depmesh reuses results for the same check, paths and file versions in the same context.
+Changing a prompt or model alone leaves saved results in place.
+To reassess with new criteria and keep the original results, repeat the example with an unused context such as `--context demo-v2`.
+See `depmesh skill configuration` for processor settings and the [processing specification](./specs/behavior/processing.md) for scheduling and resumption.
+
+### Manual results and cache cleanup
+
 If the files change during a check, the checker can report a result for the versions it assessed using `checks mark` with the original `--record` ID until that record is deleted.
 If the checker read live files, rescan the pair first. Add `--if-current --status pending` to mark the original ID only if it is still current and pending.
 By default, scans delete obsolete pending records last updated more than one day ago. This can happen in the scan that makes them obsolete.
 Set `obsolete_pending_retention` at the top of `depmesh.toml` to change the age threshold.
-Every `checks` command requires `--context`. Reuse the same text to work with the same queue and results.
-Choose another context to assess the same files independently in the same project and cache.
 
 `depmesh context list` shows each stored context and its record count.
-`depmesh context delete local` removes all records in `local` **without confirmation**, including obsolete records and records of checks you removed from the configuration.
+`depmesh context delete demo` removes all records in `demo` **without confirmation**, including obsolete records and records of checks you removed from the configuration.
 Other contexts keep their queues and results.
 
 `depmesh cache clean` deletes all current and obsolete check records across every context of the current project **without confirmation**.
 Use `--global` for shared data only or `--all` for shared data and every project in the selected cache.
 
-Initialize a starter configuration:
+### Set up your own project
+
+Initialize a starter configuration.
 
 ```bash
 depmesh init
@@ -161,7 +204,8 @@ Human and LLM output group dependencies by relation and mark missing files with 
 
 Ordinary results appear after successful command completion.
 Warnings appear after results or reported errors.
-Expected failures discard pending results and exit nonzero.
+Expected failures suppress pending output and exit nonzero.
+If `checks process` fails, earlier batches keep their saved results. Use `checks query` in the same context to inspect them.
 All output cells, including errors, go to stdout; framework argument-parsing diagnostics may still use stderr.
 
 ## Installation
@@ -219,7 +263,7 @@ The configuration supports four tables.
 - `filesets` names groups of project files and can define properties of their members.
 - `relations` defines relations and the rules that connect files. The arrow in `source => target` points in the direction named by the table key.
 - `file_selectors` names commands that supply paths for check modes.
-- `checks` names optional assessments of a relation in a chosen direction. Depmesh validates these definitions when it loads the configuration.
+- `checks` defines optional assessments of a relation, their statuses and any processors that can advance a record from one status to another.
 
 In this example, the README specification governs the README, and `@/specs/python.md` governs every `.py` file. The `@/**/*.py` glob matches files in the project root and its subdirectories.
 
