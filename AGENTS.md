@@ -408,9 +408,9 @@ Run `donna -p llm run @/workflows/inconsistency-check.donna.md` to execute the w
 
 Check artifacts against their specifications and repeat after each fix or dismissal.
 The default incremental mode checks changes to tracked targets since the Git merge base, including staged and unstaged edits.
+Deleted targets are included when the scan can still discover the pair through an exact path or a stored record.
 Pass `--var mode=strict` to check every pair independently of Git.
 Use `--var jobs=2` to limit concurrency for the run. The default is 20 Codex sessions at once.
-Preview ready targets without starting Codex using `mise run check:consistency -- frontier` or `mise run check:consistency -- --mode strict frontier`.
 
 
 #### Polishing Workflow

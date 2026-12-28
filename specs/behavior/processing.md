@@ -30,6 +30,10 @@ Each returned record MUST have exactly one action, determined by the first appli
 2. `process` if a [processor](./config.md#processor-definitions) of this check accepts the stored status.
 3. `manual` otherwise, including when the check no longer declares the stored status.
 
+**Example:** A processor accepts `pending` and the caller specifies no stopping statuses.
+Both a missing target and an existing image receive the action `process` for pending records on the frontier.
+The processor can assess whether the image is required or whether it meets a design specification.
+
 Selection MUST leave records, reports and queue order unchanged.
 It MUST NOT scan files or run processors.
 If selection or a storage read fails, Depmesh MUST propagate the failure without returning partial results.
@@ -80,10 +84,8 @@ All four outcomes MUST be successful.
 The result MUST include the counts of distinct record IDs processed, dispatches and batches in this invocation.
 It MUST list IDs in frontier order for `stopped` and `blocked` and return no IDs for other outcomes.
 
-**Example:** A check uses the canonical relation direction and processing stops on an `inconsistent` result for `(b, c)`.
-A new scan queues `(a, b)`, which takes precedence over `(b, c)`.
-To find the next eligible record, the caller queries the [frontier](./check_records.md#frontier) across all unfinished and stopping statuses in the selected scope.
-Filtering the query to the previous ID or to `inconsistent` alone would exclude the pending predecessor and show the finding too early.
+**Example:** Two active reviews confirm inconsistencies before processing returns `stopped`.
+The caller can use the returned IDs to read both reports in the same check context.
 
 ### Work bounds
 

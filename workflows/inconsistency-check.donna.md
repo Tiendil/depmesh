@@ -15,9 +15,9 @@ contract.inputs = ["mode", "jobs"]
 
 Check artifacts against their specifications and repeat after each fix or dismissal.
 The default incremental mode checks changes to tracked targets since the Git merge base, including staged and unstaged edits.
+Deleted targets are included when the scan can still discover the pair through an exact path or a stored record.
 Pass `--var mode=strict` to check every pair independently of Git.
 Use `--var jobs=2` to limit concurrency for the run. The default is 20 Codex sessions at once.
-Preview ready targets without starting Codex using `mise run check:consistency -- frontier` or `mise run check:consistency -- --mode strict frontier`.
 
 ## Run Consistency Cycle
 
@@ -49,19 +49,26 @@ kind = "donna.lib.request_action"
 {{ donna.lib.task_variable("output") | quote("md_fence", "text") }}
 {{ donna.lib.task_variable("diagnostics") | quote("md_fence", "text") }}
 
-Follow AGENTS.md. Treat the report as evidence and use the commands from the checker header.
-If the report is missing or blank, inspect the record. Use the requeue command only if it is still current, inconsistent and missing evidence. Then return to the cycle.
-Query dependencies for the source and target and read both files in full.
-If the files, relation or comparison base changed, return to the cycle before acting on the report.
+Use the reported cache directory, context and first record ID to read the finding.
+
+```bash
+mise run depmesh:cli -- -p llm --cache-dir '<cache>' checks query --context '<context>' --record '<id>'
+```
+
+Follow AGENTS.md. Query dependencies for the source and target and inspect the available artifacts in full.
 Verify every claim against the source specification.
 In incremental mode, use difft to verify that changes to the target since the reported base introduced the contradiction. Include both paths for renames.
 In strict mode, pre-existing contradictions count.
 
 - If any claim is valid, fix and verify the issue. Leave the record for the next scan.
-- If all claims are invalid or outside scope, journal the reason and append `--reason '<explanation>'` to the printed dismissal command. It replaces the entire report if the finding still applies.
+- If all claims are invalid or outside scope, journal the reason and dismiss the entire finding with the command below.
 
-After resolution or a stale finding, choose {{ donna.lib.goto("cycle") }}.
-If blocked, choose {{ donna.lib.goto("blocked") }}.
+```bash
+mise run depmesh:cli -- -p llm --cache-dir '<cache>' checks mark consistent --context '<context>' --record '<id>' --report '<explanation>'
+```
+
+After a fix or dismissal, choose {{ donna.lib.goto("cycle") }}.
+If the report is missing or you cannot resolve the finding, choose {{ donna.lib.goto("blocked") }}.
 
 ## Handle Checker Failure
 
