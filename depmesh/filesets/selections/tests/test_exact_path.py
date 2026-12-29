@@ -7,7 +7,7 @@ import pytest
 from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 
-from depmesh.filesets import Bindings, FilesetDiscovery, FilesetMatcher, SelectionMatches
+from depmesh.filesets import Bindings, FilesetCache, SelectionMatches, fileset_cache
 from depmesh.filesets.entities import (
     BindingName,
     FilesetName,
@@ -31,38 +31,38 @@ from depmesh.filesets.tests.make import (
 class TestExactPathSelection:
     def test_discover_matches__existing_identity_is_literal_not_glob(self, tmp_path: Path) -> None:
         make_files(tmp_path, "name*.py", "name_a.py")
-        discovery = FilesetDiscovery()
 
-        assert exact("@/name*.py").discover_matches(
-            discovery, frozenset({BindingName("unused")})
-        ).unwrap().partitions == (make_selection_partition("@/name*.py"),)
+        with fileset_cache.scope(FilesetCache()):
+            assert exact("@/name*.py").discover_matches(frozenset({BindingName("unused")})).unwrap().partitions == (
+                make_selection_partition("@/name*.py"),
+            )
 
     def test_discover_matches__keeps_missing_explicit_identity(self) -> None:
-        discovery = FilesetDiscovery()
 
-        assert exact("@/missing.py").discover_matches(discovery, frozenset()).unwrap().partitions == (
-            make_selection_partition(missing_filenames=("@/missing.py",)),
-        )
+        with fileset_cache.scope(FilesetCache()):
+            assert exact("@/missing.py").discover_matches(frozenset()).unwrap().partitions == (
+                make_selection_partition("@/missing.py"),
+            )
 
     @pytest.mark.parametrize("identity", ["@/directory.py", "@/"])
     def test_discover_matches__directory_has_no_matches(self, tmp_path: Path, identity: str) -> None:
         (tmp_path / "directory.py").mkdir()
-        discovery = FilesetDiscovery()
 
-        assert exact(identity).discover_matches(discovery, frozenset()).unwrap() == SelectionMatches()
+        with fileset_cache.scope(FilesetCache()):
+            assert exact(identity).discover_matches(frozenset()).unwrap() == SelectionMatches(())
 
     def test_discover_matches__rejects_explicit_symlink(self, tmp_path: Path) -> None:
         make_files(tmp_path, "target.py")
         (tmp_path / "link.py").symlink_to(tmp_path / "target.py")
-        discovery = FilesetDiscovery()
 
-        assert exact("@/link.py").discover_matches(discovery, frozenset()).is_err(InvalidProjectPath)
+        with fileset_cache.scope(FilesetCache()):
+            assert exact("@/link.py").discover_matches(frozenset()).is_err(InvalidProjectPath)
 
-    @pytest.mark.parametrize(("identity", "expected"), [("@/a.py", Bindings()), ("@/b.py", None)])
+    @pytest.mark.parametrize(("identity", "expected"), [("@/a.py", Bindings({})), ("@/b.py", None)])
     def test_match__compares_exact_identity(self, identity: str, expected: Bindings | None) -> None:
         path = ProjectPathId(identity)
 
-        assert exact("@/a.py").match(FilesetMatcher(), path, frozenset({BindingName("M")})).unwrap() == expected
+        assert exact("@/a.py").match(path, frozenset({BindingName("M")})).unwrap() == expected
 
     def test_binding_availability__no_bindings(self) -> None:
         assert exact("@/README.md").binding_availability() == {}
@@ -78,7 +78,7 @@ class TestExactPathSelection:
 
     def test_physical_selectors__locates_the_exact_path(self) -> None:
         path = ProjectPathId("@/name*.py")
-        location = SelectionLocation(fileset_owner(FilesetName("source")))
+        location = SelectionLocation(fileset_owner(FilesetName("source")), steps=())
 
         (occurrence,) = exact(path).physical_selectors(location)
 

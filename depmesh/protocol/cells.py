@@ -49,7 +49,10 @@ class DependenciesCell(LogicCell):
         for relation_id, dependencies in self.result.grouped_by_relation_id().items():
             description = descriptions.get(relation_id)
             lines = [description, ""] if description is not None else []
-            lines.extend(f"- {_display_file(dependency.artifact, dependency.state)}" for dependency in dependencies)
+            lines.extend(
+                f"- {_display_file(dependency.artifact, dependency.state, separator=None)}"
+                for dependency in dependencies
+            )
             cells.append(
                 cell_type.build_markdown(
                     kind="dependencies", content="\n".join(lines), type="dependencies", relation=relation_id
@@ -85,25 +88,56 @@ def relation_cells(directions: tuple[RelationDirection, ...]) -> list[ContentCel
     return cells
 
 
-class FilesetCell(LogicCell):
+def fileset_cell(fileset: FilesetName, properties: PropertyDefinitions) -> ContentCell:
+    return ContentCell(
+        kind="fileset",
+        meta={"type": "fileset", "fileset": fileset, "properties": _property_metadata(properties)},
+    )
+
+
+class FilesetMembersCell(LogicCell):
     is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
     fileset: FilesetName
-    properties: PropertyDefinitions
+    members: Mapping[ProjectPathId, tuple[FileState, ResolvedProperties]]
 
     def render_human(self) -> list[OutputCell]:
-        return self._render(HumanOutputCell, _display_name(self.fileset))
+        return self._render_text(HumanOutputCell)
 
     def render_llm(self) -> list[OutputCell]:
-        return self._render(LLMOutputCell, _display_name(self.fileset))
+        return self._render_text(LLMOutputCell)
+
+    def _render_text(self, cell_type: type[OutputCell]) -> list[OutputCell]:
+        if not self.members:
+            return []
+        lines = []
+        for path, (state, properties) in self.members.items():
+            fields = [_display_file(path, state, separator=None)]
+            fields.extend(f"{key}={_display_name(value, separator=None)}" for key, value in sorted(properties.items()))
+            lines.append("- " + "  ".join(fields))
+        return [
+            cell_type.build_markdown(
+                kind="fileset_members",
+                type="fileset_members",
+                fileset=self.fileset,
+                content="\n".join(lines),
+            )
+        ]
 
     def render_automation(self) -> list[OutputCell]:
-        return self._render(AutomationOutputCell, self.fileset)
-
-    def _render(self, cell_type: type[OutputCell], name: str) -> list[OutputCell]:
         return [
-            cell_type.build_meta(
-                kind="fileset", type="fileset", fileset=name, properties=_property_metadata(self.properties)
+            AutomationOutputCell(
+                kind="fileset_member",
+                media_type=None,
+                content=None,
+                record={
+                    "type": "fileset_member",
+                    "fileset": self.fileset,
+                    "artifact": path,
+                    "state": state.value,
+                    "properties": {name: value for name, value in properties.items()},
+                },
             )
+            for path, (state, properties) in self.members.items()
         ]
 
 
@@ -123,15 +157,14 @@ class FilesetMembershipsCell(LogicCell):
 
     def _render_text(self, cell_type: type[OutputCell]) -> list[OutputCell]:
         content = "\n".join(
-            f"- {_display_name(name)} {_property_metadata(properties)}"
-            for name, properties in sorted(self.memberships.items())
+            f"- {name} {_property_metadata(properties)}" for name, properties in sorted(self.memberships.items())
         )
         return [
             cell_type.build_markdown(
                 kind=self._kind,
                 content=content,
                 type=self._kind,
-                artifact=_display_name(self.artifact),
+                artifact=_display_name(self.artifact, separator=None),
                 state=self.state.value,
             )
         ]
@@ -279,10 +312,10 @@ class ContextCell(LogicCell):
     records: RecordCount
 
     def render_human(self) -> list[OutputCell]:
-        return self._render(HumanOutputCell, _display_name(self.context))
+        return self._render(HumanOutputCell, _display_name(self.context, separator=None))
 
     def render_llm(self) -> list[OutputCell]:
-        return self._render(LLMOutputCell, _display_name(self.context))
+        return self._render(LLMOutputCell, _display_name(self.context, separator=None))
 
     def render_automation(self) -> list[OutputCell]:
         return self._render(AutomationOutputCell, self.context)
@@ -301,7 +334,7 @@ class CheckRecordsCell(LogicCell):
     is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
     records: tuple[RecordDetails, ...]
     checks: Mapping[CheckName, CheckRecordContext]
-    fields: tuple[RecordField, ...] | None = None
+    fields: tuple[RecordField, ...] | None
 
     def render_human(self) -> list[OutputCell]:
         return self._render_text(HumanOutputCell)
@@ -397,12 +430,12 @@ def _display_detail(text: str) -> str:
 
 def _display_statuses(counts: Mapping[CheckStatus, int]) -> str:
     return ", ".join(
-        f"{json.dumps(name) if ',' in name or '=' in name else _display_name(name)}={count}"
+        f"{json.dumps(name) if ',' in name or '=' in name else _display_name(name, separator=None)}={count}"
         for name, count in counts.items()
     )
 
 
-def _display_name(name: str, *, separator: str | None = None) -> str:
+def _display_name(name: str, *, separator: str | None) -> str:
     if (
         not name.isprintable()
         or name != name.strip()
@@ -414,7 +447,7 @@ def _display_name(name: str, *, separator: str | None = None) -> str:
     return name
 
 
-def _display_file(artifact: str, state: FileState, *, separator: str | None = None) -> str:
+def _display_file(artifact: str, state: FileState, *, separator: str | None) -> str:
     name = _display_name(artifact, separator=separator)
     return name + _MISSING_SUFFIX if state is FileState.missing else name
 

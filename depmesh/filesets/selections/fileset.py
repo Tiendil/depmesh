@@ -1,39 +1,31 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches
+from depmesh.filesets.context import fileset_cache
 from depmesh.filesets.entities import BindingAvailability, BindingName, FilesetName, StructuralSelectorKey
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
-
-if TYPE_CHECKING:
-    from depmesh.filesets.discovery import FilesetDiscovery
-    from depmesh.filesets.matching import FilesetMatcher
 
 
 class FilesetSelection(Selection):
     fileset: FilesetName
 
     @unwrap_to_error
-    def discover_matches(
-        self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]
-    ) -> Result[SelectionMatches]:
-        matches = discovery.discover_fileset_matches(self.fileset).unwrap()
+    def discover_matches(self, relevant: frozenset[BindingName]) -> Result[SelectionMatches]:
+        matches = fileset_cache.get().discover_fileset_matches(self.fileset).unwrap()
         return Ok(matches.project(frozenset()))
 
     @unwrap_to_error
     def match(
         self,
-        matcher: FilesetMatcher,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
-        matched = matcher.match_fileset(self.fileset, identity).unwrap()
-        return Ok(Bindings() if matched is not None else None)
+        matched = fileset_cache.get().match_fileset(self.fileset, identity).unwrap()
+        return Ok(Bindings({}) if matched is not None else None)
 
     def binding_availability(self) -> BindingAvailability:
         return {}

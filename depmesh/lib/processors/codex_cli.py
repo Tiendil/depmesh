@@ -10,7 +10,7 @@ import pydantic
 from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
-from depmesh.checks.entities import PositiveDuration, ProcessorConfig, ProcessorName, RecordDetails
+from depmesh.checks.entities import ProcessorConfig, ProcessorName, ProcessorTimeout, RecordDetails
 from depmesh.lib.processors.execution import execute, unique_fields
 from depmesh.processing.entities import ProcessorDecision
 from depmesh.processing.errors import AssessmentFailed, InvalidProcessorResponse, ProcessorIOFailed
@@ -25,7 +25,7 @@ class Config(ProcessorConfig):
     prompt: Annotated[ProcessorPrompt, pydantic.StringConstraints(strict=True, min_length=1)]
     model: Annotated[CodexModel, pydantic.StringConstraints(strict=True, pattern=r"\S")] | None = None
     reasoning_effort: Annotated[ReasoningEffort, pydantic.StringConstraints(strict=True, pattern=r"\S")] | None = None
-    timeout: PositiveDuration | None = None
+    timeout: ProcessorTimeout | None = None
 
 
 class CodexResponse(BaseEntity):

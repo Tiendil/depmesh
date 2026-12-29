@@ -9,7 +9,6 @@ from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from depmesh.filesets import errors
 from depmesh.filesets.catalog import FilesetCatalog, FilesetDefinition
 from depmesh.filesets.entities import (
-    IDENTITY_SELECTOR,
     BindingGuarantee,
     BindingName,
     FilesetName,
@@ -20,21 +19,17 @@ from depmesh.filesets.entities import (
     StructuralSelectorKey,
     fileset_owner,
 )
-from depmesh.filesets.selections import SelectionExpression, SelectionValidationContext
+from depmesh.filesets.selections import SelectionExpression, SelectionRoot
 
 
 def validate_catalog(catalog: FilesetCatalog) -> Result[None]:
     """Validate fileset references, selections, and property definitions without filesystem access."""
     problems: EnvironmentErrors = []
-    context = SelectionValidationContext(
-        fileset_names=frozenset(catalog.definitions),
-        property_names=_property_names(catalog),
-        in_fileset=True,
-    )
+    context = catalog.validation_context(in_fileset=True)
     graph: dict[FilesetName, frozenset[FilesetName]] = {}
 
     for name, definition in catalog.definitions.items():
-        with error_scope(f"fileset `{name}`", environment=True):
+        with error_scope(fileset_owner(name), environment=True):
             result = definition.selection.validate_in_context(context)
             if result.is_err():
                 problems.extend(result.unwrap_err())
@@ -53,7 +48,7 @@ def validate_physical_selectors(catalog: FilesetCatalog) -> Result[None]:
 
     by_selector: dict[PhysicalSelectorKey, OccurrencesByFileset] = {}
     for fileset, definition in catalog.definitions.items():
-        for occurrence in definition.selection.physical_selectors(SelectionLocation(fileset_owner(fileset))):
+        for occurrence in definition.selection.physical_selectors(SelectionLocation(fileset_owner(fileset), steps=())):
             by_fileset = by_selector.setdefault(occurrence.key, {})
             by_fileset.setdefault(fileset, []).append(occurrence)
 
@@ -65,7 +60,7 @@ def validate_physical_selectors(catalog: FilesetCatalog) -> Result[None]:
     return Err(problems) if problems else Ok(None)
 
 
-def validate_fixed_groups(selections: Iterable[tuple[SelectionExpression, SelectionLocation]]) -> Result[None]:
+def validate_fixed_groups(selections: Iterable[tuple[SelectionRoot, SelectionLocation]]) -> Result[None]:
     """Reject repeated fixed groups across all declared selections without following references."""
     by_group: dict[StructuralSelectorKey, list[SelectionLocation]] = {}
     for selection, location in selections:
@@ -84,11 +79,7 @@ def validate_fixed_groups(selections: Iterable[tuple[SelectionExpression, Select
 @unwrap_to_error
 def validate_rule_selection(catalog: FilesetCatalog, selection: SelectionExpression) -> Result[None]:
     """Validate a single rule endpoint against a validated catalog, independently of the other endpoint."""
-    context = SelectionValidationContext(
-        fileset_names=frozenset(catalog.definitions),
-        property_names=_property_names(catalog),
-        in_fileset=False,
-    )
+    context = catalog.validation_context(in_fileset=False)
     selection.validate_in_context(context).unwrap()
     availability = selection.binding_availability()
     unguaranteed = tuple(
@@ -97,12 +88,6 @@ def validate_rule_selection(catalog: FilesetCatalog, selection: SelectionExpress
     if unguaranteed:
         return Err([errors.UnguaranteedSelectionBindings(bindings=unguaranteed)])
     return Ok(None)
-
-
-def _property_names(catalog: FilesetCatalog) -> frozenset[PropertyName]:
-    return frozenset(name for definition in catalog.definitions.values() for name in definition.properties) | {
-        IDENTITY_SELECTOR,
-    }
 
 
 def _template_errors(definition: FilesetDefinition) -> EnvironmentErrors:

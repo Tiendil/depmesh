@@ -20,11 +20,11 @@ class TestScanObservations:
         )
         present = missing.replace(source_digest=digest, target_digest=digest)
 
-        assert not ScanObservations(pairs_by_check={}, digests={}).has_changed(present)
-        unchanged = ScanObservations(pairs_by_check={}, digests={selected: digest})
+        assert not ScanObservations(pairs_by_check={}, digests={}, ineligible=frozenset()).has_changed(present)
+        unchanged = ScanObservations(pairs_by_check={}, digests={selected: digest}, ineligible=frozenset())
         assert not unchanged.has_changed(present)
         assert unchanged.has_changed(missing)
-        deleted = ScanObservations(pairs_by_check={}, digests={selected: None})
+        deleted = ScanObservations(pairs_by_check={}, digests={selected: None}, ineligible=frozenset())
         assert deleted.has_changed(present)
         assert not deleted.has_changed(missing)
         directory = ScanObservations(pairs_by_check={}, digests={}, ineligible=frozenset({selected}))
@@ -38,6 +38,7 @@ class TestScanObservations:
         result = ScanObservations(
             pairs_by_check={review: frozenset({pair}), audit: frozenset()},
             digests={pair.source: digest, pair.target: None, ProjectPathId("@/other"): None},
+            ineligible=frozenset(),
         )
 
         identities = result.identities_by_check

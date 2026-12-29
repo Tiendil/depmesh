@@ -6,21 +6,25 @@ from pathlib import Path
 from threading import Barrier, Event
 
 import pytest
+from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.core.result import Err, Ok, Result
 from llm_tool_cli.paths import PathInput, ProjectPathId
 from pytest_mock import MockerFixture
 
 from depmesh import storage
-from depmesh.check_records import apply_decisions, processing_frontier
+from depmesh.check_records import apply_decisions, processing_frontier, resolve_record_selection, scan
 from depmesh.check_records.entities import FrontierListing
 from depmesh.check_records.errors import StaleRecord
-from depmesh.check_records.tests.helpers import queue
+from depmesh.check_records.tests.helpers import ALL_CHECKS, queue
 from depmesh.checks.entities import (
     BatchPolicy,
+    CheckMode,
     CheckName,
     CheckReport,
     CheckStatus,
+    ModeName,
+    PairSelectionPolicy,
     ProcessorConfig,
     ProcessorName,
     RecordDetails,
@@ -29,7 +33,9 @@ from depmesh.checks.entities import (
     RecordUpdate,
 )
 from depmesh.checks.tests.fixtures import custom_processor
-from depmesh.domain.entities import FileState
+from depmesh.domain.entities import FilesetName, FileState
+from depmesh.filesets import FilesetCache, fileset_cache
+from depmesh.filesets.errors import FilesetCommandFailed
 from depmesh.processing import process
 from depmesh.processing.application import (
     _ActiveBatches,
@@ -69,11 +75,60 @@ def statuses() -> dict[int, str]:
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestProcess:
+    def test_fileset_failure_precedes_opening_storage(self, project: PathInput) -> None:
+        (project / "changes.py").write_text("raise SystemExit(7)")
+        result = process(
+            limits=ALL, selection=ModeName("default"), check_names=(), relation_filters=(), stop_on=frozenset()
+        )
+
+        assert result.is_err(FilesetCommandFailed)
+        assert not runtime_config.get().cache_dir.exists()
+
+    def test_keeps_the_initial_fileset_until_the_next_invocation(self, project: PathInput) -> None:
+        (project / "src").mkdir()
+        (project / "src/a.py").touch()
+        restored = project / "src/b.py"
+        restored.touch()
+        scan(ModeName("default"), check_names=[CheckName("documentation")], relation_filters=()).unwrap()
+        restored.unlink()
+        selection = CheckMode(files=FilesetName("code"), policy=PairSelectionPolicy.source)
+        script = """import json
+import sys
+from pathlib import Path
+row = json.load(sys.stdin)
+Path("src/b.py").touch()
+print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
+"""
+        with processors(finish={**COMMAND, "command": [sys.executable, "-c", script]}):
+            with fileset_cache.scope(FilesetCache()):
+                first = process(
+                    limits=ALL, selection=selection, check_names=(), relation_filters=(), stop_on=frozenset()
+                ).unwrap()
+
+            assert first.outcome == ProcessingOutcome.completed
+            assert first.records_processed == 1
+            assert restored.is_file()
+            assert {row.source: row.status for row in read_records()} == {
+                "@/src/a.py": "passed",
+                "@/src/b.py": "pending",
+            }
+
+            with fileset_cache.scope(FilesetCache()):
+                second = process(
+                    limits=ALL, selection=selection, check_names=(), relation_filters=(), stop_on=frozenset()
+                ).unwrap()
+
+        assert second.outcome == ProcessingOutcome.completed
+        assert second.records_processed == 1
+        assert {row.source: row.status for row in read_records()} == {"@/src/a.py": "passed", "@/src/b.py": "passed"}
+
     def test_record_budget_allows_admitted_records_to_finish(self) -> None:
         first, second = queue(("documentation", "@/a", "@/b"), ("documentation", "@/x", "@/y"))
 
         with processors(review=REVIEW, decide=DECIDE):
-            result = process(limits=PARALLEL.replace(at_most=RecordLimit(1))).unwrap()
+            result = process(
+                limits=PARALLEL.replace(at_most=RecordLimit(1)), **ALL_CHECKS, stop_on=frozenset()
+            ).unwrap()
 
         assert result.outcome == ProcessingOutcome.limited
         assert (result.records_processed, result.dispatches, result.batches) == (1, 2, 2)
@@ -92,8 +147,9 @@ class TestProcess:
 
         def frontiers() -> Iterator[Result[FrontierListing]]:
             clock.return_value = 10.0  # Initial selection takes longer than the launch window.
+            selection = resolve_record_selection(**ALL_CHECKS).unwrap()
             while True:
-                yield processing_frontier()
+                yield processing_frontier(selection=selection, stop_on=frozenset())
 
         def assess(
             name: ProcessorName, processor: ProcessorConfig, batch: Sequence[RecordDetails]
@@ -111,7 +167,7 @@ class TestProcess:
         mocker.patch("depmesh.lib.processors.command.run", side_effect=assess)
         limits = ALL.replace(launch_window=timedelta(milliseconds=500))
         with processors(assess={**COMMAND, "output": ["review"]}, decide=DECIDE):
-            result = process(limits=limits).unwrap()
+            result = process(limits=limits, **ALL_CHECKS, stop_on=frozenset()).unwrap()
 
         assert result.outcome == outcome
         assert (result.records_processed, result.dispatches, result.batches) == (1, dispatches, dispatches)
@@ -145,14 +201,14 @@ class TestProcess:
         mocker.patch("depmesh.lib.processors.command.run", side_effect=assess)
         limits = PARALLEL.replace(launch_window=timedelta(seconds=1))
         with processors(assess={**COMMAND, "output": [status]}, decide=DECIDE):
-            result = process(limits=limits, stop_on=stop_on).unwrap()
+            result = process(limits=limits, **ALL_CHECKS, stop_on=stop_on).unwrap()
             assert result.outcome == outcome
             assert (result.records_processed, result.dispatches, result.batches) == (2, 2, 2)
             assert statuses() == {record.id: status for record in records}
             attention = outcome in (ProcessingOutcome.stopped, ProcessingOutcome.blocked)
             assert set(result.record_ids) == ({record.id for record in records} if attention else set())
             if outcome == ProcessingOutcome.limited:
-                resumed = process(limits=limits).unwrap()
+                resumed = process(limits=limits, **ALL_CHECKS, stop_on=frozenset()).unwrap()
                 assert (resumed.outcome, resumed.dispatches) == (ProcessingOutcome.completed, 2)
                 assert statuses() == {record.id: "passed" for record in records}
 
@@ -160,7 +216,7 @@ class TestProcess:
         downstream, upstream = queue(("documentation", "@/b", "@/c"), ("documentation", "@/a", "@/b"))
 
         with processors(review=REVIEW, decide=DECIDE):
-            result = process(limits=ALL.replace(frontier=True)).unwrap()
+            result = process(limits=ALL.replace(frontier=True), **ALL_CHECKS, stop_on=frozenset()).unwrap()
 
         assert result.outcome == ProcessingOutcome.limited
         assert (result.records_processed, result.dispatches, result.batches) == (1, 2, 2)
@@ -170,7 +226,7 @@ class TestProcess:
         downstream, upstream = queue(("documentation", "@/b", "@/c"), ("documentation", "@/a", "@/b"))
 
         with processors(finish=FINISH):
-            result = process(limits=ALL).unwrap()
+            result = process(limits=ALL, **ALL_CHECKS, stop_on=frozenset()).unwrap()
 
         assert result.outcome == ProcessingOutcome.completed
         assert (result.records_processed, result.dispatches, result.batches) == (2, 2, 2)
@@ -203,7 +259,7 @@ class TestProcess:
 
         mocker.patch("depmesh.lib.processors.command.run", side_effect=finish)
         with processors(finish=COMMAND):
-            result = process(limits=PARALLEL).unwrap()
+            result = process(limits=PARALLEL, **ALL_CHECKS, stop_on=frozenset()).unwrap()
 
         assert result.outcome == ProcessingOutcome.completed
         assert (result.records_processed, result.dispatches, result.batches) == (4, 4, 4)
@@ -236,7 +292,7 @@ class TestProcess:
         assess_batch = {**COMMAND, "batch_by": "frontier", "max_batch_size": 5, "output": ["passed", "review"]}
         limits = PARALLEL.replace(at_most=RecordLimit(10), max_dispatches=DispatchCount(12))
         with processors(assess=assess_batch, decide={**DECIDE, "batch_by": "pair"}):
-            result = process(limits=limits).unwrap()
+            result = process(limits=limits, **ALL_CHECKS, stop_on=frozenset()).unwrap()
 
         assert result.outcome == ProcessingOutcome.limited
         assert (result.records_processed, result.dispatches, result.batches) == (10, 12, 4)
@@ -289,7 +345,7 @@ class TestProcess:
         mocker.patch("depmesh.lib.processors.command.run", side_effect=finish)
         mocker.patch("depmesh.processing.application.apply_decisions", side_effect=commit)
         with processors(finish={**COMMAND, "batch_by": "frontier", "max_batch_size": 3}):
-            result = process(limits=PARALLEL, stop_on=set() if stale else {CheckStatus("passed")})
+            result = process(limits=PARALLEL, **ALL_CHECKS, stop_on=set() if stale else {CheckStatus("passed")})
 
         assert result.unwrap_err() == [first_error, *(StaleRecord(record_id=RecordId(i)) for i in stale_ids)]
         stored = read_records()
@@ -315,7 +371,7 @@ class TestProcess:
 
         mocker.patch("depmesh.lib.processors.command.run", side_effect=fail)
         with processors(finish=COMMAND):
-            errors = process(limits=PARALLEL).unwrap_err()
+            errors = process(limits=PARALLEL, **ALL_CHECKS, stop_on=frozenset()).unwrap_err()
 
         assert [error.record_id for error in errors if isinstance(error, ProcessorFailed)] == [
             row.id for row in before[:2]
@@ -333,7 +389,7 @@ class TestProcess:
         refreshed = Event()
 
         def frontiers() -> Iterator[Result[FrontierListing]]:
-            yield processing_frontier()
+            yield processing_frontier(selection=resolve_record_selection(**ALL_CHECKS).unwrap(), stop_on=frozenset())
             refreshed.set()
             yield Err([failure])
 
@@ -348,7 +404,7 @@ class TestProcess:
         mocker.patch("depmesh.processing.application.processing_frontier", side_effect=frontiers())
         mocker.patch("depmesh.lib.processors.command.run", side_effect=finish)
         with processors(finish=COMMAND):
-            errors = process(limits=PARALLEL).unwrap_err()
+            errors = process(limits=PARALLEL, **ALL_CHECKS, stop_on=frozenset()).unwrap_err()
 
         assert errors == [failure]
         assert statuses() == {active.id: "passed", finished.id: "passed", waiting.id: "pending"}
@@ -365,7 +421,7 @@ class TestProcess:
         seed_completed_result(manual.id, "manual", None)
         before = read_records()
         with processors(finish=FINISH):
-            result = process(limits=ALL, stop_on={CheckStatus("passed"), CheckStatus("old")}).unwrap()
+            result = process(limits=ALL, **ALL_CHECKS, stop_on={CheckStatus("passed"), CheckStatus("old")}).unwrap()
 
         assert result.outcome == ProcessingOutcome.stopped
         assert (result.records_processed, result.dispatches, result.batches) == (0, 0, 0)
@@ -384,7 +440,7 @@ class TestProcess:
         )
 
         with processors(finish=FINISH, decide=DECIDE):
-            result = process(limits=limits, stop_on={CheckStatus("review")}).unwrap()
+            result = process(limits=limits, **ALL_CHECKS, stop_on={CheckStatus("review")}).unwrap()
 
         assert result.outcome == ProcessingOutcome.stopped
         assert (result.records_processed, result.dispatches, result.batches) == (1, 1, 1)
@@ -402,7 +458,9 @@ class TestProcess:
         seed_completed_result(other.id, "removed", None)
 
         with processors(finish=FINISH):
-            result = process(limits=ALL.replace(max_dispatches=DispatchCount(1))).unwrap()
+            result = process(
+                limits=ALL.replace(max_dispatches=DispatchCount(1)), **ALL_CHECKS, stop_on=frozenset()
+            ).unwrap()
 
         assert result.outcome == ProcessingOutcome.blocked
         assert result.record_ids == (manual.id, other.id)
@@ -418,7 +476,7 @@ class TestProcess:
         seed_completed_result(first.id, "review", " Evidence.\n")
         seed_completed_result(second.id, "review", "")
         with processors(finish={**FINISH, "input": ["pending", "review"]}):
-            result = process(limits=ALL).unwrap()
+            result = process(limits=ALL, **ALL_CHECKS, stop_on=frozenset()).unwrap()
 
         assert result.outcome == ProcessingOutcome.completed
         assert (result.records_processed, result.dispatches, result.batches) == (3, 3, 1)
@@ -432,7 +490,7 @@ class TestProcess:
         (record,) = queue(("documentation", "@/a", "@/b"))
         seed_completed_result(record.id, "review", "Withdraw.")
         with processors(retry={**DECIDE, "output": ["pending"]}):
-            result = process(limits=ALL).unwrap()
+            result = process(limits=ALL, **ALL_CHECKS, stop_on=frozenset()).unwrap()
 
         assert result.outcome == ProcessingOutcome.blocked
         assert result.record_ids == (record.id,)
@@ -446,7 +504,7 @@ class TestProcess:
         first, second = queue(("documentation", "@/a", "@/b"), ("documentation", "@/x", "@/y"))
 
         with processors(assess={**CUSTOM, "output": ["review"]}, decide=DECIDE):
-            result = process(limits=ALL).unwrap()
+            result = process(limits=ALL, **ALL_CHECKS, stop_on=frozenset()).unwrap()
 
         assert result.outcome == ProcessingOutcome.completed
         assert (result.records_processed, result.dispatches, result.batches) == (2, 4, 2)
@@ -461,7 +519,7 @@ class TestProcess:
         (project / "b").touch()
 
         with processors(assess=CUSTOM):
-            result = process(limits=ALL)
+            result = process(limits=ALL, **ALL_CHECKS, stop_on=frozenset())
 
         assert result.unwrap_err() == [StaleRecord(record_id=RecordId(stale.id))]
         assert stale in read_records()
@@ -473,7 +531,7 @@ class TestProcess:
         (project / "b").touch()
 
         with processors(finish={**FINISH, "kind": kind}):
-            result = process(limits=ALL).unwrap()
+            result = process(limits=ALL, **ALL_CHECKS, stop_on=frozenset()).unwrap()
 
         assert result.outcome == ProcessingOutcome.completed
         assert statuses() == {record.id: "passed"}
@@ -489,7 +547,7 @@ def run(name, processor, batch):
 """)
 
         with processors(assess=CUSTOM):
-            (error,) = process(limits=ALL).unwrap_err()
+            (error,) = process(limits=ALL, **ALL_CHECKS, stop_on=frozenset()).unwrap_err()
 
         assert isinstance(error, InvalidProcessorResponse)
         assert "decision 2" in error.reason
@@ -510,14 +568,16 @@ write_text(response, json.dumps(dict(decisions=[decision], error=None)))
 """,
         )
         with processors(review=REVIEW, decide={**DECIDE, "kind": "codex_cli", "prompt": "Review."}):
-            result = process(limits=ALL.replace(max_dispatches=DispatchCount(2))).unwrap()
+            result = process(
+                limits=ALL.replace(max_dispatches=DispatchCount(2)), **ALL_CHECKS, stop_on=frozenset()
+            ).unwrap()
             assert result.outcome == ProcessingOutcome.limited
             assert statuses() == {first.id: "review", second.id: "review"}
             seed_completed_result(first.id, "review", "Original.")
             seed_completed_result(second.id, "review", "Second.")
             before = read_records()
 
-            failure = process(limits=ALL)
+            failure = process(limits=ALL, **ALL_CHECKS, stop_on=frozenset())
 
         assert failure.is_err(InvalidProcessorResponse)
         assert read_records() == before
@@ -537,7 +597,7 @@ write_text("b", "")
 """,
         )
         with processors(assess={**FINISH, "kind": "codex_cli", "prompt": "Assess."}):
-            result = process(limits=ALL)
+            result = process(limits=ALL, **ALL_CHECKS, stop_on=frozenset())
 
         assert result.unwrap_err() == [StaleRecord(record_id=RecordId(stale.id))]
         assert stale in read_records()
@@ -562,7 +622,7 @@ for line in sys.stdin:
         }
 
         with processors(decide=decide):
-            result = process(limits=ALL).unwrap()
+            result = process(limits=ALL, **ALL_CHECKS, stop_on=frozenset()).unwrap()
 
         assert result.outcome == ProcessingOutcome.blocked
         assert result.record_ids == (retry.id,)
@@ -591,7 +651,7 @@ for line in sys.stdin:
         decide = {**DECIDE, "kind": "command", "command": [sys.executable, "-c", script + failure]}
 
         with processors(review=REVIEW, decide=decide):
-            result = process(limits=ALL)
+            result = process(limits=ALL, **ALL_CHECKS, stop_on=frozenset())
 
         assert result.is_err(error)
         assert statuses() == {first.id: "review", second.id: "review"}
@@ -605,7 +665,7 @@ for line in sys.stdin:
         mocker.patch.object(storage, operation, return_value=Err([failure]))
 
         with processors(finish=FINISH):
-            assert process(limits=ALL).unwrap_err() == [failure]
+            assert process(limits=ALL, **ALL_CHECKS, stop_on=frozenset()).unwrap_err() == [failure]
         assert read_records() == before
 
 
@@ -614,7 +674,10 @@ class TestFinishBatches:
     def test_commits_batches_ready_together_in_dispatch_order(self, mocker: MockerFixture) -> None:
         queue(("documentation", "@/a", "@/b"), ("documentation", "@/c", "@/d"))
         with processors(finish=COMMAND):
-            first, second = [record for record, _ in processing_frontier().unwrap()]
+            selection = resolve_record_selection(**ALL_CHECKS).unwrap()
+            first, second = [
+                record for record, _ in processing_frontier(selection=selection, stop_on=frozenset()).unwrap()
+            ]
             processor = workspace.get().checks[first.check].processors[ProcessorName("finish")]
             one: Future[Result[BatchDecisions]] = Future()
             two: Future[Result[BatchDecisions]] = Future()
@@ -635,7 +698,10 @@ class TestFinishBatches:
     def test_commits_the_successful_batch_when_both_are_ready_and_one_failed(self) -> None:
         failed, saved = queue(("documentation", "@/a", "@/b"), ("documentation", "@/c", "@/d"))
         with processors(finish=COMMAND):
-            first, second = [record for record, _ in processing_frontier().unwrap()]
+            selection = resolve_record_selection(**ALL_CHECKS).unwrap()
+            first, second = [
+                record for record, _ in processing_frontier(selection=selection, stop_on=frozenset()).unwrap()
+            ]
             processor = workspace.get().checks[first.check].processors[ProcessorName("finish")]
             error = ProcessorFailed(
                 check=first.check,
@@ -680,7 +746,8 @@ class TestNextBatch:
             ("review", "@/c", "@/x"),
         )
         with processors(finish={**FINISH, "batch_by": policy, "max_batch_size": size}):
-            ready = [record for record, _ in processing_frontier().unwrap()]
+            selection = resolve_record_selection(**ALL_CHECKS).unwrap()
+            ready = [record for record, _ in processing_frontier(selection=selection, stop_on=frozenset()).unwrap()]
             selected = _next_batch(ready, None, set(), 0, ALL)
 
         assert selected is not None
@@ -698,7 +765,8 @@ class TestNextBatch:
         )
         seed_completed_result(review.id, "review", "Keep.")
         with processors(start=REVIEW, finish=DECIDE):
-            ready = [record for record, _ in processing_frontier().unwrap()]
+            selection = resolve_record_selection(**ALL_CHECKS).unwrap()
+            ready = [record for record, _ in processing_frontier(selection=selection, stop_on=frozenset()).unwrap()]
             selected = _next_batch(ready, None, set(), 0, ALL)
 
         assert selected is not None

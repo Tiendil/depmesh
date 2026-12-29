@@ -1,7 +1,3 @@
-import json
-
-import pydantic
-
 from depmesh.checks.entities import CheckName, PositiveDuration, ProcessorName, RecordId
 from depmesh.core import errors as core_errors
 
@@ -17,13 +13,6 @@ class ProcessorError(EnvironmentError):
     processor: ProcessorName
     record_id: RecordId
 
-    @pydantic.field_serializer("stderr", "reason", when_used="json", check_fields=False)
-    def serialize_diagnostic(self, value: str) -> str:
-        """Keep arbitrary diagnostics on one metadata line in all protocols."""
-        if not value.isprintable() or value.startswith('"'):
-            return json.dumps(value)
-        return value
-
 
 class AssessmentFailed(ProcessorError):
     code: str = "assessment_failed"
@@ -34,7 +23,7 @@ class AssessmentFailed(ProcessorError):
     ways_to_fix: list[str] = [
         "Check the reported obstacle, file access and processor prompt. Retry in the same context."
     ]
-    reason: str
+    reason: core_errors.DiagnosticText
 
 
 class ProcessorExecutionFailed(ProcessorError):
@@ -44,7 +33,7 @@ class ProcessorExecutionFailed(ProcessorError):
         "record {error.record_id} ({error.reason!r})."
     )
     ways_to_fix: list[str] = ["Check the Python processor module and rerun `checks process` in the same context."]
-    reason: str
+    reason: core_errors.DiagnosticText
 
 
 class ProcessorIOFailed(ProcessorError):
@@ -54,7 +43,7 @@ class ProcessorIOFailed(ProcessorError):
         "for the batch starting at record {error.record_id} ({error.reason!r})."
     )
     ways_to_fix: list[str] = ["Check temporary directory permissions and available space."]
-    reason: str
+    reason: core_errors.DiagnosticText
 
 
 class ProcessorStartFailed(ProcessorError):
@@ -64,7 +53,7 @@ class ProcessorStartFailed(ProcessorError):
         "({error.reason})."
     )
     ways_to_fix: list[str] = ["Check the executable path, permissions and arguments from the configuration root."]
-    reason: str
+    reason: core_errors.DiagnosticText
 
 
 class ProcessorFailed(ProcessorError):
@@ -75,7 +64,7 @@ class ProcessorFailed(ProcessorError):
     )
     ways_to_fix: list[str] = ["Fix the reported failure and rerun `checks process` in the same context."]
     returncode: int
-    stderr: str
+    stderr: core_errors.DiagnosticText
 
 
 class ProcessorTimedOut(ProcessorError):
@@ -84,7 +73,10 @@ class ProcessorTimedOut(ProcessorError):
         "Processor `{error.check}.{error.processor}` exceeded its timeout of {error.timeout} "
         "for the batch starting at record {error.record_id}."
     )
-    ways_to_fix: list[str] = ["Check the command, reduce max_batch_size or increase the processor timeout."]
+    ways_to_fix: list[str] = [
+        "Check the command. If the batch has multiple records, lower `max_batch_size`. "
+        "Set `timeout` to at most `24d` or omit it for unlimited time."
+    ]
     timeout: PositiveDuration
 
 
@@ -98,4 +90,4 @@ class InvalidProcessorResponse(ProcessorError):
         "Check the response format and return one decision per record with an allowed status. "
         "Use JSON Lines on stdout for commands and the supplied response schema for Codex."
     ]
-    reason: str
+    reason: core_errors.DiagnosticText

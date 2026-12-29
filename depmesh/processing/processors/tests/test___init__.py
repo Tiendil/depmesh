@@ -4,8 +4,8 @@ import pytest
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.paths import PathInput
 
-from depmesh.check_records import processing_frontier
-from depmesh.check_records.tests.helpers import queue
+from depmesh.check_records import processing_frontier, resolve_record_selection
+from depmesh.check_records.tests.helpers import ALL_CHECKS, queue
 from depmesh.checks.entities import CheckName, CheckReport, CheckStatus, ProcessorConfig, ProcessorName, RecordId
 from depmesh.checks.tests.fixtures import custom_processor
 from depmesh.lib.processors.command import CommandDecision
@@ -90,7 +90,8 @@ class TestDispatch:
         with processors(
             finish={"kind": "constant", "input": ["pending"], "output": ["passed"], "batch_by": "frontier"}
         ):
-            ready = [record for record, _ in processing_frontier().unwrap()]
+            selection = resolve_record_selection(**ALL_CHECKS).unwrap()
+            ready = [record for record, _ in processing_frontier(selection=selection, stop_on=frozenset()).unwrap()]
             finish = workspace.get().checks[CheckName("documentation")].processors[ProcessorName("finish")]
 
             decisions = dispatch(finish, [ready[0], ready[2]]).unwrap()

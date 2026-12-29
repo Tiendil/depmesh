@@ -3,15 +3,17 @@ from __future__ import annotations
 import pydantic
 import pytest
 from llm_tool_cli.core.entities import BaseEntity
+from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.filesets import Bindings, errors
+from depmesh.filesets import Bindings, SelectionMatches, errors
 from depmesh.filesets.entities import (
     MISSING,
     BindingName,
     DeclaredPropertyName,
+    FilesetName,
 )
-from depmesh.filesets.properties import PropertyDefinitions, PropertyTemplate, resolve_property_map
-from depmesh.filesets.tests.make import make_bindings
+from depmesh.filesets.properties import PropertyDefinitions, PropertyTemplate, group_members, resolve_property_map
+from depmesh.filesets.tests.make import make_bindings, make_selection_partition
 
 
 class TestPropertyTemplate:
@@ -89,7 +91,7 @@ class TestPropertyTemplate:
 
     @pytest.mark.parametrize("value", ["", "  literal  "])
     def test_render__constant_text(self, value: str) -> None:
-        result = PropertyTemplate(value).render(Bindings())
+        result = PropertyTemplate(value).render(Bindings({}))
 
         assert result.unwrap() == value
 
@@ -167,3 +169,45 @@ class TestResolvePropertyMap:
         result = resolve_property_map(definitions, bindings)
 
         assert result.unwrap() == {"joined": "beforeafter", "literal": "{E?}$"}
+
+
+class TestGroupMembers:
+    def test_empty_matches_produce_no_partitions(self) -> None:
+        definitions = {DeclaredPropertyName("topic"): PropertyTemplate("{topic}")}
+
+        assert group_members(FilesetName("docs"), definitions, SelectionMatches(())).unwrap() == ()
+
+    def test_groups_missing_and_unbound_optional_values_under_the_same_property_map(self) -> None:
+        fileset = FilesetName("docs")
+        definitions = {DeclaredPropertyName("topic"): PropertyTemplate("{topic?}")}
+        matches = SelectionMatches(
+            (
+                make_selection_partition("@/a", topic="guide"),
+                make_selection_partition("@/b", topic=MISSING),
+                make_selection_partition("@/c"),
+            )
+        )
+
+        empty, guide = group_members(fileset, definitions, matches).unwrap()
+
+        assert empty.fileset == guide.fileset == fileset
+        assert empty.properties == {}
+        assert empty.files == frozenset({ProjectPathId("@/b"), ProjectPathId("@/c")})
+        assert guide.properties == {"topic": "guide"}
+        assert guide.files == frozenset({ProjectPathId("@/a")})
+
+    def test_reports_failed_group_after_successful_group(self) -> None:
+        definitions = {DeclaredPropertyName("topic"): PropertyTemplate("{topic}")}
+        matches = SelectionMatches(
+            (make_selection_partition("@/a", topic="guide"), make_selection_partition("@/b", topic=MISSING))
+        )
+
+        result = group_members(FilesetName("docs"), definitions, matches)
+
+        assert result.unwrap_err() == [
+            errors.RequiredPropertyBinding(
+                scope=("fileset `docs`", "file `@/b`", "property `topic`"),
+                binding=BindingName("topic"),
+                template="{topic}",
+            )
+        ]

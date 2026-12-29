@@ -7,7 +7,7 @@ import pytest
 from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 
-from depmesh.filesets import Bindings, FilesetDiscovery, FilesetMatcher, SelectionMatches, SelectionPartition, errors
+from depmesh.filesets import Bindings, FilesetCache, SelectionMatches, SelectionPartition, errors, fileset_cache
 from depmesh.filesets.entities import (
     BindingGuarantee,
     BindingName,
@@ -43,12 +43,13 @@ from depmesh.filesets.tests.make import (
 class TestDifferenceSelection:
     def test_discover_matches__keeps_included_members_not_selected_by_exclusion(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/a.py", "src/b.py", "other.py")
-        discovery = FilesetDiscovery()
+
         selection = difference(glob("@/src/*.py"), union(exact("@/src/b.py"), exact("@/other.py")))
 
-        assert selection.discover_matches(discovery, frozenset()).unwrap().partitions == (
-            make_selection_partition("@/src/a.py"),
-        )
+        with fileset_cache.scope(FilesetCache()):
+            assert selection.discover_matches(frozenset()).unwrap().partitions == (
+                make_selection_partition("@/src/a.py"),
+            )
 
     @pytest.mark.parametrize(
         ("relevant", "expected"),
@@ -61,23 +62,20 @@ class TestDifferenceSelection:
         self, tmp_path: Path, relevant: tuple[str, ...], expected: tuple[SelectionPartition, ...]
     ) -> None:
         make_files(tmp_path, "src/minus-minus.py", "src/minus-plus.py")
-        discovery = FilesetDiscovery()
+
         selection = difference(glob("@/src/{*M}-*.py"), glob("@/src/*-{*M}.py"))
 
-        assert (
-            selection.discover_matches(discovery, frozenset(BindingName(name) for name in relevant))
-            .unwrap()
-            .partitions
-            == expected
-        )
+        with fileset_cache.scope(FilesetCache()):
+            assert (
+                selection.discover_matches(frozenset(BindingName(name) for name in relevant)).unwrap().partitions
+                == expected
+            )
 
     def test_discover_matches__empty_inclusion(self, tmp_path: Path) -> None:
         make_files(tmp_path, "a.py")
-        discovery = FilesetDiscovery()
 
-        assert (
-            difference(union(), glob("@/*.py")).discover_matches(discovery, frozenset()).unwrap() == SelectionMatches()
-        )
+        with fileset_cache.scope(FilesetCache()):
+            assert difference(union(), glob("@/*.py")).discover_matches(frozenset()).unwrap() == SelectionMatches(())
 
     def test_discover_matches__does_not_take_missing_candidates_from_exclusion(self) -> None:
         catalog = make_valid_catalog(excluded=define(exact("@/future.py"), module="other"))
@@ -85,20 +83,16 @@ class TestDifferenceSelection:
         relevant = frozenset({BindingName("M")})
 
         with workspace_scope(catalog):
-            discovery = FilesetDiscovery()
+
             path = ProjectPathId("@/future.py")
-            assert selection.match(discovery.matcher, path, relevant).unwrap() == make_bindings(M="future")
-            assert selection.discover_matches(discovery, relevant).unwrap() == SelectionMatches()
+            assert selection.match(path, relevant).unwrap() == make_bindings(M="future")
+            assert selection.discover_matches(relevant).unwrap() == SelectionMatches(())
 
     def test_discover_matches__propagates_inclusion_error(self, tmp_path: Path) -> None:
         (tmp_path / "linked").symlink_to(tmp_path)
-        discovery = FilesetDiscovery()
 
-        assert (
-            difference(glob("@/linked/*.py"), union())
-            .discover_matches(discovery, frozenset())
-            .is_err(InvalidProjectPath)
-        )
+        with fileset_cache.scope(FilesetCache()):
+            assert difference(glob("@/linked/*.py"), union()).discover_matches(frozenset()).is_err(InvalidProjectPath)
 
     @pytest.mark.parametrize("include", [union(), exact("@/a.py")])
     def test_discover_matches__discovers_exclusion_even_if_inclusion_is_empty(
@@ -106,25 +100,22 @@ class TestDifferenceSelection:
     ) -> None:
         make_files(tmp_path, "a.py")
         (tmp_path / "linked").symlink_to(tmp_path)
-        discovery = FilesetDiscovery()
 
-        assert (
-            difference(include, glob("@/linked/*.py"))
-            .discover_matches(discovery, frozenset())
-            .is_err(InvalidProjectPath)
-        )
+        with fileset_cache.scope(FilesetCache()):
+            assert difference(include, glob("@/linked/*.py")).discover_matches(frozenset()).is_err(InvalidProjectPath)
 
     @pytest.mark.parametrize("ambiguous_inclusion", [False, True])
     def test_discover_matches__comparison_makes_nested_union_ambiguity_relevant(
         self, tmp_path: Path, ambiguous_inclusion: bool
     ) -> None:
         make_files(tmp_path, "src/library/storage/operations.py")
-        discovery = FilesetDiscovery()
+
         consistent = glob("@/src/{*module}/**/*.py")
         ambiguous = ambiguous_selection()
         selection = difference(ambiguous, consistent) if ambiguous_inclusion else difference(consistent, ambiguous)
 
-        assert selection.discover_matches(discovery, frozenset()).is_err(errors.AmbiguousSelection)
+        with fileset_cache.scope(FilesetCache()):
+            assert selection.discover_matches(frozenset()).is_err(errors.AmbiguousSelection)
 
     @pytest.mark.parametrize(
         ("identity", "relevant", "expected"),
@@ -132,7 +123,7 @@ class TestDifferenceSelection:
             ("@/src/minus-minus.py", ("M",), None),
             ("@/src/minus-minus.py", (), None),
             ("@/src/minus-plus.py", ("M",), make_bindings(M="minus")),
-            ("@/src/minus-plus.py", (), Bindings()),
+            ("@/src/minus-plus.py", (), Bindings({})),
         ],
     )
     def test_match__excludes_only_compatible_binding_assignments(
@@ -141,7 +132,7 @@ class TestDifferenceSelection:
         path = ProjectPathId(identity)
         selection = difference(glob("@/src/{*M}-*.py"), glob("@/src/*-{*M}.py"))
 
-        result = selection.match(FilesetMatcher(), path, frozenset(BindingName(name) for name in relevant))
+        result = selection.match(path, frozenset(BindingName(name) for name in relevant))
 
         assert result.unwrap() == expected
 
@@ -154,7 +145,7 @@ class TestDifferenceSelection:
         path = ProjectPathId(identity)
         selection = difference(glob("@/src/{*M}.py"), glob("@/tests/{*M}.py"))
 
-        assert selection.match(FilesetMatcher(), path, frozenset({BindingName("M")})).unwrap() == expected
+        assert selection.match(path, frozenset({BindingName("M")})).unwrap() == expected
 
     @pytest.mark.parametrize("ambiguous_inclusion", [False, True])
     def test_match__nested_union_ambiguity_is_relevant_to_difference_comparison(
@@ -165,7 +156,7 @@ class TestDifferenceSelection:
         ambiguous = ambiguous_selection()
         selection = difference(ambiguous, consistent) if ambiguous_inclusion else difference(consistent, ambiguous)
 
-        assert selection.match(FilesetMatcher(), path, frozenset()).is_err(errors.AmbiguousSelection)
+        assert selection.match(path, frozenset()).is_err(errors.AmbiguousSelection)
 
     def test_match__exclusion_error_is_not_hidden_by_nonmatching_inclusion(self) -> None:
         path = ProjectPathId("@/a.py")
@@ -173,7 +164,7 @@ class TestDifferenceSelection:
         selection = difference(exact("@/b.py"), select("source", target=literal("ignored")))
 
         with workspace_scope(catalog):
-            assert selection.match(FilesetMatcher(), path, frozenset()).is_err(InvalidProjectPath)
+            assert selection.match(path, frozenset()).is_err(InvalidProjectPath)
 
     def test_binding_availability__only_inclusion_supplies_bindings(self) -> None:
         selection = difference(glob("@/{*A}.py"), glob("@/{*B}.py"))
@@ -203,7 +194,7 @@ class TestDifferenceSelection:
     def test_physical_selectors__locates_inclusion_and_exclusion(self) -> None:
         selection = difference(glob("@/src/*.py"), exact("@/src/a.py"))
         fileset = FilesetName("source")
-        location = SelectionLocation(fileset_owner(fileset))
+        location = SelectionLocation(fileset_owner(fileset), steps=())
 
         assert [occurrence.location for occurrence in selection.physical_selectors(location)] == [
             SelectionLocation(location.owner, (OperandStep("difference", 0), SelectorStep("glob", "@/src/*.py"))),

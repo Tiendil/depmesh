@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from contextlib import AbstractContextManager
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
 
@@ -10,9 +11,11 @@ from depmesh.filesets import (
     Bindings,
     DifferenceSelection,
     ExactPathSelection,
+    FilesetCache,
     FilesetCatalog,
     FilesetDefinition,
     FilesetSelection,
+    FilesetSource,
     GlobSelection,
     IntersectionSelection,
     PropertySelection,
@@ -21,6 +24,7 @@ from depmesh.filesets import (
     SelectionPartition,
     SelectionValidationContext,
     UnionSelection,
+    fileset_cache,
     validate_catalog,
     validate_fixed_groups,
     validate_physical_selectors,
@@ -31,7 +35,6 @@ from depmesh.filesets.entities import (
     BindingText,
     DeclaredPropertyName,
     FilesetName,
-    FileStates,
     LiteralConstraint,
     MissingValue,
     PropertyConstraint,
@@ -63,6 +66,7 @@ def literal(*values: str | MissingValue) -> LiteralConstraint:
 
 
 def variable(name: str, *, optional: bool = False) -> VariableConstraint:
+    """Build a required $name constraint or the optional $name? form."""
     return VariableConstraint(name=BindingName(name), optional=optional)
 
 
@@ -85,7 +89,7 @@ def difference(include: SelectionExpression, exclude: SelectionExpression) -> Di
     return DifferenceSelection(include=include, exclude=exclude)
 
 
-def define(selection: SelectionExpression, **properties: str) -> FilesetDefinition:
+def define(selection: SelectionExpression | FilesetSource, **properties: str) -> FilesetDefinition:
     return FilesetDefinition(
         selection=selection,
         properties={DeclaredPropertyName(name): PropertyTemplate(template) for name, template in properties.items()},
@@ -101,7 +105,7 @@ def make_valid_catalog(**definitions: FilesetDefinition) -> FilesetCatalog:
     validate_catalog(catalog).unwrap()
     validate_physical_selectors(catalog).unwrap()
     validate_fixed_groups(
-        (definition.selection, SelectionLocation(fileset_owner(name)))
+        (definition.selection, SelectionLocation(fileset_owner(name), steps=()))
         for name, definition in catalog.definitions.items()
     ).unwrap()
     return catalog
@@ -114,13 +118,17 @@ def make_files(root: Path, *filenames: str) -> None:
         path.touch()
 
 
-def workspace_scope(catalog: FilesetCatalog | None = None) -> AbstractContextManager[None]:
+@contextmanager
+def workspace_scope(catalog: FilesetCatalog | None = None) -> Iterator[FilesetCache]:
+    """Use a fresh empty catalog when the test supplies no filesets."""
     compiled_workspace = Workspace(
-        catalog=FilesetCatalog() if catalog is None else catalog,
+        catalog=make_catalog() if catalog is None else catalog,
         relations=(),
+        checks={},
         obsolete_pending_retention=timedelta(days=1),
     )
-    return workspace.scope(compiled_workspace)
+    with workspace.scope(compiled_workspace), fileset_cache.scope(FilesetCache()):
+        yield fileset_cache.get()
 
 
 def ambiguous_selection() -> UnionSelection:
@@ -142,15 +150,10 @@ def make_bindings(**values: str | MissingValue) -> Bindings:
     )
 
 
-def make_selection_partition(
-    *present_filenames: str, missing_filenames: tuple[str, ...] = (), **values: str | MissingValue
-) -> SelectionPartition:
+def make_selection_partition(*filenames: str, **values: str | MissingValue) -> SelectionPartition:
     return SelectionPartition(
         bindings=make_bindings(**values),
-        files=FileStates(
-            present_filenames=(ProjectPathId(filename) for filename in present_filenames),
-            missing_filenames=(ProjectPathId(filename) for filename in missing_filenames),
-        ),
+        files=frozenset(ProjectPathId(filename) for filename in filenames),
     )
 
 
@@ -160,6 +163,7 @@ def make_selection_validation_context(
     properties: tuple[str, ...] = (),
     in_fileset: bool = False,
 ) -> SelectionValidationContext:
+    """Start with a rule context containing only the built-in identity property."""
     return SelectionValidationContext(
         fileset_names=frozenset(FilesetName(name) for name in filesets),
         property_names=frozenset(PropertyName(name) for name in properties) | {IDENTITY_SELECTOR},

@@ -21,7 +21,6 @@ from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result
 from llm_tool_cli.paths import PathInput, ProjectPathId
 
-from depmesh.checks import FileSelectorCache, file_selector_cache, parse_selected_paths
 from depmesh.checks.entities import (
     DEFAULT_MODE_NAME,
     PENDING,
@@ -30,7 +29,6 @@ from depmesh.checks.entities import (
     CheckMode,
     CheckReport,
     CheckStatus,
-    FileSelectorName,
     ModeName,
     PairSelectionPolicy,
     RecordField,
@@ -48,6 +46,8 @@ from depmesh.cli.entities import (
     CheckOption,
     DirectoryOption,
     FieldsOption,
+    FilesetArgument,
+    FilesetOption,
     FilesFromOption,
     FrontierOption,
     IfCurrentOption,
@@ -67,7 +67,6 @@ from depmesh.cli.entities import (
     RecordOption,
     RelationOption,
     ReportOption,
-    SelectorOption,
     SourceOption,
     StatusArgument,
     StatusOption,
@@ -76,7 +75,8 @@ from depmesh.cli.entities import (
     UnconfiguredOption,
 )
 from depmesh.cli.errors import FileListReadFailed, ReportReadFailed
-from depmesh.domain.entities import ArtifactId
+from depmesh.domain.entities import ArtifactId, FilesetName
+from depmesh.filesets import FilesetCache, fileset_cache, parse_selected_paths
 from depmesh.processing.entities import DispatchCount, JobCount, ProcessingLimits
 from depmesh.protocol import SkillDocument
 from depmesh.runtime import commands
@@ -84,7 +84,9 @@ from depmesh.storage import Storage, record_context, selected_cache, storage
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
 app = create_app(help="Inspect configured relations, dependencies, filesets, and checks.")
-filesets_app = typer.Typer(help="List filesets and inspect artifact memberships.", no_args_is_help=True)
+filesets_app = typer.Typer(
+    help="List filesets, enumerate members and inspect artifact memberships.", no_args_is_help=True
+)
 app.add_typer(filesets_app, name="filesets")
 checks_app = typer.Typer(help="Manage check records. Each command requires --context TEXT.", no_args_is_help=True)
 app.add_typer(checks_app, name="checks")
@@ -141,7 +143,7 @@ def _workspace_command_context(context: typer.Context) -> Iterator[PathInput]:
     with _project_command_context(context) as cwd:
         config = load_project_config(Config).unwrap()
         context.with_resource(workspace.scope(construct_workspace(config)))
-        context.with_resource(file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)))
+        context.with_resource(fileset_cache.scope(FilesetCache()))
         yield cwd
 
 
@@ -172,9 +174,16 @@ def list_filesets(context: typer.Context) -> None:
         commands.list_filesets().unwrap()
 
 
+@filesets_app.command("members")
+def list_fileset_members(context: typer.Context, name: FilesetArgument) -> None:
+    """List paths and resolved properties for one fileset. Runs any sources it uses."""
+    with _workspace_command_context(context):
+        commands.list_fileset_members(name).unwrap()
+
+
 @filesets_app.command("inspect")
 def inspect_filesets(context: typer.Context, artifacts: ArtifactsArgument) -> None:
-    """Show fileset memberships and resolved properties for one or more artifact paths."""
+    """Show memberships and resolved properties for artifact paths. May run every fileset command and Git source."""
     with _workspace_command_context(context) as cwd:
         commands.inspect_fileset_memberships(artifacts, cwd=cwd).unwrap()
 
@@ -221,7 +230,7 @@ def scan_checks(
 ) -> None:
     """Update cached records for selected pairs without running checkers.
 
-    Scan runs the required file selectors and queues new file versions as pending.
+    Scan evaluates the required filesets and queues new file versions as pending.
     Invalidated pending records leave the queue and can receive late results until deletion.
     After matching, the scan cleans up obsolete pending records across all configured checks.
     By default, it deletes records last updated more than one day ago, even if they just left the queue.
@@ -238,7 +247,7 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
     check_context: CheckContextOption,
     artifacts: RecordArtifactsArgument = None,
     directory: DirectoryOption = None,
-    selector: SelectorOption = None,
+    fileset: FilesetOption = None,
     files_from: FilesFromOption = None,
     match: MatchOption = None,
     mode: RecordModeOption = None,
@@ -291,9 +300,10 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
             mode=mode,
             artifacts=artifacts,
             directory=directory,
-            selector=selector,
+            fileset=fileset,
             files_from=files_from,
             match=match,
+            all_records=False,
         ).unwrap()
         commands.process_checks(
             limits=limits,
@@ -310,7 +320,7 @@ def summarize_checks(  # noqa: CFQ002 - Typer needs a separate parameter for eac
     check_context: CheckContextOption,
     artifacts: RecordArtifactsArgument = None,
     directory: DirectoryOption = None,
-    selector: SelectorOption = None,
+    fileset: FilesetOption = None,
     files_from: FilesFromOption = None,
     match: MatchOption = None,
     mode: RecordModeOption = None,
@@ -334,9 +344,10 @@ def summarize_checks(  # noqa: CFQ002 - Typer needs a separate parameter for eac
             mode=mode,
             artifacts=artifacts,
             directory=directory,
-            selector=selector,
+            fileset=fileset,
             files_from=files_from,
             match=match,
+            all_records=False,
         ).unwrap()
         commands.summarize_checks(
             cwd=cwd,
@@ -357,7 +368,7 @@ def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
     check_context: CheckContextOption,
     artifacts: RecordArtifactsArgument = None,
     directory: DirectoryOption = None,
-    selector: SelectorOption = None,
+    fileset: FilesetOption = None,
     files_from: FilesFromOption = None,
     match: MatchOption = None,
     mode: RecordModeOption = None,
@@ -399,9 +410,10 @@ def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
             mode=mode,
             artifacts=artifacts,
             directory=directory,
-            selector=selector,
+            fileset=fileset,
             files_from=files_from,
             match=match,
+            all_records=False,
         ).unwrap()
         commands.query_checks(
             cwd=cwd,
@@ -450,7 +462,7 @@ def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
     check_context: CheckContextOption,
     artifacts: RecordArtifactsArgument = None,
     directory: DirectoryOption = None,
-    selector: SelectorOption = None,
+    fileset: FilesetOption = None,
     files_from: FilesFromOption = None,
     match: MatchOption = None,
     mode: RecordModeOption = None,
@@ -489,7 +501,7 @@ def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
             mode=mode,
             artifacts=artifacts,
             directory=directory,
-            selector=selector,
+            fileset=fileset,
             files_from=files_from,
             match=match,
             all_records=all_records,
@@ -524,7 +536,7 @@ def delete_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
     check_context: CheckContextOption,
     artifacts: RecordArtifactsArgument = None,
     directory: DirectoryOption = None,
-    selector: SelectorOption = None,
+    fileset: FilesetOption = None,
     files_from: FilesFromOption = None,
     match: MatchOption = None,
     mode: RecordModeOption = None,
@@ -552,7 +564,7 @@ def delete_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
     with _check_command_context(context, check_context) as cwd:
         selected = any((check, relation, status, source, target, record, older_than, all_records, outdated))
         if unconfigured:
-            if selected or any((mode, artifacts, directory, selector, files_from, match)):
+            if selected or any((mode, artifacts, directory, fileset, files_from, match)):
                 reason = "Use --unconfigured alone, without record filters or --all."
                 Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
             commands.delete_unconfigured_checks().unwrap()
@@ -563,7 +575,7 @@ def delete_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
             mode=mode,
             artifacts=artifacts,
             directory=directory,
-            selector=selector,
+            fileset=fileset,
             files_from=files_from,
             match=match,
             all_records=all_records,
@@ -591,24 +603,24 @@ def _record_selection(  # noqa: CFQ002 - Check mutually exclusive Typer argument
     mode: ModeName | None,
     artifacts: list[ArtifactId] | None,
     directory: list[ArtifactId] | None,
-    selector: list[FileSelectorName] | None,
+    fileset: list[FilesetName] | None,
     files_from: list[str] | None,
     match: list[PairSelectionPolicy] | None,
-    all_records: bool = False,
+    all_records: bool,
 ) -> Result[RecordSelection | None]:
     """Choose one file selection, rejecting conflicting options before reading standard input."""
     if all_records and mode is not None:
         return Err([cli_errors.InvalidArguments(reason="--all and --mode cannot be used together.")])
-    sources = bool(artifacts) + len(directory or ()) + len(selector or ()) + len(files_from or ())
+    sources = bool(artifacts) + len(directory or ()) + len(fileset or ()) + len(files_from or ())
     if all_records and (sources or match):
         return Err([cli_errors.InvalidArguments(reason="Use --all without a direct file selection or --match.")])
     if not sources:
         if match:
-            reason = "--match requires artifact paths, --directory, --selector or --files-from -."
+            reason = "--match requires artifact paths, --directory, --fileset or --files-from -."
             return Err([cli_errors.InvalidArguments(reason=reason)])
         return Ok(mode)
     if sources > 1 or mode is not None:
-        reason = "Use only one of artifact paths, --directory, --selector, --files-from - or --mode."
+        reason = "Use only one of artifact paths, --directory, --fileset, --files-from - or --mode."
         return Err([cli_errors.InvalidArguments(reason=reason)])
     if not match or len(match) != 1:
         reason = "A direct file selection requires exactly one --match policy (source, target, both or either)."
@@ -618,8 +630,8 @@ def _record_selection(  # noqa: CFQ002 - Check mutually exclusive Typer argument
         return commands.normalize_record_artifacts(artifacts, policy=policy, cwd=cwd)
     if directory:
         return commands.normalize_record_directory(directory[0], policy=policy, cwd=cwd)
-    if selector:
-        return Ok(CheckMode(files=selector[0], policy=policy))
+    if fileset:
+        return Ok(CheckMode(files=fileset[0], policy=policy))
     if files_from != ["-"]:
         return Err([cli_errors.InvalidArguments(reason="Use --files-from - to read paths from standard input.")])
     paths = _read_file_list()
@@ -629,7 +641,7 @@ def _record_selection(  # noqa: CFQ002 - Check mutually exclusive Typer argument
 
 
 def _read_file_list() -> Result[frozenset[ProjectPathId]]:
-    """Read the same byte stream accepted from a configured file selector."""
+    """Read the same byte stream accepted from a configured fileset command."""
     if sys.stdin is None:
         return Err([FileListReadFailed(reason="standard input is unavailable")])
     try:

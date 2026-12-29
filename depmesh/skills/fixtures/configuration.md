@@ -6,9 +6,8 @@
 
 - `version` selects the configuration format.
 - `obsolete_pending_retention` sets the age threshold for deleting obsolete pending records during scans.
-- `filesets` defines named groups of files and optional properties for their members.
+- `filesets` defines named groups of files for rules and checks, with optional properties for their members.
 - `relations` names both query directions for each relationship. Each relation's `rules` determine which pairs of files it connects.
-- `file_selectors` names commands that supply project paths for checks.
 - `checks` names the assessments defined for those relations.
 
 This release of Depmesh accepts `version = 3`. The number identifies the configuration format, independently of the package version. A release that requires edits to valid configurations or changes their meaning incompatibly increments this number once and provides a migration step. For an existing file in an older format, run `depmesh -p llm skill migrations`.
@@ -37,13 +36,15 @@ The `production` fileset selects Python files under `src/` outside `tests/` dire
 
 ### Identifiers
 
-Relation IDs and the names of file selectors, checks, processors, modes, properties, variables, and glob captures follow the same rule. Start with an ASCII letter or underscore. Use only ASCII letters, digits, and underscores after that. Names are case-sensitive, so `docs_Links` and `docs_links` are distinct IDs. Use the same spelling in declarations, references, and CLI filters.
+Relation IDs and the names of checks, processors, modes, properties, variables, and glob captures follow the same rule. Start with an ASCII letter or underscore. Use only ASCII letters, digits, and underscores after that. Names are case-sensitive, so `docs_Links` and `docs_links` are distinct IDs. Use the same spelling in declarations, references, and CLI filters.
 
-Fileset names are case-sensitive, must be nonempty, and cannot start with `@/`. They can contain dots and hyphens. Quote dotted fileset keys in TOML, as in `[filesets."docs.guides"]`. In a selector, write `docs.guides[doc_kind=$K]` to bind the `doc_kind` property to `K`.
+Fileset names follow the same rule and also allow dots and hyphens after the first character. Quote dotted fileset keys in TOML, as in `[filesets."docs.user-guides"]`. In a selector, write `docs.user-guides[doc_kind=$K]` to bind the `doc_kind` property to `K`. Quoted names in expressions follow the same naming rule.
 
 ## Select Files
 
 Choose filesets before writing rules. Name each fileset for the role its members play, whether it selects one document (`python_spec`) or many files (`production`). Define shared selections once and reuse their names in other filesets and rules.
+
+Use a string for a selection expression or a table with exactly one source field. Use `files` for an expression, `command` for a program that prints paths, or `git` for a Git operation. Each table can also define `properties`.
 
 ### Expression Syntax
 
@@ -75,7 +76,7 @@ Combine selections in either context.
 
 - `production | test_files` selects files in either set (union).
 - `python_files & test_files` selects files in both sets (intersection).
-- `python_files - test_files` selects Python files outside the test directories (difference).
+- `python_files - test_files` selects Python files outside the test directories (difference). Put spaces around `-` because `python_files-test_files` is one fileset name.
 - `[]` selects no files.
 
 Group mixed operators and nested differences with parentheses. For example, `(backend | frontend) - tests` excludes tests from both groups.
@@ -102,6 +103,51 @@ variable   = "$" binding_name [ "?" ]
 
 A `path` is an exact path or glob starting with `@/`. Paths and fileset names can be bare or quoted. A `string` is a nonempty double-quoted JSON string.
 
+### Select Files With Git
+
+In a Git repository with a local `main` branch, add these entries to the opening `[filesets]` table.
+
+```toml
+branch_changes = { git = "diff", revision = "main" }
+staged_changes = { git = "diff", revision = "HEAD", staged = true }
+untracked = { git = "untracked" }
+all_changes = "branch_changes | untracked"
+changed_modules = "all_changes & production"
+```
+
+- `branch_changes` compares tracked files in the working tree directly with `main`, including staged and unstaged edits. For `git = "diff"`, set `revision` to a single branch, tag or commit.
+- `staged_changes` compares the index with `HEAD`. Only `git = "diff"` accepts `staged`, which defaults to `false`. This setting selects paths. A scan still reads file contents from the working tree.
+- `untracked` includes untracked files that Git does not ignore.
+- `all_changes` combines tracked changes and untracked files. Run `depmesh -p llm filesets members all_changes` to list them.
+- `changed_modules` limits `all_changes` to production modules. Run `depmesh -p llm filesets members changed_modules` to see the filtered paths.
+
+Git filesets stay within the configuration root, even in a subdirectory of a repository. A diff supplies deleted paths and both paths of a rename within that root. If Git reports a deleted `src/app.py`, its path still matches the glob in `production`, so `changed_modules` includes it as missing.
+
+Keep the rule `python_spec => production` to retain dependencies for every module. To assess only changes, select a fileset in a [check mode](#define-check-modes) or filter processing by fileset. With the rule `python_spec => changed_modules`, a tracked module would lose its dependency when it no longer differs from `main`.
+
+### Select Files With a Command
+
+If a project script lists generated files, add a fileset for its output. Other filesets can refer to it in expressions such as `production - generated`.
+
+```toml
+[filesets.generated]
+command = ["./bin/list-generated", "src"]
+```
+
+Put the executable name or path first and give each argument its own string. Depmesh preserves spaces and empty arguments. It runs the command from the configuration root without a shell or standard input. Arguments such as `*.py` reach the command literally.
+
+Write one UTF-8 path per line to standard output. Use paths relative to the configuration root or starting with `@/`. For example, `src/app.py` and `@/src/./app.py` select the same path once, even if the file is missing.
+
+Write paths without quoting or escaping. Leading and trailing spaces are part of the path. Use LF or CRLF line endings. The last line can omit its line ending. To select no files, write nothing. An empty or invalid line fails the whole selection.
+
+Send diagnostics to standard error. Depmesh ignores standard error on success. A nonzero exit discards all paths and reports the fileset name, return code and standard error.
+
+### When Commands Run
+
+Use only trusted configurations. Loading a configuration validates the declarations without running fileset commands or checking executable availability. `filesets list` shows declarations. `filesets members NAME`, dependency queries and checks can run the commands or Git operations needed by their selections and rules. `filesets inspect` checks all memberships and can run every source.
+
+Depmesh runs each requested source once per invocation and shares its paths or failure across all uses of that fileset. Two names for the same command run independently. A later invocation evaluates the selection again.
+
 ## Define Member Properties
 
 A file can have different properties in each fileset it belongs to. Ask the developer to approve new property names or changes to their meaning.
@@ -118,7 +164,7 @@ package = "{package?}"
 named_for = "@/src/{package?}/{module}.py"
 ```
 
-A fileset with properties uses `files` for its selection and `properties` for its templates.
+The `files` expression supplies bindings to the templates in `properties`. A command or Git source supplies paths without bindings, so it can declare constant properties. To derive values from paths, intersect that fileset with a glob that declares captures.
 
 - `kind` is constant. The other properties use values captured by the glob.
 - `{*module}` captures text within one path segment. `{**package}` can span directories.
@@ -182,7 +228,7 @@ When collecting paths for a relation, Depmesh considers each side of every rule 
 
 When you pass a missing path to `dependencies` or `filesets inspect`, Depmesh still checks fileset membership and resolves properties. A glob can match the supplied path.
 
-When Depmesh searches the other side of a rule, globs discover only existing files. Only an exact path selection can supply a missing dependency. Storing a path in a property does not make the file discoverable.
+When Depmesh searches the other side of a rule, globs discover only existing files. An exact path, command output or Git diff can supply a missing dependency. Storing a path in a property does not make the file discoverable.
 
 Suppose `@/src/tests/test_app.py` exists and `@/src/app.py` is missing.
 
@@ -190,32 +236,6 @@ Suppose `@/src/tests/test_app.py` exists and `@/src/app.py` is missing.
 - Querying `tests` for the test returns nothing. Its `named_for` property resolves to `@/src/app.py`, but `production` discovers modules through a glob.
 
 With `python_files = "@/src/**/*.py | @/src/app.py"`, the exact path lets the second query return `@/src/app.py (missing)`.
-
-## Declare File Selectors
-
-Use the optional `file_selectors` table to name commands that supply project paths for checks. In this example, the project provides the `changed-files` script.
-
-```toml
-[file_selectors]
-branch_changes = ["./bin/changed-files", "branch"]
-uncommitted_changes = ["./bin/changed-files", "uncommitted"]
-```
-
-Use the same naming rules as for checks. Depmesh reserves `all` for selecting all files.
-
-Put the nonempty executable name or path first. Give each argument its own string. Depmesh preserves spaces and empty arguments, so `["./bin/changed-files", "src/my app", ""]` supplies two arguments.
-
-Depmesh runs the command from the configuration root without a shell. Arguments such as `*.py` reach the command literally. The command receives no standard input.
-
-Checks that request the same selector name in one invocation share its first result, including a failure. Unused selectors never run. Two names for the same command run independently.
-
-Have the command write one UTF-8 path per line to standard output. Use paths relative to the configuration root or starting with `@/`. For example, `src/app.py` and `@/src/./app.py` select the same path once, even if the file is missing.
-
-Write paths without quoting or escaping. Spaces, including leading and trailing spaces, are part of the path. Use LF or CRLF line endings. The last line can omit its line ending. To select no files, write nothing. Depmesh rejects the whole selection if any line is empty or invalid.
-
-Send diagnostics to standard error. Depmesh ignores standard error on success. If the command exits with a nonzero code, Depmesh discards the paths and reports the selector name, return code and standard error. If the command cannot start, Depmesh reports the selector name and reason.
-
-Loading the configuration validates selector declarations without checking whether the executable exists or running it. A scan runs only the selectors needed by participating checks. Declaring a selector leaves dependency queries unchanged.
 
 ## Define Checks
 
@@ -313,7 +333,9 @@ input = ["suspected"]
 output = ["consistent", "inconsistent", "needs_decision"]
 ```
 
-Choose names within each check. Use only the settings for the selected kind. For either `command` or `codex_cli`, set `timeout` to a positive duration such as `"5m"` to limit each batch. Omit it for unlimited time. On timeout, Depmesh stops the process it started. If the executable launches child processes, they may continue running.
+Choose names within each check. Use only the settings for the selected kind.
+
+For `command` and `codex_cli`, `timeout` limits each batch separately. Set it to a positive duration such as `"5m"`, up to and including `"24d"`. Omit `timeout` for unlimited time. On timeout, Depmesh stops the process it started. If the executable launches child processes, they may continue running.
 
 Each `input` and `output` list needs at least one declared status, with no repeats. The example assigns `pending` to `validate` and `suspected` to `review`. Each input has at most one processor. Both processors can produce `consistent`. Final statuses cannot be inputs. Here `needs_decision` is unfinished and has no processor.
 
@@ -382,8 +404,8 @@ batch_by = "source"
 max_batch_size = 5
 timeout = "30m"
 prompt = """
-Read the source specification. For each target, inspect the changes since
-the merge base of main and HEAD, including working tree edits.
+Read the source specification. For each target, compare the working tree
+directly with the local main branch, including staged and unstaged edits.
 Report each suspected new contradiction with the requirement and the changed lines.
 """
 
@@ -395,8 +417,8 @@ reasoning_effort = "medium"
 timeout = "30m"
 prompt = """
 Independently verify the saved report against the specification and target.
-Check whether the change since the merge base of main and HEAD introduced
-the contradiction. Explain the evidence or identify the decision needed.
+Check whether the difference between the working tree and the local main
+branch introduced the contradiction. Explain the evidence or identify the decision needed.
 """
 ```
 
@@ -459,7 +481,7 @@ Requesting only `test_coverage` with `governed_by` selects no checks because `te
 
 ### Define Check Modes
 
-A mode describes which files and pairs to select for one check. These modes use the `branch_changes` selector declared above.
+A mode describes which files and pairs to select for one check. These modes use the [`branch_changes` fileset](#select-files-with-git) declared above.
 
 ```toml
 [checks.incremental_consistency.modes.feature]
@@ -471,7 +493,7 @@ files = "branch_changes"
 policy = "either"
 ```
 
-Set `files` to a file selector name or `"all"` for all files. Set `policy` to specify which endpoints must be among those files.
+Set `files` to any declared fileset name. Omit `files` for unrestricted selection. The name `"all"` refers to a fileset only if you declare one with that name. Every declared mode needs a `policy` specifying which endpoints must be selected.
 
 - `source` requires the source.
 - `target` requires the target.
@@ -480,18 +502,18 @@ Set `files` to a file selector name or `"all"` for all files. Set `policy` to sp
 
 The rule `python_spec => production` makes the specification the source and the Python module the target, even though `incremental_consistency` uses `governed_by`. If `branch_changes` lists only the specification, the pair qualifies for `grooming` but not `feature`.
 
-With the project's `./bin/changed-files` script in place, compare the pair counts for the two modes. Both scans use context `local`, so they update the same queue. See `depmesh -p llm skill usage` for context selection and scan statistics.
+In a repository with a local `main` branch, compare the pair counts for the two modes. Both scans use context `local`, so they update the same queue. See `depmesh -p llm skill usage` for context selection and scan statistics.
 
 ```bash
 depmesh -p llm checks scan --context local --check incremental_consistency --mode feature
 depmesh -p llm checks scan --context local --check incremental_consistency --mode grooming
 ```
 
-Depmesh looks for pairs in both directions from each path the selector lists. If `branch_changes` lists only `@/src/app.py`, finding `@/specs/python.md` does not bring in other modules governed by that specification. If the selector lists both paths, the pair `(@/specs/python.md, @/src/app.py)` appears only once.
+Depmesh looks for pairs in both directions from each path discovered in the fileset. If `branch_changes` lists only `@/src/app.py`, finding `@/specs/python.md` does not bring in other modules governed by that specification. If the fileset contains both paths, the pair `(@/specs/python.md, @/src/app.py)` appears only once.
 
-If only the specification changes and the selector lists just that file, `feature` selects zero pairs. The scan still examines the specification when a current record of a configured check refers to it. Records for the old version become obsolete and the scan queues no replacements.
+If only the specification changes, `feature` selects zero pairs. The scan still examines the specification when a current record of a configured check refers to it. Records for the old version become obsolete and the scan queues no replacements.
 
-If a check omits `modes` or leaves it empty, its only mode is an implicit `default` with `files = "all"` and `policy = "either"`. Once you declare any modes, the check supports only the names you declare.
+If a check omits `modes` or leaves it empty, its only mode is an implicit `default` with unrestricted selection and `policy = "either"`. Once you declare any modes, the check supports only the names you declare.
 
 Here, `default` selects `strict_consistency` and, if you added it, `test_coverage`. It skips `incremental_consistency` because that check declares only `feature` and `grooming`. With no checks named, a request for `default` can succeed with no matches. Any other mode must be declared by at least one check.
 
@@ -499,9 +521,9 @@ Depmesh resolves the mode before applying a relation filter. Only `incremental_c
 
 If you name checks explicitly, each must exist and support the requested mode. Requesting `default` for `incremental_consistency` fails, even if the `tests` filter would exclude it.
 
-Only participating checks request file selections. Checks that use the same selector share its paths and keep their own pair selection policies. If `branch_changes` writes no paths, neither `feature` nor `grooming` matches any pair.
+Only participating checks request file selections. Checks that use the same fileset share its paths and keep their own pair selection policies. If `branch_changes` is empty, neither `feature` nor `grooming` matches any pair.
 
-With `files = "all"`, pair discovery starts from all paths discovered on either side of the relation's rules. Depmesh also checks whether each stored pair for that check still matches the rules. Either or both paths of a stored pair can still match a glob when missing. Every pair found matches, even under `both`.
+When you omit `files`, pair discovery starts from all paths discovered on either side of the relation's rules. Depmesh also checks whether each stored pair for that check still matches the rules. Either or both paths of a stored pair can still match a glob when missing. Every pair found matches, even under `both`.
 
 To include `incremental_consistency` in `default` while limiting it to changed modules, add this mode.
 
@@ -513,18 +535,19 @@ policy = "target"
 
 If `@/src/app.py` exists and `branch_changes` lists it, `default` now includes `(@/specs/python.md, @/src/app.py)` once under each consistency check. Both checks keep the specification as the source even though they use opposite relation IDs.
 
-Depmesh requests selectors in check declaration order. The first selector failure stops the request and Depmesh returns no partial selections.
+Depmesh resolves the filesets in check declaration order. The first failure stops the request and Depmesh returns no partial selections.
 
-Depmesh validates these definitions when it loads the configuration. Loading does not run selectors, apply mode policies, or run checks. Dependency queries return the same results with or without check definitions.
+Depmesh validates these definitions when it loads the configuration. Loading does not run fileset commands, apply mode policies, or run checks. Dependency queries return the same results with or without check definitions.
 
 ## Check the Configuration
 
-Run `relations` to validate the configuration, including file selectors and checks. On success it lists the relation IDs. If you have declared no relations, the command exits with status `0` and prints nothing.
+Run `relations` to validate the configuration, including filesets and checks. On success it lists the relation IDs. If you have declared no relations, the command exits with status `0` and prints nothing.
 
-Use `filesets inspect` to see which filesets match each path and how their properties resolve.
+Use `filesets members` to enumerate one fileset. Use `filesets inspect` to see which filesets match each path and how their properties resolve.
 
 ```bash
 depmesh -p llm relations
+depmesh -p llm filesets members production
 depmesh -p llm filesets inspect @/src/app.py @/src/tests/test_app.py
 ```
 

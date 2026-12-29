@@ -6,17 +6,16 @@ import pydantic
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets.bindings import Bindings, SelectionMatches
+from depmesh.filesets.context import Evaluation, fileset_cache
 from depmesh.filesets.entities import (
     BindingAvailability,
     BindingGuarantee,
     BindingName,
     StructuralSelectorKey,
 )
-from depmesh.filesets.selections.base import Evaluation, SetOperation
+from depmesh.filesets.selections.base import SetOperation
 
 if TYPE_CHECKING:
-    from depmesh.filesets.discovery import FilesetDiscovery
-    from depmesh.filesets.matching import FilesetMatcher
     from depmesh.filesets.selections import SelectionExpression
 
 
@@ -25,33 +24,31 @@ class IntersectionSelection(SetOperation):
 
     operands: tuple[SelectionExpression, ...] = pydantic.Field(min_length=1)
 
-    def discovery_steps(
-        self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]
-    ) -> Evaluation[SelectionMatches]:
+    def discovery_steps(self, relevant: frozenset[BindingName]) -> Evaluation[SelectionMatches]:
         operand_names = relevant | self.shared_binding_names()
         matches = []
         for operand in self.operands:
-            matches.append((yield from operand.discovery_steps(discovery, operand_names)))
+            matches.append((yield from operand.discovery_steps(operand_names)))
         combined = matches[0]
         for other in matches[1:]:
             combined = combined.intersect(other)
-        missing_filenames = frozenset(filename for match in matches for filename in match.missing_filenames)
-        return self._match_missing(discovery.matcher, relevant, combined.project(relevant), missing_filenames).unwrap()
+        cache = fileset_cache.get()
+        missing_filenames = frozenset(filename for match in matches for filename in cache.missing_paths(match.paths))
+        return self._match_missing(relevant, combined.project(relevant), missing_filenames).unwrap()
 
     def match_steps(
         self,
-        matcher: FilesetMatcher,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Evaluation[Bindings | None]:
         operand_names = relevant | self.shared_binding_names()
         matches = []
         for operand in self.operands:
-            matches.append((yield from operand.match_steps(matcher, identity, operand_names)))
+            matches.append((yield from operand.match_steps(identity, operand_names)))
         successful = [bindings for bindings in matches if bindings is not None]
         if len(successful) != len(matches):
             return None
-        merged = Bindings().merge(*successful)
+        merged = Bindings({}).merge(*successful)
         return None if merged is None else merged.project(relevant)
 
     def shared_binding_names(self) -> frozenset[BindingName]:

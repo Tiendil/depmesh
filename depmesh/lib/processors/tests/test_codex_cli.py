@@ -70,6 +70,19 @@ class TestConfig:
         assert (processor.model, processor.reasoning_effort) == ("custom/model", "future level")
         assert processor.timeout == timedelta(seconds=60.5)
 
+    def test_model_validate__accepts_a_24_day_timeout(self) -> None:
+        processor = Config.model_validate({**CODEX_CLI, "timeout": "24d"})
+
+        assert processor.timeout == timedelta(days=24)
+
+    def test_model_validate__rejects_timeouts_above_24_days(self) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            Config.model_validate({**CODEX_CLI, "timeout": "24d1us"})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("timeout",)
+        assert "24 days" in error["msg"]
+
     @pytest.mark.parametrize("setting", ["model", "reasoning_effort"])
     @pytest.mark.parametrize("value", ["", " \t\n", 1, b"raw"])
     def test_model_validate__requires_nonblank_text_for_codex_options(self, setting: str, value: object) -> None:

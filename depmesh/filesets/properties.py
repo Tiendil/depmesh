@@ -7,17 +7,20 @@ import pydantic
 from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
-from llm_tool_cli.paths import normalize_path
+from llm_tool_cli.paths import ProjectPathId, normalize_path
 
 from depmesh.filesets import errors
-from depmesh.filesets.bindings import Bindings
+from depmesh.filesets.bindings import Bindings, SelectionMatches
 from depmesh.filesets.entities import (
     MISSING,
     BindingName,
     DeclaredPropertyName,
+    FilesetName,
+    FilesetPartition,
     PropertyName,
     PropertyValue,
     ResolvedProperties,
+    fileset_owner,
 )
 
 REFERENCE_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)(\?)?\}")
@@ -90,3 +93,25 @@ def resolve_property_map(
             properties[property_name] = PropertyValue(value)
 
     return Ok(properties)
+
+
+@unwrap_to_error
+def group_members(
+    fileset: FilesetName, definitions: PropertyDefinitions, matches: SelectionMatches
+) -> Result[tuple[FilesetPartition, ...]]:
+    """Render properties once per binding group and combine equal property maps."""
+    type PropertyMapKey = tuple[tuple[DeclaredPropertyName, PropertyValue], ...]
+
+    groups: dict[PropertyMapKey, set[ProjectPathId]] = {}
+    with error_scope(fileset_owner(fileset), environment=True):
+        for partition in matches.partitions:
+            with error_scope(f"file `{min(partition.files)}`", environment=True):
+                properties = resolve_property_map(definitions, partition.bindings).unwrap()
+            groups.setdefault(tuple(sorted(properties.items())), set()).update(partition.files)
+
+    return Ok(
+        tuple(
+            FilesetPartition(fileset=fileset, properties=dict(key), files=frozenset(paths))
+            for key, paths in sorted(groups.items())
+        )
+    )

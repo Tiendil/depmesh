@@ -9,8 +9,8 @@ from depmesh.discovery.entities import Relation, Rule
 from depmesh.domain.entities import RelationId
 from depmesh.filesets import (
     FilesetCatalog,
-    FilesetDiscovery,
     discover_selection,
+    fileset_cache,
     validate_rule_selection,
 )
 
@@ -57,24 +57,23 @@ def validate_relations(catalog: FilesetCatalog, relations: tuple[Relation, ...])
 
 @unwrap_to_error
 def evaluate_rule(
-    discovery: FilesetDiscovery,
     rule: Rule,
     identity: ProjectPathId,
     *,
-    reverse: bool = False,
+    reverse: bool,
 ) -> Result[frozenset[ProjectPathId]]:
     """Discover related files using a validated rule in either direction."""
     queried, opposite = (rule.target, rule.source) if reverse else (rule.source, rule.target)
     with error_scope("target" if reverse else "source", environment=True):
-        bindings = discovery.matcher.match_selection(queried, identity).unwrap()
+        bindings = fileset_cache.get().match_selection(queried, identity).unwrap()
     if bindings is None:
         return Ok(frozenset())
 
     # Match the opposite endpoint independently, so the queried endpoint's bindings cannot hide ambiguities.
     with error_scope("source" if reverse else "target", environment=True):
-        matches = discover_selection(discovery, opposite).unwrap()
+        matches = discover_selection(opposite).unwrap()
     # Each binding assignment identifies at most one partition.
     for partition in matches.partitions:
         if partition.bindings == bindings:
-            return Ok(partition.files.filenames)
+            return Ok(partition.files)
     return Ok(frozenset())

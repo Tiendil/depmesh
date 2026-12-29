@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 from llm_tool_cli.core.entities import ExitCode
 from llm_tool_cli.core.errors import error_scope
@@ -87,10 +89,10 @@ class TestDuplicatePhysicalSelector:
         selector = SelectorStep("exact path", path)
         first = PhysicalSelectorOccurrence(
             key=key,
-            location=SelectionLocation(fileset_owner(FilesetName("readme"))).add(selector),
+            location=SelectionLocation(fileset_owner(FilesetName("readme")), steps=()).add(selector),
         )
         nested_location = (
-            SelectionLocation(fileset_owner(FilesetName("docs")))
+            SelectionLocation(fileset_owner(FilesetName("docs")), steps=())
             .add(OperandStep("union", 1))
             .add(OperandStep("difference", 0))
             .add(selector)
@@ -220,3 +222,74 @@ class TestRequiredPropertyBinding:
         assert record["template"] == "ffun.{M}"
         assert "template `ffun.{M}`" in error.format_message()
         assert "binding `M`" in error.format_message()
+
+
+class TestInvalidPathEncoding:
+    def test_as_record__identifies_the_line_with_invalid_utf8(self) -> None:
+        error = errors.InvalidPathEncoding(line=3)
+
+        assert error.cli_exit_code == ExitCode.environment_error
+        record = error.as_record()
+        assert record["code"] == "invalid_path_encoding"
+        assert record["line"] == 3
+        assert "UTF-8" in error.format_message()
+        assert error.ways_to_fix
+
+
+class TestInvalidSelectedPath:
+    def test_as_record__identifies_the_line_and_original_path(self) -> None:
+        error = errors.InvalidSelectedPath(line=2, path="../file")
+
+        assert error.cli_exit_code == ExitCode.environment_error
+        record = error.as_record()
+        assert record["code"] == "invalid_selected_path"
+        assert record["line"] == 2
+        assert record["path"] == "../file"
+        assert "../file" in error.format_message()
+        assert error.ways_to_fix
+
+    def test_as_record__escapes_carriage_returns_in_paths(self) -> None:
+        path = "invalid\rpath"
+        error = errors.InvalidSelectedPath(line=2, path=path)
+
+        assert error.as_record()["path"] == json.dumps(path)
+        assert error.path == path
+
+
+class TestFilesetCommandStartFailed:
+    def test_as_record__identifies_the_fileset_and_reason(self) -> None:
+        error = errors.FilesetCommandStartFailed(scope=("fileset `changes`",), reason="access denied")
+
+        assert error.cli_exit_code == ExitCode.environment_error
+        record = error.as_record()
+        assert record["code"] == "fileset_command_start_failed"
+        assert record["scope"] == ["fileset `changes`"]
+        assert record["reason"] == "access denied"
+        assert "access denied" in error.format_message()
+
+
+class TestFilesetCommandFailed:
+    def test_as_record__includes_exit_code_and_stderr(self) -> None:
+        error = errors.FilesetCommandFailed(scope=("fileset `changes`",), returncode=3, stderr="reason\n")
+
+        assert error.cli_exit_code == ExitCode.environment_error
+        record = error.as_record()
+        assert record["code"] == "fileset_command_failed"
+        assert record["scope"] == ["fileset `changes`"]
+        assert record["returncode"] == 3
+        assert record["stderr"] == json.dumps("reason\n")
+        assert error.stderr == "reason\n"
+        assert "exit code 3" in error.format_message()
+        assert "reason" in error.format_message()
+
+
+class TestUnknownFilesetArgument:
+    def test_as_record__identifies_the_requested_fileset(self) -> None:
+        error = errors.UnknownFilesetArgument(fileset=FilesetName("Changes.v-2"))
+
+        assert error.cli_exit_code == ExitCode.invalid_arguments
+        record = error.as_record()
+        assert record["code"] == "unknown_fileset_argument"
+        assert record["fileset"] == "Changes.v-2"
+        assert "`Changes.v-2`" in error.format_message()
+        assert error.ways_to_fix

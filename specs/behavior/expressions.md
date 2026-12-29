@@ -40,10 +40,10 @@ Neither fileset definitions nor rule endpoints can contain relation queries.
 ## Expression syntax
 
 Whitespace between tokens and around an expression is insignificant, including newlines.
-A bare fileset name consists of ASCII letters, digits, underscores, dots and hyphens and MUST NOT begin with a hyphen.
+Bare and quoted fileset names MUST follow the [fileset naming rules](./config.md#filesets).
 A bare path starts with `@/` and ends at whitespace, a double quote, a parenthesis, `|` or `&`.
 The contents of a glob character class belong to the pattern.
-Use a double-quoted JSON string inside the expression for a name or path containing spaces or operator characters.
+Use a double-quoted JSON string inside the expression for a path containing spaces or operator characters.
 Depmesh MUST preserve the decoded contents of the quoted string, including surrounding whitespace.
 A quoted operand beginning with `@/` selects a path under the same rules as a bare path.
 Other quoted operands name filesets.
@@ -75,7 +75,7 @@ Each entry in a relation's [rules array](./config.md#rules) MUST be a single TOM
 The left selection is the source and the right selection is the target.
 Each selection MUST independently follow the syntax and restrictions for rule endpoints.
 Whitespace around `=>` is optional and MAY include newlines.
-An arrow inside a quoted name or literal is part of that value.
+An arrow inside a quoted literal is part of that value.
 In `rules = ['docs[label="a => b"] => guides']`, only the second arrow separates the selections.
 
 ## Fileset references

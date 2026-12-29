@@ -30,12 +30,12 @@ from depmesh.workspace import workspace
 def mark_records(  # noqa: CFQ002 - Keep the handling of late results separate from shared record filters.
     status: CheckStatus,
     *,
-    report: CheckReport | None = None,
-    if_current: bool = False,
-    selection: RecordSelection | None = None,
-    check_names: Sequence[CheckName] = (),
-    relation_filters: Sequence[RelationId] = (),
-    filters: RecordFilters = RecordFilters(),
+    report: CheckReport | None,
+    if_current: bool,
+    selection: RecordSelection | None,
+    check_names: Sequence[CheckName],
+    relation_filters: Sequence[RelationId],
+    filters: RecordFilters,
 ) -> Result[RecordCount]:
     """Apply one status to all matches. With if_current, skip IDs outside the current selection."""
     records = _resolve_mark_targets(
@@ -88,7 +88,14 @@ def _resolve_mark_targets(
 ) -> Result[list[RecordDetails]]:
     """Resolve matching records and report ineligible IDs and disallowed statuses together."""
     records = query_records(
-        selection=selection, check_names=check_names, relation_filters=relation_filters, filters=filters
+        selection=selection,
+        check_names=check_names,
+        relation_filters=relation_filters,
+        filters=filters,
+        scope=RecordQueryScope.current,
+        fields=None,
+        order_by=None,
+        limit=None,
     ).unwrap()
     checks = workspace.get().checks
 
@@ -97,13 +104,15 @@ def _resolve_mark_targets(
         # A current record may have been excluded by another filter, such as --status pending on a retry.
         missing = filters.record_ids.difference(record.record_id for record in records)
     if missing and checks:
-        visible = storage.record_details(checks, filters=RecordFilters(record_ids=missing)).unwrap()
+        visible = storage.record_details(
+            checks, filters=RecordFilters(record_ids=missing), selections=None, obsolete=False, limit=None
+        ).unwrap()
         missing = missing.difference(record.record_id for record in visible)
 
     if missing and checks and status != PENDING:
         # Validate IDs independently of the caller's other filters, just as for current records.
         pending = RecordFilters(record_ids=missing, statuses=frozenset({PENDING}))
-        retained = storage.record_details(checks, filters=pending, obsolete=True).unwrap()
+        retained = storage.record_details(checks, filters=pending, obsolete=True, selections=None, limit=None).unwrap()
         late_ids = frozenset(record.record_id for record in retained)
         missing = missing.difference(late_ids)
         if late_ids:
@@ -113,6 +122,9 @@ def _resolve_mark_targets(
                 relation_filters=relation_filters,
                 filters=filters.model_copy(update={"record_ids": late_ids}),
                 scope=RecordQueryScope.obsolete,
+                fields=None,
+                order_by=None,
+                limit=None,
             ).unwrap()
             records.extend(late_records)
 

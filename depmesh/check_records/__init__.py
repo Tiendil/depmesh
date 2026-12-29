@@ -7,6 +7,7 @@ from depmesh.check_records.listing import (
     list_contexts,
     processing_frontier,
     query_records,
+    resolve_record_selection,
     summarize_records,
 )
 from depmesh.check_records.marking import apply_decisions, mark_records
@@ -21,6 +22,7 @@ __all__ = [
     "mark_records",
     "processing_frontier",
     "query_records",
+    "resolve_record_selection",
     "scan",
     "summarize_records",
 ]

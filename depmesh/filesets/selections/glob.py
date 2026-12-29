@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from typing import TYPE_CHECKING, Annotated, Self
+from typing import Annotated, Self
 
 import pydantic
 from llm_tool_cli.config.project import project_config
@@ -10,13 +10,13 @@ from llm_tool_cli.paths import ProjectGlobPattern, ProjectPathId, enumerate_proj
 
 from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
+from depmesh.filesets.context import fileset_cache
 from depmesh.filesets.entities import (
     BindingAvailability,
     BindingGuarantee,
     BindingName,
     BindingSource,
     BindingText,
-    FileStates,
     PhysicalSelectorKey,
     PhysicalSelectorOccurrence,
     SelectionLocation,
@@ -24,10 +24,6 @@ from depmesh.filesets.entities import (
     StructuralSelectorKey,
 )
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
-
-if TYPE_CHECKING:
-    from depmesh.filesets.discovery import FilesetDiscovery
-    from depmesh.filesets.matching import FilesetMatcher
 
 
 class GlobSelection(Selection):
@@ -56,27 +52,22 @@ class GlobSelection(Selection):
         return super().model_copy(update=update, deep=deep)
 
     @unwrap_to_error
-    def discover_matches(
-        self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]
-    ) -> Result[SelectionMatches]:
-        filenames = enumerate_project_files(project_config.get().project_dir, self._parsed_pattern).unwrap()
-        if not filenames:
-            return Ok(SelectionMatches())
+    def discover_matches(self, relevant: frozenset[BindingName]) -> Result[SelectionMatches]:
+        paths = enumerate_project_files(project_config.get().project_dir, self._parsed_pattern).unwrap()
+        filenames = fileset_cache.get().register_present(paths)
         if not relevant.intersection(self._parsed_pattern.capture_names):
-            partition = SelectionPartition(bindings=Bindings(), files=FileStates(present_filenames=filenames))
-            return Ok(SelectionMatches(partitions=(partition,)))
+            return Ok(SelectionMatches.from_paths(filenames))
 
         partitions: list[SelectionPartition] = []
         for identity in sorted(filenames):
             bindings = self._match_pattern(identity, relevant)
             if bindings is None:
                 raise errors.GlobEnumerationMismatch(details={"pattern": self.pattern, "identity": identity})
-            partitions.append(SelectionPartition(bindings=bindings, files=FileStates(present_filenames=(identity,))))
+            partitions.append(SelectionPartition(bindings=bindings, files=frozenset((identity,))))
         return Ok(SelectionMatches.from_partitions(partitions))
 
     def match(
         self,
-        matcher: FilesetMatcher,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:

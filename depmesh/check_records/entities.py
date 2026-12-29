@@ -49,7 +49,7 @@ class ScanObservations(BaseEntity):
 
     pairs_by_check: Mapping[CheckName, frozenset[RelationPair]]
     digests: Mapping[ProjectPathId, FileDigest | None]
-    ineligible: frozenset[ProjectPathId] = frozenset()
+    ineligible: frozenset[ProjectPathId]
 
     @property
     def files_examined(self) -> FileCount:

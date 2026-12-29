@@ -10,7 +10,7 @@ from depmesh.checks.entities import DEFAULT_MODE_NAME, CheckDefinitions, CheckMo
 
 
 def resolve_check_modes(
-    checks: CheckDefinitions, mode: ModeName, check_names: Sequence[CheckName] = ()
+    checks: CheckDefinitions, mode: ModeName, check_names: Sequence[CheckName]
 ) -> Result[dict[CheckName, CheckMode]]:
     """Resolve the mode for every eligible check or require it on each explicitly named check."""
     modes: dict[CheckName, CheckMode] = {}

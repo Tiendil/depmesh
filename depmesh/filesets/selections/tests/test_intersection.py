@@ -7,7 +7,7 @@ import pytest
 from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 
-from depmesh.filesets import Bindings, FilesetDiscovery, FilesetMatcher, SelectionMatches, SelectionPartition, errors
+from depmesh.filesets import Bindings, FilesetCache, SelectionMatches, SelectionPartition, errors, fileset_cache
 from depmesh.filesets.entities import (
     MISSING,
     BindingAvailability,
@@ -44,12 +44,13 @@ from depmesh.filesets.tests.make import (
 class TestIntersectionSelection:
     def test_discover_matches__keeps_only_members_shared_by_all_operands(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/a.py", "src/b.py", "other.py")
-        discovery = FilesetDiscovery()
+
         selection = intersection(glob("@/src/*.py"), union(exact("@/src/b.py"), exact("@/other.py")))
 
-        assert selection.discover_matches(discovery, frozenset()).unwrap().partitions == (
-            make_selection_partition("@/src/b.py"),
-        )
+        with fileset_cache.scope(FilesetCache()):
+            assert selection.discover_matches(frozenset()).unwrap().partitions == (
+                make_selection_partition("@/src/b.py"),
+            )
 
     @pytest.mark.parametrize("reverse", [False, True])
     def test_discover_matches__matches_missing_path_from_either_operand(self, tmp_path: Path, reverse: bool) -> None:
@@ -63,9 +64,9 @@ class TestIntersectionSelection:
         selection = intersection(python, explicit) if reverse else intersection(explicit, python)
 
         with workspace_scope(catalog):
-            discovery = FilesetDiscovery()
-            assert selection.discover_matches(discovery, frozenset({BindingName("M")})).unwrap().partitions == (
-                make_selection_partition(missing_filenames=("@/future.py",), M="future"),
+
+            assert selection.discover_matches(frozenset({BindingName("M")})).unwrap().partitions == (
+                make_selection_partition("@/future.py", M="future"),
             )
 
     @pytest.mark.parametrize(
@@ -79,34 +80,28 @@ class TestIntersectionSelection:
         self, tmp_path: Path, relevant: tuple[str, ...], expected: tuple[SelectionPartition, ...]
     ) -> None:
         make_files(tmp_path, "src/a/a.py", "src/a/b.py", "src/b/c.py")
-        discovery = FilesetDiscovery()
+
         selection = intersection(glob("@/src/{*M}/*.py"), glob("@/src/a/{*M}.py"))
 
-        assert (
-            selection.discover_matches(discovery, frozenset(BindingName(name) for name in relevant))
-            .unwrap()
-            .partitions
-            == expected
-        )
+        with fileset_cache.scope(FilesetCache()):
+            assert (
+                selection.discover_matches(frozenset(BindingName(name) for name in relevant)).unwrap().partitions
+                == expected
+            )
 
     def test_discover_matches__empty_first_operand(self, tmp_path: Path) -> None:
         make_files(tmp_path, "a.py")
-        discovery = FilesetDiscovery()
 
-        assert (
-            intersection(union(), glob("@/*.py")).discover_matches(discovery, frozenset()).unwrap()
-            == SelectionMatches()
-        )
+        with fileset_cache.scope(FilesetCache()):
+            assert intersection(union(), glob("@/*.py")).discover_matches(frozenset()).unwrap() == SelectionMatches(())
 
     def test_discover_matches__propagates_first_operand_error(self, tmp_path: Path) -> None:
         (tmp_path / "linked").symlink_to(tmp_path)
-        discovery = FilesetDiscovery()
 
-        assert (
-            intersection(glob("@/linked/*.py"), union())
-            .discover_matches(discovery, frozenset())
-            .is_err(InvalidProjectPath)
-        )
+        with fileset_cache.scope(FilesetCache()):
+            assert (
+                intersection(glob("@/linked/*.py"), union()).discover_matches(frozenset()).is_err(InvalidProjectPath)
+            )
 
     @pytest.mark.parametrize("first", [union(), exact("@/a.py")])
     def test_discover_matches__discovers_later_operand_even_if_first_is_empty(
@@ -114,20 +109,17 @@ class TestIntersectionSelection:
     ) -> None:
         make_files(tmp_path, "a.py")
         (tmp_path / "linked").symlink_to(tmp_path)
-        discovery = FilesetDiscovery()
 
-        assert (
-            intersection(first, glob("@/linked/*.py"))
-            .discover_matches(discovery, frozenset())
-            .is_err(InvalidProjectPath)
-        )
+        with fileset_cache.scope(FilesetCache()):
+            assert intersection(first, glob("@/linked/*.py")).discover_matches(frozenset()).is_err(InvalidProjectPath)
 
     def test_discover_matches__shared_bindings_make_nested_union_ambiguity_relevant(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/library/storage/operations.py")
-        discovery = FilesetDiscovery()
+
         selection = intersection(ambiguous_selection(), glob("@/src/{*module}/**/*.py"))
 
-        assert selection.discover_matches(discovery, frozenset()).is_err(errors.AmbiguousSelection)
+        with fileset_cache.scope(FilesetCache()):
+            assert selection.discover_matches(frozenset()).is_err(errors.AmbiguousSelection)
 
     @pytest.mark.parametrize(
         ("selection", "expected"),
@@ -152,7 +144,7 @@ class TestIntersectionSelection:
         ("identity", "relevant", "expected"),
         [
             ("@/src/a/a.py", ("M",), make_bindings(M="a")),
-            ("@/src/a/a.py", (), Bindings()),
+            ("@/src/a/a.py", (), Bindings({})),
             ("@/src/a/b.py", ("M",), None),
             ("@/src/a/b.py", (), None),
         ],
@@ -163,7 +155,7 @@ class TestIntersectionSelection:
         path = ProjectPathId(identity)
         selection = intersection(glob("@/src/{*M}/*.py"), glob("@/src/*/{*M}.py"))
 
-        result = selection.match(FilesetMatcher(), path, frozenset(BindingName(name) for name in relevant))
+        result = selection.match(path, frozenset(BindingName(name) for name in relevant))
 
         assert result.unwrap() == expected
 
@@ -171,17 +163,15 @@ class TestIntersectionSelection:
         path = ProjectPathId("@/src/a/b.py")
         selection = intersection(glob("@/src/{*M}/*.py"), glob("@/src/*/{*N}.py"))
 
-        assert selection.match(
-            FilesetMatcher(), path, frozenset({BindingName("M"), BindingName("N")})
-        ).unwrap() == make_bindings(M="a", N="b")
+        assert selection.match(path, frozenset({BindingName("M"), BindingName("N")})).unwrap() == make_bindings(
+            M="a", N="b"
+        )
 
     def test_match__unbound_name_in_one_operand_does_not_constrain_intersection(self) -> None:
         path = ProjectPathId("@/src/api.py")
         selection = intersection(union(glob("@/other/{*M}.py"), exact("@/src/api.py")), glob("@/src/{*M}.py"))
 
-        assert selection.match(FilesetMatcher(), path, frozenset({BindingName("M")})).unwrap() == make_bindings(
-            M="api"
-        )
+        assert selection.match(path, frozenset({BindingName("M")})).unwrap() == make_bindings(M="api")
 
     @pytest.mark.parametrize(
         ("other_value", "expected"), [("", make_bindings(M=MISSING)), ("module", None), ("MISSING", None)]
@@ -198,7 +188,7 @@ class TestIntersectionSelection:
         )
 
         with workspace_scope(catalog):
-            assert selection.match(FilesetMatcher(), path, frozenset({BindingName("M")})).unwrap() == expected
+            assert selection.match(path, frozenset({BindingName("M")})).unwrap() == expected
 
     def test_match__missing_binding_is_not_equal_to_empty_capture(self) -> None:
         catalog = make_valid_catalog(metadata=define(exact("@/src/api.py"), module=""))
@@ -206,19 +196,19 @@ class TestIntersectionSelection:
         selection = intersection(glob("@/src/{**M}/api.py"), select("metadata", module=variable("M", optional=True)))
 
         with workspace_scope(catalog):
-            assert selection.match(FilesetMatcher(), path, frozenset()).unwrap() is None
+            assert selection.match(path, frozenset()).unwrap() is None
 
     def test_match__nested_union_ambiguity_is_relevant_to_intersection(self) -> None:
         path = ProjectPathId("@/src/library/storage/operations.py")
         selection = intersection(ambiguous_selection(), glob("@/src/{*module}/**/*.py"))
 
-        assert selection.match(FilesetMatcher(), path, frozenset()).is_err(errors.AmbiguousSelection)
+        assert selection.match(path, frozenset()).is_err(errors.AmbiguousSelection)
 
     def test_match__one_nonmatching_operand_prevents_match(self) -> None:
         path = ProjectPathId("@/a.py")
         selection = intersection(exact("@/a.py"), exact("@/b.py"))
 
-        assert selection.match(FilesetMatcher(), path, frozenset()).unwrap() is None
+        assert selection.match(path, frozenset()).unwrap() is None
 
     @pytest.mark.parametrize(
         "operands",
@@ -235,7 +225,7 @@ class TestIntersectionSelection:
         selection = intersection(*operands, select("source", target=literal("ignored")))
 
         with workspace_scope(catalog):
-            assert selection.match(FilesetMatcher(), path, frozenset()).is_err(InvalidProjectPath)
+            assert selection.match(path, frozenset()).is_err(InvalidProjectPath)
 
     @pytest.mark.parametrize(
         ("selection", "expected"),
@@ -285,7 +275,7 @@ class TestIntersectionSelection:
     def test_physical_selectors__locates_operands(self) -> None:
         selection = intersection(glob("@/src/*.py"), exact("@/src/a.py"))
         fileset = FilesetName("source")
-        location = SelectionLocation(fileset_owner(fileset))
+        location = SelectionLocation(fileset_owner(fileset), steps=())
 
         assert [occurrence.location for occurrence in selection.physical_selectors(location)] == [
             SelectionLocation(location.owner, (OperandStep("intersection", 0), SelectorStep("glob", "@/src/*.py"))),

@@ -15,7 +15,6 @@ from depmesh.checks.entities import (
     CheckMode,
     CheckName,
     CheckStatus,
-    FileSelectorName,
     ModeName,
     PairSelectionPolicy,
     ProcessorName,
@@ -32,8 +31,9 @@ from depmesh.domain.entities import (
     RelationDirection,
     RelationId,
 )
-from depmesh.filesets import FilesetDiscovery
+from depmesh.filesets import CommandSelection, FilesetCache
 from depmesh.filesets import errors as fileset_errors
+from depmesh.filesets import fileset_cache
 from depmesh.filesets.entities import BindingName, FilesetName
 from depmesh.filesets.tests.make import reference
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
@@ -85,6 +85,21 @@ rules = ["{rule}"]
 
 
 class TestValidateDeclarations:
+    @pytest.mark.parametrize(
+        "descriptor", [{"command": ["tool"]}, {"git": "diff", "revision": "main"}, {"git": "untracked"}]
+    )
+    def test_external_sources_supply_no_property_bindings(self, descriptor: dict[str, object]) -> None:
+        filesets = {"changed": {**descriptor, "properties": {"module": "{module}"}}}
+        config = Config.model_validate({"version": 3, "filesets": filesets})
+
+        assert validate_declarations(config).unwrap_err() == [
+            fileset_errors.InvalidTemplateBinding(
+                scope=("fileset `changed`", "property `module`"),
+                binding=BindingName("module"),
+                reason="is not supplied by the selection",
+            )
+        ]
+
     def test_accepts_valid_configuration(self) -> None:
         config = Config.model_validate(
             {
@@ -220,7 +235,6 @@ class TestConstructWorkspace:
 
         assert not compiled_workspace.relations
         assert not compiled_workspace.catalog.definitions
-        assert compiled_workspace.file_selectors == {}
         assert compiled_workspace.checks == {}
         assert compiled_workspace.obsolete_pending_retention == timedelta(days=1)
 
@@ -236,13 +250,13 @@ class TestConstructWorkspace:
 
         assert construct_workspace(config).obsolete_pending_retention == expected
 
-    def test_preserves_named_file_selector_commands_without_executable_lookup(self, tmp_path: Path) -> None:
+    def test_preserves_named_fileset_commands_without_executable_lookup(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 3
-[file_selectors]
-Branch_changes2 = [" ./no such tool ", "--base", "", " main "]
-branch_changes2 = ["./missing"]
+[filesets]
+Branch_changes2.command = [" ./no such tool ", "--base", "", " main "]
+branch_changes2.command = ["./missing"]
 """,
             encoding="utf-8",
         )
@@ -250,12 +264,14 @@ branch_changes2 = ["./missing"]
         config = load_config(config_path, Config).unwrap()
         validate_declarations(config).unwrap()
 
-        assert construct_workspace(config).file_selectors == {
-            FileSelectorName("Branch_changes2"): (" ./no such tool ", "--base", "", " main "),
-            FileSelectorName("branch_changes2"): ("./missing",),
-        }
+        definitions = construct_workspace(config).catalog.definitions
+        for name, command in (
+            (FilesetName("Branch_changes2"), (" ./no such tool ", "--base", "", " main ")),
+            (FilesetName("branch_changes2"), ("./missing",)),
+        ):
+            assert definitions[name].selection == CommandSelection(command=command)
 
-    def test_preserves_check_local_modes_with_a_selector_declared_later(self, tmp_path: Path) -> None:
+    def test_preserves_check_local_modes_with_a_fileset_declared_later(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 3
@@ -272,10 +288,10 @@ modes.feature = { files = "changed", policy = "target" }
 relation = "governed_by"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
 final_statuses = ["passed", "failed"]
-modes.feature = { files = "all", policy = "both" }
+modes.feature = { policy = "both" }
 
-[file_selectors]
-changed = ["./missing"]
+[filesets.changed]
+command = ["./missing"]
 """,
             encoding="utf-8",
         )
@@ -285,10 +301,10 @@ changed = ["./missing"]
         checks = construct_workspace(config).checks
 
         assert checks[CheckName("incremental")].modes == {
-            ModeName("feature"): CheckMode(files=FileSelectorName("changed"), policy=PairSelectionPolicy.target)
+            ModeName("feature"): CheckMode(files=FilesetName("changed"), policy=PairSelectionPolicy.target)
         }
         assert checks[CheckName("strict")].modes == {
-            ModeName("feature"): CheckMode(files=FileSelectorName("all"), policy=PairSelectionPolicy.both)
+            ModeName("feature"): CheckMode(files=None, policy=PairSelectionPolicy.both)
         }
 
     def test_preserves_named_checks_and_their_relation_directions(self, tmp_path: Path) -> None:
@@ -321,8 +337,8 @@ reverse_id = "Docs_links"
         validate_declarations(config).unwrap()
 
         assert construct_workspace(config).checks == {
-            CheckName("Review_docs2"): make_check(
-                relation=RelationId("Docs_links"), description=CheckDescription("Check changed lines.")
+            CheckName("Review_docs2"): make_check(relation=RelationId("Docs_links")).replace(
+                description=CheckDescription("Check changed lines.")
             ),
             CheckName("strict"): make_check(relation=RelationId("Docs_links")),
             CheckName("review_docs2"): make_check(relation=RelationId("docs_links")),
@@ -450,12 +466,10 @@ properties = { module = "{module}", ref = "@/specs/{module}.md ", state = "  ", 
 
         config = load_config(config_path, Config).unwrap()
         validate_declarations(config).unwrap()
-        with workspace.scope(construct_workspace(config)):
+        with workspace.scope(construct_workspace(config)), fileset_cache.scope(FilesetCache()):
             compiled_workspace = workspace.get()
             result = query_fileset_dependencies(
-                FilesetDiscovery(),
-                compiled_workspace.relations,
-                ArtifactId(query),
+                compiled_workspace.relations, ArtifactId(query), relation_ids=None, cwd=None
             ).unwrap()
 
         assert result.dependencies == (

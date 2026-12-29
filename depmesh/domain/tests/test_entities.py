@@ -4,7 +4,14 @@ import pydantic
 import pytest
 from llm_tool_cli.core.entities import BaseEntity
 
-from depmesh.domain.entities import Dependency, FileDigest, RelationDescription, RelationDirection, RelationId
+from depmesh.domain.entities import (
+    Dependency,
+    FileDigest,
+    FilesetName,
+    RelationDescription,
+    RelationDirection,
+    RelationId,
+)
 
 
 class TestFileDigest:
@@ -20,6 +27,40 @@ class TestFileDigest:
     def test_model_validate__requires_exactly_32_bytes(self, digest: object) -> None:
         with pytest.raises(pydantic.ValidationError):
             self.Model.model_validate({"digest": digest})
+
+
+class TestFilesetName:
+    class Model(BaseEntity):
+        value: FilesetName
+
+    @pytest.mark.parametrize("name", ["_", "_1", "spec.Readme", "source-2", "A..--", "_-."])
+    def test_model_validate__preserves_name(self, name: str) -> None:
+        assert self.Model.model_validate({"value": name}).value == name
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "",
+            " a",
+            "a ",
+            "a b",
+            "a\nb",
+            "2_files",
+            "-docs",
+            ".docs",
+            "ñ",
+            "aΔ",
+            "a٢",
+            "a:b",
+            "@/README.md",
+            42,
+            True,
+            b"a",
+        ],
+    )
+    def test_model_validate__invalid_name(self, name: object) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            self.Model.model_validate({"value": name})
 
 
 class TestRelationId:

@@ -9,7 +9,8 @@ from llm_tool_cli.paths import ProjectGlobPattern, ProjectPathId
 from llm_tool_cli.paths.errors import FilesUnreadable, InvalidProjectPath
 from pytest_mock import MockerFixture
 
-from depmesh.filesets import Bindings, FilesetDiscovery, FilesetMatcher, SelectionMatches, errors
+from depmesh.domain.entities import FileState
+from depmesh.filesets import Bindings, FilesetCache, SelectionMatches, errors, fileset_cache
 from depmesh.filesets.entities import (
     BindingGuarantee,
     BindingName,
@@ -32,6 +33,42 @@ from depmesh.filesets.tests.make import (
 
 @pytest.mark.usefixtures("project_settings")
 class TestGlobSelection:
+    @pytest.mark.parametrize("relevant", [frozenset(), frozenset({BindingName("module")})])
+    def test_discover_matches__excludes_paths_already_seen_as_missing_or_ineligible(
+        self, tmp_path: Path, relevant: frozenset[BindingName]
+    ) -> None:
+        missing, directory = ProjectPathId("@/missing.py"), ProjectPathId("@/directory.py")
+        existing, new = ProjectPathId("@/existing.py"), ProjectPathId("@/new.py")
+        make_files(tmp_path, "existing.py")
+        (tmp_path / "directory.py").mkdir()
+
+        selection = glob("@/{*module}.py")
+
+        with fileset_cache.scope(FilesetCache()):
+            fileset_cache.get().ensure_file_states({missing, directory, existing}).unwrap()
+            (tmp_path / "directory.py").rmdir()
+            make_files(tmp_path, "missing.py", "directory.py", "new.py")
+
+            assert selection.discover_matches(relevant).unwrap().paths == frozenset({existing, new})
+
+        with fileset_cache.scope(FilesetCache()):
+            assert selection.discover_matches(relevant).unwrap().paths == frozenset(
+                {missing, directory, existing, new}
+            )
+
+    @pytest.mark.parametrize("relevant", [frozenset(), frozenset({BindingName("module")})])
+    def test_discover_matches__registers_enumerated_paths_as_present(
+        self, tmp_path: Path, relevant: frozenset[BindingName]
+    ) -> None:
+        make_files(tmp_path, "one.py", "two.py")
+
+        with fileset_cache.scope(FilesetCache()):
+            glob("@/{*module}.py").discover_matches(relevant).unwrap()
+
+            for name in ("one.py", "two.py"):
+                (tmp_path / name).unlink()
+                assert fileset_cache.get().file_state(ProjectPathId(f"@/{name}")).unwrap() == FileState.present
+
     @pytest.mark.parametrize("pattern", ["@/src/{**package}/{*module}.py", "src/{**package}/{*module}.py"])
     def test_discover_matches__groups_regular_files_without_relevant_captures(
         self, tmp_path: Path, pattern: str, mocker: MockerFixture
@@ -40,51 +77,54 @@ class TestGlobSelection:
         (tmp_path / "src/directory.py").mkdir()
         (tmp_path / "src/link.py").symlink_to(tmp_path / "src/root.py")
         (tmp_path / "src/linked").symlink_to(tmp_path / "other")
-        discovery = FilesetDiscovery()
+
         match_spy = mocker.spy(ProjectGlobPattern, "match")
 
-        assert glob(pattern).discover_matches(discovery, frozenset({BindingName("unused")})).unwrap().partitions == (
-            make_selection_partition("@/src/root.py", "@/src/.hidden/file.py", "@/src/.dot.py"),
-        )
+        with fileset_cache.scope(FilesetCache()):
+            assert glob(pattern).discover_matches(frozenset({BindingName("unused")})).unwrap().partitions == (
+                make_selection_partition("@/src/root.py", "@/src/.hidden/file.py", "@/src/.dot.py"),
+            )
         assert match_spy.call_count == 0
 
     def test_discover_matches__groups_by_relevant_captures_including_empty_text(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/root.py", "src/a/one.py", "src/a/two.py", "src/b/one.py")
-        discovery = FilesetDiscovery()
+
         selection = glob("@/src/{**package}/{*module}.py")
 
-        assert selection.discover_matches(discovery, frozenset({BindingName("package")})).unwrap().partitions == (
-            make_selection_partition("@/src/a/one.py", "@/src/a/two.py", package="a"),
-            make_selection_partition("@/src/b/one.py", package="b"),
-            make_selection_partition("@/src/root.py", package=""),
-        )
+        with fileset_cache.scope(FilesetCache()):
+            assert selection.discover_matches(frozenset({BindingName("package")})).unwrap().partitions == (
+                make_selection_partition("@/src/a/one.py", "@/src/a/two.py", package="a"),
+                make_selection_partition("@/src/b/one.py", package="b"),
+                make_selection_partition("@/src/root.py", package=""),
+            )
 
     @pytest.mark.parametrize("pattern", ["@/missing/**/*.py", "@/missing.py"])
     def test_discover_matches__no_existing_match(self, pattern: str) -> None:
-        discovery = FilesetDiscovery()
 
-        assert glob(pattern).discover_matches(discovery, frozenset()).unwrap() == SelectionMatches()
+        with fileset_cache.scope(FilesetCache()):
+            assert glob(pattern).discover_matches(frozenset()).unwrap() == SelectionMatches(())
 
     def test_discover_matches__rejects_explicit_symlink_prefix(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/a.py")
         (tmp_path / "link").symlink_to(tmp_path / "src")
-        discovery = FilesetDiscovery()
 
-        assert glob("@/link/**/*.py").discover_matches(discovery, frozenset()).is_err(InvalidProjectPath)
+        with fileset_cache.scope(FilesetCache()):
+            assert glob("@/link/**/*.py").discover_matches(frozenset()).is_err(InvalidProjectPath)
 
     def test_discover_matches__propagates_enumeration_error(self, mocker: MockerFixture) -> None:
-        discovery = FilesetDiscovery()
+
         mocker.patch.object(Path, "iterdir", side_effect=PermissionError("cannot enumerate"))
 
-        assert glob("@/*.py").discover_matches(discovery, frozenset()).is_err(FilesUnreadable)
+        with fileset_cache.scope(FilesetCache()):
+            assert glob("@/*.py").discover_matches(frozenset()).is_err(FilesUnreadable)
 
     def test_discover_matches__raises_for_enumerated_file_outside_pattern(self, mocker: MockerFixture) -> None:
         selection = glob("src/./{*module}.py")
         identity = ProjectPathId("@/src/api.md")
         mocker.patch("depmesh.filesets.selections.glob.enumerate_project_files", return_value=Ok([identity]))
 
-        with pytest.raises(errors.GlobEnumerationMismatch) as failure:
-            selection.discover_matches(FilesetDiscovery(), frozenset({BindingName("module")}))
+        with fileset_cache.scope(FilesetCache()), pytest.raises(errors.GlobEnumerationMismatch) as failure:
+            selection.discover_matches(frozenset({BindingName("module")}))
 
         assert failure.value.details == {"pattern": "@/src/{*module}.py", "identity": identity}
 
@@ -93,7 +133,7 @@ class TestGlobSelection:
         [
             ("@/src/api.py", ("package", "module"), make_bindings(package="", module="api")),
             ("@/src/core/api.py", ("module",), make_bindings(module="api")),
-            ("@/src/core/api.py", (), Bindings()),
+            ("@/src/core/api.py", (), Bindings({})),
             ("@/src/api.md", ("module",), None),
         ],
     )
@@ -103,7 +143,7 @@ class TestGlobSelection:
         path = ProjectPathId(identity)
         selection = glob("@/src/{**package}/{*module}.py")
 
-        result = selection.match(FilesetMatcher(), path, frozenset(BindingName(name) for name in relevant))
+        result = selection.match(path, frozenset(BindingName(name) for name in relevant))
 
         assert result.unwrap() == expected
 
@@ -146,7 +186,7 @@ class TestGlobSelection:
     def test_physical_selectors__locates_normalized_glob_and_uses_capture_free_key(self) -> None:
         selection = glob("src/./kind:{*module}.py")
         matcher = ProjectGlobPattern.parse("@/src/kind:*.py").unwrap().matcher()
-        location = SelectionLocation(fileset_owner(FilesetName("source")))
+        location = SelectionLocation(fileset_owner(FilesetName("source")), steps=())
 
         (occurrence,) = selection.physical_selectors(location)
 
@@ -181,9 +221,7 @@ class TestGlobSelection:
 
         copied = selection.model_copy(deep=True)
 
-        assert copied.match(FilesetMatcher(), ProjectPathId("@/src/api.py"), relevant).unwrap() == make_bindings(
-            module="api"
-        )
+        assert copied.match(ProjectPathId("@/src/api.py"), relevant).unwrap() == make_bindings(module="api")
 
     def test_replace__uses_new_pattern_without_changing_original(self) -> None:
         selection = glob("@/src/{*module}.py")
@@ -191,12 +229,8 @@ class TestGlobSelection:
 
         changed = selection.replace(pattern="@/tests/test_{*module}.py")
 
-        assert changed.match(
-            FilesetMatcher(), ProjectPathId("@/tests/test_api.py"), relevant
-        ).unwrap() == make_bindings(module="api")
-        assert selection.match(FilesetMatcher(), ProjectPathId("@/src/api.py"), relevant).unwrap() == make_bindings(
-            module="api"
-        )
+        assert changed.match(ProjectPathId("@/tests/test_api.py"), relevant).unwrap() == make_bindings(module="api")
+        assert selection.match(ProjectPathId("@/src/api.py"), relevant).unwrap() == make_bindings(module="api")
 
     def test_model_validate__reuses_parsed_pattern_across_operations(
         self, tmp_path: Path, mocker: MockerFixture
@@ -204,20 +238,21 @@ class TestGlobSelection:
         identity = ProjectPathId("@/src/api.py")
         module = BindingName("module")
         relevant = frozenset({module})
-        location = SelectionLocation(fileset_owner(FilesetName("source")))
+        location = SelectionLocation(fileset_owner(FilesetName("source")), steps=())
         make_files(tmp_path, "src/api.py")
         selection = glob("src/./{*module}.py")
         parse_spy = mocker.spy(ProjectGlobPattern, "parse")
 
         for _ in range(2):
-            assert selection.match(FilesetMatcher(), identity, relevant).unwrap() == make_bindings(module="api")
+            assert selection.match(identity, relevant).unwrap() == make_bindings(module="api")
             assert selection.binding_availability() == {module: BindingGuarantee.guaranteed}
             assert list(selection.binding_sources()) == [(module, None)]
             selection.comparison_key()
             list(selection.physical_selectors(location))
-            assert selection.discover_matches(FilesetDiscovery(), relevant).unwrap().partitions == (
-                make_selection_partition(identity, module="api"),
-            )
+            with fileset_cache.scope(FilesetCache()):
+                assert selection.discover_matches(relevant).unwrap().partitions == (
+                    make_selection_partition(identity, module="api"),
+                )
 
         parse_spy.assert_not_called()
 

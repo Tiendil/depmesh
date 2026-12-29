@@ -8,6 +8,7 @@ from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches
+from depmesh.filesets.context import Evaluation, fileset_cache
 from depmesh.filesets.entities import (
     BindingAvailability,
     BindingGuarantee,
@@ -15,11 +16,9 @@ from depmesh.filesets.entities import (
     BindingSource,
     StructuralSelectorKey,
 )
-from depmesh.filesets.selections.base import Evaluation, SelectionValidationContext, SetOperation
+from depmesh.filesets.selections.base import SelectionValidationContext, SetOperation
 
 if TYPE_CHECKING:
-    from depmesh.filesets.discovery import FilesetDiscovery
-    from depmesh.filesets.matching import FilesetMatcher
     from depmesh.filesets.selections import SelectionExpression
 
 
@@ -29,24 +28,21 @@ class DifferenceSelection(SetOperation):
     include: SelectionExpression
     exclude: SelectionExpression
 
-    def discovery_steps(
-        self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]
-    ) -> Evaluation[SelectionMatches]:
+    def discovery_steps(self, relevant: frozenset[BindingName]) -> Evaluation[SelectionMatches]:
         comparison = frozenset(self.exclude.binding_availability())
-        inclusion = yield from self.include.discovery_steps(discovery, relevant | comparison)
-        exclusion = yield from self.exclude.discovery_steps(discovery, comparison)
+        inclusion = yield from self.include.discovery_steps(relevant | comparison)
+        exclusion = yield from self.exclude.discovery_steps(comparison)
         matches = inclusion.subtract(exclusion).project(relevant)
-        return self._match_missing(discovery.matcher, relevant, matches, inclusion.missing_filenames).unwrap()
+        return self._match_missing(relevant, matches, fileset_cache.get().missing_paths(inclusion.paths)).unwrap()
 
     def match_steps(
         self,
-        matcher: FilesetMatcher,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Evaluation[Bindings | None]:
         comparison = frozenset(self.exclude.binding_availability())
-        inclusion = yield from self.include.match_steps(matcher, identity, relevant | comparison)
-        exclusion = yield from self.exclude.match_steps(matcher, identity, comparison)
+        inclusion = yield from self.include.match_steps(identity, relevant | comparison)
+        exclusion = yield from self.exclude.match_steps(identity, comparison)
         if inclusion is None:
             return None
         if exclusion is not None and inclusion.is_compatible(exclusion):

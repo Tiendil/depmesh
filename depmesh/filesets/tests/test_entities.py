@@ -5,7 +5,6 @@ import pytest
 from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.domain.entities import FileState
 from depmesh.filesets import errors
 from depmesh.filesets.entities import (
     MISSING,
@@ -15,7 +14,6 @@ from depmesh.filesets.entities import (
     DeclaredPropertyName,
     FilesetName,
     FilesetPartition,
-    FileStates,
     LiteralConstraint,
     MissingValue,
     OperandStep,
@@ -30,21 +28,6 @@ from depmesh.filesets.entities import (
 )
 from depmesh.filesets.properties import PropertyTemplate
 from depmesh.filesets.tests.make import literal, variable
-
-
-class TestFilesetName:
-    class Model(BaseEntity):
-        value: FilesetName
-
-    def test_model_validate__preserves_case(self) -> None:
-        name = "spec.Readme"
-
-        assert self.Model.model_validate({"value": name}).value == name
-
-    @pytest.mark.parametrize("name", ["", "@/README.md"])
-    def test_model_validate__invalid_name(self, name: str) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            self.Model.model_validate({"value": name})
 
 
 class TestOperandStep:
@@ -75,12 +58,12 @@ class TestSelectionLocation:
         assert extended == SelectionLocation(owner, (parent_step, child_step))
 
     def test_format_diagnostic__fileset_only(self) -> None:
-        location = SelectionLocation(fileset_owner(FilesetName("source")))
+        location = SelectionLocation(fileset_owner(FilesetName("source")), steps=())
 
         assert location.format_diagnostic() == "fileset `source`"
 
     def test_format_diagnostic__preserves_external_label_with_nested_operand(self) -> None:
-        location = SelectionLocation(SelectionOwner("external > target")).add(OperandStep("difference", 1))
+        location = SelectionLocation(SelectionOwner("external > target"), (OperandStep("difference", 1),))
 
         assert location.format_diagnostic() == "external > target > difference[1]"
 
@@ -285,15 +268,10 @@ class TestLiteralConstraint:
 
 
 class TestVariableConstraint:
-    def test_model_validate__required_binding_by_default(self) -> None:
-        constraint = VariableConstraint.model_validate({"name": "_Module0"})
-
-        assert not constraint.optional
-
     @pytest.mark.parametrize("name", ["", "1name", "a-b", "a.b", "in valid", "ñame", "a\nb"])
     def test_model_validate__invalid_binding_name(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError):
-            VariableConstraint.model_validate({"name": name})
+            VariableConstraint.model_validate({"name": name, "optional": False})
 
     @pytest.mark.parametrize("optional", [False, True])
     def test_binding_name__reports_variable_name(self, optional: bool) -> None:
@@ -347,69 +325,9 @@ class TestVariableConstraint:
         assert constraint.comparison_parts(PropertyName(name)) == (name, "variable", "M", accepts_missing)
 
 
-class TestFileStates:
-    def test_init__maps_observed_paths_to_states(self) -> None:
-        present = ProjectPathId("@/present.py")
-        missing = ProjectPathId("@/missing.py")
-        changed = ProjectPathId("@/changed.py")
-        files = FileStates(present_filenames=(present, changed), missing_filenames=iter((missing, changed)))
-
-        assert dict(files) == {present: FileState.present, missing: FileState.missing, changed: FileState.missing}
-        assert len(files) == 3
-        assert files.filenames == frozenset({present, missing, changed})
-        assert files.missing_filenames == frozenset({missing, changed})
-
-    def test_getitem__unobserved_path_raises_key_error(self) -> None:
-        files = FileStates()
-
-        assert len(files) == 0
-        with pytest.raises(KeyError):
-            files[ProjectPathId("@/unobserved.py")]
-
-    @pytest.mark.parametrize("state", list(FileState))
-    def test_for_file__stores_one_observation(self, state: FileState) -> None:
-        filename = ProjectPathId("@/one.py")
-
-        assert dict(FileStates.for_file(filename, state)) == {filename: state}
-
-    def test_merge__keeps_paths_and_prefers_missing_observations(self) -> None:
-        present = ProjectPathId("@/present.py")
-        missing = ProjectPathId("@/missing.py")
-        changed = ProjectPathId("@/changed.py")
-        first = FileStates(present_filenames=(present, changed))
-        second = FileStates(missing_filenames=(missing, changed))
-
-        assert dict(FileStates.merge(iter((first, second)))) == {
-            present: FileState.present,
-            missing: FileState.missing,
-            changed: FileState.missing,
-        }
-
-    def test_intersect__keeps_shared_paths_and_prefers_missing_observations(self) -> None:
-        present = ProjectPathId("@/present.py")
-        changed = ProjectPathId("@/changed.py")
-        first = FileStates(present_filenames=(ProjectPathId("@/first.py"), present, changed))
-        second = FileStates(present_filenames=(present,), missing_filenames=(ProjectPathId("@/second.py"), changed))
-
-        assert dict(first.intersect(second)) == {present: FileState.present, changed: FileState.missing}
-        assert dict(second.intersect(first)) == {present: FileState.present, changed: FileState.missing}
-
-    def test_without__removes_excluded_paths_in_either_state(self) -> None:
-        present = ProjectPathId("@/present.py")
-        missing = ProjectPathId("@/missing.py")
-        excluded_present = ProjectPathId("@/excluded_present.py")
-        excluded_missing = ProjectPathId("@/excluded_missing.py")
-        files = FileStates(
-            present_filenames=(present, excluded_present), missing_filenames=(missing, excluded_missing)
-        )
-        exclusions = iter((frozenset({excluded_present}), frozenset({excluded_missing})))
-
-        assert dict(files.without(exclusions)) == {present: FileState.present, missing: FileState.missing}
-
-
 class TestFilesetPartition:
     def test_init__single_file_with_empty_property_map(self) -> None:
-        files = FileStates.for_file(ProjectPathId("@/README.md"), FileState.present)
+        files = frozenset({ProjectPathId("@/README.md")})
         partition = FilesetPartition(FilesetName("readme"), {}, files=files)
 
         assert partition.properties == {}
@@ -419,14 +337,14 @@ class TestFilesetPartition:
         partition = FilesetPartition(
             fileset=FilesetName("backend"),
             properties={DeclaredPropertyName("kind"): PropertyValue("  code  ")},
-            files=FileStates(present_filenames=(ProjectPathId("@/src/a.py"), ProjectPathId("@/src/b.py"))),
+            files=frozenset({ProjectPathId("@/src/a.py"), ProjectPathId("@/src/b.py")}),
         )
 
         assert partition.properties == {"kind": "  code  "}
 
     def test_init__empty_partition_is_invalid(self) -> None:
         with pytest.raises(errors.EmptyFilesetPartition) as failure:
-            FilesetPartition(FilesetName("readme"), {}, files=FileStates())
+            FilesetPartition(FilesetName("readme"), {}, files=frozenset())
 
         assert failure.value.details == {"fileset": "readme"}
 
@@ -435,7 +353,7 @@ class TestFilesetPartition:
         partition = FilesetPartition(
             FilesetName("source"),
             properties,
-            files=FileStates.for_file(ProjectPathId("@/a.py"), FileState.present),
+            files=frozenset({ProjectPathId("@/a.py")}),
         )
         properties[DeclaredPropertyName("kind")] = PropertyValue("changed")
 
@@ -444,30 +362,20 @@ class TestFilesetPartition:
     def test_eq__compares_fileset_complete_property_map_and_members_by_value(self) -> None:
         fileset = FilesetName("source")
         properties = {DeclaredPropertyName("kind"): PropertyValue("code")}
-        present = (ProjectPathId("@/a.py"), ProjectPathId("@/b.py"))
-        missing = (ProjectPathId("@/future.py"),)
-        files = FileStates(present_filenames=present, missing_filenames=missing)
+        first, second = ProjectPathId("@/a.py"), ProjectPathId("@/b.py")
+        files = frozenset({first, second})
         partition = FilesetPartition(fileset, properties, files=files)
 
-        assert partition == FilesetPartition(
-            fileset,
-            dict(properties),
-            files=FileStates(present_filenames=reversed(present), missing_filenames=missing),
-        )
+        assert partition == FilesetPartition(fileset, dict(properties), files=frozenset({second, first}))
         assert partition != FilesetPartition(FilesetName("other"), properties, files=files)
         assert partition != FilesetPartition(fileset, {}, files=files)
-        assert partition != FilesetPartition(
-            fileset, properties, files=FileStates(present_filenames=present[:1], missing_filenames=missing)
-        )
-        assert partition != FilesetPartition(
-            fileset, properties, files=FileStates(present_filenames=(*present, *missing))
-        )
+        assert partition != FilesetPartition(fileset, properties, files=frozenset({first}))
 
     def test_setattr__fields_are_read_only(self) -> None:
         partition = FilesetPartition(
             FilesetName("source"),
             {},
-            files=FileStates.for_file(ProjectPathId("@/a.py"), FileState.present),
+            files=frozenset({ProjectPathId("@/a.py")}),
         )
 
         with pytest.raises(AttributeError):
@@ -475,4 +383,4 @@ class TestFilesetPartition:
         with pytest.raises(AttributeError):
             setattr(partition, "properties", {DeclaredPropertyName("kind"): PropertyValue("code")})
         with pytest.raises(AttributeError):
-            setattr(partition, "files", FileStates.for_file(ProjectPathId("@/b.py"), FileState.present))
+            setattr(partition, "files", frozenset({ProjectPathId("@/b.py")}))

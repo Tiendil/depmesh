@@ -271,6 +271,7 @@ id = "run_tests_script"
 kind = "donna.lib.run_script"
 on_success = "finish()"
 on_failure = "fix_tests(output=stdout)"
+timeout = 120
 ```
 
 ```bash donna script

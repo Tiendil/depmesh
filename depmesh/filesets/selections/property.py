@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from typing import TYPE_CHECKING
 
 import pydantic
 from llm_tool_cli.core.errors import error_scope
@@ -10,6 +9,7 @@ from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition, agree_matches
+from depmesh.filesets.context import fileset_cache
 from depmesh.filesets.entities import (
     IDENTITY_SELECTOR,
     MISSING,
@@ -20,7 +20,6 @@ from depmesh.filesets.entities import (
     BindingValue,
     FilesetName,
     FilesetPartition,
-    FileStates,
     MissingValue,
     PropertyConstraint,
     PropertyName,
@@ -30,13 +29,9 @@ from depmesh.filesets.entities import (
 )
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 
-if TYPE_CHECKING:
-    from depmesh.filesets.discovery import FilesetDiscovery
-    from depmesh.filesets.matching import FilesetMatcher
-
 
 class PropertySelection(Selection):
-    fileset: FilesetName | None = None
+    fileset: FilesetName | None
     properties: Mapping[PropertyName, PropertyConstraint] = pydantic.Field(min_length=1)
 
     @pydantic.model_validator(mode="after")
@@ -47,19 +42,13 @@ class PropertySelection(Selection):
         return self
 
     def _candidate_filesets(self) -> Iterator[FilesetName]:
-        from depmesh.workspace import workspace
-
         if self.fileset is not None:
             yield self.fileset
             return
 
-        for fileset, definition in workspace.get().catalog.definitions.items():
-            if all(
-                constraint.may_match_template(definition.properties.get(name))
-                for name, constraint in self.properties.items()
-                if name != IDENTITY_SELECTOR
-            ):
-                yield fileset
+        from depmesh.workspace import workspace
+
+        yield from workspace.get().catalog.candidates_for_properties(self.properties)
 
     def _references(self) -> Iterator[FilesetName]:
         if self.fileset is not None:
@@ -67,19 +56,18 @@ class PropertySelection(Selection):
                 yield self.fileset
 
     @unwrap_to_error
-    def discover_matches(
-        self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]
-    ) -> Result[SelectionMatches]:
+    def discover_matches(self, relevant: frozenset[BindingName]) -> Result[SelectionMatches]:
+        cache = fileset_cache.get()
         with error_scope("property selection", environment=True):
             matches: list[SelectionMatches] = []
             for fileset in self._candidate_filesets():
-                members = discovery.discover_fileset(fileset).unwrap()
+                members = cache.discover_fileset(fileset).unwrap()
                 partitions = (match for partition in members for match in self._match_partition(partition, relevant))
                 matches.append(SelectionMatches.from_partitions(partitions))
             combined = SelectionMatches.union(matches).unwrap()
         if self.fileset is not None:
             return Ok(combined)
-        return self._match_missing(discovery.matcher, relevant, combined, combined.missing_filenames)
+        return self._match_missing(relevant, combined, cache.missing_paths(combined.paths))
 
     def _match_partition(
         self, partition: FilesetPartition, relevant: frozenset[BindingName]
@@ -87,7 +75,7 @@ class PropertySelection(Selection):
         # Common properties need one evaluation per partition. Identity constraints need one per file.
         members = partition.files
         file_groups = (
-            ((identity, FileStates.for_file(identity, members[identity])) for identity in sorted(members))
+            ((identity, frozenset((identity,))) for identity in sorted(members))
             if IDENTITY_SELECTOR in self.properties
             else ((min(members), members),)
         )
@@ -100,13 +88,13 @@ class PropertySelection(Selection):
     @unwrap_to_error
     def match(
         self,
-        matcher: FilesetMatcher,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
+        cache = fileset_cache.get()
         matches: list[Bindings] = []
         for fileset in self._candidate_filesets():
-            properties = matcher.resolve_member_properties(fileset, identity).unwrap()
+            properties = cache.resolve_member_properties(fileset, identity).unwrap()
             if properties is not None:
                 bindings = self._match_constraints(identity, properties)
                 if bindings is not None:

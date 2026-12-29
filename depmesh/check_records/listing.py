@@ -1,4 +1,4 @@
-"""Select or delete stored check records without discovering pairs or observing files."""
+"""Select or delete stored check records without discovering pairs or reading digests."""
 
 from collections.abc import Mapping, Sequence, Set
 
@@ -6,10 +6,8 @@ from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
 from depmesh import storage
 from depmesh.check_records.entities import ContextListing, FrontierAction, FrontierListing, ResolvedRecordSelection
-from depmesh.check_records.errors import UnknownRecordSelector
 from depmesh.check_records.frontier import frontier_ids
-from depmesh.check_records.query import resolve_check_selections
-from depmesh.checks import resolve_file_selections
+from depmesh.check_records.query import resolve_check_selections, resolve_file_selections
 from depmesh.checks.entities import (
     PENDING,
     CheckDefinitions,
@@ -30,17 +28,18 @@ from depmesh.checks.entities import (
     RecordSelection,
 )
 from depmesh.domain.entities import RelationId
+from depmesh.filesets.errors import UnknownFilesetArgument
 from depmesh.workspace import workspace
 
 
 @unwrap_to_error
-def _resolve_record_selection(
+def resolve_record_selection(
     *,
     selection: RecordSelection | None,
     check_names: Sequence[CheckName],
     relation_filters: Sequence[RelationId],
 ) -> Result[ResolvedRecordSelection]:
-    """Keep all participants for summaries, even when their file selection matches nothing."""
+    """Resolve one stable selection, retaining checks with no matching files for summaries."""
     selections: Mapping[CheckName, RecordFileSelection]
     if isinstance(selection, ModeName):
         selections = resolve_check_selections(
@@ -52,8 +51,8 @@ def _resolve_record_selection(
         if selection is None:
             return Ok((checks.keys(), None))
         if isinstance(selection, CheckMode):
-            if selection.files not in project.file_selectors:
-                return Err([UnknownRecordSelector(selector=selection.files)])
+            if selection.files is not None and selection.files not in project.catalog.fileset_names:
+                return Err([UnknownFilesetArgument(fileset=selection.files)])
             selections = resolve_file_selections(dict.fromkeys(checks, selection)).unwrap()
         else:
             selections = dict.fromkeys(checks, selection)
@@ -69,13 +68,13 @@ def _resolve_record_selection(
 @unwrap_to_error
 def summarize_records(
     *,
-    selection: RecordSelection | None = None,
-    check_names: Sequence[CheckName] = (),
-    relation_filters: Sequence[RelationId] = (),
-    filters: RecordFilters = RecordFilters(),
+    selection: RecordSelection | None,
+    check_names: Sequence[CheckName],
+    relation_filters: Sequence[RelationId],
+    filters: RecordFilters,
 ) -> Result[RecordCounts]:
     """Count current matches in check declaration order, including checks with no matches."""
-    checks, selections = _resolve_record_selection(
+    checks, selections = resolve_record_selection(
         selection=selection, check_names=check_names, relation_filters=relation_filters
     ).unwrap()
     counts: RecordCounts = {}
@@ -88,24 +87,25 @@ def summarize_records(
 @unwrap_to_error
 def query_records(  # noqa: CFQ002 - Keep query options separate from shared record filters.
     *,
-    selection: RecordSelection | None = None,
-    check_names: Sequence[CheckName] = (),
-    relation_filters: Sequence[RelationId] = (),
-    filters: RecordFilters = RecordFilters(),
-    scope: RecordQueryScope = RecordQueryScope.current,
-    fields: tuple[RecordField, ...] | None = None,
-    order_by: tuple[RecordField, ...] | None = None,
-    limit: RecordLimit | None = None,
+    selection: RecordSelection | None,
+    check_names: Sequence[CheckName],
+    relation_filters: Sequence[RelationId],
+    filters: RecordFilters,
+    scope: RecordQueryScope,
+    fields: tuple[RecordField, ...] | None,
+    order_by: tuple[RecordField, ...] | None,
+    limit: RecordLimit | None,
 ) -> Result[list[RecordDetails]]:
     """Return ordered matches with reports when needed for ordering or the requested fields.
 
-    Omitting fields requests full records. Otherwise only selected fields are guaranteed for output.
+    Passing None for fields requests full records. Otherwise only selected fields are guaranteed for output.
     """
     frontier = scope == RecordQueryScope.frontier
+    resolved = resolve_record_selection(
+        selection=selection, check_names=check_names, relation_filters=relation_filters
+    ).unwrap()
     records = _select_records(
-        selection=selection,
-        check_names=check_names,
-        relation_filters=relation_filters,
+        selection=resolved,
         filters=filters,
         obsolete=scope == RecordQueryScope.obsolete,
         storage_limit=None if frontier or order_by else limit,
@@ -142,21 +142,15 @@ def query_records(  # noqa: CFQ002 - Keep query options separate from shared rec
 @unwrap_to_error
 def processing_frontier(
     *,
-    selection: RecordSelection | None = None,
-    check_names: Sequence[CheckName] = (),
-    relation_filters: Sequence[RelationId] = (),
-    stop_on: Set[CheckStatus] = frozenset(),
+    selection: ResolvedRecordSelection,
+    stop_on: Set[CheckStatus],
 ) -> Result[FrontierListing]:
     """Return the ordered frontier of unfinished records and exact stop matches without running processors.
 
     A stop takes priority over processing for that record. Manual records still block their dependents.
     """
     records = _select_records(
-        selection=selection,
-        check_names=check_names,
-        relation_filters=relation_filters,
-        filters=RecordFilters(),
-        storage_limit=None,
+        selection=selection, filters=RecordFilters(), storage_limit=None, obsolete=False
     ).unwrap()
     checks = workspace.get().checks
     unresolved = [
@@ -204,20 +198,15 @@ def _with_reports(records: list[RecordDetails]) -> Result[list[RecordDetails]]:
     )
 
 
-@unwrap_to_error
 def _select_records(
     *,
-    selection: RecordSelection | None,
-    check_names: Sequence[CheckName],
-    relation_filters: Sequence[RelationId],
+    selection: ResolvedRecordSelection,
     filters: RecordFilters,
     storage_limit: RecordLimit | None,
-    obsolete: bool = False,
+    obsolete: bool,
 ) -> Result[list[RecordDetails]]:
     """Select matching records in storage order, limiting the read only when safe."""
-    checks, selections = _resolve_record_selection(
-        selection=selection, check_names=check_names, relation_filters=relation_filters
-    ).unwrap()
+    checks, selections = selection
     if not checks:
         return Ok([])
 
@@ -235,14 +224,14 @@ def _select_records(
 @unwrap_to_error
 def delete_records(
     *,
-    selection: RecordSelection | None = None,
-    check_names: Sequence[CheckName] = (),
-    relation_filters: Sequence[RelationId] = (),
-    filters: RecordFilters = RecordFilters(),
-    obsolete: bool = False,
+    selection: RecordSelection | None,
+    check_names: Sequence[CheckName],
+    relation_filters: Sequence[RelationId],
+    filters: RecordFilters,
+    obsolete: bool,
 ) -> Result[RecordCount]:
     """Remove exactly the visible matches, treating record IDs as ordinary filters."""
-    checks, selections = _resolve_record_selection(
+    checks, selections = resolve_record_selection(
         selection=selection, check_names=check_names, relation_filters=relation_filters
     ).unwrap()
     if not checks:

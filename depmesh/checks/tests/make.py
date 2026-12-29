@@ -1,6 +1,4 @@
-from collections.abc import Mapping
-
-from depmesh.checks.entities import CheckDefinition, CheckDescription, CheckMode, CheckName, ModeName
+from depmesh.checks.entities import CheckDefinition
 from depmesh.domain.entities import RelationId
 
 STATUS_FIELDS = {
@@ -9,20 +7,6 @@ STATUS_FIELDS = {
 }
 
 
-def make_check(
-    *,
-    relation: RelationId,
-    description: CheckDescription | None = None,
-    prerequisites: tuple[CheckName, ...] = (),
-    modes: Mapping[ModeName, CheckMode] | None = None,
-) -> CheckDefinition:
+def make_check(*, relation: RelationId) -> CheckDefinition:
     """Make a manual check for tests of relation, prerequisite and mode selection."""
-    return CheckDefinition.model_validate(
-        {
-            "relation": relation,
-            "description": description,
-            "prerequisites": prerequisites,
-            "modes": modes if modes is not None else {},
-            **STATUS_FIELDS,
-        }
-    )
+    return CheckDefinition.model_validate({"relation": relation, **STATUS_FIELDS})

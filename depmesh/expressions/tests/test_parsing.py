@@ -66,10 +66,9 @@ class TestParseSelection:
             ("docs", make.reference("docs")),
             ("glob", make.reference("glob")),
             ("exact", make.reference("exact")),
-            ('"-docs"', make.reference("-docs")),
             ("  spec.Doc-1 \n", make.reference("spec.Doc-1")),
-            ('" name | another "', make.reference(" name | another ")),
-            ('"*"', make.reference("*")),
+            ('"spec.Doc-1"', make.reference("spec.Doc-1")),
+            (r'"_docs\u002eold\u002d"', make.reference("_docs.old-")),
             ('"@/docs/notes (1).md "', make.exact("@/docs/notes (1).md ")),
             ("@/docs/./misc/../note-1.md", make.exact("@/docs/note-1.md")),
             ("@/src/*.py", make.glob("@/src/*.py")),
@@ -96,10 +95,10 @@ class TestParseSelection:
 
     def test_scoped_bindings_and_literals(self) -> None:
         result = parse_selection(
-            '"some files"[identity=$P, module=$M?, kind in ["module", "cli", missing], label="$M"]'
+            '"some.files-1"[identity=$P, module=$M?, kind in ["module", "cli", missing], label="$M"]'
         )
         assert result == make.select(
-            "some files",
+            "some.files-1",
             identity=make.variable("P"),
             module=make.variable("M", optional=True),
             kind=make.literal("module", "cli", MISSING),
@@ -205,6 +204,26 @@ class TestParseSelection:
         with pytest.raises(pydantic.ValidationError, match=f"line 1, column 9: {reason}"):
             pydantic.TypeAdapter(SelectionInput).validate_python(text)
 
+    @pytest.mark.parametrize(
+        ("operand", "name"),
+        [
+            ("2_docs", "2_docs"),
+            (".docs[kind=$K]", ".docs"),
+            ("docsΔ", "docsΔ"),
+            ('"-docs"', "-docs"),
+            ('" name | another "', " name | another "),
+            ('"some files"[kind=$K]', "some files"),
+            ('"*"', "*"),
+            (r'"docs\u0020old"', "docs old"),
+        ],
+    )
+    def test_invalid_fileset_reports_decoded_name_and_start_position(self, operand: str, name: str) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            pydantic.TypeAdapter(SelectionInput).validate_python(f"other |\n  {operand}")
+
+        (error,) = caught.value.errors()
+        assert f"line 2, column 3: Invalid FilesetName {name!r}" in error["msg"]
+
     @pytest.mark.parametrize("name", ["2_kind", "file:kind", "file.kind", "file-kind"])
     def test_invalid_property_reports_full_name_and_start_position(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
@@ -243,10 +262,10 @@ class TestParseRuleExpression:
     def test_empty_union_is_a_selection(self) -> None:
         assert parse_rule_expression("[]=>[]") == (make.union(), make.union())
 
-    def test_arrows_inside_quoted_names(self) -> None:
-        assert parse_rule_expression(r'"a\"=>b"=>"c=>d"') == (
-            make.reference('a"=>b'),
-            make.reference("c=>d"),
+    def test_quoted_filesets_next_to_arrow(self) -> None:
+        assert parse_rule_expression(r'"a-b"=>"c.d"') == (
+            make.reference("a-b"),
+            make.reference("c.d"),
         )
 
     def test_arrows_inside_literal_constraints(self) -> None:
@@ -260,7 +279,7 @@ class TestParseRuleExpression:
         [
             ("a", 2),
             ("a = > b", 3),
-            ('"a=>b"', 7),
+            ('"a-b"', 6),
             ('a[kind="=>"]', 13),
             ("a=>b=>c", 5),
             ("a => b => c", 8),
@@ -285,6 +304,8 @@ class TestParseRuleExpression:
             ("a => b c", "target", "line 1, column 8"),
             ("a =>\n  b & )", "target", "line 2, column 7"),
             ("a => b | b", "target", "line 1, column 6"),
+            ('"a=>b" => b', "source", "line 1, column 1"),
+            ('a =>\n  "2.Δ"', "target", "line 2, column 3"),
         ],
     )
     def test_endpoint_error_in_full_expression(self, text: str, endpoint: str, location: str) -> None:

@@ -4,6 +4,7 @@ import pydantic
 import pytest
 
 from depmesh.discovery.entities import QueryResult, Relation, Rule, RuleExpressionText
+from depmesh.discovery.tests.make import make_relation
 from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
 from depmesh.filesets.tests.make import reference
 
@@ -36,28 +37,26 @@ class TestRule:
 
 class TestRelation:
     def test_model_validate__preserves_distinct_case_in_direction_ids(self) -> None:
-        relation = Relation(id=RelationId("Tests_By2"), reverse_id=RelationId("tests_By2"))
+        relation = make_relation("Tests_By2", "tests_By2")
 
         assert relation.id == "Tests_By2"
         assert relation.reverse_id == "tests_By2"
 
     @pytest.mark.parametrize("field", ["id", "reverse_id"])
     def test_model_validate__rejects_padded_direction_id(self, field: str) -> None:
-        data = {"id": "tested_by", "reverse_id": "tests"}
+        data = make_relation().model_dump()
         data[field] = f" {data[field]} "
 
         with pytest.raises(pydantic.ValidationError):
             Relation.model_validate(data)
 
-    def test_model_validate__requires_both_direction_ids(self) -> None:
+    @pytest.mark.parametrize("field", ["id", "reverse_id"])
+    def test_model_validate__requires_both_direction_ids(self, field: str) -> None:
+        data = make_relation().model_dump()
+        del data[field]
+
         with pytest.raises(pydantic.ValidationError):
-            Relation.model_validate({"id": "tested_by"})
-
-    def test_model_validate__allows_omitted_descriptions(self) -> None:
-        relation = Relation(id=RelationId("tested_by"), reverse_id=RelationId("tests"))
-
-        assert relation.description is None
-        assert relation.reverse_description is None
+            Relation.model_validate(data)
 
     def test_model_validate__accepts_independent_nonempty_descriptions(self) -> None:
         relation = Relation.model_validate(
@@ -66,6 +65,7 @@ class TestRelation:
                 "reverse_id": "tests",
                 "description": " Tests that verify the artifact.",
                 "reverse_description": "Artifacts verified by the test. ",
+                "rules": (),
             }
         )
 
@@ -74,7 +74,7 @@ class TestRelation:
 
     @pytest.mark.parametrize("field", ["description", "reverse_description"])
     def test_model_validate__rejects_empty_description(self, field: str) -> None:
-        data = {"id": "tested_by", "reverse_id": "tests"}
+        data = make_relation().model_dump()
         data[field] = ""
 
         with pytest.raises(pydantic.ValidationError):

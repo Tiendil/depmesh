@@ -1,42 +1,35 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 import pydantic
 import pytest
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets import (
-    Bindings,
+    CommandSelection,
     DifferenceSelection,
     ExactPathSelection,
     FilesetCatalog,
     FilesetDefinition,
-    FilesetDiscovery,
-    FilesetMatcher,
     FilesetSelection,
+    FilesetSource,
+    GitSelection,
     IntersectionSelection,
     PropertySelection,
     PropertyTemplate,
-    SelectionMatches,
     UnionSelection,
 )
 from depmesh.filesets.entities import (
+    IDENTITY_SELECTOR,
     MISSING,
     BindingName,
     FilesetName,
+    GitRevision,
     LiteralConstraint,
     PropertyName,
     PropertyValue,
     VariableConstraint,
 )
-from depmesh.filesets.tests.make import (
-    define,
-    glob,
-    make_bindings,
-    make_files,
-    make_selection_partition,
-)
+from depmesh.filesets.tests.make import define, exact, glob, literal, make_catalog, select, variable
 
 
 class TestFilesetDefinition:
@@ -53,41 +46,9 @@ class TestFilesetDefinition:
         assert definition.relevant_binding_names() == frozenset({BindingName("A"), BindingName("B")})
 
     def test_relevant_binding_names__no_referenced_names(self) -> None:
-        definition = FilesetDefinition(selection=glob("@/{*unused}.py"))
+        definition = FilesetDefinition(selection=glob("@/{*unused}.py"), properties={})
 
         assert definition.relevant_binding_names() == frozenset()
-
-    @pytest.mark.parametrize(
-        ("properties", "expected"),
-        [({"package": "{package}"}, make_bindings(package="")), ({}, Bindings())],
-    )
-    def test_match__projects_property_bindings_without_rendering(
-        self, properties: dict[str, str], expected: Bindings
-    ) -> None:
-        definition = define(glob("@/src/{**package}/{*module}.py"), **properties)
-        matcher = FilesetMatcher()
-
-        assert definition.match(matcher, ProjectPathId("@/src/api.py")).unwrap() == expected
-        assert definition.match(matcher, ProjectPathId("@/other.py")).unwrap() is None
-
-    @pytest.mark.usefixtures("project_settings")
-    def test_discover_matches__groups_property_bindings_without_rendering(self, tmp_path: Path) -> None:
-        definition = define(glob("@/src/{**package}/{*module}.py"), package="{package}")
-        discovery = FilesetDiscovery()
-
-        assert definition.discover_matches(discovery).unwrap() == SelectionMatches()
-
-        make_files(tmp_path, "src/api.py", "src/core/one.py", "src/core/two.py", "other.py")
-
-        assert definition.discover_matches(discovery).unwrap().partitions == (
-            make_selection_partition("@/src/api.py", package=""),
-            make_selection_partition("@/src/core/one.py", "@/src/core/two.py", package="core"),
-        )
-
-    def test_model_validate__empty_property_definitions_by_default(self) -> None:
-        selection = ExactPathSelection(path=ProjectPathId("@/future.py"))
-
-        assert FilesetDefinition.model_validate({"selection": selection}).properties == {}
 
     def test_model_validate__template_text_is_not_trimmed(self) -> None:
         definition = FilesetDefinition.model_validate(
@@ -95,6 +56,30 @@ class TestFilesetDefinition:
         )
 
         assert definition.properties == {PropertyName("kind"): PropertyTemplate("  literal  ")}
+
+    @pytest.mark.parametrize(
+        "selection",
+        [
+            CommandSelection(command=("list-files",)),
+            GitSelection.diff(GitRevision("HEAD"), staged=False),
+            GitSelection.diff(GitRevision("HEAD"), staged=True),
+            GitSelection.untracked(),
+            FilesetSelection(fileset=FilesetName("changes")),
+        ],
+    )
+    def test_model_validate__preserves_sources_and_references_after_dump(
+        self, selection: FilesetSource | FilesetSelection
+    ) -> None:
+        definition = FilesetDefinition(selection=selection, properties={})
+
+        assert FilesetDefinition.model_validate(definition.model_dump()) == definition
+        assert FilesetDefinition.from_json(definition.to_json()) == definition
+
+    def test_model_validate__rejects_external_sources_inside_expressions(self) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            FilesetDefinition.model_validate(
+                {"selection": {"alternatives": [{"command": ["list-files"]}]}, "properties": {}}
+            )
 
     def test_from_json__preserves_recursive_selection_variants(self) -> None:
         definition = FilesetDefinition(
@@ -113,7 +98,7 @@ class TestFilesetDefinition:
                                 PropertyName("kind"): LiteralConstraint(
                                     values=frozenset({MISSING, PropertyValue("code")})
                                 ),
-                                PropertyName("module"): VariableConstraint(name=BindingName("M")),
+                                PropertyName("module"): VariableConstraint(name=BindingName("M"), optional=False),
                             },
                         ),
                     )
@@ -127,11 +112,72 @@ class TestFilesetDefinition:
 
 
 class TestFilesetCatalog:
-    def test_model_validate__empty_catalog_by_default(self) -> None:
-        assert FilesetCatalog.model_validate({}).definitions == {}
+    def test_validation_context__shares_catalog_names_between_fileset_and_rule_contexts(self) -> None:
+        catalog = make_catalog(
+            code=define(exact("@/api.py"), kind="code"),
+            docs=define(exact("@/guide.md"), kind="guide", topic="api"),
+        )
+
+        fileset = catalog.validation_context(in_fileset=True)
+        rule = catalog.validation_context(in_fileset=False)
+
+        assert fileset.in_fileset
+        assert not rule.in_fileset
+        assert fileset.fileset_names is rule.fileset_names is catalog.fileset_names
+        assert fileset.property_names is rule.property_names is catalog.property_names
+        assert catalog.fileset_names == frozenset({FilesetName("code"), FilesetName("docs")})
+        assert catalog.property_names == frozenset({IDENTITY_SELECTOR, PropertyName("kind"), PropertyName("topic")})
+
+    @pytest.mark.parametrize("deep", [False, True])
+    def test_model_copy__preserves_names_without_changing_definitions(self, deep: bool) -> None:
+        catalog = make_catalog(code=define(exact("@/api.py"), kind="code"))
+        original = catalog.validation_context(in_fileset=True)
+
+        copied = catalog.model_copy(deep=deep)
+
+        assert copied.validation_context(in_fileset=True) == original
+
+    def test_replace__rebuilds_cached_names_after_changing_definitions(self) -> None:
+        catalog = make_catalog(code=define(exact("@/api.py"), kind="code"))
+        original = catalog.validation_context(in_fileset=True)
+
+        empty = catalog.replace(definitions={})
+
+        assert empty.fileset_names == frozenset()
+        assert empty.property_names == frozenset({IDENTITY_SELECTOR})
+        assert catalog.validation_context(in_fileset=True) == original
+
+    @pytest.mark.parametrize(
+        ("selection", "expected"),
+        [
+            (select(None, identity=variable("P")), ("plain", "module", "kind", "both", "empty")),
+            (select(None, module=variable("M")), ("module", "both", "empty")),
+            (select(None, kind=literal("code"), module=variable("M")), ()),
+            (select(None, kind=literal("test"), module=literal("api")), ("both",)),
+            (select(None, kind=literal("test"), module=literal("other")), ()),
+            (select(None, kind=literal("code", "test"), module=variable("M")), ("both",)),
+            (select(None, kind=literal("code", MISSING), module=variable("M")), ("module", "empty")),
+            (
+                select(None, kind=literal(MISSING), module=variable("M", optional=True), identity=variable("P")),
+                ("plain", "module", "empty"),
+            ),
+        ],
+    )
+    def test_candidates_for_properties__filters_by_required_properties_and_constant_values(
+        self, selection: PropertySelection, expected: tuple[str, ...]
+    ) -> None:
+        catalog = make_catalog(
+            plain=define(exact("@/plain.py")),
+            module=define(exact("@/module.py"), module="api"),
+            kind=define(exact("@/kind.py"), kind="code"),
+            both=define(exact("@/both.py"), module="api", kind="test"),
+            empty=define(exact("@/empty.py"), module="", kind=""),
+        )
+
+        assert tuple(catalog.candidates_for_properties(selection.properties)) == expected
 
     def test_model_validate__names_are_case_sensitive(self) -> None:
-        definition = FilesetDefinition(selection=ExactPathSelection(path=ProjectPathId("@/README.md")))
+        definition = FilesetDefinition(selection=ExactPathSelection(path=ProjectPathId("@/README.md")), properties={})
         definitions = {
             FilesetName("spec.Readme"): definition,
             FilesetName("spec.readme"): definition,
@@ -153,4 +199,6 @@ class TestFilesetCatalog:
     @pytest.mark.parametrize("name", ["", "@/README.md"])
     def test_model_validate__invalid_definition_name(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError):
-            FilesetCatalog.model_validate({"definitions": {name: {"selection": {"path": "@/README.md"}}}})
+            FilesetCatalog.model_validate(
+                {"definitions": {name: {"selection": {"path": "@/README.md"}, "properties": {}}}}
+            )

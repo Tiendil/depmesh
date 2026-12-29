@@ -57,7 +57,7 @@ print(f"check: {check}\ncontext: {mode}\ncache directory: {cache}", flush=True)
 if subprocess.run([*checks, "scan", *scope]).returncode:
     sys.exit(1)
 
-selection = ["--selector", "changed_targets", "--match", "target"] if mode == "incremental" else []
+selection = ["--fileset", "changed_targets", "--match", "target"] if mode == "incremental" else []
 result = subprocess.run(
     [*checks, "process", *scope, *selection, "--jobs", jobs, "--launch-window", "5m", "--stop-on", "inconsistent"],
     stdout=subprocess.PIPE, encoding="utf-8",

@@ -17,13 +17,18 @@ RelationDescription = Annotated[
 ]
 
 
+class FilesetName(Identifier):
+    __slots__ = ()
+    extra_chars = ".-"
+
+
 class RelationId(Identifier):
     __slots__ = ()
 
 
 class RelationDirection(BaseEntity):
     id: RelationId
-    description: RelationDescription | None = None
+    description: RelationDescription | None
 
 
 class FileState(StrEnum):

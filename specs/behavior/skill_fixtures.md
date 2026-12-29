@@ -36,9 +36,9 @@ Usage MUST describe:
 
 - command invocation/output and protocols.
 - canonical and reverse relation queries.
-- listing filesets and inspecting artifact memberships.
+- listing filesets, enumerating members and inspecting artifact memberships, including which commands can run external sources.
 - scanning check pairs by mode, check name, and relation, including how to interpret the per-check counts and totals.
-- when a scan runs file selectors, queues work and reuses results without running checkers.
+- when a scan evaluates filesets, queues work and reuses results without running checkers.
 - how to [process current records](./cli.md#process-check-records) from earlier scans, limit work and stop on a stored status.
 - how `--jobs` limits concurrent batches, when newly eligible records can start and how work bounds apply to active batches.
 - how `--launch-window` limits new batches, when it starts and how to resume work after it expires.
@@ -51,7 +51,7 @@ Usage MUST describe:
 - how to summarize current records across scans, narrow the counts with record filters and interpret zero counts.
 - how to query current records across scans, apply an explicit mode, and request a limited batch in queue order.
 - how to [select and order query fields](./cli.md#query-fields), including how to order by an omitted field and interpret a limited result in each protocol.
-- how to [select stored records directly](./cli.md#direct-file-selection) by paths, directory, named selector or standard input and choose a policy for canonical endpoints.
+- how to [select stored records directly](./cli.md#direct-file-selection) by paths, directory, named fileset or standard input and choose a policy for canonical endpoints.
 - which base directory applies to each input, how missing paths and empty file lists affect matches, and when standard input can supply a report.
 - how to request the [frontier](./check_records.md#frontier), choose which records count as unresolved and interpret dependencies through nonmatching records.
 - how a caller can record a configured result for a pair with a missing file and how the status filter affects the next frontier.
@@ -81,7 +81,7 @@ Configuration MUST describe `depmesh.toml`, the configuration root, and the [cur
 It MUST explain the following.
 
 - Paired relation IDs and rules with shared variables.
-- How to declare file selector commands, the reserved name `all`, and what Depmesh validates without running them.
+- How to declare and compose [command and Git filesets](./config.md#fileset-sources), which paths they supply and when Depmesh runs them.
 - Named check definitions and their choice of relation direction.
 - The project-wide [retention period](./config.md#obsolete-pending-retention), its default, duration syntax and effect on late results.
 - How to describe statuses in declaration order, list final statuses and distinguish `pending` from results that need further assessment.
@@ -92,7 +92,7 @@ It MUST explain the following.
 - How to set a timeout per batch for either external processor and exchange [command processor](./processing.md#command-processors) input and decisions, including report handling.
 - How to configure [`codex_cli` processors](./processing.md#codex-processors) for assessment and independent review, including execution requirements, prompt context, model and reasoning settings, schema enforcement and report handling.
 - How to name prerequisite checks and when a prerequisite declares precedence between assessments.
-- How to define modes for a check, select files, and declare a `default` mode.
+- How to define modes for a check, select a fileset or leave selection unrestricted, and declare a `default` mode.
 - When a check provides an implicit `default` mode.
 - How each mode policy refers to the canonical rule endpoints in either relation direction.
 - How to try a configured mode with [`checks scan`](./cli.md#scan-check-pairs).

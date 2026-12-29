@@ -32,9 +32,9 @@ class Relation(BaseEntity):
 
     id: RelationId
     reverse_id: RelationId
-    description: RelationDescription | None = None
-    reverse_description: RelationDescription | None = None
-    rules: tuple[Rule, ...] = ()
+    description: RelationDescription | None
+    reverse_description: RelationDescription | None
+    rules: tuple[Rule, ...]
 
 
 class RelationPair(NamedTuple):

@@ -2,13 +2,15 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import click
 import pytest
 import typer
+from click.testing import CliRunner
 from llm_tool_cli.core.entities import Identifier
 
 from depmesh.checks.entities import CheckName, ModeName
-from depmesh.cli.entities import _parse_artifact, _parse_duration, _parse_identifier, _parse_status
-from depmesh.domain.entities import ArtifactId, RelationId
+from depmesh.cli.entities import _parse_artifact, _parse_duration, _parse_identifier, _parse_status, fileset_name
+from depmesh.domain.entities import ArtifactId, FilesetName, RelationId
 
 
 class TestParseArtifact:
@@ -49,14 +51,15 @@ class TestParseDuration:
             _parse_duration(value)
 
 
-@pytest.mark.parametrize("kind", [RelationId, CheckName, ModeName])
 class TestParseIdentifier:
+    @pytest.mark.parametrize("kind", [RelationId, CheckName, ModeName])
     def test_returns_the_requested_identifier(self, kind: type[Identifier]) -> None:
         value = _parse_identifier(kind, "Tests_By2")
 
         assert isinstance(value, kind)
         assert value == "Tests_By2"
 
+    @pytest.mark.parametrize("kind", [RelationId, CheckName, ModeName])
     @pytest.mark.parametrize("value", ["2_tests", " \ttested_by\n ", "tests.by", "tests-by"])
     def test_reports_validation_message_for_malformed_id(self, kind: type[Identifier], value: str) -> None:
         with pytest.raises(typer.BadParameter) as failure:
@@ -65,3 +68,24 @@ class TestParseIdentifier:
         assert f"Invalid {kind.__name__} {value!r}" in failure.value.message
         assert "Start with an ASCII letter or underscore" in failure.value.message
         assert "`_`" in failure.value.message
+
+
+class TestFilesetName:
+    def test_preserves_case_dots_and_hyphens(self) -> None:
+        name = fileset_name("Tests.v-2")
+
+        assert isinstance(name, FilesetName)
+        assert name == "Tests.v-2"
+
+    @pytest.mark.parametrize("value", ["", "2.tests", " name ", "Δ", "@/source"])
+    def test_rejects_malformed_fileset_names(self, value: str) -> None:
+        with pytest.raises(typer.BadParameter) as failure:
+            fileset_name(value)
+
+        assert f"Invalid FilesetName {value!r}" in failure.value.message
+
+    def test_members_help_identifies_the_argument_type(self, cli: click.Command) -> None:
+        result = CliRunner().invoke(cli, ["filesets", "members", "--help"])
+
+        assert result.exit_code == 0
+        assert "FILESET_NAME" in result.stdout

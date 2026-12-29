@@ -35,7 +35,7 @@ Both a missing target and an existing image receive the action `process` for pen
 The processor can assess whether the image is required or whether it meets a design specification.
 
 Selection MUST leave records, reports and queue order unchanged.
-It MUST NOT scan files or run processors.
+It MUST NOT scan pairs, read file digests or run processors.
 If selection or a storage read fails, Depmesh MUST propagate the failure without returning partial results.
 
 **Example:** In the canonical direction, `(a, b)` awaits a manual decision and `(b, c)` is pending.
@@ -65,7 +65,7 @@ It MUST let all active batches finish and apply the [normal result and failure r
 If no operation failed, it MUST use the frontier after the last commit to report the outcome.
 
 **Example:** A full scan records the chain `(a, b)`, `(b, c)`, `(c, d)` and an independent pair `(x, y)`.
-For processing, a [file selector](./config.md#file-selectors) lists only changed targets `b`, `d` and `y`.
+For processing, a [fileset](./config.md#filesets) contains only changed targets `b`, `d` and `y`.
 With two slots, `(a, b)` and `(x, y)` start in separate batches.
 The unselected pair `(b, c)` still carries precedence from `(a, b)` to `(c, d)`.
 If `(a, b)` becomes final without a stop while the launch window is open, `(c, d)` can start while `(x, y)` is still active.
@@ -175,8 +175,8 @@ If a third-party module raises an exception during its batch operation, Depmesh 
 The [check context](./check_records.md#check-contexts) selects the records available for processing.
 Depmesh MUST NOT interpret the context name as assessment instructions or add it to external processor inputs.
 
-**Example:** A project stores records in the `incremental` context and uses a file selector to list targets that differ from `main`.
-Changing the context selects a different set of records without changing the selector or the assessment criteria.
+**Example:** A project stores records in the `incremental` context and uses a fileset to select targets that differ from `main`.
+Changing the context selects a different set of records without changing the fileset or the assessment criteria.
 
 For both `command` and `codex_cli`, Depmesh MUST run the executable directly once per batch in the configuration root.
 If the process cannot start, Depmesh MUST report `processor_start_failed` with the reason.

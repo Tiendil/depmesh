@@ -14,3 +14,6 @@ services:
       - ${PWD}:/repository
       # Uncomment with the local uv source to expose shared-library edits live.
       # - ../llm-tool-cli:/llm-tool-cli:ro
+
+    tmpfs:
+      - /tmp:exec,mode=1777,size=256m

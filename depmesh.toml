@@ -1,6 +1,7 @@
 version = 3
 
 [filesets]
+changed_targets = { git = "diff", revision = "main" }
 application_python = "@/depmesh/**/*.py"
 application_tests = "@/depmesh/**/tests/**/*.py | @/depmesh/**/conftest.py"
 production_python = "application_python - application_tests"
@@ -22,6 +23,7 @@ starter_config = "@/depmesh/workspace/fixtures/*.toml"
 skill_fixtures = "@/depmesh/skills/fixtures/*.md"
 checks_python = "@/depmesh/checks/**/*.py"
 check_records_python = "@/depmesh/check_records/**/*.py"
+command_python = "@/depmesh/core/commands.py | @/depmesh/core/tests/test_commands.py"
 processing_python = "@/depmesh/processing/**/*.py | @/depmesh/lib/**/*.py"
 storage_python = "@/depmesh/storage/**/*.py"
 cli_tests = "@/depmesh/cli/tests/**/*.py"
@@ -148,10 +150,10 @@ rules = [
   "application_specs => application_python",
   "spec.architecture.storage => storage_python | check_records_python",
   "spec.behavior.check_records => storage_python | check_records_python | processing_python | runtime_python | skill_fixtures | cli_tests",
-  "spec.behavior.processing => check_records_python | processing_python | runtime_python | skill_fixtures | cli_tests",
+  "spec.behavior.processing => check_records_python | processing_python | command_python | runtime_python | skill_fixtures | cli_tests",
   "spec.behavior.cli => cli_artifacts",
   "spec.behavior.skill_fixtures => skill_fixtures",
-  "spec.behavior.config => configuration_scope | checks_python | check_records_python | processing_python | storage_python",
+  "spec.behavior.config => configuration_scope | checks_python | check_records_python | command_python | processing_python | storage_python",
   "spec.behavior.expressions => expression_scope",
   "spec.architecture.modules_roles => module_layout_metadata",
   "spec.documentation.readme => readme",
@@ -166,9 +168,6 @@ reverse_description = "Source files used to generate this artifact. Regenerate i
 rules = [
   "donna_workflows | harness_inputs => agent_instructions",
 ]
-
-[file_selectors]
-changed_targets = ["git", "diff", "--name-only", "--diff-filter=ACDMR", "main", "--"]
 
 [checks.incremental_consistency]
 relation = "governs"

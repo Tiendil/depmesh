@@ -68,9 +68,7 @@ def _catalog_ids(words: Collection[str] | None) -> str | None:
 
 
 @unwrap_to_error
-def known_pairs(
-    check: CheckName, *, paths: Collection[ProjectPathId] | None = None
-) -> Result[frozenset[RelationPair]]:
+def known_pairs(check: CheckName, *, paths: Collection[ProjectPathId] | None) -> Result[frozenset[RelationPair]]:
     """Return distinct current and obsolete pairs, optionally touching the given paths."""
     db = get_database().unwrap()
     try:
@@ -96,7 +94,7 @@ def known_pairs(
 
 
 def current_records(
-    checks: Collection[CheckName], *, paths: Collection[ProjectPathId] | None = None
+    checks: Collection[CheckName], *, paths: Collection[ProjectPathId] | None
 ) -> Result[dict[RecordIdentity, StoredRecord]]:
     """Read current records for the supplied checks, optionally touching the given paths."""
     return _read_current_records(checks, None if paths is None else dict.fromkeys(paths))
@@ -238,8 +236,8 @@ def _matching_records(
 def current_record_counts(
     checks: Collection[CheckName],
     *,
-    filters: RecordFilters = RecordFilters(),
-    selections: Mapping[CheckName, RecordFileSelection] | None = None,
+    filters: RecordFilters,
+    selections: Mapping[CheckName, RecordFileSelection] | None,
 ) -> Result[RecordCounts]:
     """Count matching current records by check and stored status, omitting empty groups."""
     db = get_database().unwrap()
@@ -266,10 +264,10 @@ def current_record_counts(
 def record_details(
     checks: Collection[CheckName],
     *,
-    filters: RecordFilters = RecordFilters(),
-    selections: Mapping[CheckName, RecordFileSelection] | None = None,
-    obsolete: bool = False,
-    limit: RecordLimit | None = None,
+    filters: RecordFilters,
+    selections: Mapping[CheckName, RecordFileSelection] | None,
+    obsolete: bool,
+    limit: RecordLimit | None,
 ) -> Result[list[RecordDetails]]:
     """Order by queue entry time for queued work or last update otherwise, then by ID. Omit reports."""
     db = get_database().unwrap()
@@ -505,9 +503,9 @@ def _delete_obsolete_pending(db: Database, checks: Collection[CheckName], cutoff
 def delete_records(
     checks: Collection[CheckName],
     *,
-    filters: RecordFilters = RecordFilters(),
-    selections: Mapping[CheckName, RecordFileSelection] | None = None,
-    obsolete: bool = False,
+    filters: RecordFilters,
+    selections: Mapping[CheckName, RecordFileSelection] | None,
+    obsolete: bool,
 ) -> Result[RecordCount]:
     """Delete the matching versions and let their mappings and reports cascade."""
 

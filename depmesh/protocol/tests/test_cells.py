@@ -43,7 +43,7 @@ from depmesh.protocol.cells import (
     CheckSummaryCell,
     ContextCell,
     DependenciesCell,
-    FilesetCell,
+    FilesetMembersCell,
     FilesetMembershipsCell,
     _display_detail,
     _display_name,
@@ -52,15 +52,16 @@ from depmesh.protocol.cells import (
     check_delete_cell,
     check_mark_cell,
     context_delete_cell,
+    fileset_cell,
     relation_cells,
 )
 
 
-def dependency(relation: str, artifact: str, state: FileState = FileState.present) -> Dependency:
+def dependency(relation: str, artifact: str, state: FileState) -> Dependency:
     return Dependency(relation=RelationId(relation), artifact=ArtifactId(artifact), state=state)
 
 
-def direction(id_: str, description: str | None = None) -> RelationDirection:
+def direction(id_: str, description: str | None) -> RelationDirection:
     return RelationDirection(
         id=RelationId(id_),
         description=RelationDescription(description) if description is not None else None,
@@ -80,13 +81,13 @@ def render_one(cell: LogicCell, protocol: Protocol) -> str:
 class TestDisplayName:
     @pytest.mark.parametrize("name", ["modules", "@/café notes.md", "draft (missing) copy"])
     def test_leaves_ordinary_names_unchanged(self, name: str) -> None:
-        assert _display_name(name) == name
+        assert _display_name(name, separator=None) == name
 
     @pytest.mark.parametrize(
         "name", [" leading", "trailing ", 'a"b', "a'b", "a\\b", "a\nb", "a\rb", "a\tb", "a (missing)"]
     )
     def test_quotes_ambiguous_names_as_json_strings(self, name: str) -> None:
-        assert _display_name(name) == json.dumps(name)
+        assert _display_name(name, separator=None) == json.dumps(name)
 
 
 class TestDisplayRecordValue:
@@ -177,7 +178,7 @@ class TestDependenciesCell:
     @pytest.mark.parametrize("protocol", list(Protocol))
     def test_render__repeated_calls_preserve_payloads_and_input(self, protocol: Protocol) -> None:
         cell = DependenciesCell(
-            result=QueryResult(dependencies=(dependency("tests", "@/a.py"),)),
+            result=QueryResult(dependencies=(dependency("tests", "@/a.py", FileState.present),)),
             directions=(direction("tests", "Tests for café."),),
         )
         original = cell.model_dump()
@@ -195,9 +196,9 @@ class TestDependenciesCell:
         result = QueryResult(
             dependencies=(
                 dependency("tests", "@/b.py", FileState.missing),
-                dependency("imports", "@/a.py"),
-                dependency("tests", "@/a.py"),
-                dependency("tests", "@/a.py"),
+                dependency("imports", "@/a.py", FileState.present),
+                dependency("tests", "@/a.py", FileState.present),
+                dependency("tests", "@/a.py", FileState.present),
             )
         )
         return DependenciesCell(result=result, directions=(direction("tests", "Tests for café."),))
@@ -252,7 +253,7 @@ class TestDependenciesCell:
     @pytest.mark.parametrize("description", [None, "Artifacts tested by this artifact."])
     def test_render__optional_description(self, description: str | None) -> None:
         cells = DependenciesCell(
-            result=QueryResult(dependencies=(dependency("tested_by", "@/a.py"),)),
+            result=QueryResult(dependencies=(dependency("tested_by", "@/a.py", FileState.present),)),
             directions=(direction("tested_by", description),),
         ).render(Protocol.llm)
 
@@ -269,7 +270,7 @@ class TestDependenciesCell:
     )
     def test_render__results_use_selected_output_type(self, protocol: Protocol, cell_type: type[OutputCell]) -> None:
         cell = DependenciesCell(
-            result=QueryResult(dependencies=(dependency("tests", "@/a.py"),)),
+            result=QueryResult(dependencies=(dependency("tests", "@/a.py", FileState.present),)),
             directions=(),
         )
 
@@ -594,6 +595,7 @@ class TestCheckRecordsCell:
                     description=CheckDescription("Check rules."), relation=governs
                 ),
             },
+            fields=None,
         )
 
     def test_model_validate__rejects_journal_delivery(self, cell: CheckRecordsCell) -> None:
@@ -652,7 +654,7 @@ class TestCheckRecordsCell:
         )
         projected = CheckRecordsCell(
             records=(completed,),
-            checks={record.check: CheckRecordContext(description=None, relation=direction("governs"))},
+            checks={record.check: CheckRecordContext(description=None, relation=direction("governs", None))},
             fields=(
                 RecordField.report,
                 RecordField.target_state,
@@ -720,7 +722,8 @@ class TestCheckRecordsCell:
         source = ProjectPathId("@/" + "a" * 200 + ".md")
         cell = CheckRecordsCell(
             records=(record, record.replace(record_id=RecordId(18), source=source)),
-            checks={record.check: CheckRecordContext(description=None, relation=direction("governs"))},
+            checks={record.check: CheckRecordContext(description=None, relation=direction("governs", None))},
+            fields=None,
         )
 
         (output,) = cell.render(protocol)
@@ -745,7 +748,8 @@ class TestCheckRecordsCell:
         )
         cell = CheckRecordsCell(
             records=(ambiguous,),
-            checks={record.check: CheckRecordContext(description=None, relation=direction("governs"))},
+            checks={record.check: CheckRecordContext(description=None, relation=direction("governs", None))},
+            fields=None,
         )
 
         for protocol in (Protocol.human, Protocol.llm):
@@ -799,7 +803,8 @@ class TestCheckRecordsCell:
     ) -> None:
         completed = CheckRecordsCell(
             records=(record.replace(status=CheckStatus("failed"), report=CheckReport(report)),),
-            checks={record.check: CheckRecordContext(description=None, relation=direction("governs"))},
+            checks={record.check: CheckRecordContext(description=None, relation=direction("governs", None))},
+            fields=None,
         )
 
         for protocol in (Protocol.human, Protocol.llm):
@@ -827,7 +832,7 @@ class TestCheckRecordsCell:
 
 class TestRelationCells:
     def test_sorted_cells_use_description_as_content_and_preserve_direction_ids(self) -> None:
-        cells = relation_cells((direction("tests", "Tests for café."), direction("imports")))
+        cells = relation_cells((direction("tests", "Tests for café."), direction("imports", None)))
 
         assert [cell.model_dump() for cell in cells] == [
             {
@@ -849,13 +854,9 @@ class TestRelationCells:
 
 
 class TestFilesetCell:
-    def test_model_validate__rejects_journal_delivery(self) -> None:
-        with pytest.raises(pydantic.ValidationError, match="is_journal"):
-            FilesetCell.model_validate({"fileset": "modules", "properties": {}, "is_journal": True})
-
     @pytest.mark.parametrize("protocol", list(Protocol))
-    def test_render__projects_sorted_property_definitions(self, protocol: Protocol) -> None:
-        cell = FilesetCell(
+    def test_projects_sorted_property_definitions(self, protocol: Protocol) -> None:
+        cell = fileset_cell(
             fileset=FilesetName("modules"),
             properties={
                 DeclaredPropertyName("module"): PropertyTemplate("{module}"),
@@ -877,15 +878,15 @@ class TestFilesetCell:
             }
         ]
 
-    def test_render__quotes_fileset_metadata_and_preserves_template_text(self) -> None:
-        name = FilesetName("group\nname")
+    def test_preserves_fileset_name_and_template_text(self) -> None:
+        name = FilesetName("docs.v-2")
         template = " {module}\n\t{module?}\\n "
-        cell = FilesetCell(fileset=name, properties={DeclaredPropertyName("label"): PropertyTemplate(template)})
+        cell = fileset_cell(fileset=name, properties={DeclaredPropertyName("label"): PropertyTemplate(template)})
         properties = [f"label={template}"]
 
         for protocol, separator in ((Protocol.human, ": "), (Protocol.llm, "=")):
             lines = render_one(cell, protocol).splitlines()
-            assert f"fileset{separator}{json.dumps(name)}" in lines
+            assert f"fileset{separator}{name}" in lines
             assert f"properties{separator}{properties}" in lines
 
         assert cell_payloads([json.loads(render_one(cell, Protocol.automation))]) == [
@@ -893,10 +894,80 @@ class TestFilesetCell:
         ]
 
 
+class TestFilesetMembersCell:
+    @pytest.fixture
+    def cell(self) -> FilesetMembersCell:
+        return FilesetMembersCell(
+            fileset=FilesetName("docs.v-2"),
+            members={
+                ProjectPathId("@/a\nb"): (FileState.present, {}),
+                ProjectPathId("@/next"): (
+                    FileState.missing,
+                    {
+                        DeclaredPropertyName("module"): PropertyValue("app"),
+                        DeclaredPropertyName("kind"): PropertyValue("one\ntwo"),
+                    },
+                ),
+            },
+        )
+
+    def test_model_validate__rejects_journal_delivery(self, cell: FilesetMembersCell) -> None:
+        assert not cell.is_journal
+        with pytest.raises(pydantic.ValidationError, match="is_journal"):
+            FilesetMembersCell.model_validate({**cell.model_dump(), "is_journal": True})
+
+    @pytest.mark.parametrize("protocol", list(Protocol))
+    def test_render__empty_fileset_has_no_output(self, protocol: Protocol) -> None:
+        assert FilesetMembersCell(fileset=FilesetName("empty"), members={}).render(protocol) == []
+
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__keeps_members_on_one_line_with_sorted_properties(
+        self, cell: FilesetMembersCell, protocol: Protocol
+    ) -> None:
+        (output,) = cell.render(protocol)
+
+        assert output.kind == "fileset_members"
+        assert output.media_type == "text/markdown"
+        assert output.model_dump()["meta"] == {"type": "fileset_members", "fileset": cell.fileset}
+        assert output.content is not None
+        first, second = output.content.splitlines()
+        assert first == r'- "@/a\nb"'
+        assert second.split() == ["-", "@/next", "(missing)", r'kind="one\ntwo"', "module=app"]
+
+    def test_render__automation_emits_distinct_ids_and_preserves_exact_values(self, cell: FilesetMembersCell) -> None:
+        outputs = cell.render(Protocol.automation)
+        assert len({output.id for output in outputs}) == 2
+        records = cell_payloads(
+            [
+                json.loads(output.render(RenderContext(index=i, total=len(outputs), tool_name=ToolName("depmesh"))))
+                for i, output in enumerate(outputs)
+            ]
+        )
+
+        assert records == [
+            {
+                "type": "fileset_member",
+                "fileset": cell.fileset,
+                "artifact": "@/a\nb",
+                "state": "present",
+                "properties": {},
+                "content": None,
+            },
+            {
+                "type": "fileset_member",
+                "fileset": cell.fileset,
+                "artifact": "@/next",
+                "state": "missing",
+                "properties": {"module": "app", "kind": "one\ntwo"},
+                "content": None,
+            },
+        ]
+
+
 class TestFilesetMembershipsCell:
     def test_render__keeps_artifact_names_and_property_values_on_their_own_lines(self) -> None:
         artifact = ProjectPathId("@/src/line\nbreak.py")
-        name = FilesetName("module\rname")
+        name = FilesetName("module.v-1")
         value = PropertyValue("a\nb\rc\td\\n")
         cell = FilesetMembershipsCell(
             artifact=artifact,
@@ -907,7 +978,7 @@ class TestFilesetMembershipsCell:
         for protocol, separator in ((Protocol.human, ": "), (Protocol.llm, "=")):
             lines = render_one(cell, protocol).splitlines()
             assert f"artifact{separator}{json.dumps(artifact)}" in lines
-            assert lines[lines.index("") + 1 : -1] == [r"""- "module\rname" ['kind=a\nb\rc\td\\n']"""]
+            assert lines[lines.index("") + 1 : -1] == [r"- module.v-1 ['kind=a\nb\rc\td\\n']"]
 
         assert cell_payloads([json.loads(render_one(cell, Protocol.automation))]) == [
             {

@@ -7,7 +7,7 @@ This document describes Depmesh configuration and the rules that establish relat
 ## Scope
 
 This specification applies to the configuration file and its validation.
-It covers the observable behavior of check selection, file selectors, and filesystem-backed dependency discovery.
+It covers the observable behavior of check selection, fileset sources and dependency discovery.
 It also covers file digests for project paths and the identity of check records.
 
 ## Configuration file discovery
@@ -28,7 +28,6 @@ The configuration MUST accept these top-level fields.
 - `obsolete_pending_retention` — the optional [retention period](#obsolete-pending-retention) for obsolete pending records, defaulting to `"1d"`.
 - `filesets` — a table of named fileset definitions, defaulting to an empty table.
 - `relations` — a table of relation declarations keyed by canonical ID, defaulting to an empty table.
-- `file_selectors` — a table of [file selectors](#file-selectors) keyed by name, defaulting to an empty table.
 - `checks` — a table of [check definitions](#check-definitions) keyed by name, defaulting to an empty table.
 
 Validation MUST reject unknown schema fields.
@@ -91,43 +90,68 @@ Depmesh MUST apply the same rule semantics to every relation ID.
 Depmesh MUST return only direct relations established by configured rules.
 A rule MAY establish a relation from an artifact to itself.
 
-## File selectors
+## Fileset sources
 
-A file selector names a command that supplies project paths for checks.
-Selector names MUST follow the same case-sensitive [identifier syntax](#identifier-syntax) as check names.
-The `file_selectors` table MUST reject the name `all`, which is reserved for the built-in selection of all files.
+A [fileset](#filesets) MAY obtain explicit paths from a command or Git.
+These paths MUST act like exact paths for membership and discovery, including eligible missing paths.
+The source MUST supply no bindings.
+A reference to such a fileset MUST work wherever a fileset reference is allowed.
+
+**Example:** If Git reports a deleted file `src/old.py`, the intersection `changed & python_files` can include it even when the glob in `python_files` cannot discover it alone.
+Using this intersection in a rule makes the relation depend on the diff.
+Using it as a check filter leaves the relation unchanged.
+
+### Command arguments
 
 Each command MUST be a nonempty array of strings.
 The first string MUST be a nonempty executable name or path.
 Each subsequent string supplies one argument and MAY be empty.
 Depmesh MUST preserve the order and exact text of all strings, including surrounding whitespace.
 
-Configuration loading MUST validate each declaration without checking executable availability or running the command.
-Declaring a file selector MUST leave dependency query results unchanged.
+### Git sources
 
-### File selector execution
+The `git` field MUST select either `"diff"` or `"untracked"`.
 
-Depmesh MUST run a named file selector only on the first request for that name in an invocation.
-Every later request for the same name in that invocation MUST reuse the selected paths or the failure, even across checks.
+With `git = "diff"`, the descriptor MUST specify `revision` as a nonblank string naming one Git revision, excluding options and revision ranges.
+The descriptor MAY specify `staged`, a boolean defaulting to false.
+By default, Depmesh MUST compare the revision directly with the working tree, including staged and unstaged changes to tracked paths.
+When `staged` is true, Depmesh MUST compare the revision with the index instead.
+The result MUST include deleted paths and both paths of a rename.
+
+With `git = "untracked"`, Depmesh MUST select untracked paths outside Git's standard exclusions.
+The descriptor MUST NOT specify `revision` or `staged`.
+
+Both operations MUST return only paths beneath the configuration root, even in a subdirectory of a repository.
+Git paths MUST be literal UTF-8 filenames relative to that root, preserving whitespace, line breaks and any initial `@/`.
+Depmesh MUST reject invalid output as a whole.
+Git selects paths only.
+File states and digests MUST still refer to the working tree.
+
+### Source execution
+
+Configuration loading MUST validate each declaration without checking executable availability, resolving revisions or running commands.
+Depmesh MUST run a command or Git source only on the first request for that fileset in an invocation.
+Every later request MUST reuse the selected paths or the failure across matching, discovery and checks.
 Different names MUST resolve independently even when their commands are identical.
-Depmesh MUST NOT run unused selectors or reuse results across invocations.
+Depmesh MUST NOT run unused sources or reuse results across invocations.
 
 Depmesh MUST run the configured executable directly without a shell.
 The working directory MUST be the configuration root.
 The command MUST receive end of file on standard input without consuming Depmesh's input.
 Depmesh MUST capture standard output and standard error separately.
 
-On exit code zero, Depmesh MUST parse only [standard output](#file-selector-output) and ignore standard error.
+On exit code zero, Depmesh MUST use only standard output and ignore standard error.
+For a `command` source it MUST parse the [path list](#command-output).
 If the command exits unsuccessfully, Depmesh MUST discard standard output and report the return code and standard error.
 When reporting standard error, Depmesh MUST decode it as UTF-8, replacing invalid sequences with `U+FFFD`.
 If the command cannot start, Depmesh MUST report the reason.
 
 Failure to start, unsuccessful execution, and invalid output MUST each fail the selection with an environment error.
-The diagnostic scope MUST identify the selector by name.
+The diagnostic scope MUST identify the fileset by name.
 
-### File selector output
+### Command output
 
-A file selector MUST write one UTF-8 path per line to standard output.
+A fileset command MUST write one UTF-8 path per line to standard output.
 Depmesh MUST accept LF and CRLF line endings.
 The last line MAY omit its line ending.
 An empty stream selects no files.
@@ -203,7 +227,7 @@ Projects SHOULD use only trusted modules.
 The built-in kinds accept the following settings in addition to the shared fields.
 
 - `constant` requires exactly one status in `output` and accepts no additional settings.
-- `command` requires `command`, an argument array following the [file selector command constraints](#file-selectors).
+- `command` requires `command`, an argument array following the [command constraints](#command-arguments).
 - `codex_cli` requires `prompt`, a nonempty string whose exact text Depmesh MUST preserve.
   It MAY specify `model` and `reasoning_effort` independently.
   Each supplied value MUST be a string containing at least one non-whitespace character.
@@ -211,7 +235,8 @@ The built-in kinds accept the following settings in addition to the shared field
   Codex determines which models and reasoning levels it supports.
 
 Both `command` and `codex_cli` MAY specify `timeout` as a positive duration string such as `"5m"`, using the [retention duration rules](#obsolete-pending-retention).
-The limit MUST apply separately to each batch.
+For these two processors, configuration loading MUST reject a `timeout` longer than 24 days.
+The configured timeout MUST apply separately to each batch.
 Omitting `timeout` MUST allow unlimited execution time.
 
 The optional `batch_by` policy MUST be one of the following values.
@@ -258,7 +283,7 @@ Depmesh MUST validate each filter against the full configuration, independently 
 Depmesh MUST report unknown check names first, followed by unknown relation IDs.
 Within each filter, Depmesh MUST report each distinct unknown value once in order of first occurrence.
 Any unknown value MUST fail the entire selection as an argument error without returning partial results.
-Filtering checks MUST NOT resolve modes or run file selectors.
+Filtering checks MUST NOT resolve modes or evaluate filesets.
 
 ### Check modes
 
@@ -268,10 +293,10 @@ Mode names MUST follow the same case-sensitive [identifier syntax](#identifier-s
 Each mode belongs to one check.
 Different checks MAY define the same mode name independently.
 
-Each declared mode MUST specify both `files` and `policy`.
-The `files` value MUST be `"all"` for all files or the name of a declared [file selector](#file-selectors).
-The selector MAY appear later in the configuration.
-For each unknown selector, the diagnostic MUST identify the check, mode, and supplied selector name.
+Each declared mode MUST specify `policy`.
+When present, `files` MUST be the exact name of a declared [fileset](#filesets), which MAY appear later in the configuration.
+Omitting `files` MUST select all files without restricting the check to a fileset.
+For each unknown fileset, the diagnostic MUST identify the check, mode and supplied fileset name.
 
 The `policy` value MUST be one of the following strings.
 Depmesh MUST evaluate the policy against the mode's original file selection.
@@ -284,7 +309,7 @@ Discovering a related file MUST NOT add it to that selection.
 | `both` | Both endpoints |
 | `either` | At least one endpoint |
 
-A check with no declared modes MUST support only an implicit `default` with `files = "all"` and `policy = "either"`.
+A check with no declared modes MUST support only an implicit `default` with unrestricted files and `policy = "either"`.
 This applies whether the `modes` table is absent or empty.
 A check that declares one or more modes MUST support only those modes.
 Such a check participates in `default` only if it declares `default` explicitly.
@@ -303,7 +328,7 @@ Diagnostics MUST follow the order of first occurrence.
 
 On success, Depmesh MUST return each participating check's name and its resolved mode.
 Any selection error MUST fail the entire request as an argument error without returning a partial selection.
-Mode resolution MUST NOT run file selectors.
+Mode resolution MUST NOT evaluate filesets.
 
 ### Selecting check modes with filters
 
@@ -318,19 +343,19 @@ If the relation filter excludes every check that supports a known mode, Depmesh 
 ### Resolving file selections
 
 Given a mode name and optional check and relation filters, Depmesh MUST [select the participating check modes](#selecting-check-modes-with-filters) before resolving their file selections.
-If mode selection fails, Depmesh MUST return its diagnostics unchanged without running any file selectors.
+If mode selection fails, Depmesh MUST return its diagnostics unchanged without evaluating filesets.
 
 Given the selected check modes, Depmesh MUST return one file selection per participating check in the supplied order.
-Each selection MUST retain the mode's pair selection policy, even when several checks use the same selector.
-With no participating checks, Depmesh MUST return an empty result without running any selectors.
+Each selection MUST retain the mode's pair selection policy, even when several checks use the same fileset.
+With no participating checks, Depmesh MUST return an empty result without evaluating filesets.
 
-For `files = "all"`, Depmesh MUST return an unrestricted selection without running a selector or enumerating files.
-For a named [file selector](#file-selector-execution), Depmesh MUST use its normalized set of paths.
+When `files` is absent, Depmesh MUST return an unrestricted selection without enumerating files.
+For a named fileset, Depmesh MUST use the normalized paths [discovered](#file-existence) by its selection, without rendering its own property templates.
 An empty set MUST select no files.
 Resolving file selections MUST leave relation discovery and pair matching to separate operations.
 
-Depmesh MUST resolve selectors in the order of the participating checks and stop at the first failure.
-It MUST return the selector's diagnostics unchanged without returning partial selections.
+Depmesh MUST resolve filesets in the order of the participating checks and stop at the first failure.
+It MUST return the fileset's diagnostics unchanged without returning partial selections.
 
 ### Matching a pair against a file selection
 
@@ -404,18 +429,23 @@ The database MUST NOT reassign a deleted record's ID, even when the same identit
 
 Depmesh MUST support project-defined filesets and properties across programming languages and project layouts.
 The `filesets` table maps names to definitions.
-Fileset names MUST be nonempty, unique, and case-sensitive.
-Fileset names beginning with `@/` MUST fail validation.
+Fileset names MUST be unique and follow the case-sensitive [identifier syntax](#identifier-syntax) with one extension.
+After the first character, a fileset name MAY also contain dots and hyphens.
 Dots in names are literal characters.
 Use quoted TOML keys for names that contain dots.
 
-A definition MUST be either a selection expression or a descriptor with a required `files` selection expression and an optional `properties` table.
+A definition MUST be either a selection expression or a descriptor with an optional `properties` table and exactly one of the following sources.
+
+- `files` — a selection expression.
+- `command` — an array of [command arguments](#command-arguments).
+- `git` — a [Git operation](#git-sources) with its settings.
+
 Both the shorthand and the `files` field MUST follow the [selection expression contract](./expressions.md) for fileset definitions.
 The shorthand expression and a descriptor with no `properties` both declare an empty property map.
 Descriptors MAY use inline or ordinary TOML tables.
 
 A fileset MAY have zero or more members.
-Membership and member properties MUST follow from the configuration and the normalized path under [File existence](#file-existence).
+Membership and member properties MUST follow from the configuration, any external source results and the normalized path under [File existence](#file-existence).
 Membership and property resolution for a known path MUST be independent of other fileset members.
 A member MUST have exactly one resolved property map in a fileset, including an empty map when no properties resolve.
 A file MAY belong to any number of filesets, including none.
@@ -541,7 +571,7 @@ Existing directories and other nonregular entries are ineligible.
 
 Glob discovery MUST enumerate existing regular files under the File enumeration contract in `specs/behavior/paths.md` in `llm-tool-cli`.
 This includes hidden files and files outside version control.
-Exact-path selections MUST also discover eligible missing paths.
+Exact paths and paths supplied by [fileset sources](#fileset-sources) MUST also discover eligible missing paths.
 Fileset references and property selectors MUST pass through discovered missing paths that satisfy the selection.
 A union or intersection can obtain a missing candidate from any operand.
 A difference MAY obtain a missing candidate only from its inclusion operand.
@@ -549,7 +579,7 @@ Every discovered path MUST satisfy the full expression, including binding constr
 
 A relation between two existing eligible files MUST be discoverable from either endpoint using its corresponding relation ID.
 A supplied missing path can match a glob.
-Discovering that path from the other endpoint requires an exact-path selection that contributes it.
+Discovering that path from the other endpoint requires an exact path or a command or Git source that contributes it.
 
 Discovery MUST reflect file creation, renaming, and deletion without manual synchronization.
 Discovery MUST leave project files intact.
@@ -585,9 +615,9 @@ Configuration loading MUST enforce the declaration constraints in the following 
 - [TOML structure](#toml-structure), including the schema version and supported fields.
 - [Identifier syntax](#identifier-syntax).
 - [Relations](#relations), including distinct IDs in both directions.
-- [File selectors](#file-selectors), including selector names and command arrays.
+- [Fileset sources](#fileset-sources), including command arrays and Git settings.
 - [Check definitions](#check-definitions), including [status definitions](#status-definitions), [processor definitions](#processor-definitions) and [automatic transitions](#automatic-transitions).
-- [Check modes](#check-modes) and check references to relations, prerequisite checks and file selectors.
+- [Check modes](#check-modes) and check references to relations, prerequisite checks and filesets.
 - [Filesets](#filesets), including declared names and acyclic references.
 - [Selection and rule expressions](./expressions.md), including context restrictions and binding availability.
 - [Property definitions and values](#property-definitions-and-values), including template references to available bindings.

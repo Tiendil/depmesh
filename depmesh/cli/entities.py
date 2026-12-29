@@ -9,13 +9,12 @@ from llm_tool_cli.core.entities import Identifier
 
 from depmesh.checks.entities import (
     CheckName,
-    FileSelectorName,
     ModeName,
     PairSelectionPolicy,
     PositiveDuration,
     RecordField,
 )
-from depmesh.domain.entities import ArtifactId, RelationId
+from depmesh.domain.entities import ArtifactId, FilesetName, RelationId
 
 _positive_duration = pydantic.TypeAdapter(PositiveDuration)
 _DURATION_HINT = "Use a positive duration such as 1d12h or 2w. The suffix m means minutes and mm means 30-day months."
@@ -46,6 +45,11 @@ def _parse_identifier[T: Identifier](kind: type[T], value: str) -> T:
         fixes = (fix.format(error=error) for fix in error.ways_to_fix)
         raise typer.BadParameter(" ".join((error.format_message(), *fixes)))
     return result.unwrap()
+
+
+def fileset_name(value: str) -> FilesetName:
+    """Typer uses the parser's name as the argument type in help for filesets members."""
+    return _parse_identifier(FilesetName, value)
 
 
 ArtifactsArgument = Annotated[
@@ -133,13 +137,22 @@ DirectoryOption = Annotated[
     ),
 ]
 
-SelectorOption = Annotated[
-    list[FileSelectorName] | None,
-    typer.Option(
-        "--selector",
+FilesetArgument = Annotated[
+    FilesetName,
+    typer.Argument(
         metavar="NAME",
-        parser=lambda value: _parse_identifier(FileSelectorName, value),
-        help="Run one configured file selector for all selected checks. Requires --match.",
+        parser=fileset_name,
+        help="Exact name from filesets list.",
+    ),
+]
+
+FilesetOption = Annotated[
+    list[FilesetName] | None,
+    typer.Option(
+        "--fileset",
+        metavar="NAME",
+        parser=fileset_name,
+        help="Select members of one fileset for all checks. See filesets list. Requires --match.",
     ),
 ]
 
@@ -159,7 +172,7 @@ MatchOption = Annotated[
         metavar="POLICY",
         help=(
             "Match the canonical source, target, both or either. "
-            "Choose one input from ARTIFACT paths, --directory, --selector or --files-from -."
+            "Choose one input from ARTIFACT paths, --directory, --fileset or --files-from -."
         ),
     ),
 ]

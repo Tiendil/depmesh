@@ -10,7 +10,7 @@ from depmesh.discovery import errors, validate_relations
 from depmesh.discovery.rules import evaluate_rule, validate_rule
 from depmesh.discovery.tests.make import make_relation, make_rule
 from depmesh.domain.entities import RelationId
-from depmesh.filesets import FilesetCatalog, FilesetDiscovery, SelectionExpression
+from depmesh.filesets import FilesetCatalog, SelectionExpression
 from depmesh.filesets import errors as fileset_errors
 from depmesh.filesets.entities import BindingName, FilesetName, PropertyName
 from depmesh.filesets.tests.make import (
@@ -224,7 +224,7 @@ class TestEvaluateRule:
         validate_rule(catalog, rule).unwrap()
 
         with workspace_scope(catalog):
-            result = evaluate_rule(FilesetDiscovery(), rule, ProjectPathId(identity), reverse=reverse)
+            result = evaluate_rule(rule, ProjectPathId(identity), reverse=reverse)
 
         assert result.unwrap() == expected
 
@@ -244,7 +244,7 @@ class TestEvaluateRule:
         validate_rule(binding_catalog, rule).unwrap()
 
         with workspace_scope(binding_catalog):
-            assert evaluate_rule(FilesetDiscovery(), rule, ProjectPathId("@/src/library/code.py")).unwrap() == {
+            assert evaluate_rule(rule, ProjectPathId("@/src/library/code.py"), reverse=False).unwrap() == {
                 "@/specs/library/code.md",
                 "@/specs/library/nested/code.md",
             }
@@ -280,7 +280,7 @@ class TestEvaluateRule:
         validate_rule(catalog, rule).unwrap()
 
         with workspace_scope(catalog):
-            result = evaluate_rule(FilesetDiscovery(), rule, ProjectPathId(identity), reverse=reverse)
+            result = evaluate_rule(rule, ProjectPathId(identity), reverse=reverse)
 
         assert result.unwrap() == expected
 
@@ -301,7 +301,7 @@ class TestEvaluateRule:
         validate_rule(catalog, rule).unwrap()
 
         with workspace_scope(catalog):
-            result = evaluate_rule(FilesetDiscovery(), rule, ProjectPathId(identity), reverse=reverse)
+            result = evaluate_rule(rule, ProjectPathId(identity), reverse=reverse)
         (failure,) = result.unwrap_err()
 
         assert isinstance(failure, fileset_errors.AmbiguousSelection)
@@ -316,7 +316,7 @@ class TestEvaluateRule:
         validate_rule(catalog, rule).unwrap()
 
         with workspace_scope(catalog):
-            assert evaluate_rule(FilesetDiscovery(), rule, ProjectPathId("@/other.py")).unwrap() == set()
+            assert evaluate_rule(rule, ProjectPathId("@/other.py"), reverse=False).unwrap() == set()
 
     def test_prospective_input_returns_present_and_explicit_missing_paths(self, tmp_path: Path) -> None:
         make_files(tmp_path, "existing.md")
@@ -328,7 +328,7 @@ class TestEvaluateRule:
         validate_rule(catalog, rule).unwrap()
 
         with workspace_scope(catalog):
-            assert evaluate_rule(FilesetDiscovery(), rule, ProjectPathId("@/future.py")).unwrap() == {
+            assert evaluate_rule(rule, ProjectPathId("@/future.py"), reverse=False).unwrap() == {
                 "@/existing.md",
                 "@/future.md",
             }
@@ -341,7 +341,7 @@ class TestEvaluateRule:
         validate_rule(catalog, rule).unwrap()
 
         with workspace_scope(catalog):
-            assert evaluate_rule(FilesetDiscovery(), rule, ProjectPathId("@/directory.py")).unwrap() == set()
+            assert evaluate_rule(rule, ProjectPathId("@/directory.py"), reverse=False).unwrap() == set()
 
     def test_existing_directory_is_ineligible_as_dependency(self, tmp_path: Path) -> None:
         make_files(tmp_path, "source.py", "regular.md")
@@ -354,7 +354,7 @@ class TestEvaluateRule:
         validate_rule(catalog, rule).unwrap()
 
         with workspace_scope(catalog):
-            assert evaluate_rule(FilesetDiscovery(), rule, ProjectPathId("@/source.py")).unwrap() == {"@/regular.md"}
+            assert evaluate_rule(rule, ProjectPathId("@/source.py"), reverse=False).unwrap() == {"@/regular.md"}
 
     @pytest.mark.parametrize("endpoint", ["source", "target"])
     def test_path_failures_are_not_missing_files(self, tmp_path: Path, endpoint: str) -> None:
@@ -364,7 +364,7 @@ class TestEvaluateRule:
         validate_rule(catalog, rule).unwrap()
 
         with workspace_scope(catalog):
-            (failure,) = evaluate_rule(FilesetDiscovery(), rule, ProjectPathId("@/source.py")).unwrap_err()
+            (failure,) = evaluate_rule(rule, ProjectPathId("@/source.py"), reverse=False).unwrap_err()
 
         assert isinstance(failure, InvalidProjectPath)
         assert failure.scope[:2] == (endpoint, "rule selection")

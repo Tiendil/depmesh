@@ -68,7 +68,7 @@ For example, a project can define relations such as:
 ## Features
 
 - **Unified queries** — One interface for discovering project dependencies.
-- **Configurable filesets** — Name individual files and groups defined by glob patterns, set operations, or file properties.
+- **Configurable filesets** — Combine paths, globs, properties, Git changes and lists of files from commands.
 - **Reverse lookups** — Query either direction of a relation from the same rules.
 - **Incremental scans** — Queue new file versions for review and reuse matching check records across scans.
 - **Automated checks** — Run a command or Codex on related files, inspect findings and resume from saved reports.
@@ -99,8 +99,21 @@ Query several artifacts together:
 depmesh dependencies @/src/app.py @/src/service.py
 ```
 
-You can query a path before the file exists. Exact paths can select missing dependencies. Depmesh merges results across inputs, deduplicates entries within each relation, and sorts by relation and dependency.
+You can query a path before the file exists. Exact paths, Git changes and command output can supply missing dependencies. Depmesh merges results across inputs, deduplicates entries within each relation, and sorts by relation and dependency.
 Run separate queries when you need to know which input produced each dependency.
+
+### Find changed files
+
+This repository's [`changed_targets` fileset](./depmesh.toml) compares tracked files in the working tree with the local `main` branch, including staged and unstaged edits.
+List the fileset names, then see which paths changed.
+
+```bash
+depmesh filesets list
+depmesh filesets members changed_targets
+```
+
+Use a trusted configuration. A fileset can run an external command to obtain its members.
+`filesets list` shows declarations without running those commands. `filesets inspect` checks all memberships for a path and can run every fileset command.
 
 ### Review this README with Codex
 
@@ -114,6 +127,13 @@ First, scan all pairs for this check to record their file versions without start
 
 ```bash
 depmesh checks scan --context demo --check strict_consistency
+```
+
+Optionally, use the Git fileset to list records whose targets differ from the local `main` branch.
+The query leaves all scanned pairs available when Depmesh determines processing order.
+
+```bash
+depmesh checks query --context demo --check strict_consistency --fileset changed_targets --match target
 ```
 
 The following `checks process` commands can start live Codex sessions.
@@ -258,11 +278,10 @@ depmesh --config /path/to/project/depmesh.toml relations
 
 Depmesh uses configuration version 3. To upgrade an existing file, run `depmesh skill migrations`.
 
-The configuration supports four tables.
+The configuration supports three tables.
 
-- `filesets` names groups of project files and can define properties of their members.
+- `filesets` names groups of project files, defines member properties and supplies files for rules and checks.
 - `relations` defines relations and the rules that connect files. The arrow in `source => target` points in the direction named by the table key.
-- `file_selectors` names commands that supply paths for check modes.
 - `checks` defines optional assessments of a relation, their statuses and any processors that can advance a record from one status to another.
 
 In this example, the README specification governs the README, and `@/specs/python.md` governs every `.py` file. The `@/**/*.py` glob matches files in the project root and its subdirectories.
@@ -295,6 +314,15 @@ depmesh dependencies -r governed_by @/src/app.py
 ```
 
 Relative configuration patterns use the configuration directory as their base. Relative CLI artifact paths use the invocation's current working directory. Use paths such as `@/src/app.py` to refer to the same file from any directory within the project.
+
+To list changes to tracked Python files, add these entries to the example's `[filesets]` table in a Git repository with a local `main` branch.
+
+```toml
+changed_targets = { git = "diff", revision = "main" }
+changed_python = "changed_targets & python_files"
+```
+
+Run `depmesh filesets members changed_python`. The original rule still connects the specification to every Python file.
 
 Rules can also pair files by naming convention. The `tested_by` example in `depmesh skill configuration` pairs `@/src/app.py` with `@/src/tests/test_app.py` by deriving the module path from the test’s directory and filename. The same rule handles nested modules.
 

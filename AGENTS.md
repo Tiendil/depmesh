@@ -938,15 +938,15 @@ The following modules are its direct children.
 
 - `depmesh.core` owns project error bases and domain-independent utilities.
 - `depmesh.domain` owns universal Depmesh concepts and pure shared logic.
-  It owns the shared file state and file digest types.
+  It owns the shared fileset name, file state and file digest types.
   It MUST NOT contain narrower subsystem concepts merely because multiple modules use them.
   It MUST remain independent of subsystem rules, configuration and workspace specifics, and CLI and rendering concerns.
 - `depmesh.discovery` owns relations, their rules, and dependency queries.
   For one relation, it enumerates paths from rule endpoints and separately discovers canonical source and target pairs from supplied paths.
   It also checks whether two explicitly supplied endpoints still match a rule.
   These operations MUST remain independent of checks and their pair selection policies.
-  Callers MUST be able to share the fileset discovery cache between these operations within a single selection.
-- `depmesh.checks` owns file selector definitions, check definitions, and check mode resolution.
+  These operations MUST share the invocation's fileset cache.
+- `depmesh.checks` owns check definitions and check mode resolution.
   Each check definition owns its [status definitions](../behavior/config.md#status-definitions) and named processors.
   It owns the shared processor configuration model and [processor kind resolution](../behavior/config.md#processor-definitions).
   It MUST resolve each configured module and use its model to validate the settings without invoking the processor.
@@ -958,19 +958,16 @@ The following modules are its direct children.
   It defines the positive duration type that the configuration schema MUST use for [obsolete pending retention](../behavior/config.md#obsolete-pending-retention) and [processor timeouts](../behavior/config.md#processor-definitions).
   The CLI MUST use the same type for [`--older-than`](../behavior/cli.md#check-record-filters) and [`--launch-window`](../behavior/cli.md#process-check-records).
   It defines the [query fields](../behavior/cli.md#query-fields) and their values for both ordering and projection.
-  It validates each check's references to relations, other checks, and file selectors.
+  It validates each check's references to relations, other checks, and filesets.
   It resolves a requested mode across the supplied checks.
-  Mode resolution MUST remain independent of the active workspace and file selector cache.
-  It runs configured file selectors and owns the cache of their results.
-  It parses lists of selected paths using `llm_tool_cli.paths` for normalization.
-  It resolves file selections for the supplied check modes.
-  Checks using the same selector MUST share the cached immutable path set.
-  Resolving an unrestricted selection MUST work without an active selector cache.
+  Mode resolution MUST remain independent of the active workspace and fileset evaluation.
   It applies the pair selection policy to the canonical source and target paths.
   Pair matching MUST depend only on the resolved file selection and the two supplied paths.
 - `depmesh.expressions` owns the syntax of selection and rule expressions and parses them into typed selections from `depmesh.filesets`.
   It MUST remain independent of rule declarations, workspace loading, and filesystem access.
 - `depmesh.filesets` owns named filesets, selection expressions, bindings, property definitions and resolution, membership, and member discovery.
+  It owns [command and Git sources](../behavior/config.md#fileset-sources), their execution and the shared fileset cache.
+  It parses lists of paths using `llm_tool_cli.paths` for normalization.
   It computes file digests for supplied project paths using the same eligibility rules as file state checks.
   It MUST check file state without reading file contents.
   It MUST remain independent of relation rules, workspace loading, and CLI and rendering concerns.
@@ -982,13 +979,15 @@ The following modules are its direct children.
   It MUST expose both directions and their optional descriptions as a read-only mapping keyed by relation ID.
   It combines mode resolution from `depmesh.checks` with relation filtering.
 - `depmesh.check_records` owns the check record lifecycle in the active workspace.
-  It combines check and mode selection from `depmesh.workspace` with file selection from `depmesh.checks` independently of pair discovery.
-  For [direct file selection](../behavior/check_records.md#direct-file-selection), it validates requested selector names and supplies one selection and policy across the participating checks.
+  It combines check and mode selection from `depmesh.workspace` with member discovery from `depmesh.filesets` independently of pair discovery.
+  It MUST share the immutable path set across checks using the same fileset.
+  Unrestricted selection MUST work without an active fileset cache.
+  For [direct file selection](../behavior/check_records.md#direct-file-selection), it validates requested fileset names and supplies one selection and policy across the participating checks.
   It MUST resolve selections before requesting records from `depmesh.storage`.
   Only the [incremental scan](../behavior/check_records.md) discovers pairs and reconciles stored file versions.
   The scan determines which stored pairs and additional paths to examine.
   For each participating check, it combines relation discovery from `depmesh.discovery` with pair matching from `depmesh.checks` using the check's resolved file selection.
-  It MUST share one fileset discovery cache across path and pair discovery for all checks in a single selection.
+  It MUST reuse the invocation's fileset cache across file selection and pair discovery for all participating checks.
   It coordinates file digest reads across checks and constructs record identities from canonical pairs.
   Pair discovery and file observation MUST remain independent of persistence.
   The scan decides which records to invalidate or reuse and which new records to queue in which order.
@@ -1042,7 +1041,7 @@ The following modules are its direct children.
 - `depmesh.protocol` owns dependency, relation, fileset and check cells and their application-specific projections.
   It MUST apply any [field selection](../behavior/check_records.md#record-contents) when projecting query results in each protocol.
 - `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.
-  It coordinates fileset listing and inspection.
+  It coordinates fileset listing, member discovery and inspection.
   It invokes `depmesh.check_records` and orders statuses for both scan statistics and record summaries.
   It invokes `depmesh.processing` and supplies the processing result to `depmesh.protocol`.
   For record queries it passes the requested ordering and field selection to `depmesh.check_records`.
@@ -1054,7 +1053,7 @@ The following modules are its direct children.
 - `depmesh.cli` owns argument parsing, reading reports or file lists from standard input, runtime invocation, and integration with shared output and error handling.
   It MUST validate field lists for ordering and projection before consuming selection input.
   It MUST validate the choice of [processing bounds](../behavior/cli.md#process-check-records) before consuming selection input.
-  It MUST validate the choice of input before reading standard input and use the path list parser from `depmesh.checks`.
+  It MUST validate the choice of input before reading standard input and use the path list parser from `depmesh.filesets`.
 
 The `depmesh.filesets.selections` package is an internal component family owned directly by `depmesh.filesets`, not a separate architectural module.
 
@@ -1184,7 +1183,6 @@ Tests SHOULD reuse the automation payload and error assertion helpers provided b
 The workspace MUST use shared strict version validation.
 It MUST compile the validated configuration loaded from the active project.
 Compiled workspaces MUST contain relations with their compiled rules, independent of the input file shape and without copies of the active project path or root.
-Compiled workspaces MUST retain each file selector's command by selector name.
 Compiled workspaces MUST retain each check definition by name, including the relation ID as declared.
 They MUST preserve the order of the status table, the final statuses and each named processor.
 Each check definition MUST store only its explicitly declared modes.
@@ -1193,8 +1191,13 @@ The workspace binding MUST remain active through command execution and output fi
 Runtime access to the compiled workspace and its catalog definitions MUST go through the active binding.
 Runtime query operations MUST read the active project root from shared project settings.
 
-Each configuration-dependent command MUST bind a fresh file selector cache through a shared context value for the lifetime of the active workspace.
-The cache MUST use the workspace's selector definitions and keep results separate from the compiled workspace.
+Each configuration-dependent command MUST bind one fresh fileset cache through a shared context value for the lifetime of the active workspace.
+The cache MUST remain separate from the compiled workspace.
+It MUST reuse each named fileset's enumeration across the invocation, including [source failures](../behavior/config.md#source-execution).
+It MUST cache individual membership results by fileset name and path.
+It MUST share file states by path across filesets, including observations from glob enumeration.
+Checking a supplied path MUST NOT require inspecting unrelated paths returned by a command or Git.
+File digest reads MUST observe the filesystem independently of cached file states.
 
 Each configuration-dependent command MUST bind fresh storage state for the lifetime of the workspace.
 The state owns the lazy connection and catalog described in [storage](./storage.md).
@@ -1206,6 +1209,5 @@ Context deletion MUST use the same check context binding as the `checks` command
 
 The filesets module MUST use `llm_tool_cli.paths` for path processing, glob matching, and file enumeration.
 It MUST use shared capture validation during schema loading.
-Fileset discovery caches MUST belong to a single selection operation.
 
 <!-- END SPECIFICATION: specs/architecture/modules_and_roles.md -->

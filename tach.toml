@@ -50,6 +50,7 @@ depends_on = [
     "depmesh.core",
     "depmesh.discovery",
     "depmesh.domain",
+    "depmesh.filesets",
     "depmesh.processing",
     "depmesh.protocol",
     "depmesh.runtime",
@@ -87,6 +88,7 @@ layer = "project"
 [[modules]]
 path = "depmesh.lib"
 depends_on = [
+    "depmesh.core",
     "depmesh.checks",
     "depmesh.processing",
     "depmesh.workspace",
@@ -173,7 +175,6 @@ layer = "support"
 path = "depmesh.workspace"
 depends_on = [
     "depmesh.checks",
-    "depmesh.core",
     "depmesh.discovery",
     "depmesh.domain",
     "depmesh.expressions",

@@ -4,6 +4,7 @@ import pytest
 from llm_tool_cli.core.result import UnwrapError
 
 from depmesh.filesets import (
+    CommandSelection,
     FilesetCatalog,
     SelectionExpression,
     errors,
@@ -170,6 +171,30 @@ class TestValidateCatalog:
         )
 
         assert validate_catalog(catalog).is_err(errors.InvalidTemplateBinding)
+
+    def test_command_source_reports_both_unknown_bindings_and_the_duplicate_copy(self) -> None:
+        catalog = make_catalog(
+            changes=define(CommandSelection(command=("list-files",)), first="{unknown}", second="{unknown}")
+        )
+
+        assert validate_catalog(catalog).unwrap_err() == [
+            errors.InvalidTemplateBinding(
+                scope=("fileset `changes`", "property `first`"),
+                binding=BindingName("unknown"),
+                reason="is not supplied by the selection",
+            ),
+            errors.InvalidTemplateBinding(
+                scope=("fileset `changes`", "property `second`"),
+                binding=BindingName("unknown"),
+                reason="is not supplied by the selection",
+            ),
+            errors.DuplicatePropertyCopy(
+                scope=("fileset `changes`",),
+                binding=BindingName("unknown"),
+                optional=False,
+                properties=(PropertyName("first"), PropertyName("second")),
+            ),
+        ]
 
     def test_required_template_binding_must_be_guaranteed(self) -> None:
         catalog = make_catalog(
@@ -392,12 +417,12 @@ class TestValidateFixedGroups:
         docs = reference("docs")
         guides = reference("guides")
         roots: list[tuple[SelectionExpression, SelectionLocation]] = [
-            (union(docs, guides), SelectionLocation(fileset_owner(FilesetName("search")))),
+            (union(docs, guides), SelectionLocation(fileset_owner(FilesetName("search")), steps=())),
             (
                 difference(union(guides, docs), reference("drafts")),
-                SelectionLocation(fileset_owner(FilesetName("published"))),
+                SelectionLocation(fileset_owner(FilesetName("published")), steps=()),
             ),
-            (union(docs, guides), SelectionLocation(SelectionOwner("external > target"))),
+            (union(docs, guides), SelectionLocation(SelectionOwner("external > target"), steps=())),
         ]
 
         assert validate_fixed_groups(roots).unwrap_err() == [
@@ -412,8 +437,8 @@ class TestValidateFixedGroups:
 
         (failure,) = validate_fixed_groups(
             [
-                (group, SelectionLocation(fileset_owner(FilesetName("published")))),
-                (selection, SelectionLocation(fileset_owner(FilesetName("guides")))),
+                (group, SelectionLocation(fileset_owner(FilesetName("published")), steps=())),
+                (selection, SelectionLocation(fileset_owner(FilesetName("guides")), steps=())),
             ]
         ).unwrap_err()
 
@@ -425,7 +450,7 @@ class TestValidateFixedGroups:
         second = difference(intersection(glob("@/src/{*module}.py"), exact("@/src/a.py")), union())
         selection = intersection(first, second)
 
-        location = SelectionLocation(fileset_owner(FilesetName("code")))
+        location = SelectionLocation(fileset_owner(FilesetName("code")), steps=())
         failures = validate_fixed_groups([(selection, location)]).unwrap_err()
 
         assert len(failures) == 2
@@ -437,8 +462,8 @@ class TestValidateFixedGroups:
     @pytest.mark.parametrize("group", [union(reference("a")), intersection(reference("a")), union(union())])
     def test_checks_single_operand_groups_across_external_owners(self, group: SelectionExpression) -> None:
         roots = [
-            (group, SelectionLocation(SelectionOwner("first"))),
-            (group, SelectionLocation(SelectionOwner("second"))),
+            (group, SelectionLocation(SelectionOwner("first"), steps=())),
+            (group, SelectionLocation(SelectionOwner("second"), steps=())),
         ]
 
         assert validate_fixed_groups(roots).is_err(errors.RepeatedFixedGroup)
@@ -450,7 +475,7 @@ class TestValidateFixedGroups:
     )
     def test_property_selector_excludes_all_enclosing_groups(self, selector: SelectionExpression) -> None:
         group = difference(intersection(reference("docs"), selector), reference("drafts"))
-        roots = [(group, SelectionLocation(SelectionOwner(label))) for label in ("first", "second")]
+        roots = [(group, SelectionLocation(SelectionOwner(label), steps=())) for label in ("first", "second")]
 
         assert validate_fixed_groups(roots).is_ok()
 
@@ -469,7 +494,9 @@ class TestValidateFixedGroups:
     def test_allows_distinct_or_empty_groups(self, first: SelectionExpression, second: SelectionExpression) -> None:
         selection = intersection(first, second)
 
-        assert validate_fixed_groups([(selection, SelectionLocation(fileset_owner(FilesetName("docs"))))]).is_ok()
+        assert validate_fixed_groups(
+            [(selection, SelectionLocation(fileset_owner(FilesetName("docs")), steps=()))]
+        ).is_ok()
 
 
 class TestValidateRuleSelection:

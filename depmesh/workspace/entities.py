@@ -19,7 +19,6 @@ from depmesh.checks.entities import (
     CheckMode,
     CheckName,
     CheckRecordContext,
-    FileSelectorDefinitions,
     ModeName,
     PositiveDuration,
 )
@@ -27,8 +26,21 @@ from depmesh.checks.errors import UnknownCheck, UnknownRelationFilter
 from depmesh.discovery.entities import Relation, Rule, RuleExpressionText
 from depmesh.domain.entities import RelationDescription, RelationDirection, RelationId
 from depmesh.expressions import RuleExpressionInput, SelectionInput
-from depmesh.filesets import FilesetCatalog, FilesetDefinition, PropertyDefinitions, SelectionExpression
-from depmesh.filesets.entities import FilesetName, SelectionLocation, SelectionOwner, fileset_owner
+from depmesh.filesets import (
+    FilesetCatalog,
+    FilesetDefinition,
+    FilesetDescriptor,
+    SelectionExpression,
+    SelectionRoot,
+    SourceInput,
+    parse_source_input,
+)
+from depmesh.filesets.entities import (
+    FilesetName,
+    SelectionLocation,
+    SelectionOwner,
+    fileset_owner,
+)
 
 
 class RuleEndpoint(StrEnum):
@@ -36,18 +48,35 @@ class RuleEndpoint(StrEnum):
     target = "target"
 
 
-class _FilesetDescriptor(BaseEntity):
+class _ExpressionFileset(FilesetDescriptor):
     files: SelectionInput
-    properties: PropertyDefinitions = pydantic.Field(default_factory=dict)
+
+    def selection(self) -> SelectionExpression:
+        return self.files
 
 
-type FilesetInput = Annotated[
-    FilesetDefinition,
-    pydantic.ValidateAs(
-        _FilesetDescriptor, lambda value: FilesetDefinition(selection=value.files, properties=value.properties)
-    ),
-    pydantic.BeforeValidator(lambda value: {"files": value} if isinstance(value, str) else value),
-]
+type _Descriptor = _ExpressionFileset | SourceInput
+
+
+def _parse_fileset(value: object) -> _Descriptor:
+    """Accept an expression shorthand or a descriptor with optional properties."""
+    if isinstance(value, str):
+        value = {"files": value}
+    elif isinstance(value, Mapping):
+        source = parse_source_input(value)
+        if source is not None:
+            return source
+    return _ExpressionFileset.model_validate(value)
+
+
+type FilesetInput = Annotated[_Descriptor, pydantic.PlainValidator(_parse_fileset)]
+
+
+def _compile_filesets(descriptors: Mapping[FilesetName, FilesetInput]) -> Mapping[FilesetName, FilesetDefinition]:
+    return {
+        name: FilesetDefinition(selection=source.selection(), properties=source.properties)
+        for name, source in descriptors.items()
+    }
 
 
 class RelationInput(BaseEntity):
@@ -89,9 +118,11 @@ class RelationInput(BaseEntity):
 
 class Config(BaseConfig[Literal[3]]):
     obsolete_pending_retention: PositiveDuration = timedelta(days=1)
-    filesets: Mapping[FilesetName, FilesetInput] = pydantic.Field(default_factory=dict)
+    filesets: Annotated[
+        Mapping[FilesetName, FilesetDefinition],
+        pydantic.ValidateAs(Mapping[FilesetName, FilesetInput], _compile_filesets),
+    ] = pydantic.Field(default_factory=dict)
     relations: Mapping[RelationId, RelationInput] = pydantic.Field(default_factory=dict)
-    file_selectors: FileSelectorDefinitions = pydantic.Field(default_factory=dict)
     checks: CheckDefinitions = pydantic.Field(default_factory=dict)
 
     @cached_property
@@ -102,23 +133,22 @@ class Config(BaseConfig[Literal[3]]):
     def declared_relations(self) -> tuple[Relation, ...]:
         return tuple(table.to_relation(name) for name, table in self.relations.items())
 
-    def selection_roots(self) -> Iterator[tuple[SelectionExpression, SelectionLocation]]:
+    def selection_roots(self) -> Iterator[tuple[SelectionRoot, SelectionLocation]]:
         """Locate every fileset definition and rule endpoint in declaration order."""
         for name, definition in self.filesets.items():
-            yield definition.selection, SelectionLocation(fileset_owner(name))
+            yield definition.selection, SelectionLocation(fileset_owner(name), steps=())
         for relation in self.declared_relations:
             for rule in relation.rules:
                 label = rule.diagnostic_label(relation.id)
                 for side, selection in ((RuleEndpoint.source, rule.source), (RuleEndpoint.target, rule.target)):
-                    yield selection, SelectionLocation(SelectionOwner(f"{label} > {side}"))
+                    yield selection, SelectionLocation(SelectionOwner(f"{label} > {side}"), steps=())
 
 
 class Workspace(BaseEntity):
     catalog: FilesetCatalog
     relations: tuple[Relation, ...]
     obsolete_pending_retention: timedelta
-    file_selectors: FileSelectorDefinitions = pydantic.Field(default_factory=dict)
-    checks: CheckDefinitions = pydantic.Field(default_factory=dict)
+    checks: CheckDefinitions
 
     @cached_property
     def _relations_by_id(self) -> dict[RelationId, Relation]:
@@ -158,7 +188,7 @@ class Workspace(BaseEntity):
         return MappingProxyType(self._directions_by_id)
 
     def select_checks(
-        self, *, check_names: Sequence[CheckName] = (), relation_filters: Sequence[RelationId] = ()
+        self, *, check_names: Sequence[CheckName], relation_filters: Sequence[RelationId]
     ) -> Result[CheckDefinitions]:
         """Select checks matching both filters, in declaration order. An empty filter imposes no restriction."""
         if not check_names and not relation_filters:
@@ -194,12 +224,12 @@ class Workspace(BaseEntity):
         self,
         mode: ModeName,
         *,
-        check_names: Sequence[CheckName] = (),
-        relation_filters: Sequence[RelationId] = (),
+        check_names: Sequence[CheckName],
+        relation_filters: Sequence[RelationId],
     ) -> Result[dict[CheckName, CheckMode]]:
         """Resolve the mode before restricting the matching checks by relation."""
         resolved = resolve_check_modes(self.checks, mode, check_names)
-        selected = self.select_checks(relation_filters=relation_filters)
+        selected = self.select_checks(check_names=(), relation_filters=relation_filters)
         if resolved.is_err() or selected.is_err():
             return Err((resolved.err() or []) + (selected.err() or []))
 

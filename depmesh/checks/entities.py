@@ -12,7 +12,14 @@ from llm_tool_cli.core.entities import BaseEntity, Identifier
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.checks.processors import parse_processor
-from depmesh.domain.entities import FileDigest, FileState, RelationDescription, RelationDirection, RelationId
+from depmesh.domain.entities import (
+    FileDigest,
+    FilesetName,
+    FileState,
+    RelationDescription,
+    RelationDirection,
+    RelationId,
+)
 
 _CheckContext = NewType("_CheckContext", str)
 _CheckDescription = NewType("_CheckDescription", str)
@@ -27,36 +34,6 @@ StatusDescription = Annotated[_StatusDescription, pydantic.StringConstraints(str
 BatchSize = Annotated[_BatchSize, pydantic.Field(strict=True, gt=0)]
 
 PENDING = CheckStatus("pending")
-
-
-class FileSelectorName(Identifier):
-    __slots__ = ()
-
-
-ALL_FILES = FileSelectorName("all")
-
-
-def _validate_declared_file_selector_name(name: FileSelectorName) -> FileSelectorName:
-    if name == ALL_FILES:
-        raise ValueError("`all` is reserved for the built-in file selection")
-    return name
-
-
-def _validate_command(value: object) -> object:
-    if not isinstance(value, (list, tuple)) or not value:
-        raise ValueError("a command must be a nonempty array of strings")
-    if value[0] == "":
-        raise ValueError("a command must start with a nonempty executable name or path")
-    return value
-
-
-DeclaredFileSelectorName = Annotated[FileSelectorName, pydantic.AfterValidator(_validate_declared_file_selector_name)]
-CommandArguments = Annotated[
-    tuple[pydantic.StrictStr, ...],
-    pydantic.BeforeValidator(_validate_command),
-]
-FileSelectorDefinition = CommandArguments
-FileSelectorDefinitions = Mapping[DeclaredFileSelectorName, FileSelectorDefinition]
 
 
 class ModeName(Identifier):
@@ -89,7 +66,7 @@ class PairSelectionPolicy(StrEnum):
 
 
 class CheckMode(BaseEntity):
-    files: FileSelectorName
+    files: FilesetName | None = None
     policy: PairSelectionPolicy
 
 
@@ -114,7 +91,7 @@ class DirectorySelection(BaseEntity):
 
 
 type RecordFileSelection = CheckFileSelection | DirectorySelection
-# A named mode belongs to each check. A directly supplied selector and policy apply to every selected check.
+# A named mode belongs to each check. A directly supplied fileset and policy apply to every selected check.
 type RecordSelection = ModeName | CheckMode | RecordFileSelection
 
 
@@ -139,9 +116,12 @@ def _duration_input(value: object) -> timedelta:
     raise ValueError('Expected a duration string such as "1h"')
 
 
-PositiveDuration = Annotated[
-    timedelta,
-    pydantic.Field(strict=True, ge=timedelta.resolution),
+_PositiveTimedelta = Annotated[timedelta, pydantic.Field(strict=True, ge=timedelta.resolution)]
+PositiveDuration = Annotated[_PositiveTimedelta, pydantic.BeforeValidator(_duration_input)]
+# A single poll() wait must fit in a signed 32-bit millisecond count.
+ProcessorTimeout = Annotated[
+    _PositiveTimedelta,
+    pydantic.Field(le=timedelta(days=24)),
     pydantic.BeforeValidator(_duration_input),
 ]
 
@@ -202,8 +182,9 @@ class RecordIdentity(BaseEntity):
 
 
 class RecordFilters(BaseEntity):
-    """Match stored values exactly. An empty set leaves that field unrestricted.
+    """Match stored values exactly. An omitted criterion leaves that field unrestricted.
 
+    An empty set has the same meaning as omitting that criterion.
     The optional cutoff selects only results updated before that time, in microseconds since the Unix epoch.
     """
 
@@ -380,7 +361,7 @@ class CheckDefinition(BaseEntity):
     def resolve_mode(self, name: ModeName) -> CheckMode | None:
         """Only checks without declared modes have an implicit default."""
         if not self.modes and name == DEFAULT_MODE_NAME:
-            return CheckMode(files=ALL_FILES, policy=PairSelectionPolicy.either)
+            return CheckMode(files=None, policy=PairSelectionPolicy.either)
         return self.modes.get(name)
 
 

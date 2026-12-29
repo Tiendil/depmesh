@@ -89,8 +89,8 @@ It MUST retain every existing result.
 It MUST NOT replace a record outside the scan scope.
 
 **Example:** A specification governs two implementations with pending records.
-If the specification changes and a selector lists only that specification with policy `target`, the scan examines one file, makes both pending records obsolete and queues no replacements.
-If the selector instead lists one implementation, the scan also examines the specification and queues a replacement only for that implementation.
+If the specification changes and a fileset contains only that specification with policy `target`, the scan examines one file, makes both pending records obsolete and queues no replacements.
+If the fileset instead contains one implementation, the scan also examines the specification and queues a replacement only for that implementation.
 
 ## Matching and reuse
 
@@ -145,7 +145,7 @@ Selection MUST NOT discover relation pairs, observe file versions or run checker
 
 Without a mode, Depmesh MUST [filter configured checks by name and relation](./config.md#filtering-checks-by-name-and-relation) without resolving modes.
 It MUST NOT inherit a scan's file selection.
-Only an explicit mode or a [directly requested selector](#direct-file-selection) MAY run a file selector.
+Only an explicit mode or a [directly requested fileset](#direct-file-selection) MAY trigger fileset evaluation during record selection.
 With an explicit mode, Depmesh MUST [resolve file selections](./config.md#resolving-file-selections) before accessing records.
 It MUST match the stored endpoints against [each check's own selection](./config.md#matching-a-pair-against-a-file-selection).
 If selection or a database read fails, Depmesh MUST propagate the failure without returning partial results.
@@ -161,7 +161,7 @@ A valid filter that matches no records MUST select no records.
 **Example:** A scan queues 500 records in an empty cache and a later scan in `feature` mode matches 20 of them without observing any changes.
 The second scan reports 20 pending records.
 An unfiltered summary counts all 500 and an unfiltered query returns all 500.
-Adding the `feature` mode to either command selects 20 if the selector still supplies the same paths.
+Adding the `feature` mode to either command selects 20 if the fileset still supplies the same paths.
 
 ### Direct file selection
 
@@ -172,7 +172,8 @@ Both matching endpoints or duplicate paths MUST NOT cause the same record to mat
 
 Explicit file lists MUST match by normalized path, including missing paths.
 An empty list MUST match no records.
-For a named selector, Depmesh MUST validate the name against the active configuration and [run the selector](./config.md#file-selector-execution) only if at least one check participates.
+For a named fileset, Depmesh MUST validate the name against the active configuration and [resolve the selection](./config.md#resolving-file-selections) only if at least one check participates.
+It MUST match stored endpoints against these discovered paths without changing the recorded file states.
 Selection failure MUST leave records and queue order unchanged.
 
 A directory MUST match exactly the stored paths strictly below it at any depth, using literal, case-sensitive path components.

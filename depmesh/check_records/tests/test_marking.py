@@ -10,8 +10,7 @@ from depmesh import storage
 from depmesh.check_records import apply_decisions, query_records
 from depmesh.check_records.errors import RecordNotCurrent, StaleRecord, StatusNotAllowed
 from depmesh.check_records.marking import _calculate_result_changes, _resolve_mark_targets, mark_records
-from depmesh.check_records.tests.helpers import queue
-from depmesh.checks import FileSelectorCache, file_selector_cache
+from depmesh.check_records.tests.helpers import ALL_CHECKS, FULL_OUTPUT, queue
 from depmesh.checks.entities import (
     PENDING,
     CheckFileSelection,
@@ -23,10 +22,12 @@ from depmesh.checks.entities import (
     RecordDetails,
     RecordFilters,
     RecordId,
+    RecordQueryScope,
     StatusDescription,
 )
-from depmesh.checks.errors import FileSelectorFailed, MissingCheckMode
+from depmesh.checks.errors import MissingCheckMode
 from depmesh.domain.entities import FileState, RelationId
+from depmesh.filesets.errors import FilesetCommandFailed
 from depmesh.storage.errors import CheckDatabaseError
 from depmesh.storage.tests.helpers import (
     database_path,
@@ -67,8 +68,15 @@ class TestMarkRecords:
         (project / "changes.py").write_text('print("src/a.py")\nprint("tests/a.py")')
         filters = RecordFilters(record_ids=frozenset({RecordId(match.id), RecordId(excluded.id)}))
 
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            result = mark_records(CheckStatus("passed"), selection=selection, filters=filters)
+        result = mark_records(
+            CheckStatus("passed"),
+            report=None,
+            if_current=False,
+            selection=selection,
+            check_names=(),
+            relation_filters=(),
+            filters=filters,
+        )
 
         if obsolete:
             assert result.unwrap_err() == [RecordNotCurrent(record_id=RecordId(excluded.id))]
@@ -80,7 +88,7 @@ class TestMarkRecords:
             assert by_id[excluded.id] == before[1]
 
     @pytest.mark.parametrize("completed", [False, True])
-    def test_only_updates_visible_current_records_without_running_selectors_or_rediscovering_pairs(
+    def test_only_updates_visible_current_records_without_running_filesets_or_rediscovering_pairs(
         self, project: PathInput, collected_output: CollectingEmitter, completed: bool
     ) -> None:
         (project / "src").symlink_to(project / "tests")
@@ -90,7 +98,16 @@ class TestMarkRecords:
         deactivate_records(obsolete.id)
         before = {row.id: row for row in read_records()}
 
-        assert mark_records(CheckStatus("failed"), report=CheckReport("details")).unwrap() == 1
+        assert (
+            mark_records(
+                CheckStatus("failed"),
+                report=CheckReport("details"),
+                if_current=False,
+                **ALL_CHECKS,
+                filters=RecordFilters(),
+            ).unwrap()
+            == 1
+        )
 
         stored = {row.id: row for row in read_records()}
         assert stored.keys() == before.keys()
@@ -104,7 +121,9 @@ class TestMarkRecords:
         deactivate_records(old.id)
         filters = RecordFilters(record_ids=frozenset({RecordId(old.id), RecordId(current.id)}))
 
-        changed = mark_records(CheckStatus("failed"), report=CheckReport("details"), filters=filters).unwrap()
+        changed = mark_records(
+            CheckStatus("failed"), report=CheckReport("details"), if_current=False, **ALL_CHECKS, filters=filters
+        ).unwrap()
 
         assert changed == 2
         assert {row.id: (row.current, row.status, row.report) for row in read_records()} == {
@@ -122,7 +141,7 @@ class TestMarkRecords:
         filters = RecordFilters(record_ids=frozenset(RecordId(key) for key in (*before, 10**30)))
 
         changed = mark_records(
-            CheckStatus("passed"), report=CheckReport("reviewed"), if_current=True, filters=filters
+            CheckStatus("passed"), report=CheckReport("reviewed"), if_current=True, **ALL_CHECKS, filters=filters
         ).unwrap()
 
         assert changed == 1
@@ -140,8 +159,28 @@ class TestMarkRecords:
         filters = RecordFilters(record_ids=frozenset({record}))
         failed = CheckStatus("failed")
 
-        assert mark_records(failed, filters=filters.replace(statuses=frozenset({failed}))).unwrap() == 0
-        assert mark_records(failed, filters=filters, check_names=[CheckName("documentation")]).unwrap() == 0
+        assert (
+            mark_records(
+                failed,
+                report=None,
+                if_current=False,
+                **ALL_CHECKS,
+                filters=filters.replace(statuses=frozenset({failed})),
+            ).unwrap()
+            == 0
+        )
+        assert (
+            mark_records(
+                failed,
+                report=None,
+                if_current=False,
+                selection=None,
+                check_names=[CheckName("documentation")],
+                relation_filters=(),
+                filters=filters,
+            ).unwrap()
+            == 0
+        )
         assert read_records() == before
 
     def test_cannot_requeue_an_obsolete_pending_id(self) -> None:
@@ -150,7 +189,9 @@ class TestMarkRecords:
         deactivate_records(record)
         before = read_records()
 
-        result = mark_records(PENDING, filters=RecordFilters(record_ids=frozenset({record})))
+        result = mark_records(
+            PENDING, report=None, if_current=False, **ALL_CHECKS, filters=RecordFilters(record_ids=frozenset({record}))
+        )
 
         assert result.unwrap_err() == [RecordNotCurrent(record_id=record)]
         assert read_records() == before
@@ -161,13 +202,15 @@ class TestMarkRecords:
         (project / "changes.py").write_text("print('README.md')")
         filters = RecordFilters(sources=frozenset({ProjectPathId("@/src/a.py")}), statuses=frozenset({PENDING}))
 
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            count = mark_records(
-                CheckStatus("passed"),
-                selection=ModeName("default"),
-                relation_filters=[RelationId("docs")],
-                filters=filters,
-            ).unwrap()
+        count = mark_records(
+            CheckStatus("passed"),
+            report=None,
+            if_current=False,
+            selection=ModeName("default"),
+            check_names=(),
+            relation_filters=[RelationId("docs")],
+            filters=filters,
+        ).unwrap()
 
         assert count == 1
         assert {row.id: row.status for row in read_records()} == {
@@ -181,8 +224,15 @@ class TestMarkRecords:
         review, docs, coverage = queue(REVIEW, DOCUMENTATION, COVERAGE)
         (project / "changes.py").write_text("print('src/a.py')")
 
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            count = mark_records(CheckStatus("passed"), selection=ModeName("default")).unwrap()
+        count = mark_records(
+            CheckStatus("passed"),
+            report=None,
+            if_current=False,
+            selection=ModeName("default"),
+            check_names=(),
+            relation_filters=(),
+            filters=RecordFilters(),
+        ).unwrap()
 
         assert count == 2
         assert {row.id: row.status for row in read_records()} == {
@@ -200,7 +250,15 @@ class TestMarkRecords:
         invalid = RecordId({"hidden": hidden.id, "obsolete": obsolete.id, "missing": 10**30}[kind])
         filters = RecordFilters(record_ids=frozenset({RecordId(valid.id), invalid}))
 
-        result = mark_records(CheckStatus("failed"), filters=filters, check_names=[CheckName("review")])
+        result = mark_records(
+            CheckStatus("failed"),
+            report=None,
+            if_current=False,
+            selection=None,
+            check_names=[CheckName("review")],
+            relation_filters=(),
+            filters=filters,
+        )
 
         assert result.unwrap_err() == [RecordNotCurrent(record_id=invalid)]
         assert read_records() == before
@@ -209,7 +267,15 @@ class TestMarkRecords:
         before = queue(REVIEW, DOCUMENTATION)
         filters = RecordFilters(record_ids=frozenset({RecordId(before[0].id)}))
 
-        result = mark_records(CheckStatus("passed"), filters=filters, check_names=[CheckName("documentation")])
+        result = mark_records(
+            CheckStatus("passed"),
+            report=None,
+            if_current=False,
+            selection=None,
+            check_names=[CheckName("documentation")],
+            relation_filters=(),
+            filters=filters,
+        )
 
         assert result.unwrap() == 0
         assert read_records() == before
@@ -220,8 +286,15 @@ class TestMarkRecords:
         missing = RecordId(before[0].id + 1)
         filters = RecordFilters(record_ids=frozenset({missing}))
 
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            result = mark_records(CheckStatus("passed"), filters=filters, selection=ModeName("feature"))
+        result = mark_records(
+            CheckStatus("passed"),
+            report=None,
+            if_current=False,
+            selection=ModeName("feature"),
+            check_names=(),
+            relation_filters=(),
+            filters=filters,
+        )
 
         assert result.unwrap_err() == [RecordNotCurrent(record_id=missing)]
         assert read_records() == before
@@ -237,7 +310,9 @@ class TestMarkRecords:
             final_statuses=(CheckStatus("Passed"),),
         )
         with workspace.scope(active.replace(checks={**active.checks, check: restricted})):
-            result = mark_records(CheckStatus("passed"), filters=filters, if_current=if_current)
+            result = mark_records(
+                CheckStatus("passed"), report=None, if_current=if_current, **ALL_CHECKS, filters=filters
+            )
 
         assert result.unwrap_err() == [StatusNotAllowed(check=check, status=CheckStatus("passed"))]
         assert read_records() == before
@@ -249,11 +324,14 @@ class TestMarkRecords:
         removed = CheckStatus(" old ")
         filters = RecordFilters(statuses=frozenset({removed}))
 
-        result = mark_records(removed, filters=filters)
+        result = mark_records(removed, report=None, if_current=False, **ALL_CHECKS, filters=filters)
 
         assert result.unwrap_err() == [StatusNotAllowed(check=CheckName("review"), status=removed)]
         assert read_records() == before
-        assert mark_records(CheckStatus("passed"), filters=filters).unwrap() == 1
+        assert (
+            mark_records(CheckStatus("passed"), report=None, if_current=False, **ALL_CHECKS, filters=filters).unwrap()
+            == 1
+        )
         (updated,) = read_records()
         assert (updated.id, updated.status, updated.report) == (row.id, "passed", "details")
 
@@ -263,7 +341,12 @@ class TestMarkRecords:
         seed_completed_result(second.id, "failed", "two")
         before = {row.id: row for row in read_records()}
 
-        assert mark_records(CheckStatus("failed")).unwrap() == 2
+        assert (
+            mark_records(
+                CheckStatus("failed"), report=None, if_current=False, **ALL_CHECKS, filters=RecordFilters()
+            ).unwrap()
+            == 2
+        )
 
         after = {row.id: row for row in read_records()}
         assert after[second.id] == before[second.id]
@@ -279,12 +362,30 @@ class TestMarkRecords:
         seed_completed_result(row.id, "failed", None)
         (before,) = read_records()
 
-        assert mark_records(CheckStatus("failed"), report=CheckReport(report)).unwrap() == 1
+        assert (
+            mark_records(
+                CheckStatus("failed"),
+                report=CheckReport(report),
+                if_current=False,
+                **ALL_CHECKS,
+                filters=RecordFilters(),
+            ).unwrap()
+            == 1
+        )
 
         (changed,) = read_records()
         assert changed.report == report
         assert changed.updated_at > before.updated_at
-        assert mark_records(CheckStatus("failed"), report=CheckReport(report)).unwrap() == 0
+        assert (
+            mark_records(
+                CheckStatus("failed"),
+                report=CheckReport(report),
+                if_current=False,
+                **ALL_CHECKS,
+                filters=RecordFilters(),
+            ).unwrap()
+            == 0
+        )
         assert read_records() == [changed]
 
     def test_requeues_completed_results_once_in_id_order_after_existing_pending_records(self) -> None:
@@ -292,32 +393,53 @@ class TestMarkRecords:
         seed_completed_result(second.id, "passed", None)
         seed_completed_result(first.id, "failed", "details")
 
-        assert mark_records(PENDING).unwrap() == 2
+        assert (
+            mark_records(PENDING, report=None, if_current=False, **ALL_CHECKS, filters=RecordFilters()).unwrap() == 2
+        )
 
         after = read_records()
         assert survivor in after
-        queued = storage.record_details(workspace.get().checks).unwrap()
+        queued = storage.record_details(
+            workspace.get().checks, filters=RecordFilters(), selections=None, obsolete=False, limit=None
+        ).unwrap()
         assert [row.record_id for row in queued] == [survivor.id, first.id, second.id]
         assert sorted((row.id, row.status, row.report) for row in after if row.id != survivor.id) == [
             (first.id, PENDING, None),
             (second.id, PENDING, None),
         ]
-        assert mark_records(PENDING).unwrap() == 0
+        assert (
+            mark_records(PENDING, report=None, if_current=False, **ALL_CHECKS, filters=RecordFilters()).unwrap() == 0
+        )
         assert read_records() == after
 
     def test_mode_errors_precede_relation_exclusion(self) -> None:
         review, mode = CheckName("review"), ModeName("feature")
-        result = mark_records(PENDING, selection=mode, check_names=[review], relation_filters=[RelationId("tests")])
+        result = mark_records(
+            PENDING,
+            report=None,
+            if_current=False,
+            selection=mode,
+            check_names=[review],
+            relation_filters=[RelationId("tests")],
+            filters=RecordFilters(),
+        )
 
         assert result.unwrap_err() == [MissingCheckMode(check=review, mode=mode)]
         assert not runtime_config.get().cache_dir.exists()
 
-    def test_propagates_selector_failure_before_opening_storage(self, project: PathInput) -> None:
+    def test_propagates_fileset_failure_before_opening_storage(self, project: PathInput) -> None:
         (project / "changes.py").write_text("raise SystemExit(7)")
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            result = mark_records(PENDING, selection=ModeName("feature"))
+        result = mark_records(
+            PENDING,
+            report=None,
+            if_current=False,
+            selection=ModeName("feature"),
+            check_names=(),
+            relation_filters=(),
+            filters=RecordFilters(),
+        )
 
-        assert result.unwrap_err() == [FileSelectorFailed(scope=("file selector `changes`",), returncode=7, stderr="")]
+        assert result.unwrap_err() == [FilesetCommandFailed(scope=("fileset `changes`",), returncode=7, stderr="")]
         assert not runtime_config.get().cache_dir.exists()
 
     def test_report_read_failure_leaves_the_entire_batch_unchanged(self, mocker: MockerFixture) -> None:
@@ -327,7 +449,9 @@ class TestMarkRecords:
         error = CheckDatabaseError(path=database_path(), reason="read failed")
         mocker.patch.object(storage, "record_reports", return_value=Err([error]))
 
-        assert mark_records(CheckStatus("passed")).unwrap_err() == [error]
+        assert mark_records(
+            CheckStatus("passed"), report=None, if_current=False, **ALL_CHECKS, filters=RecordFilters()
+        ).unwrap_err() == [error]
         assert read_records() == before
 
     def test_propagates_write_failure_without_returning_a_count(self, mocker: MockerFixture) -> None:
@@ -335,7 +459,9 @@ class TestMarkRecords:
         error = CheckDatabaseError(path=database_path(), reason="write failed")
         mocker.patch.object(storage, "update_results", return_value=Err([error]))
 
-        result = mark_records(CheckStatus("failed"))
+        result = mark_records(
+            CheckStatus("failed"), report=None, if_current=False, **ALL_CHECKS, filters=RecordFilters()
+        )
 
         assert result.unwrap_err() == [error]
         assert read_records() == before
@@ -396,7 +522,13 @@ class TestApplyDecisions:
             ("review", "@/a", "@/c"),
             ("review", "@/a", "@/d"),
         )
-        batch = list(reversed(query_records().unwrap()[:3]))
+        batch = list(
+            reversed(
+                query_records(
+                    **ALL_CHECKS, filters=RecordFilters(), scope=RecordQueryScope.current, **FULL_OUTPUT
+                ).unwrap()[:3]
+            )
+        )
         (project / "a").touch()
         (project / "b").touch()
         decisions = {row.record_id: (CheckStatus("failed"), CheckReport("details")) for row in batch}
@@ -421,7 +553,9 @@ class TestApplyDecisions:
         self, project: PathInput
     ) -> None:
         before = queue(("review", "@/x", "@/y"))
-        batch = query_records().unwrap()
+        batch = query_records(
+            **ALL_CHECKS, filters=RecordFilters(), scope=RecordQueryScope.current, **FULL_OUTPUT
+        ).unwrap()
         record_id = batch[0].record_id
         (project / "y").mkdir()
 
@@ -433,7 +567,9 @@ class TestApplyDecisions:
     @pytest.mark.parametrize("operation", ["differing_current_records", "update_results"])
     def test_storage_failure_leaves_the_batch_unchanged(self, operation: str, mocker: MockerFixture) -> None:
         before = queue(("review", "@/x", "@/y"))
-        batch = query_records().unwrap()
+        batch = query_records(
+            **ALL_CHECKS, filters=RecordFilters(), scope=RecordQueryScope.current, **FULL_OUTPUT
+        ).unwrap()
         error = CheckDatabaseError(path=database_path(), reason="storage unavailable")
         mocker.patch.object(storage, operation, return_value=Err([error]))
 
@@ -445,7 +581,9 @@ class TestApplyDecisions:
     def test_without_file_verification_requeues_even_after_a_file_appears(self, project: PathInput) -> None:
         (row,) = queue(("review", "@/x", "@/y"))
         seed_completed_result(row.id, "review", "withdraw")
-        batch = query_records().unwrap()
+        batch = query_records(
+            **ALL_CHECKS, filters=RecordFilters(), scope=RecordQueryScope.current, **FULL_OUTPUT
+        ).unwrap()
         (project / "y").touch()
 
         apply_decisions(batch, {RecordId(row.id): (PENDING, None)}, verify_files=False).unwrap()

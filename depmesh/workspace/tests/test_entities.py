@@ -12,7 +12,6 @@ from depmesh.checks.entities import (
     CheckMode,
     CheckName,
     CheckRecordContext,
-    FileSelectorName,
     ModeName,
     PairSelectionPolicy,
 )
@@ -20,11 +19,19 @@ from depmesh.checks.tests.make import STATUS_FIELDS, make_check
 from depmesh.discovery.entities import Relation, Rule, RuleExpressionText
 from depmesh.discovery.tests.make import make_relation
 from depmesh.domain.entities import RelationDescription, RelationDirection, RelationId
-from depmesh.filesets import ExactPathSelection, PropertySelection
+from depmesh.filesets import (
+    CommandSelection,
+    ExactPathSelection,
+    FilesetSource,
+    GitSelection,
+    PropertySelection,
+    PropertyTemplate,
+)
 from depmesh.filesets.entities import (
     MISSING,
     BindingName,
     FilesetName,
+    GitRevision,
     LiteralConstraint,
     PropertyConstraint,
     PropertyName,
@@ -98,8 +105,84 @@ class TestRelationInput:
 
         assert table.rules == ()
         assert table.to_relation(RelationId("links")) == Relation(
-            id=RelationId("links"), reverse_id=RelationId("linked_by")
+            id=RelationId("links"),
+            reverse_id=RelationId("linked_by"),
+            description=None,
+            reverse_description=None,
+            rules=(),
         )
+
+
+class TestParseFileset:
+    @pytest.mark.parametrize(
+        ("descriptor", "fields"),
+        [
+            ({"files": "@/a", "command": ["tool"]}, ["files"]),
+            ({"files": "@/a", "git": "untracked"}, ["files"]),
+            ({"files": "@/a", "git": "diff", "revision": "main"}, ["files"]),
+            ({"command": ["tool"], "git": "diff", "revision": "HEAD"}, ["git", "revision"]),
+            ({"command": ["tool"], "git": "untracked"}, ["git"]),
+            ({"files": "@/a", "staged": False}, ["staged"]),
+            ({"command": ["tool"], "staged": True}, ["staged"]),
+            ({"files": "@/a", "revision": "main"}, ["revision"]),
+            ({"command": ["tool"], "revision": "main"}, ["revision"]),
+            ({"staged": True}, ["files", "staged"]),
+            ({"revision": "HEAD"}, ["files", "revision"]),
+            ({"command": ["tool"], "args": []}, ["args"]),
+            ({"git_diff": "HEAD"}, ["files", "git_diff"]),
+            ({"git_untracked": True}, ["files", "git_untracked"]),
+            ({"command": []}, ["command"]),
+            ({"git": "diff"}, ["revision"]),
+            ({"git": "diff", "revision": "a..b"}, ["revision"]),
+            ({"git": "diff", "revision": "HEAD", "staged": "true"}, ["staged"]),
+            ({"git": "untracked", "revision": "main", "staged": False}, ["revision", "staged"]),
+        ],
+    )
+    def test_reports_only_the_invalid_source_fields(self, descriptor: dict[str, object], fields: list[str]) -> None:
+        with pytest.raises(pydantic.ValidationError) as failure:
+            Config.model_validate({"version": 3, "filesets": {"changed": descriptor}})
+
+        assert [issue["loc"] for issue in failure.value.errors()] == [
+            ("filesets", "changed", field) for field in fields
+        ]
+
+    def test_preserves_the_invalid_command_argument_index(self) -> None:
+        with pytest.raises(pydantic.ValidationError) as failure:
+            Config.model_validate({"version": 3, "filesets": {"changed": {"command": ["tool", False]}}})
+
+        (error,) = failure.value.errors()
+        assert error["loc"] == ("filesets", "changed", "command", 1)
+
+    @pytest.mark.parametrize("operation", ["", "status", "Diff", "untracked ", True, 1, None, ["diff"]])
+    def test_requires_a_supported_git_operation(self, operation: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as failure:
+            Config.model_validate({"version": 3, "filesets": {"changed": {"git": operation}}})
+
+        (error,) = failure.value.errors()
+        assert error["loc"] == ("filesets", "changed", "git")
+        assert error["input"] == operation
+        assert "diff" in error["msg"]
+        assert "untracked" in error["msg"]
+
+
+class TestCompileFilesets:
+    @pytest.mark.parametrize(
+        ("descriptor", "expected"),
+        [
+            ({"command": ["tool"]}, CommandSelection(command=("tool",))),
+            ({"git": "diff", "revision": "main"}, GitSelection.diff(GitRevision("main"), staged=False)),
+            ({"git": "untracked"}, GitSelection.untracked()),
+        ],
+    )
+    def test_preserves_source_parameters_and_property_templates(
+        self, descriptor: dict[str, object], expected: FilesetSource
+    ) -> None:
+        filesets = {"v2.Changes-": {**descriptor, "properties": {"kind": "changed"}}}
+        config = Config.model_validate({"version": 3, "filesets": filesets})
+        definition = config.filesets[FilesetName("v2.Changes-")]
+
+        assert definition.selection == expected
+        assert definition.properties == {"kind": PropertyTemplate("changed")}
 
 
 class TestConfig:
@@ -117,18 +200,17 @@ class TestConfig:
                 "version": 3,
                 "filesets": {"docs": {"files": "@/README.md", "properties": {"Doc_kind": "docs"}}},
                 "relations": {"Doc_links": {"reverse_id": "linked_by"}},
-                "file_selectors": {"Doc_changes": ["changed-files"]},
                 "checks": {"Doc_audit": {"relation": "linked_by", **STATUS_FIELDS}},
             }
         )
 
         (relation,) = config.relations
-        (selector,) = config.file_selectors
         (check,) = config.checks
-        (prop,) = config.filesets[FilesetName("docs")].properties
+        (fileset,) = config.filesets
+        (prop,) = config.filesets[fileset].properties
+        assert isinstance(fileset, FilesetName)
         assert isinstance(relation, RelationId)
         assert isinstance(config.relations[relation].reverse_id, RelationId)
-        assert isinstance(selector, FileSelectorName)
         assert isinstance(check, CheckName)
         assert isinstance(config.checks[check].relation, RelationId)
         assert isinstance(prop, PropertyName)
@@ -142,11 +224,19 @@ class TestConfig:
         with pytest.raises(pydantic.ValidationError):
             Config.model_validate({"version": version})
 
-    def test_model_validate__preserves_fileset_name_and_path_whitespace(self) -> None:
-        config = Config.model_validate({"version": 3, "filesets": {"a": "@/a.md", " a ": '"@//a.md "'}})
+    def test_model_validate__preserves_fileset_case_and_path_whitespace(self) -> None:
+        config = Config.model_validate({"version": 3, "filesets": {"a": "@/a.md", "A": '"@//a.md "'}})
 
         assert config.filesets[FilesetName("a")].selection == ExactPathSelection(path=ProjectPathId("@/a.md"))
-        assert config.filesets[FilesetName(" a ")].selection == ExactPathSelection(path=ProjectPathId("@/a.md "))
+        assert config.filesets[FilesetName("A")].selection == ExactPathSelection(path=ProjectPathId("@/a.md "))
+
+    @pytest.mark.parametrize("name", [" a ", "2.docs", ".docs", "docs.Δ"])
+    def test_model_validate__identifies_invalid_fileset_key(self, name: str) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            Config.model_validate({"version": 3, "filesets": {name: "@/a.md"}})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("filesets", name, "[key]")
 
     @pytest.mark.parametrize(
         "filesets",
@@ -235,13 +325,13 @@ class TestConfig:
         with pytest.raises(pydantic.ValidationError):
             Config.model_validate({"version": 3, "relations": relations})
 
-    @pytest.mark.parametrize("selectors", [[], "tool", [["tool"]]])
-    def test_model_validate__requires_file_selectors_table(self, selectors: object) -> None:
+    def test_model_validate__rejects_the_removed_file_selectors_table(self) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
-            Config.model_validate({"version": 3, "file_selectors": selectors})
+            Config.model_validate({"version": 3, "file_selectors": {"changed": ["tool"]}})
 
         (error,) = caught.value.errors()
         assert error["loc"] == ("file_selectors",)
+        assert error["type"] == "extra_forbidden"
 
     @pytest.mark.parametrize(
         "checks",
@@ -326,12 +416,18 @@ class TestConfig:
         config = Config.model_validate(
             {
                 "version": 3,
-                "filesets": {"docs": "@/docs.md", "guide": {"files": "docs", "properties": {"kind": "guide"}}},
+                "filesets": {
+                    "docs": "@/docs.md",
+                    "alias": {"files": "docs"},
+                    "guide": {"files": "docs", "properties": {"kind": "guide"}},
+                },
             }
         )
 
         assert config.catalog == make_catalog(
-            docs=define(exact("@/docs.md")), guide=define(reference("docs"), kind="guide")
+            docs=define(exact("@/docs.md")),
+            alias=define(reference("docs")),
+            guide=define(reference("docs"), kind="guide"),
         )
 
     def test_declared_relations__keeps_unused_relations_in_declaration_order(self) -> None:
@@ -346,8 +442,8 @@ class TestConfig:
         )
 
         assert config.declared_relations == (
-            Relation(id=RelationId("tests"), reverse_id=RelationId("tested_by")),
-            Relation(id=RelationId("docs"), reverse_id=RelationId("docs_for")),
+            make_relation("tests", "tested_by"),
+            make_relation("docs", "docs_for"),
         )
 
     def test_declared_relations__groups_rules_in_declaration_order(self) -> None:
@@ -364,18 +460,18 @@ class TestConfig:
         )
 
         assert config.declared_relations == (
-            Relation(
-                id=RelationId("tests"),
-                reverse_id=RelationId("tested_by"),
+            make_relation(
+                "tests",
+                "tested_by",
                 rules=(
                     Rule(expression=RuleExpressionText("b => a"), source=reference("b"), target=reference("a")),
                     Rule(expression=RuleExpressionText("a => b"), source=reference("a"), target=reference("b")),
                 ),
             ),
-            Relation(id=RelationId("unused"), reverse_id=RelationId("unused_by")),
-            Relation(
-                id=RelationId("docs"),
-                reverse_id=RelationId("docs_for"),
+            make_relation("unused", "unused_by"),
+            make_relation(
+                "docs",
+                "docs_for",
                 rules=(Rule(expression=RuleExpressionText("a => c"), source=reference("a"), target=reference("c")),),
             ),
         )
@@ -393,25 +489,34 @@ class TestConfig:
         )
 
         assert list(config.selection_roots()) == [
-            (config.filesets[FilesetName("z")].selection, SelectionLocation(fileset_owner(FilesetName("z")))),
-            (config.filesets[FilesetName("a")].selection, SelectionLocation(fileset_owner(FilesetName("a")))),
-            (config.filesets[FilesetName("both")].selection, SelectionLocation(fileset_owner(FilesetName("both")))),
-            (reference("both"), SelectionLocation(SelectionOwner("rule `both => a` (`links`) > source"))),
-            (reference("a"), SelectionLocation(SelectionOwner("rule `both => a` (`links`) > target"))),
-            (reference("z"), SelectionLocation(SelectionOwner("rule `z => both` (`links`) > source"))),
-            (reference("both"), SelectionLocation(SelectionOwner("rule `z => both` (`links`) > target"))),
-            (reference("a"), SelectionLocation(SelectionOwner("rule `a => z` (`docs`) > source"))),
-            (reference("z"), SelectionLocation(SelectionOwner("rule `a => z` (`docs`) > target"))),
+            (
+                config.filesets[FilesetName("z")].selection,
+                SelectionLocation(fileset_owner(FilesetName("z")), steps=()),
+            ),
+            (
+                config.filesets[FilesetName("a")].selection,
+                SelectionLocation(fileset_owner(FilesetName("a")), steps=()),
+            ),
+            (
+                config.filesets[FilesetName("both")].selection,
+                SelectionLocation(fileset_owner(FilesetName("both")), steps=()),
+            ),
+            (reference("both"), SelectionLocation(SelectionOwner("rule `both => a` (`links`) > source"), steps=())),
+            (reference("a"), SelectionLocation(SelectionOwner("rule `both => a` (`links`) > target"), steps=())),
+            (reference("z"), SelectionLocation(SelectionOwner("rule `z => both` (`links`) > source"), steps=())),
+            (reference("both"), SelectionLocation(SelectionOwner("rule `z => both` (`links`) > target"), steps=())),
+            (reference("a"), SelectionLocation(SelectionOwner("rule `a => z` (`docs`) > source"), steps=())),
+            (reference("z"), SelectionLocation(SelectionOwner("rule `a => z` (`docs`) > target"), steps=())),
         ]
 
 
 class TestWorkspace:
     @pytest.fixture
     def compiled(self) -> Workspace:
-        changes = FileSelectorName("changes")
+        changes = FilesetName("changes")
         source = CheckMode(files=changes, policy=PairSelectionPolicy.source)
         return Workspace(
-            catalog=make_catalog(),
+            catalog=make_catalog(changes=define(exact("@/changes"))),
             obsolete_pending_retention=timedelta(days=1),
             relations=(
                 make_relation("governs", "governed_by"),
@@ -419,18 +524,16 @@ class TestWorkspace:
                 make_relation("links", "linked_by"),
                 make_relation("owns", "owned_by"),
             ),
-            file_selectors={changes: ("tool",)},
             checks={
-                CheckName("review"): make_check(
-                    relation=RelationId("governed_by"), modes={ModeName("feature"): source}
+                CheckName("review"): make_check(relation=RelationId("governed_by")).replace(
+                    modes={ModeName("feature"): source}
                 ),
                 CheckName("coverage"): make_check(relation=RelationId("tested_by")),
-                CheckName("audit"): make_check(
-                    relation=RelationId("governs"),
+                CheckName("audit"): make_check(relation=RelationId("governs")).replace(
                     modes={
                         ModeName("default"): source,
                         ModeName("feature"): CheckMode(files=changes, policy=PairSelectionPolicy.target),
-                    },
+                    }
                 ),
                 CheckName("links"): make_check(relation=RelationId("links")),
                 CheckName("strict"): make_check(relation=RelationId("governed_by")),
@@ -449,13 +552,16 @@ class TestWorkspace:
             reverse_id=RelationId("tested_by"),
             description=RelationDescription("Related tests."),
             reverse_description=RelationDescription("Tested modules."),
+            rules=(),
         )
         compiled = Workspace(
             catalog=make_catalog(),
             obsolete_pending_retention=timedelta(days=1),
             relations=(relation,),
             checks={
-                review: make_check(relation=relation.reverse_id, description=CheckDescription("Check coverage.")),
+                review: make_check(relation=relation.reverse_id).replace(
+                    description=CheckDescription("Check coverage.")
+                ),
                 audit: make_check(relation=relation.id),
                 CheckName("other"): make_check(relation=relation.id),
             },
@@ -491,9 +597,6 @@ class TestWorkspace:
         assert copied.get_relation(relation.reverse_id) == relation
         assert copied.directions_by_id == directions
 
-    def test_select_checks__omitted_filters_select_all_checks(self, compiled: Workspace) -> None:
-        assert list(compiled.select_checks().unwrap().items()) == list(compiled.checks.items())
-
     @pytest.mark.parametrize(
         ("names", "relations", "expected"),
         [
@@ -522,7 +625,9 @@ class TestWorkspace:
     def test_select_checks__rejects_unknown_names_without_relation_filters(self, compiled: Workspace) -> None:
         missing = CheckName("missing")
 
-        assert compiled.select_checks(check_names=[missing]).unwrap_err() == [check_errors.UnknownCheck(check=missing)]
+        assert compiled.select_checks(check_names=[missing], relation_filters=()).unwrap_err() == [
+            check_errors.UnknownCheck(check=missing)
+        ]
 
     def test_select_checks__reports_distinct_unknown_names_then_relations_in_request_order(
         self, compiled: Workspace
@@ -543,10 +648,12 @@ class TestWorkspace:
         ]
 
     def test_select_checks__rejects_unknown_relation_ids_even_without_checks(self) -> None:
-        compiled = Workspace(catalog=make_catalog(), relations=(), obsolete_pending_retention=timedelta(days=1))
+        compiled = Workspace(
+            catalog=make_catalog(), relations=(), checks={}, obsolete_pending_retention=timedelta(days=1)
+        )
         unknown = RelationId("unknown")
 
-        assert compiled.select_checks(relation_filters=[unknown]).unwrap_err() == [
+        assert compiled.select_checks(check_names=(), relation_filters=[unknown]).unwrap_err() == [
             check_errors.UnknownRelationFilter(relation=unknown)
         ]
 
@@ -558,20 +665,22 @@ class TestWorkspace:
         ).unwrap()
 
         assert list(selected.items()) == [
-            (CheckName("audit"), CheckMode(files=FileSelectorName("changes"), policy=PairSelectionPolicy.source)),
-            (CheckName("strict"), CheckMode(files=FileSelectorName("all"), policy=PairSelectionPolicy.either)),
+            (CheckName("audit"), CheckMode(files=FilesetName("changes"), policy=PairSelectionPolicy.source)),
+            (CheckName("strict"), CheckMode(files=None, policy=PairSelectionPolicy.either)),
         ]
 
     def test_select_check_modes__uses_the_mode_declared_by_each_check(self, compiled: Workspace) -> None:
-        selected = compiled.select_check_modes(ModeName("feature")).unwrap()
+        selected = compiled.select_check_modes(ModeName("feature"), check_names=(), relation_filters=()).unwrap()
 
         assert selected == {
-            CheckName("review"): CheckMode(files=FileSelectorName("changes"), policy=PairSelectionPolicy.source),
-            CheckName("audit"): CheckMode(files=FileSelectorName("changes"), policy=PairSelectionPolicy.target),
+            CheckName("review"): CheckMode(files=FilesetName("changes"), policy=PairSelectionPolicy.source),
+            CheckName("audit"): CheckMode(files=FilesetName("changes"), policy=PairSelectionPolicy.target),
         }
 
     def test_select_check_modes__known_mode_can_have_no_matches_in_relation(self, compiled: Workspace) -> None:
-        result = compiled.select_check_modes(ModeName("feature"), relation_filters=[RelationId("tests")])
+        result = compiled.select_check_modes(
+            ModeName("feature"), check_names=(), relation_filters=[RelationId("tests")]
+        )
 
         assert result.unwrap() == {}
 
@@ -594,14 +703,16 @@ class TestWorkspace:
     def test_select_check_modes__rejects_globally_unknown_mode_without_named_checks(self, compiled: Workspace) -> None:
         mode = ModeName("missing")
 
-        result = compiled.select_check_modes(mode, relation_filters=[RelationId("tests")])
+        result = compiled.select_check_modes(mode, check_names=(), relation_filters=[RelationId("tests")])
 
         assert result.unwrap_err() == [check_errors.UnknownMode(mode=mode)]
 
     def test_select_check_modes__rejects_unknown_relation_for_a_known_mode(self, compiled: Workspace) -> None:
         unknown = RelationId("unknown")
 
-        result = compiled.select_check_modes(ModeName("feature"), relation_filters=[RelationId("governs"), unknown])
+        result = compiled.select_check_modes(
+            ModeName("feature"), check_names=(), relation_filters=[RelationId("governs"), unknown]
+        )
 
         assert result.unwrap_err() == [check_errors.UnknownRelationFilter(relation=unknown)]
 

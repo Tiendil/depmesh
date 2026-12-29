@@ -16,6 +16,8 @@ Depmesh searches the current directory and its parents for `depmesh.toml`. Use `
 
 Use a trusted configuration. Loading it imports every configured Python processor and runs module initialization code, even for `dependencies` and `checks scan`. Only `checks process` sends records to processors.
 
+A fileset can run a command or Git to obtain paths. A dependency query, check or fileset inspection can run the sources needed to evaluate its filesets. Each named source runs at most once per invocation. A later invocation evaluates it again.
+
 `@/` anchors paths at the project root. Relative arguments start at the current directory. Place global options such as `-p llm` and `--config PATH` before the command.
 
 ## List Relations
@@ -70,16 +72,25 @@ depmesh -p llm dependencies -r governed_by -r tested_by @/src/app.py @/src/servi
 
 Results merge across inputs and deduplicate within each relation. Query paths separately to see which input produced each result.
 
-You can query a file before it exists, even if only a glob matches its path. The reverse query can return that missing file only if the configuration selects it by exact path.
+You can query a file before it exists, even if only a glob matches its path. To find the missing file in the reverse query, the selection needs a source of that path, such as an exact path, command output or Git diff.
 
 ## Inspect Filesets
 
 ```bash
 depmesh -p llm filesets list
+depmesh -p llm filesets members production
 depmesh -p llm filesets inspect @/src/app.py
 ```
 
-`list` shows fileset names and property templates. `inspect` shows each matching artifact's file state, fileset memberships, and resolved properties per fileset.
+- `list` shows names and property templates without running fileset commands.
+- `members NAME` lists the paths discovered for one fileset in path order. Each path shows its resolved properties as `name=value` pairs. A ` (missing)` suffix marks an absent file. An empty fileset prints nothing.
+- `inspect` checks each supplied path against all filesets and can run every fileset command. It shows each matching artifact's file state, memberships and resolved properties per fileset. A supplied missing path can match a glob that would omit it from `members`.
+
+Suppose `production` contains only `@/src/app.py` with no properties. Then `depmesh -p automation filesets members production` returns one record.
+
+```jsonl
+{"artifact":"@/src/app.py","content":null,"fileset":"production","id":"<id>","properties":{},"state":"present","type":"fileset_member"}
+```
 
 ## Choose a Check Context
 
@@ -95,7 +106,7 @@ Use `depmesh -p llm context list` to find [stored contexts and their record coun
 
 ## Scan Check Pairs
 
-`checks scan` updates the queue in the selected context. It runs the file selectors needed by the selected modes and examines both files of each matching pair. It does not run checkers or decide whether a check passes.
+`checks scan` updates the queue in the selected context. It evaluates the filesets needed by the participating modes and relation rules and examines both files of each matching pair. It does not run checkers or decide whether a check passes. To restrict a scan by fileset, choose a configured mode. Direct `--fileset` filters apply to stored records.
 
 ```bash
 depmesh -p llm checks scan --context local
@@ -109,7 +120,7 @@ Repeat `--check` or `--relation` to allow several values. Each check must match 
 
 A new combination of check name, ordered paths and file versions enters the queue as `pending`. A matching record keeps its ID. Work already in the queue keeps its position.
 
-When a scan observes a changed file, records for the old version become obsolete across all configured checks, even outside the scan filters. Pending records leave the queue and can receive a result by ID until deletion. Only pairs selected by this scan get replacements. Depmesh applies all record changes together. A selector failure leaves records and queue order unchanged.
+When a scan observes a changed file, records for the old version become obsolete across all configured checks, even outside the scan filters. Pending records leave the queue and can receive a result by ID until deletion. Only pairs selected by this scan get replacements. Depmesh applies all record changes together. A fileset failure leaves records and queue order unchanged.
 
 If a scan matches retained versions again, it reuses the result or returns the pending record to the end of the queue. After matching, the scan deletes obsolete pending records whose age exceeds the configured period (one day by default). Age starts at creation or when you reset a result to `pending`. Scans preserve that age, so a record can be deleted in the scan that makes it obsolete.
 
@@ -143,7 +154,7 @@ depmesh -p llm checks summary --context local --mode feature
 depmesh -p llm checks summary --context local --check strict_consistency --status pending
 ```
 
-Suppose a scan queues 500 records and a later `feature` scan matches 20 of them with no changes. The later scan reports 20 pending records. The first summary counts all 500. The second runs the mode's selectors again and counts 20 if they return the same paths.
+Suppose a scan queues 500 records and a later `feature` scan matches 20 of them with no changes. The later scan reports 20 pending records. The first summary counts all 500. The second evaluates the mode's filesets again and counts 20 if they return the same paths.
 
 Each check counts its own pairs. Only statuses with positive counts appear. Without a status filter, a positive total with no `pending` records means every match has a result. Some results may still need review. The active check defines which statuses are final.
 
@@ -226,20 +237,30 @@ Use the same file filters with `checks summary`, `query`, `process`, `mark` and 
 
 - Pass one or more paths to select those files. For `mark`, put the new status first.
 - Use `--directory PATH` for all stored paths below a directory, including missing files. For example, `@/src` includes `@/src/lib/old.py` even after deletion and excludes `@/src2/old.py`.
-- Use `--selector NAME` to run a configured file selector once for the participating checks.
+- Use `--fileset NAME` to select the paths discovered for any named fileset, including one based on commands or Git. A glob alone discovers existing files. An exact path, command or Git diff can also supply a missing path.
 - Use `--files-from -` to read one UTF-8 path per line from standard input. Supply a report as text if needed. Only one option can read standard input.
 
-Relative file and directory arguments start at the current directory. Paths from a selector or standard input start at the configuration root. All forms accept `@/` paths. In a path list, spaces are literal and an empty stream matches no records.
+Relative file and directory arguments start at the current directory. Paths from a fileset command or standard input start at the configuration root. All forms accept `@/` paths. In a path list, spaces are literal. An empty stream or empty fileset matches no records.
 
 Choose `source` or `target` to require that canonical endpoint, `both` to require both endpoints, or `either` to require at least one. Other filters still apply.
 
 ```bash
 depmesh -p llm checks query --context local --status pending --match either @/src/app.py
 depmesh -p llm checks summary --context local --directory @/src --match target
+depmesh -p llm checks query --context local --fileset production --match target
 printf 'specs/python.md\nsrc/app.py\n' | depmesh -p llm checks query --context local --files-from - --match both
 ```
 
-For the single pending pair above, each command matches one record. With only `src/app.py` on standard input, the last command matches nothing.
+For the single pending pair above, each command matches one record when `production` contains `@/src/app.py`. With only `src/app.py` on standard input, the last command matches nothing.
+
+To keep dependencies through unchanged files, scan all pairs for the check and filter the query by changed targets. With the `branch_changes` fileset and `strict_consistency` check from `depmesh -p llm skill configuration`, these commands show which changed targets are ready for assessment.
+
+```bash
+depmesh -p llm checks scan --context local --check strict_consistency
+depmesh -p llm checks query --context local --check strict_consistency --status pending --frontier --fileset branch_changes --match target
+```
+
+`--fileset` filters stored pairs. On the first scan in a context, a glob alone cannot discover a deleted target, even if `filesets members branch_changes` lists it. To include those targets, also scan the same check in a mode with `files = "branch_changes"` and `policy = "target"`. Later scans can use the retained pair.
 
 ### Find Records That Can Run First
 
@@ -413,7 +434,7 @@ If a retry fails, inspect the original ID with `checks query --context local --r
 
 ## Preview and Delete Check Records
 
-`checks delete` permanently removes matching records and their reports **without confirmation**. For configured checks, preview the selection with `checks query` in the same project, cache and context. Use the same filters and omit `--all` from the query. Each command evaluates its filters independently, including any file selectors.
+`checks delete` permanently removes matching records and their reports **without confirmation**. For configured checks, preview the selection with `checks query` in the same project, cache and context. Use the same filters and omit `--all` from the query. Each command evaluates its filters independently, so a fileset's members can change between preview and deletion.
 
 To delete only reviewed records, repeat `--record` with their IDs. Depmesh skips missing, hidden or otherwise excluded IDs and still deletes every matching record. The query options `--limit` and `--frontier` cannot restrict a deletion.
 

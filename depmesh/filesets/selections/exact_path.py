@@ -1,16 +1,15 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import TYPE_CHECKING
 
 from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.filesets.bindings import Bindings, SelectionMatches, SelectionPartition
+from depmesh.filesets.bindings import Bindings, SelectionMatches
+from depmesh.filesets.context import fileset_cache
 from depmesh.filesets.entities import (
     BindingAvailability,
     BindingName,
-    FileStates,
     PhysicalSelectorKey,
     PhysicalSelectorOccurrence,
     SelectionLocation,
@@ -19,31 +18,23 @@ from depmesh.filesets.entities import (
 )
 from depmesh.filesets.selections.base import Selection, SelectionValidationContext
 
-if TYPE_CHECKING:
-    from depmesh.filesets.discovery import FilesetDiscovery
-    from depmesh.filesets.matching import FilesetMatcher
-
 
 class ExactPathSelection(Selection):
     path: ProjectPathId
 
     @unwrap_to_error
-    def discover_matches(
-        self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]
-    ) -> Result[SelectionMatches]:
-        state = discovery.matcher.file_state(self.path).unwrap()
+    def discover_matches(self, relevant: frozenset[BindingName]) -> Result[SelectionMatches]:
+        state = fileset_cache.get().file_state(self.path).unwrap()
         if state is None:
-            return Ok(SelectionMatches())
-        partition = SelectionPartition(bindings=Bindings(), files=FileStates.for_file(self.path, state))
-        return Ok(SelectionMatches(partitions=(partition,)))
+            return Ok(SelectionMatches(()))
+        return Ok(SelectionMatches.from_paths(frozenset((self.path,))))
 
     def match(
         self,
-        matcher: FilesetMatcher,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Result[Bindings | None]:
-        return Ok(Bindings() if identity == self.path else None)
+        return Ok(Bindings({}) if identity == self.path else None)
 
     def binding_availability(self) -> BindingAvailability:
         return {}

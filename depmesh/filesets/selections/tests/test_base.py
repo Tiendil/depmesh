@@ -1,8 +1,13 @@
 from __future__ import annotations
 
-import pytest
+import sys
+from pathlib import Path
 
-from depmesh.filesets import errors
+import pytest
+from llm_tool_cli.paths import ProjectPathId
+
+from depmesh.filesets import Bindings, CommandSelection, GitSelection, SelectionMatches, errors
+from depmesh.filesets.context import Evaluation, evaluate
 from depmesh.filesets.entities import (
     BindingName,
     FilesetName,
@@ -13,19 +18,22 @@ from depmesh.filesets.entities import (
     SelectorStep,
     fileset_owner,
 )
-from depmesh.filesets.selections import SelectionExpression
-from depmesh.filesets.selections.base import Evaluation, Selection, evaluate
+from depmesh.filesets.selections.base import Selection, SelectionRoot
 from depmesh.filesets.tests.make import (
     difference,
     exact,
     glob,
     intersection,
     literal,
+    make_bindings,
+    make_files,
+    make_selection_partition,
     make_selection_validation_context,
     reference,
     select,
     union,
     variable,
+    workspace_scope,
 )
 
 
@@ -80,6 +88,24 @@ class TestSelectionValidationContext:
 
 class TestSelection:
     @pytest.mark.parametrize(
+        ("path", "relevant", "expected"),
+        [
+            ("@/src/api.py", frozenset({BindingName("package")}), make_bindings(package="")),
+            ("@/src/api.py", frozenset(), Bindings({})),
+            ("@/other.py", frozenset(), None),
+        ],
+    )
+    def test_match_fileset_steps__matches_glob_without_enumeration(
+        self, path: str, relevant: frozenset[BindingName], expected: Bindings | None
+    ) -> None:
+        selection = glob("@/src/{**package}/{*module}.py")
+        identity = ProjectPathId(path)
+        steps = selection.match_fileset_steps(identity, relevant, lambda: pytest.fail("unexpected enumeration"))
+
+        with workspace_scope() as cache:
+            assert evaluate(steps, lambda name: cache.resolve_match(name, identity)).unwrap() == expected
+
+    @pytest.mark.parametrize(
         ("first", "second"),
         [(("name:2", "value"), ("name", "2:value")), ((), ("",))],
         ids=["separator_in_part", "empty_part"],
@@ -95,20 +121,48 @@ class TestSelection:
 
         assert path._structural_key("source") != fileset._structural_key("source")
 
+
+class TestSelectionRoot:
+    @pytest.mark.usefixtures("project_settings")
+    def test_discovery_steps__groups_matches_by_relevant_bindings(self, tmp_path: Path) -> None:
+        selection = glob("@/src/{**package}/{*module}.py")
+        relevant = frozenset({BindingName("package")})
+
+        with workspace_scope() as cache:
+            matches = evaluate(selection.discovery_steps(relevant), cache.resolve_enumeration).unwrap()
+            assert matches == SelectionMatches(())
+
+        make_files(tmp_path, "src/api.py", "src/core/one.py", "src/core/two.py", "other.py")
+
+        with workspace_scope() as cache:
+            matches = evaluate(selection.discovery_steps(relevant), cache.resolve_enumeration).unwrap()
+
+        assert matches.partitions == (
+            make_selection_partition("@/src/api.py", package=""),
+            make_selection_partition("@/src/core/one.py", "@/src/core/two.py", package="core"),
+        )
+
     @pytest.mark.parametrize(
         "selection",
-        [exact("@/a.py"), glob("@/*.py"), reference("source"), select("source", kind=literal("code"))],
+        [
+            exact("@/a.py"),
+            glob("@/*.py"),
+            reference("source"),
+            select("source", kind=literal("code")),
+            GitSelection.untracked(),
+        ],
     )
-    def test_children__leaf_selections_have_no_children(self, selection: SelectionExpression) -> None:
+    def test_children__leaf_selections_have_no_children(self, selection: SelectionRoot) -> None:
         assert selection.children() == ()
 
-    def test_fixed_groups__leaf_supplies_no_groups(self) -> None:
-        location = SelectionLocation(fileset_owner(FilesetName("docs")))
+    @pytest.mark.parametrize("selection", [reference("source"), GitSelection.untracked()])
+    def test_fixed_groups__leaf_supplies_no_groups(self, selection: SelectionRoot) -> None:
+        location = SelectionLocation(fileset_owner(FilesetName("docs")), steps=())
 
-        assert list(reference("source").fixed_groups(location)) == []
+        assert list(selection.fixed_groups(location)) == []
 
-    @pytest.mark.parametrize("selection", [exact("@/a.py"), reference("source"), union()])
-    def test_binding_sources__empty_child_list_has_no_sources(self, selection: SelectionExpression) -> None:
+    @pytest.mark.parametrize("selection", [exact("@/a.py"), reference("source"), union(), GitSelection.untracked()])
+    def test_binding_sources__empty_child_list_has_no_sources(self, selection: SelectionRoot) -> None:
         assert list(selection.binding_sources()) == []
 
     def test_binding_sources__collects_output_sources_from_nested_children(self) -> None:
@@ -126,14 +180,16 @@ class TestSelection:
             (BindingName("M"), PropertyName("module_name")),
         }
 
-    @pytest.mark.parametrize("selection", [reference("source"), select("source", kind=literal("code"))])
-    def test_physical_selectors__references_supply_no_occurrences(self, selection: SelectionExpression) -> None:
-        location = SelectionLocation(fileset_owner(FilesetName("source")))
+    @pytest.mark.parametrize(
+        "selection", [reference("source"), select("source", kind=literal("code")), GitSelection.untracked()]
+    )
+    def test_physical_selectors__no_occurrences_for_references_or_sources(self, selection: SelectionRoot) -> None:
+        location = SelectionLocation(fileset_owner(FilesetName("source")), steps=())
 
         assert list(selection.physical_selectors(location)) == []
 
-    @pytest.mark.parametrize("selection", [exact("@/a.py"), glob("@/*.py"), union()])
-    def test_referenced_filesets__no_references(self, selection: SelectionExpression) -> None:
+    @pytest.mark.parametrize("selection", [exact("@/a.py"), glob("@/*.py"), union(), GitSelection.untracked()])
+    def test_referenced_filesets__no_references(self, selection: SelectionRoot) -> None:
         assert selection.referenced_filesets() == frozenset()
 
     def test_referenced_filesets__collects_nested_references_including_exclusion(self) -> None:
@@ -195,6 +251,32 @@ class TestSelection:
         ]
 
 
+class TestSourceSelection:
+    @pytest.mark.usefixtures("project_settings")
+    def test_discover_matches__returns_unclassified_paths_without_bindings(self, tmp_path: Path) -> None:
+        (tmp_path / "directory").mkdir()
+        selection = CommandSelection(command=(sys.executable, "-c", "print('directory')\nprint('missing')"))
+
+        assert selection.discover_matches(frozenset()).unwrap().partitions == (
+            make_selection_partition("@/directory", "@/missing"),
+        )
+
+    def test_binding_availability__no_bindings(self) -> None:
+        assert GitSelection.untracked().binding_availability() == {}
+
+    def test_validate_in_context__allows_fileset_definition(self) -> None:
+        context = make_selection_validation_context(in_fileset=True)
+
+        assert GitSelection.untracked().validate_in_context(context).is_ok()
+
+    def test_validate_in_context__rejects_rule_endpoint(self) -> None:
+        context = make_selection_validation_context(in_fileset=False)
+
+        assert GitSelection.untracked().validate_in_context(context).unwrap_err() == [
+            errors.InvalidSelection(reason="physical selections are not allowed in rules")
+        ]
+
+
 class TestSetOperation:
     def test_is_fixed_operand__empty_union(self) -> None:
         assert union().is_fixed_operand()
@@ -210,7 +292,7 @@ class TestSetOperation:
         assert not difference(reference("docs"), exclusion).is_fixed_operand()
 
     def test_fixed_groups__visits_children_in_declaration_order_before_parent(self) -> None:
-        location = SelectionLocation(fileset_owner(FilesetName("docs")))
+        location = SelectionLocation(fileset_owner(FilesetName("docs")), steps=())
         first = union(reference("z"))
         second = union(reference("a"))
         selection = intersection(first, second)
@@ -222,13 +304,13 @@ class TestSetOperation:
         ]
 
     def test_fixed_groups__empty_union_contributes_only_to_enclosing_group(self) -> None:
-        location = SelectionLocation(fileset_owner(FilesetName("docs")))
+        location = SelectionLocation(fileset_owner(FilesetName("docs")), steps=())
         selection = difference(reference("all"), union())
 
         assert list(selection.fixed_groups(location)) == [FixedGroupOccurrence(selection.comparison_key(), location)]
 
     def test_fixed_groups__visits_sibling_after_property_and_omits_ancestors(self) -> None:
-        location = SelectionLocation(fileset_owner(FilesetName("docs")))
+        location = SelectionLocation(fileset_owner(FilesetName("docs")), steps=())
         group = intersection(reference("guides"), reference("drafts"))
         exclusion = union(select("all", kind=literal("private")), group)
         selection = difference(reference("all"), exclusion)
@@ -251,7 +333,7 @@ class TestSetOperation:
         ]
 
     def test_located_children__empty_union(self) -> None:
-        assert list(union().located_children(SelectionLocation(fileset_owner(FilesetName("empty"))))) == []
+        assert list(union().located_children(SelectionLocation(fileset_owner(FilesetName("empty")), steps=()))) == []
 
     def test_physical_selectors__preserves_declared_operand_positions(self) -> None:
         owner = fileset_owner(FilesetName("source"))

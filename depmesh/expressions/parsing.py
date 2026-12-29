@@ -36,7 +36,7 @@ from depmesh.filesets.entities import (
 _CLASS = r"\[!?+\]?+[^]/]*\]"
 _PATH = re.compile(r"@/(?:" + _CLASS + r'|[^\s()|&"])*')
 _GLOB = re.compile(r"[*?]|" + _CLASS)
-_NAME = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
+_FILESET_TOKEN = re.compile(r'[^\s()|&"=\[\]]+')
 _PROPERTY_TOKEN = re.compile(r"[^\s=\[\],]+")
 _VARIABLE = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*\??")
 _JSON = json.JSONDecoder()
@@ -158,16 +158,19 @@ class _Parser:
             if name.startswith("@/"):
                 return self._path(name)
         else:
-            name = self._read(_NAME, "a selection such as a fileset name")
+            name = self._read(_FILESET_TOKEN, "a selection such as a fileset name")
             if name in ("glob", "exact") and self._take("("):
                 value = self._quoted()
                 self.expect(")")
                 if name == "glob":
                     return GlobSelection(pattern=value)
                 return ExactPathSelection(path=self._identity(value))
+        fileset = FilesetName.parse(name)
+        if fileset.is_err():
+            self.fail(fileset.unwrap_err()[0].format_message(), at=start)
         if self.text.startswith("[", self.position):
-            return self._selector(FilesetName(name), start)
-        return FilesetSelection(fileset=FilesetName(name))
+            return self._selector(fileset.unwrap(), start)
+        return FilesetSelection(fileset=fileset.unwrap())
 
     def _identity(self, text: str) -> ProjectPathId:
         result = normalize_project_path_id(text)

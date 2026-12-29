@@ -79,6 +79,7 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
+addopts = ["-p", "no:tach"]
 pythonpath = ["."]
 
 [tool.isort]

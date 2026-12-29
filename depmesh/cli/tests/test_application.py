@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess  # noqa: S404
 import sys
 import time
 import tomllib
@@ -14,7 +15,9 @@ from importlib import metadata, resources
 from io import BytesIO, TextIOWrapper
 from pathlib import Path
 
+import click
 import pytest
+from click.testing import CliRunner
 from llm_tool_cli.cli import errors as cli_errors
 from llm_tool_cli.config import errors as config_errors
 from llm_tool_cli.config.project import ProjectConfig, project_config
@@ -31,25 +34,19 @@ from llm_tool_cli.protocol.tests.helpers import assert_error_cells, cell_payload
 from llm_tool_cli.tool_cache import ToolCache
 from llm_tool_cli.tool_cache.errors import LockTimeout
 from pytest_mock import MockerFixture
-from typer.testing import CliRunner
 
-from depmesh.check_records.errors import RecordNotCurrent, StatusNotAllowed, UnknownRecordSelector
-from depmesh.checks import FileSelectorCache, file_selector_cache
+from depmesh.check_records.errors import RecordNotCurrent, StatusNotAllowed
 from depmesh.checks.entities import (
     CheckContext,
     CheckMode,
     CheckName,
     CheckStatus,
-    FileSelectorName,
     ModeName,
     PairSelectionPolicy,
     RecordField,
     RecordId,
 )
 from depmesh.checks.errors import (
-    FileSelectorFailed,
-    InvalidPathEncoding,
-    InvalidSelectedPath,
     MissingCheckMode,
     UnknownCheck,
     UnknownRelationFilter,
@@ -60,14 +57,20 @@ from depmesh.cli.application import (
     _record_fields,
     _record_selection,
     _validate_config,
-    app,
     initialize_settings,
     main,
 )
 from depmesh.cli.errors import FileListReadFailed, ReportReadFailed
 from depmesh.core import errors as core_errors
 from depmesh.discovery import errors as discovery_errors
-from depmesh.domain.entities import RelationId
+from depmesh.domain.entities import FilesetName, RelationId
+from depmesh.filesets import FilesetCache, fileset_cache
+from depmesh.filesets.errors import (
+    FilesetCommandFailed,
+    InvalidPathEncoding,
+    InvalidSelectedPath,
+    UnknownFilesetArgument,
+)
 from depmesh.processing.tests.helpers import fake_codex
 from depmesh.runtime import commands
 from depmesh.skills.entities import SkillDocument
@@ -198,12 +201,12 @@ class TestCommandContext:
         ids=["missing", "empty", "repeated"],
     )
     def test_checks_require_one_nonempty_context_before_reading_input(
-        self, tmp_path: Path, command: list[str], contexts: list[str]
+        self, cli: click.Command, tmp_path: Path, command: list[str], contexts: list[str]
     ) -> None:
         write_project(tmp_path)
         options = ["--config", str(tmp_path / "depmesh.toml"), "--cache-dir", str(tmp_path / "cache")]
 
-        result = CliRunner().invoke(app, [*options, "-p", "automation", "checks", *command, *contexts], input=b"\xff")
+        result = CliRunner().invoke(cli, [*options, "-p", "automation", "checks", *command, *contexts], input=b"\xff")
 
         if not contexts:
             assert result.exit_code == 2
@@ -223,6 +226,7 @@ class TestCommandContext:
             ["dependencies", "@/src/a.py"],
             ["relations"],
             ["filesets", "list"],
+            ["filesets", "members", "sources"],
             ["filesets", "inspect", "@/src/a.py"],
             ["checks", "scan", "--context", "test"],
             ["checks", "process", "--context", "test", "--all"],
@@ -241,7 +245,7 @@ class TestCommandContext:
         ],
     )
     def test_configuration_lifetimes_through_output(
-        self, mocker: MockerFixture, tmp_path: Path, arguments: list[str]
+        self, cli: click.Command, mocker: MockerFixture, tmp_path: Path, arguments: list[str]
     ) -> None:
         path = tmp_path / "depmesh.toml"
         cache_dir = tmp_path / "cache"
@@ -262,7 +266,7 @@ class TestCommandContext:
             assert runtime_config.get().protocol == Protocol.automation
             assert runtime_config.get().cache_dir == cache_dir
             observed.append(project_config.get() if project_config.is_set() else None)
-            assert file_selector_cache.is_set() == uses_workspace
+            assert fileset_cache.is_set() == uses_workspace
             assert storage.is_set() == uses_storage
             assert record_context.is_set() == uses_context
             if uses_context:
@@ -277,7 +281,7 @@ class TestCommandContext:
         options = ["--config", str(path), "--cache-dir", str(cache_dir), "-p", "automation"]
         previous = RuntimeConfig(protocol=Protocol.llm, cache_dir=CacheRootPath(tmp_path / "previous-cache"))
         with runtime_config.scope(previous):
-            result = CliRunner().invoke(app, [*options, *arguments])
+            result = CliRunner().invoke(cli, [*options, *arguments])
             assert runtime_config.get() == previous
 
         assert result.exit_code == 0, result.exception
@@ -285,14 +289,14 @@ class TestCommandContext:
         assert observed == [expected]
         assert not project_config.is_set()
         assert not workspace.is_set()
-        assert not file_selector_cache.is_set()
+        assert not fileset_cache.is_set()
         assert not storage.is_set()
         assert not record_context.is_set()
         if command != "context":
             assert not cache_dir.exists()
 
     def test_scan_holds_storage_through_output_and_releases_it_after_success_or_failure(
-        self, tmp_path: Path, mocker: MockerFixture
+        self, cli: click.Command, tmp_path: Path, mocker: MockerFixture
     ) -> None:
         write_project(tmp_path)
         path = tmp_path / "depmesh.toml"
@@ -307,7 +311,7 @@ class TestCommandContext:
         def observe(emitter: StreamOutputEmitter) -> None:
             observed.append(storage.get())
             assert pool.submit(cache.clean_all).result().is_err(LockTimeout)
-            known_pairs(CheckName("audit")).unwrap()
+            known_pairs(CheckName("audit"), paths=None).unwrap()
             flush(emitter)
 
         mocker.patch.object(StreamOutputEmitter, "flush", autospec=True, side_effect=observe)
@@ -317,7 +321,7 @@ class TestCommandContext:
             storage.scope(previous),
             record_context.scope(CheckContext("previous")),
         ):
-            successful = CliRunner().invoke(app, arguments)
+            successful = CliRunner().invoke(cli, arguments)
             assert successful.exit_code == 0, successful.exception
             assert storage.get() is previous
             assert record_context.get() == CheckContext("previous")
@@ -325,7 +329,7 @@ class TestCommandContext:
 
             (tmp_path / "src").rename(tmp_path / "sources")
             (tmp_path / "src").symlink_to(tmp_path / "sources")
-            failed = CliRunner().invoke(app, arguments)
+            failed = CliRunner().invoke(cli, arguments)
             assert failed.exit_code == 3, failed.exception
             assert storage.get() is previous
             assert record_context.get() == CheckContext("previous")
@@ -337,7 +341,7 @@ class TestCommandContext:
 
     @pytest.mark.parametrize("command", ["relations", "init"])
     def test_project_binding_during_declaration_validation(
-        self, tmp_path: Path, mocker: MockerFixture, command: str
+        self, cli: click.Command, tmp_path: Path, mocker: MockerFixture, command: str
     ) -> None:
         path = tmp_path / "depmesh.toml"
         if command == "relations":
@@ -351,43 +355,37 @@ class TestCommandContext:
 
         mocker.patch("depmesh.cli.application.validate_declarations", side_effect=validate)
         with project_config.scope(previous):
-            result = CliRunner().invoke(app, ["--config", str(path), command])
+            result = CliRunner().invoke(cli, ["--config", str(path), command])
             assert project_config.get() == previous
 
         assert result.exit_code == 0, result.exception
         assert observed == [previous if command == "init" else ProjectConfig(config_path=ProjectConfigPath(path))]
 
-    def test_file_selector_cache_is_fresh_and_restored_after_each_command(
-        self, tmp_path: Path, mocker: MockerFixture
-    ) -> None:
+    def test_fileset_cache_is_fresh_and_restored_after_each_command(self, cli: click.Command, tmp_path: Path) -> None:
+        script = tmp_path / "list.py"
         config = tmp_path / "depmesh.toml"
-        script = tmp_path / "changed.py"
         command = [sys.executable, script.name]
-        config.write_text(f"version = 3\n[file_selectors]\nchanges = {json.dumps(command)}\n", encoding="utf-8")
-        observed: list[FileSelectorCache] = []
+        config.write_text(f"version = 3\n[filesets.changes]\ncommand = {json.dumps(command)}\n", encoding="utf-8")
+        options = ["--config", str(config), "-p", "automation", "filesets", "members", "changes"]
 
-        def select_files() -> Result[None]:
-            cache = file_selector_cache.get()
-            observed.append(cache)
-            return cache.select(FileSelectorName("changes")).map(lambda _: None)
+        previous = FilesetCache()
+        with fileset_cache.scope(previous):
+            for code, exit_code, key, value in [
+                ("raise SystemExit(7)", 3, "returncode", 7),
+                ("print('one')", 0, "artifact", "@/one"),
+                ("print('two')", 0, "artifact", "@/two"),
+            ]:
+                script.write_text(code, encoding="utf-8")
+                result = CliRunner().invoke(cli, options)
 
-        mocker.patch.object(commands, "relations", side_effect=select_files)
-        runner = CliRunner()
-        previous = FileSelectorCache({})
-        with file_selector_cache.scope(previous):
-            for path, exit_code in [("../invalid", 3), ("fixed.py", 0)]:
-                script.write_text(f"print({path!r})", encoding="utf-8")
-                result = runner.invoke(app, ["--config", str(config), "relations"])
+                assert result.exit_code == exit_code, result.stdout
+                (record,) = cell_payloads(json_lines(result.stdout))
+                assert record[key] == value
+                assert fileset_cache.get() is previous
 
-                assert result.exit_code == exit_code, result.exception
-                assert file_selector_cache.get() is previous
-
-        first, second = observed
-        assert first is not second
-
-    def test_config_failure_precedes_query_validation(self, tmp_path: Path) -> None:
+    def test_config_failure_precedes_query_validation(self, cli: click.Command, tmp_path: Path) -> None:
         result = CliRunner().invoke(
-            app,
+            cli,
             [
                 "--config",
                 str(tmp_path / "missing.toml"),
@@ -407,7 +405,7 @@ class TestCommandContext:
     @pytest.mark.parametrize("command", ["relations", "init"])
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
     def test_declaration_errors_preserve_order_and_suppress_success(
-        self, tmp_path: Path, mocker: MockerFixture, command: str, protocol: str
+        self, cli: click.Command, tmp_path: Path, mocker: MockerFixture, command: str, protocol: str
     ) -> None:
         config_path = tmp_path / "depmesh.toml"
         text = """version = 3
@@ -424,7 +422,7 @@ reverse_id = "linked_by"
         else:
             config_path.write_text(text, encoding="utf-8")
 
-        result = CliRunner().invoke(app, ["--config", str(config_path), "-p", protocol, command])
+        result = CliRunner().invoke(cli, ["--config", str(config_path), "-p", protocol, command])
 
         assert result.exit_code == 2
         assert not result.stderr
@@ -465,9 +463,9 @@ reverse_id = "linked_by"
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
     @pytest.mark.parametrize("command, code", [("relations", "config_not_found"), ("init", "config_already_exists")])
     def test_config_path_directory_is_checked_by_configuration_operation(
-        self, tmp_path: Path, protocol: str, command: str, code: str
+        self, cli: click.Command, tmp_path: Path, protocol: str, command: str, code: str
     ) -> None:
-        result = CliRunner().invoke(app, ["--config", str(tmp_path), "-p", protocol, command])
+        result = CliRunner().invoke(cli, ["--config", str(tmp_path), "-p", protocol, command])
 
         assert result.exit_code == 2
         assert tmp_path.is_dir()
@@ -487,8 +485,10 @@ reverse_id = "linked_by"
             assert f"path{separator}{tmp_path}\n" in result.stdout
 
     @pytest.mark.parametrize("command", ["skill", "version"])
-    def test_config_path_unused_directory_does_not_prevent_execution(self, tmp_path: Path, command: str) -> None:
-        result = CliRunner().invoke(app, ["--config", str(tmp_path), "-p", "automation", command])
+    def test_config_path_unused_directory_does_not_prevent_execution(
+        self, cli: click.Command, tmp_path: Path, command: str
+    ) -> None:
+        result = CliRunner().invoke(cli, ["--config", str(tmp_path), "-p", "automation", command])
 
         assert result.exit_code == 0
         assert not result.stderr
@@ -497,13 +497,15 @@ reverse_id = "linked_by"
         assert records[0]["type"] == command
         assert not list(tmp_path.iterdir())
 
-    def test_config_path_does_not_leak_between_invocations(self, mocker: MockerFixture, tmp_path: Path) -> None:
+    def test_config_path_does_not_leak_between_invocations(
+        self, cli: click.Command, mocker: MockerFixture, tmp_path: Path
+    ) -> None:
         write_project(tmp_path)
         mocker.patch("pathlib.Path.cwd", return_value=tmp_path)
         runner = CliRunner()
 
         for name in ["first.toml", "second.toml"]:
-            result = runner.invoke(app, ["--config", name, "-p", "automation", "relations"])
+            result = runner.invoke(cli, ["--config", name, "-p", "automation", "relations"])
 
             assert result.exit_code == 2
             assert not result.stderr
@@ -511,14 +513,14 @@ reverse_id = "linked_by"
             assert record["code"] == "config_not_found"
             assert record["path"] == str(tmp_path / name)
 
-        result = runner.invoke(app, ["relations"])
+        result = runner.invoke(cli, ["relations"])
 
         assert result.exit_code == 0
         assert not result.stderr
         assert result.stdout.startswith("relation: tested_by\n")
         assert "relation: tests" in result.stdout
 
-    def test_protocol_defaults_are_selected_for_each_invocation(self) -> None:
+    def test_protocol_defaults_are_selected_for_each_invocation(self, cli: click.Command) -> None:
         invocations = [
             (["skill"], "--DEPMESH-CELL ", "kind=skill\n"),
             (["version"], "version: ", "version: "),
@@ -526,13 +528,14 @@ reverse_id = "linked_by"
             (["skill"], "--DEPMESH-CELL ", "kind=skill\n"),
         ]
         for arguments, prefix, kind in invocations:
-            result = CliRunner().invoke(app, arguments)
+            result = CliRunner().invoke(cli, arguments)
 
             assert result.exit_code == 0
             assert not result.stderr
             assert result.stdout.startswith(prefix)
             assert kind in result.stdout
 
+    @staticmethod
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
     @pytest.mark.parametrize(
         "payload",
@@ -543,7 +546,12 @@ reverse_id = "linked_by"
         ],
     )
     def test_malformed_unwrap_payload_is_not_rendered_as_expected(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, protocol: str, payload: object
+        cli: click.Command,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        mocker: MockerFixture,
+        protocol: str,
+        payload: object,
     ) -> None:
         config_path = tmp_path / "project" / "depmesh.toml"
         config_path.parent.mkdir()
@@ -556,7 +564,7 @@ reverse_id = "linked_by"
         failure.details["error"] = payload
         relations = mocker.patch.object(commands, "relations", side_effect=failure)
 
-        result = CliRunner().invoke(app, ["--config", str(config_path), "--protocol", protocol, "relations"])
+        result = CliRunner().invoke(cli, ["--config", str(config_path), "--protocol", protocol, "relations"])
 
         relations.assert_called_once_with()
         assert result.exception is failure
@@ -565,13 +573,15 @@ reverse_id = "linked_by"
         assert not result.stderr
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
-    def test_error_cells_include_guidance_on_stdout(self, mocker: MockerFixture, protocol: str) -> None:
+    def test_error_cells_include_guidance_on_stdout(
+        self, cli: click.Command, mocker: MockerFixture, protocol: str
+    ) -> None:
         failure = ProjectFailure(
             message="Problem with {error.context}.", context="project", ways_to_fix=["Check {error.context}."]
         )
         mocker.patch("llm_tool_cli.config.project.locate_config", return_value=Err([failure]))
 
-        result = CliRunner().invoke(app, ["--protocol", protocol, "relations"])
+        result = CliRunner().invoke(cli, ["--protocol", protocol, "relations"])
 
         assert result.exit_code == 3
         if protocol == "automation":
@@ -592,7 +602,7 @@ reverse_id = "linked_by"
     @pytest.mark.parametrize("reverse", [False, True])
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
     def test_multiple_errors_keep_order_and_use_highest_code(
-        self, mocker: MockerFixture, unwrap_in_helper: bool, reverse: bool, protocol: str
+        self, cli: click.Command, mocker: MockerFixture, unwrap_in_helper: bool, reverse: bool, protocol: str
     ) -> None:
         failures: EnvironmentErrors = [
             cli_errors.InvalidArguments(reason="invalid argument"),
@@ -612,7 +622,7 @@ reverse_id = "linked_by"
 
         mocker.patch("llm_tool_cli.config.project.locate_config", side_effect=fail_selection)
 
-        result = CliRunner().invoke(app, ["--protocol", protocol, "relations"])
+        result = CliRunner().invoke(cli, ["--protocol", protocol, "relations"])
 
         assert result.exit_code == 3
         if protocol == "automation":
@@ -655,11 +665,16 @@ reverse_id = "linked_by"
         ],
     )
     def test_error_cells_and_exit_categories(
-        self, mocker: MockerFixture, protocol: str, error: shared_errors.EnvironmentError, exit_code: int
+        self,
+        cli: click.Command,
+        mocker: MockerFixture,
+        protocol: str,
+        error: shared_errors.EnvironmentError,
+        exit_code: int,
     ) -> None:
         mocker.patch("llm_tool_cli.config.project.locate_config", return_value=Err([error]))
 
-        result = CliRunner().invoke(app, ["--protocol", protocol, "relations"])
+        result = CliRunner().invoke(cli, ["--protocol", protocol, "relations"])
 
         assert result.exit_code == exit_code
         if protocol == "automation":
@@ -683,7 +698,7 @@ reverse_id = "linked_by"
         ],
     )
     def test_unexpected_failure_is_not_rendered_as_expected(
-        self, monkeypatch: pytest.MonkeyPatch, original: Exception
+        self, cli: click.Command, monkeypatch: pytest.MonkeyPatch, original: Exception
     ) -> None:
 
         def fail_version(_distribution: str) -> str:
@@ -691,7 +706,7 @@ reverse_id = "linked_by"
 
         monkeypatch.setattr(metadata, "version", fail_version)
 
-        result = CliRunner().invoke(app, ["--protocol", "automation", "version"])
+        result = CliRunner().invoke(cli, ["--protocol", "automation", "version"])
 
         assert result.exception is original
         assert result.stdout == ""
@@ -700,8 +715,8 @@ reverse_id = "linked_by"
 
 class TestApp:
     @pytest.mark.parametrize("command", ["deps", "rels"])
-    def test_rejects_command_aliases(self, command: str) -> None:
-        result = CliRunner().invoke(app, [command])
+    def test_rejects_command_aliases(self, cli: click.Command, command: str) -> None:
+        result = CliRunner().invoke(cli, [command])
 
         assert result.exit_code == 2
         assert not result.stdout
@@ -709,8 +724,8 @@ class TestApp:
 
     @pytest.mark.parametrize("option", ["-h", "--help"])
     @pytest.mark.parametrize("command", [[], ["skill"], ["dependencies"]])
-    def test_shared_help(self, option: str, command: list[str]) -> None:
-        result = CliRunner().invoke(app, [*command, option])
+    def test_shared_help(self, cli: click.Command, option: str, command: list[str]) -> None:
+        result = CliRunner().invoke(cli, [*command, option])
 
         assert result.exit_code == 0
         assert not result.stderr
@@ -724,9 +739,9 @@ class TestApp:
             assert "--install-completion" in result.stdout
             assert "--cache-dir" in result.stdout
 
-    def test_skill_completion_uses_local_documents(self) -> None:
+    def test_skill_completion_uses_local_documents(self, cli: click.Command) -> None:
         result = CliRunner().invoke(
-            app,
+            cli,
             [],
             prog_name="depmesh",
             env={"_DEPMESH_COMPLETE": "complete_bash", "COMP_WORDS": "depmesh skill i", "COMP_CWORD": "2"},
@@ -738,8 +753,8 @@ class TestApp:
 
     @pytest.mark.parametrize("option", ["-p", "--protocol"])
     @pytest.mark.parametrize("protocol", ["invalid", "{protocol}", "{"])
-    def test_protocol_choices__match_cli_contract(self, option: str, protocol: str) -> None:
-        result = CliRunner().invoke(app, [option, protocol, "dependencies", "./src/a.py"])
+    def test_protocol_choices__match_cli_contract(self, cli: click.Command, option: str, protocol: str) -> None:
+        result = CliRunner().invoke(cli, [option, protocol, "dependencies", "./src/a.py"])
 
         assert result.exit_code == 1
         assert result.stdout.startswith("--DEPMESH-CELL ")
@@ -763,16 +778,18 @@ class TestDependencies:
         ],
         ids=["unused", "default_mode"],
     )
-    def test_discovers_dependencies_without_running_file_selectors(self, tmp_path: Path, check: str) -> None:
+    def test_discovers_dependencies_without_running_unused_fileset_commands(
+        self, cli: click.Command, tmp_path: Path, check: str
+    ) -> None:
         write_project(tmp_path)
         config_path = tmp_path / "depmesh.toml"
-        marker = tmp_path / "selector-ran"
+        marker = tmp_path / "command-ran"
         command = [sys.executable, "-c", f"from pathlib import Path\nPath({str(marker)!r}).touch()"]
         with config_path.open("a", encoding="utf-8") as config:
-            config.write(f"\n[file_selectors]\nprobe = {json.dumps(command)}\n{check}")
+            config.write(f"\n[filesets.probe]\ncommand = {json.dumps(command)}\n{check}")
 
         result = CliRunner().invoke(
-            app, ["--config", str(config_path), "-p", "automation", "dependencies", "@/src/a.py"]
+            cli, ["--config", str(config_path), "-p", "automation", "dependencies", "@/src/a.py"]
         )
 
         assert result.exit_code == 0, result.stdout
@@ -787,6 +804,7 @@ class TestDependencies:
             }
         ]
 
+    @staticmethod
     @pytest.mark.parametrize(
         ("relation", "artifact", "dependency", "state"),
         [
@@ -795,14 +813,19 @@ class TestDependencies:
         ],
     )
     def test_follows_deep_references_without_evaluating_unrelated_filesets(
-        self, deep_reference_config: Path, relation: str, artifact: str, dependency: str, state: str
+        cli: click.Command,
+        deep_reference_config: Path,
+        relation: str,
+        artifact: str,
+        dependency: str,
+        state: str,
     ) -> None:
         # Both paths have conflicting module bindings in this unrelated fileset.
         with deep_reference_config.open("a", encoding="utf-8") as config:
             config.write('unused = { files = "@/{*module} | @/{*module}.py", properties = { module = "{module}" } }\n')
 
         result = CliRunner().invoke(
-            app, ["--config", str(deep_reference_config), "-p", "automation", "dependencies", "-r", relation, artifact]
+            cli, ["--config", str(deep_reference_config), "-p", "automation", "dependencies", "-r", relation, artifact]
         )
 
         assert result.exit_code == 0, result.exception
@@ -810,12 +833,12 @@ class TestDependencies:
             {"type": "dependency", "relation": relation, "dependency": dependency, "state": state, "content": None}
         ]
 
-    def test_automation_reverse_filter_limits_results(self, tmp_path: Path) -> None:
+    def test_automation_reverse_filter_limits_results(self, cli: click.Command, tmp_path: Path) -> None:
         write_project(tmp_path)
         config_path = tmp_path / "depmesh.toml"
 
         result = CliRunner().invoke(
-            app,
+            cli,
             [
                 "--config",
                 str(config_path),
@@ -841,7 +864,9 @@ class TestDependencies:
             }
         ]
 
-    def test_property_evaluation_failure_suppresses_dependency_results(self, tmp_path: Path) -> None:
+    def test_property_evaluation_failure_suppresses_dependency_results(
+        self, cli: click.Command, tmp_path: Path
+    ) -> None:
         touch(tmp_path / "first.py")
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
@@ -866,7 +891,7 @@ properties = { package = "{package}" }
         )
 
         result = CliRunner().invoke(
-            app, ["--config", str(config_path), "-p", "automation", "dependencies", "@/a.py", "@/src/api.py"]
+            cli, ["--config", str(config_path), "-p", "automation", "dependencies", "@/a.py", "@/src/api.py"]
         )
 
         assert result.exit_code == 2
@@ -883,7 +908,7 @@ properties = { package = "{package}" }
 
     @pytest.mark.parametrize("spelling", ["identifier", "absolute", "relative"])
     def test_rejects_internal_link_for_all_input_spellings(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str
     ) -> None:
         write_project(tmp_path)
         link = tmp_path / "src/link.py"
@@ -891,7 +916,7 @@ properties = { package = "{package}" }
         monkeypatch.chdir(tmp_path)
         value = {"identifier": "@/src/link.py", "relative": "src/link.py", "absolute": str(link)}[spelling]
 
-        result = CliRunner().invoke(app, ["-p", "automation", "dependencies", value])
+        result = CliRunner().invoke(cli, ["-p", "automation", "dependencies", value])
 
         assert result.exit_code == 1
         assert_error_cells(
@@ -900,7 +925,9 @@ properties = { package = "{package}" }
         )
         assert not result.stderr
 
-    def test_fileset_discovery_uses_shared_enumeration(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_fileset_discovery_uses_shared_enumeration(
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         (tmp_path / "depmesh.toml").write_text(
             """version = 3
 [relations.files]
@@ -920,7 +947,7 @@ python = "@/**/*.py*"
         (tmp_path / "cycle").symlink_to(tmp_path)
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["-p", "automation", "dependencies", "@/input"])
+        result = CliRunner().invoke(cli, ["-p", "automation", "dependencies", "@/input"])
 
         assert result.exit_code == 0
         assert [r["dependency"] for r in json_lines(result.stdout)] == [
@@ -931,14 +958,14 @@ python = "@/**/*.py*"
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
     def test_repeated_queries_preserve_payloads_with_random_ids(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol: str
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol: str
     ) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
         arguments = ["-p", protocol, "dependencies", "@/src/b.py", "@/src/a.py", "@/src/a.py"]
 
-        first = CliRunner().invoke(app, arguments)
-        second = CliRunner().invoke(app, arguments)
+        first = CliRunner().invoke(cli, arguments)
+        second = CliRunner().invoke(cli, arguments)
 
         assert first.exit_code == second.exit_code == 0
         assert first.stderr == second.stderr == ""
@@ -973,7 +1000,7 @@ python = "@/**/*.py*"
             assert first.stdout.index("- @/tests/test_a.py") < first.stdout.index("- @/tests/test_b.py")
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
-    def test_reports_explicit_missing_dependency(self, tmp_path: Path, protocol: str) -> None:
+    def test_reports_explicit_missing_dependency(self, cli: click.Command, tmp_path: Path, protocol: str) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 3
@@ -991,7 +1018,7 @@ targets = '@/present.py | @/missing.py | @/directory.py | glob("@/glob_only.py")
         (tmp_path / "directory.py").mkdir()
 
         result = CliRunner().invoke(
-            app, ["--config", str(config_path), "-p", protocol, "dependencies", "@/prospective.py"]
+            cli, ["--config", str(config_path), "-p", protocol, "dependencies", "@/prospective.py"]
         )
 
         assert result.exit_code == 0
@@ -1019,12 +1046,12 @@ targets = '@/present.py | @/missing.py | @/directory.py | glob("@/glob_only.py")
                 "- @/present.py",
             ]
 
-    def test_home_relative_input(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_home_relative_input(self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         write_project(tmp_path)
         monkeypatch.setenv("HOME", str(tmp_path))
 
         result = CliRunner().invoke(
-            app,
+            cli,
             ["--config", str(tmp_path / "depmesh.toml"), "-p", "automation", "dependencies", "~/src/a.py"],
         )
 
@@ -1039,7 +1066,9 @@ targets = '@/present.py | @/missing.py | @/directory.py | glob("@/glob_only.py")
             }
         ]
 
-    def test_rejects_home_relative_fileset_globs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_rejects_home_relative_fileset_globs(
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 3
@@ -1057,7 +1086,7 @@ target = 'glob("~/tests/*.py")'
         monkeypatch.setenv("HOME", str(tmp_path))
 
         result = CliRunner().invoke(
-            app, ["--config", str(config_path), "-p", "automation", "dependencies", "@/src/a.py"]
+            cli, ["--config", str(config_path), "-p", "automation", "dependencies", "@/src/a.py"]
         )
 
         assert result.exit_code == 2
@@ -1071,7 +1100,9 @@ target = 'glob("~/tests/*.py")'
         assert InvalidProjectPath(path="~/src/*.py").format_message() in reason
         assert InvalidProjectPath(path="~/tests/*.py").format_message() in reason
 
-    def test_home_expansion_failure_uses_shared_diagnostic(self, tmp_path: Path, mocker: MockerFixture) -> None:
+    def test_home_expansion_failure_uses_shared_diagnostic(
+        self, cli: click.Command, tmp_path: Path, mocker: MockerFixture
+    ) -> None:
         write_project(tmp_path)
         expanduser = Path.expanduser
 
@@ -1083,7 +1114,7 @@ target = 'glob("~/tests/*.py")'
         mocker.patch.object(Path, "expanduser", expand)
 
         result = CliRunner().invoke(
-            app,
+            cli,
             ["--config", str(tmp_path / "depmesh.toml"), "-p", "automation", "dependencies", "~/src/a.py"],
         )
 
@@ -1096,14 +1127,16 @@ target = 'glob("~/tests/*.py")'
         assert not result.stderr
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
-    def test_target_symlink_loop_uses_invalid_path_diagnostic(self, tmp_path: Path, protocol: str) -> None:
+    def test_target_symlink_loop_uses_invalid_path_diagnostic(
+        self, cli: click.Command, tmp_path: Path, protocol: str
+    ) -> None:
         write_project(tmp_path)
         link = tmp_path / "loop"
         link.symlink_to(link)
         target = link / "a.py"
 
         result = CliRunner().invoke(
-            app, ["--config", str(tmp_path / "depmesh.toml"), "-p", protocol, "dependencies", str(target)]
+            cli, ["--config", str(tmp_path / "depmesh.toml"), "-p", protocol, "dependencies", str(target)]
         )
 
         assert result.exit_code == 1
@@ -1119,7 +1152,7 @@ target = 'glob("~/tests/*.py")'
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
     def test_root_resolution_failure_uses_shared_diagnostic(
-        self, tmp_path: Path, mocker: MockerFixture, protocol: str
+        self, cli: click.Command, tmp_path: Path, mocker: MockerFixture, protocol: str
     ) -> None:
         write_project(tmp_path)
         root = tmp_path / "loop"
@@ -1128,7 +1161,7 @@ target = 'glob("~/tests/*.py")'
         mocker.patch("depmesh.runtime.commands.resolve_project_root", return_value=failure)
 
         result = CliRunner().invoke(
-            app, ["--config", str(tmp_path / "depmesh.toml"), "-p", protocol, "dependencies", "@/src/a.py"]
+            cli, ["--config", str(tmp_path / "depmesh.toml"), "-p", protocol, "dependencies", "@/src/a.py"]
         )
 
         assert result.exit_code == 3
@@ -1143,7 +1176,7 @@ target = 'glob("~/tests/*.py")'
     @pytest.mark.parametrize("explicit", [False, True])
     @pytest.mark.parametrize("command", ["dependencies", "init"])
     def test_config_symlink_is_rejected(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool, command: str
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool, command: str
     ) -> None:
         target_root = tmp_path / "target"
         write_project(target_root)
@@ -1154,7 +1187,7 @@ target = 'glob("~/tests/*.py")'
         arguments = ["--config", str(config_path)] if explicit else []
         command_arguments = ["@/src/a.py"] if command == "dependencies" else []
 
-        result = CliRunner().invoke(app, [*arguments, "-p", "automation", command, *command_arguments])
+        result = CliRunner().invoke(cli, [*arguments, "-p", "automation", command, *command_arguments])
 
         assert result.exit_code == 3
         assert_error_cells(json_lines(result.stdout), [InvalidProjectPath(path=str(config_path))])
@@ -1162,21 +1195,23 @@ target = 'glob("~/tests/*.py")'
         assert not project_config.is_set()
         assert config_path.is_symlink()
 
-    def test_empty_config_outputs_no_dependencies(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_empty_config_outputs_no_dependencies(
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text("version = 3\n", encoding="utf-8")
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["dependencies", "./src/a.py"])
+        result = CliRunner().invoke(cli, ["dependencies", "./src/a.py"])
 
         assert result.exit_code == 0
         assert result.output == ""
 
-    def test_human_query_output(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_human_query_output(self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["dependencies", "./src/a.py"])
+        result = CliRunner().invoke(cli, ["dependencies", "./src/a.py"])
 
         assert result.exit_code == 0
         assert normalize_cell_ids(result.output) == (
@@ -1185,12 +1220,12 @@ target = 'glob("~/tests/*.py")'
 
     @pytest.mark.parametrize("artifact", ["@/src/a.py", "@/src/../src/./a.py", "@//src//a.py"])
     def test_human_query_accepts_root_anchored_input(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, artifact: str
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, artifact: str
     ) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["dependencies", artifact])
+        result = CliRunner().invoke(cli, ["dependencies", artifact])
 
         assert result.exit_code == 0
         assert normalize_cell_ids(result.output) == (
@@ -1199,12 +1234,12 @@ target = 'glob("~/tests/*.py")'
 
     @pytest.mark.parametrize("artifact", ["@/../outside.py", "@/src/a.py/", "@//"])
     def test_invalid_root_anchored_input_keeps_argument_error(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, artifact: str
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, artifact: str
     ) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["--protocol", "automation", "dependencies", artifact])
+        result = CliRunner().invoke(cli, ["--protocol", "automation", "dependencies", artifact])
 
         assert result.exit_code == 1
         assert cell_payloads(json_lines(result.stdout))[0] == {
@@ -1215,11 +1250,13 @@ target = 'glob("~/tests/*.py")'
         }
         assert result.stderr == ""
 
-    def test_human_query_accepts_absolute_input(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_human_query_accepts_absolute_input(
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["dependencies", str(tmp_path / "src" / "a.py")])
+        result = CliRunner().invoke(cli, ["dependencies", str(tmp_path / "src" / "a.py")])
 
         assert result.exit_code == 0
         assert normalize_cell_ids(result.output) == (
@@ -1227,12 +1264,12 @@ target = 'glob("~/tests/*.py")'
         )
 
     def test_human_query_accepts_relative_input_from_working_directory(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path / "src")
 
-        result = CliRunner().invoke(app, ["dependencies", "a.py"])
+        result = CliRunner().invoke(cli, ["dependencies", "a.py"])
 
         assert result.exit_code == 0
         assert normalize_cell_ids(result.output) == (
@@ -1242,14 +1279,14 @@ target = 'glob("~/tests/*.py")'
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
     @pytest.mark.parametrize("filename", ["outside.py", "{name}.py"])
     def test_query_rejects_input_outside_project(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol: str, filename: str
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol: str, filename: str
     ) -> None:
         write_project(tmp_path)
         outside = tmp_path.parent / filename
         outside.write_text("", encoding="utf-8")
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["--protocol", protocol, "dependencies", str(outside)])
+        result = CliRunner().invoke(cli, ["--protocol", protocol, "dependencies", str(outside)])
 
         assert result.exit_code == 1
         reason = f"invalid project path `{outside}`"
@@ -1266,12 +1303,12 @@ target = 'glob("~/tests/*.py")'
             assert result.stderr == ""
 
     def test_human_query_output_merges_multiple_input_artifacts(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["dependencies", "./src/a.py", "./src/b.py"])
+        result = CliRunner().invoke(cli, ["dependencies", "./src/a.py", "./src/b.py"])
 
         assert result.exit_code == 0
         assert normalize_cell_ids(result.output) == (
@@ -1285,12 +1322,12 @@ target = 'glob("~/tests/*.py")'
         )
 
     def test_llm_query_output_includes_relation_description(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["--protocol", "llm", "dependencies", "./src/a.py"])
+        result = CliRunner().invoke(cli, ["--protocol", "llm", "dependencies", "./src/a.py"])
 
         assert result.exit_code == 0
         assert normalize_cell_ids(result.output) == (
@@ -1306,11 +1343,13 @@ target = 'glob("~/tests/*.py")'
             "--DEPMESH-CELL <id> END--\n"
         )
 
-    def test_automation_query_output_is_json_lines(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_automation_query_output_is_json_lines(
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["--protocol", "automation", "dependencies", "./src/a.py"])
+        result = CliRunner().invoke(cli, ["--protocol", "automation", "dependencies", "./src/a.py"])
 
         assert result.exit_code == 0
         assert cell_payloads(json_lines(result.output)) == [
@@ -1323,11 +1362,13 @@ target = 'glob("~/tests/*.py")'
             }
         ]
 
-    def test_reverse_relation_query_output(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_reverse_relation_query_output(
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["dependencies", "--relation", "tested_by", "./tests/test_a.py"])
+        result = CliRunner().invoke(cli, ["dependencies", "--relation", "tested_by", "./tests/test_a.py"])
 
         assert result.exit_code == 0
         assert normalize_cell_ids(result.output) == (
@@ -1335,35 +1376,35 @@ target = 'glob("~/tests/*.py")'
         )
 
     def test_default_query_output_includes_reverse_relations_when_configured(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["dependencies", "./tests/test_a.py"])
+        result = CliRunner().invoke(cli, ["dependencies", "./tests/test_a.py"])
 
         assert result.exit_code == 0
         assert normalize_cell_ids(result.output) == (
             "relation: tested_by\n\nArtifacts tested by the input artifacts.\n\n- @/src/a.py\n\n"
         )
 
-    def test_protocol_is_not_a_dependencies_option(self) -> None:
-        result = CliRunner().invoke(app, ["dependencies", "--protocol", "llm", "./src/a.py"])
+    def test_protocol_is_not_a_dependencies_option(self, cli: click.Command) -> None:
+        result = CliRunner().invoke(cli, ["dependencies", "--protocol", "llm", "./src/a.py"])
 
         assert result.exit_code != 0
         assert "--protocol" in result.output
 
     @pytest.mark.parametrize("protocol", [None, "human", "llm", "automation"])
-    def test_requires_artifacts(self, tmp_path: Path, protocol: str | None) -> None:
+    def test_requires_artifacts(self, cli: click.Command, tmp_path: Path, protocol: str | None) -> None:
         options = [] if protocol is None else ["-p", protocol]
-        result = CliRunner().invoke(app, [*options, "--config", str(tmp_path / "missing.toml"), "dependencies"])
+        result = CliRunner().invoke(cli, [*options, "--config", str(tmp_path / "missing.toml"), "dependencies"])
 
         assert result.exit_code == 2
         assert not result.stdout
         assert "ARTIFACT" in result.stderr
 
-    def test_config_error_exit_code(self, tmp_path: Path) -> None:
-        result = CliRunner().invoke(app, ["--config", str(tmp_path / "missing.toml"), "dependencies", "./src/a.py"])
+    def test_config_error_exit_code(self, cli: click.Command, tmp_path: Path) -> None:
+        result = CliRunner().invoke(cli, ["--config", str(tmp_path / "missing.toml"), "dependencies", "./src/a.py"])
 
         assert result.exit_code == 2
         assert "missing.toml" in result.stdout
@@ -1371,13 +1412,13 @@ target = 'glob("~/tests/*.py")'
 
     @pytest.mark.parametrize("relation_filter", ["2_tests", " ", " tested_by "])
     def test_malformed_relation_filter_is_an_argument_error(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relation_filter: str
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relation_filter: str
     ) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
 
         result = CliRunner().invoke(
-            app, ["-p", "automation", "dependencies", "--relation", relation_filter, "./src/a.py"]
+            cli, ["-p", "automation", "dependencies", "--relation", relation_filter, "./src/a.py"]
         )
 
         assert result.exit_code == 2
@@ -1385,7 +1426,9 @@ target = 'glob("~/tests/*.py")'
         assert "--relation" in result.stderr
         assert f"Invalid RelationId {relation_filter!r}" in result.stderr
 
-    def test_unknown_relation_filter_is_a_query_error(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_unknown_relation_filter_is_a_query_error(
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
         previous = construct_workspace(
@@ -1393,17 +1436,17 @@ target = 'glob("~/tests/*.py")'
         )
 
         with workspace.scope(previous):
-            result = CliRunner().invoke(app, ["dependencies", "--relation", "Tests", "./src/a.py"])
+            result = CliRunner().invoke(cli, ["dependencies", "--relation", "Tests", "./src/a.py"])
             assert workspace.get() is previous
 
         assert result.exit_code == 3
         assert "unknown relation `Tests`" in result.stdout
         assert not result.stderr
 
-    def test_automation_error_is_stdout_json(self, tmp_path: Path) -> None:
+    def test_automation_error_is_stdout_json(self, cli: click.Command, tmp_path: Path) -> None:
         config_path = tmp_path / "missing.toml"
         result = CliRunner().invoke(
-            app,
+            cli,
             ["--config", str(config_path), "--protocol", "automation", "dependencies", "./src/a.py"],
         )
 
@@ -1420,12 +1463,12 @@ target = 'glob("~/tests/*.py")'
         assert "configuration file" in record["reason"]
         assert result.stderr == ""
 
-    def test_automation_invalid_toml_preserves_parser_reason(self, tmp_path: Path) -> None:
+    def test_automation_invalid_toml_preserves_parser_reason(self, cli: click.Command, tmp_path: Path) -> None:
         config_path = tmp_path / "invalid.toml"
         config_path.write_text("value =\n", encoding="utf-8")
 
         result = CliRunner().invoke(
-            app,
+            cli,
             ["--config", str(config_path), "--protocol", "automation", "dependencies", "./src/a.py"],
         )
 
@@ -1439,12 +1482,12 @@ target = 'glob("~/tests/*.py")'
         assert "line 1" in record["reason"]
         assert result.stderr == ""
 
-    def test_automation_invalid_encoding_preserves_reason(self, tmp_path: Path) -> None:
+    def test_automation_invalid_encoding_preserves_reason(self, cli: click.Command, tmp_path: Path) -> None:
         config_path = tmp_path / "invalid.toml"
         config_path.write_bytes(b"\xff")
 
         result = CliRunner().invoke(
-            app,
+            cli,
             ["--config", str(config_path), "--protocol", "automation", "dependencies", "./src/a.py"],
         )
 
@@ -1470,10 +1513,10 @@ target = 'glob("~/tests/*.py")'
             ),
             (
                 'version = 3\n[file_selectors]\nall = ["tool"]\n',
-                "`all` is reserved",
+                "file_selectors",
             ),
             (
-                'version = 3\n[file_selectors]\nchanged = ["", "branch"]\n',
+                'version = 3\n[filesets.changed]\ncommand = ["", "branch"]\n',
                 "nonempty executable name or path",
             ),
             (
@@ -1512,13 +1555,13 @@ target = 'glob("~/tests/*.py")'
         ],
     )
     def test_automation_invalid_schema_preserves_validation_details(
-        self, tmp_path: Path, text: str, reason: str
+        self, cli: click.Command, tmp_path: Path, text: str, reason: str
     ) -> None:
         config_path = tmp_path / "invalid.toml"
         config_path.write_text(text, encoding="utf-8")
 
         result = CliRunner().invoke(
-            app,
+            cli,
             ["--config", str(config_path), "--protocol", "automation", "dependencies", "./src/a.py"],
         )
 
@@ -1534,6 +1577,7 @@ target = 'glob("~/tests/*.py")'
         assert "validation" not in record
         assert result.stderr == ""
 
+    @staticmethod
     @pytest.mark.parametrize(
         ("text", "fields", "scope", "remedy"),
         [
@@ -1562,9 +1606,9 @@ target = 'glob("~/tests/*.py")'
                 'version = 3\n[relations.tests]\nreverse_id = "tested_by"\n'
                 f'[checks.coverage]\nrelation = "tested_by"\n{CHECK_STATUSES}\n'
                 '[checks.coverage.modes.feature]\nfiles = "changed"\npolicy = "source"\n',
-                {"code": "unknown_file_selector", "selector": "changed"},
+                {"code": "unknown_check_fileset", "fileset": "changed"},
                 "check `coverage` > mode `feature`",
-                "Set files to `all` or the name of a declared file selector.",
+                "Set files to a declared fileset name or omit it for unrestricted selection.",
             ),
             (
                 'version = 3\n[relations.tests]\nreverse_id = "tested_by"\nrules = ["a => a | @/b.py"]\n'
@@ -1576,13 +1620,13 @@ target = 'glob("~/tests/*.py")'
         ],
     )
     def test_automation_declaration_errors_preserve_context(
-        self, tmp_path: Path, text: str, fields: dict[str, str], scope: str, remedy: str
+        cli: click.Command, tmp_path: Path, text: str, fields: dict[str, str], scope: str, remedy: str
     ) -> None:
         config_path = tmp_path / "invalid.toml"
         config_path.write_text(text, encoding="utf-8")
 
         result = CliRunner().invoke(
-            app, ["--config", str(config_path), "-p", "automation", "dependencies", "@/src/a.py"]
+            cli, ["--config", str(config_path), "-p", "automation", "dependencies", "@/src/a.py"]
         )
 
         assert result.exit_code == 2
@@ -1606,7 +1650,7 @@ target = 'glob("~/tests/*.py")'
         ids=["older", "newer", "missing", "boolean", "float"],
     )
     def test_automation_version_error_precedes_other_schema_errors(
-        self, tmp_path: Path, version_header: str, expected_reason: str, migration_hint: bool
+        self, cli: click.Command, tmp_path: Path, version_header: str, expected_reason: str, migration_hint: bool
     ) -> None:
         config_path = tmp_path / "legacy.toml"
         config_path.write_text(
@@ -1622,7 +1666,7 @@ output = { type = "files", pattern = "@/tests/test_{module}.py" }
         )
 
         result = CliRunner().invoke(
-            app, ["--config", str(config_path), "-p", "automation", "dependencies", "@/src/main.py"]
+            cli, ["--config", str(config_path), "-p", "automation", "dependencies", "@/src/main.py"]
         )
 
         assert result.exit_code == 2
@@ -1647,7 +1691,9 @@ output = { type = "files", pattern = "@/tests/test_{module}.py" }
 
 
 class TestRelations:
-    def test_rejects_repeated_fixed_group_across_fileset_and_rule_endpoints(self, tmp_path: Path) -> None:
+    def test_rejects_repeated_fixed_group_across_fileset_and_rule_endpoints(
+        self, cli: click.Command, tmp_path: Path
+    ) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 3
@@ -1668,7 +1714,7 @@ search = "docs | guides"
             encoding="utf-8",
         )
 
-        result = CliRunner().invoke(app, ["--config", str(config_path), "-p", "automation", "relations"])
+        result = CliRunner().invoke(cli, ["--config", str(config_path), "-p", "automation", "relations"])
 
         assert result.exit_code == 2
         assert not result.stderr
@@ -1683,7 +1729,7 @@ search = "docs | guides"
         assert content.count("Define the group in one named fileset") == 1
         assert content.count("scoped property selectors") == 1
 
-    def test_rejects_equal_normalized_union_operands(self, tmp_path: Path) -> None:
+    def test_rejects_equal_normalized_union_operands(self, cli: click.Command, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 3
@@ -1694,7 +1740,7 @@ docs = "@/docs/./index.md | @/guide.md | @/docs/index.md"
             encoding="utf-8",
         )
 
-        result = CliRunner().invoke(app, ["--config", str(config_path), "-p", "automation", "relations"])
+        result = CliRunner().invoke(cli, ["--config", str(config_path), "-p", "automation", "relations"])
 
         assert result.exit_code == 2
         assert not result.stderr
@@ -1707,7 +1753,7 @@ docs = "@/docs/./index.md | @/guide.md | @/docs/index.md"
         assert "filesets.docs" in reason
         assert "duplicate union operands at union[0] and union[2]" in reason
 
-    def test_rejects_renamed_property_copy_in_unused_fileset(self, tmp_path: Path) -> None:
+    def test_rejects_renamed_property_copy_in_unused_fileset(self, cli: click.Command, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 3
@@ -1723,7 +1769,7 @@ properties = { module_name = "{M}" }
             encoding="utf-8",
         )
 
-        result = CliRunner().invoke(app, ["--config", str(config_path), "-p", "automation", "relations"])
+        result = CliRunner().invoke(cli, ["--config", str(config_path), "-p", "automation", "relations"])
 
         assert result.exit_code == 2
         assert not result.stderr
@@ -1743,7 +1789,9 @@ properties = { module_name = "{M}" }
         assert content.count("Declare the direct copy under the selected property name.") == 1
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
-    def test_rejects_duplicate_selectors_in_unused_filesets(self, tmp_path: Path, protocol: str) -> None:
+    def test_rejects_duplicate_selectors_in_unused_filesets(
+        self, cli: click.Command, tmp_path: Path, protocol: str
+    ) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 3
@@ -1757,7 +1805,7 @@ docs = "@/guide.md | @/./README.md"
             encoding="utf-8",
         )
 
-        result = CliRunner().invoke(app, ["--config", str(config_path), "-p", protocol, "relations"])
+        result = CliRunner().invoke(cli, ["--config", str(config_path), "-p", protocol, "relations"])
 
         assert result.exit_code == 2
         assert not result.stderr
@@ -1784,7 +1832,7 @@ docs = "@/guide.md | @/./README.md"
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
     def test_absent_description_omits_content_and_media_type(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol: str
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol: str
     ) -> None:
         (tmp_path / "depmesh.toml").write_text(
             'version = 3\n[relations.imports]\nreverse_id = "imported_by"\n',
@@ -1792,7 +1840,7 @@ docs = "@/guide.md | @/./README.md"
         )
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["-p", protocol, "relations"])
+        result = CliRunner().invoke(cli, ["-p", protocol, "relations"])
 
         assert result.exit_code == 0
         assert not result.stderr
@@ -1811,7 +1859,9 @@ docs = "@/guide.md | @/./README.md"
         else:
             assert result.stdout == "relation: imported_by\n\nrelation: imports\n\n"
 
-    def test_discovers_nearest_config(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_discovers_nearest_config(
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         write_project(tmp_path)
         nested_root = tmp_path / "nested"
         cwd = nested_root / "deeper"
@@ -1822,14 +1872,14 @@ docs = "@/guide.md | @/./README.md"
         )
         monkeypatch.chdir(cwd)
 
-        result = CliRunner().invoke(app, ["relations"])
+        result = CliRunner().invoke(cli, ["relations"])
 
         assert result.exit_code == 0
         assert result.stdout == "relation: nearest\n\nrelation: rev_nearest\n\n"
 
     @pytest.mark.parametrize("config_path", ["home/depmesh.toml", "~/depmesh.toml"])
     def test_explicit_relative_and_home_paths(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config_path: str
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config_path: str
     ) -> None:
         home_dir = tmp_path / "home"
         home_dir.mkdir()
@@ -1841,17 +1891,17 @@ docs = "@/guide.md | @/./README.md"
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("HOME", str(home_dir))
 
-        result = CliRunner().invoke(app, ["--config", config_path, "relations"])
+        result = CliRunner().invoke(cli, ["--config", config_path, "relations"])
 
         assert result.exit_code == 0
         assert result.stdout == "relation: selected\n\nrelation: selects\n\n"
 
     def test_missing_discovered_config_uses_shared_error(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["--protocol", "automation", "relations"])
+        result = CliRunner().invoke(cli, ["--protocol", "automation", "relations"])
 
         assert result.exit_code == 2
         record = cell_payloads(json_lines(result.stdout))[0]
@@ -1867,23 +1917,23 @@ docs = "@/guide.md | @/./README.md"
         assert result.stderr == ""
 
     def test_explicit_missing_config_does_not_use_discovery(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["--protocol", "automation", "--config", "missing.toml", "relations"])
+        result = CliRunner().invoke(cli, ["--protocol", "automation", "--config", "missing.toml", "relations"])
 
         assert result.exit_code == 2
         record = cell_payloads(json_lines(result.stdout))[0]
         assert record["code"] == "config_not_found"
         assert record["path"] == str(tmp_path / "missing.toml")
 
-    def test_human_output(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_human_output(self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["relations"])
+        result = CliRunner().invoke(cli, ["relations"])
 
         assert result.exit_code == 0
         assert normalize_cell_ids(result.output) == (
@@ -1897,11 +1947,11 @@ docs = "@/guide.md | @/./README.md"
             "\n"
         )
 
-    def test_llm_output(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_llm_output(self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["--protocol", "llm", "relations"])
+        result = CliRunner().invoke(cli, ["--protocol", "llm", "relations"])
 
         assert result.exit_code == 0
         assert normalize_cell_ids(result.output) == (
@@ -1923,7 +1973,7 @@ docs = "@/guide.md | @/./README.md"
             "--DEPMESH-CELL <id> END--\n"
         )
 
-    def test_automation_output_preserves_descriptions(self, tmp_path: Path) -> None:
+    def test_automation_output_preserves_descriptions(self, cli: click.Command, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             'version = 3\n[relations.tests]\nreverse_id = "tested_by"\n'
@@ -1931,7 +1981,7 @@ docs = "@/guide.md | @/./README.md"
             encoding="utf-8",
         )
 
-        result = CliRunner().invoke(app, ["--config", str(config_path), "--protocol", "automation", "relations"])
+        result = CliRunner().invoke(cli, ["--config", str(config_path), "--protocol", "automation", "relations"])
 
         assert result.exit_code == 0
         assert cell_payloads(json_lines(result.output)) == [
@@ -1947,8 +1997,8 @@ docs = "@/guide.md | @/./README.md"
             },
         ]
 
-    def test_config_error_exit_code(self, tmp_path: Path) -> None:
-        result = CliRunner().invoke(app, ["--config", str(tmp_path / "missing.toml"), "relations"])
+    def test_config_error_exit_code(self, cli: click.Command, tmp_path: Path) -> None:
+        result = CliRunner().invoke(cli, ["--config", str(tmp_path / "missing.toml"), "relations"])
 
         assert result.exit_code == 2
         assert "missing.toml" in result.stdout
@@ -1956,9 +2006,11 @@ docs = "@/guide.md | @/./README.md"
 
 
 class TestFilesets:
-    def test_inspects_a_missing_member_through_deep_references(self, deep_reference_config: Path) -> None:
+    def test_inspects_a_missing_member_through_deep_references(
+        self, cli: click.Command, deep_reference_config: Path
+    ) -> None:
         result = CliRunner().invoke(
-            app, ["--config", str(deep_reference_config), "-p", "automation", "filesets", "inspect", "@/future.py"]
+            cli, ["--config", str(deep_reference_config), "-p", "automation", "filesets", "inspect", "@/future.py"]
         )
 
         assert result.exit_code == 0, result.exception
@@ -1972,31 +2024,41 @@ class TestFilesets:
             }
         ]
 
-    def test_group_help_lists_subcommands(self, tmp_path: Path) -> None:
-        result = CliRunner().invoke(app, ["--config", str(tmp_path / "missing.toml"), "filesets", "--help"])
+    def test_group_help_lists_subcommands(self, cli: click.Command, tmp_path: Path) -> None:
+        result = CliRunner().invoke(cli, ["--config", str(tmp_path / "missing.toml"), "filesets", "--help"])
 
         assert result.exit_code == 0
         assert not result.stderr
-        assert {"list", "inspect"} <= set(result.stdout.partition("Commands")[2].split())
+        assert {"list", "inspect", "members"} <= set(result.stdout.partition("Commands")[2].split())
 
     @pytest.mark.parametrize(
-        ("arguments", "diagnostic"), [(["inspect"], "ARTIFACT"), (["list", "@/extra.py"], "@/extra.py")]
+        ("arguments", "diagnostic"),
+        [
+            (["members"], "NAME"),
+            (["members", "one", "two"], "two"),
+            (["members", "@/invalid"], "Invalid FilesetName"),
+            (["members", "two words"], "Invalid FilesetName"),
+            (["inspect"], "ARTIFACT"),
+            (["list", "@/extra.py"], "@/extra.py"),
+        ],
     )
-    def test_subcommand_argument_constraints(self, tmp_path: Path, arguments: list[str], diagnostic: str) -> None:
+    def test_subcommand_argument_constraints(
+        self, cli: click.Command, tmp_path: Path, arguments: list[str], diagnostic: str
+    ) -> None:
         result = CliRunner().invoke(
-            app, ["--config", str(tmp_path / "missing.toml"), "-p", "automation", "filesets", *arguments]
+            cli, ["--config", str(tmp_path / "missing.toml"), "-p", "automation", "filesets", *arguments]
         )
 
         assert result.exit_code == 2
         assert not result.stdout
         assert diagnostic in result.stderr
 
-    def test_catalog_lists_definitions_without_evaluating_members(self, tmp_path: Path) -> None:
+    def test_catalog_lists_definitions_without_evaluating_members(self, cli: click.Command, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 3
 [filesets]
-unused = "[]"
+unused = { command = ["./missing"] }
 
 [filesets.sources]
 files = "@/src/{**package}/{*module}.py"
@@ -2006,7 +2068,7 @@ properties = { package = "{package}", module = "{module}" }
         )
         touch(tmp_path / "src/api.py")
 
-        result = CliRunner().invoke(app, ["--config", str(config_path), "-p", "automation", "filesets", "list"])
+        result = CliRunner().invoke(cli, ["--config", str(config_path), "-p", "automation", "filesets", "list"])
 
         assert result.exit_code == 0
         assert not result.stderr
@@ -2020,8 +2082,177 @@ properties = { package = "{package}", module = "{module}" }
             {"type": "fileset", "fileset": "unused", "properties": [], "content": None},
         ]
 
+    def test_members_resolve_properties_for_sorted_distinct_paths_and_skip_unused_commands(
+        self, cli: click.Command, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "depmesh.toml"
+        script = tmp_path / "changes.py"
+        script.write_text(
+            "from pathlib import Path\nPath('ran').touch(exist_ok=False)\n"
+            "print('src/z.py')\nprint('src/a.py')\nprint('@/src/./a.py')\nprint('src/skip.txt')\nprint('src/dir.py')"
+        )
+        touch(tmp_path / "src/z.py")
+        (tmp_path / "src/dir.py").mkdir()
+        path.write_text(f"""version = 3
+[filesets]
+unused = {{ command = ["./unused"] }}
+changes = {{ command = {json.dumps([sys.executable, script.name])} }}
+[filesets.python]
+files = "changes & @/src/{{*module}}.py"
+properties = {{ name = "{{module}}" }}
+""")
+
+        result = CliRunner().invoke(cli, ["--config", str(path), "-p", "automation", "filesets", "members", "python"])
+
+        assert result.exit_code == 0, (result.exception, result.stdout)
+        assert not result.stderr
+        records = json_lines(result.stdout)
+        assert all(record["id"] for record in records)
+        assert cell_payloads(records) == [
+            {
+                "type": "fileset_member",
+                "fileset": "python",
+                "artifact": f"@/src/{module}.py",
+                "state": state,
+                "properties": {"name": module},
+                "content": None,
+            }
+            for module, state in [("a", "missing"), ("z", "present")]
+        ]
+
+    @pytest.mark.parametrize("protocol", ["human", "llm"])
+    def test_members_show_the_fileset_and_missing_paths(
+        self, cli: click.Command, tmp_path: Path, protocol: str
+    ) -> None:
+        path = tmp_path / "depmesh.toml"
+        path.write_text('version = 3\n[filesets]\n"v-2.docs" = "@/README.md"\n')
+
+        result = CliRunner().invoke(cli, ["--config", str(path), "-p", protocol, "filesets", "members", "v-2.docs"])
+
+        assert result.exit_code == 0, result.stderr
+        assert "v-2.docs" in result.stdout
+        assert "@/README.md (missing)" in result.stdout
+        if protocol == "llm":
+            assert "type=fileset_members" in result.stdout.splitlines()
+
+    @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
+    def test_members_emit_nothing_for_empty_filesets(self, cli: click.Command, tmp_path: Path, protocol: str) -> None:
+        path = tmp_path / "depmesh.toml"
+        path.write_text('version = 3\n[filesets]\nempty = "[]"\n')
+
+        result = CliRunner().invoke(cli, ["--config", str(path), "-p", protocol, "filesets", "members", "empty"])
+
+        assert result.exit_code == 0, result.stderr
+        assert not result.stdout
+        assert not result.stderr
+
+    def test_members_reject_an_undeclared_name_without_running_other_commands(
+        self, cli: click.Command, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "depmesh.toml"
+        path.write_text('version = 3\n[filesets.changes]\ncommand = ["./missing"]\n')
+
+        result = CliRunner().invoke(cli, ["--config", str(path), "-p", "automation", "filesets", "members", "Changes"])
+
+        assert result.exit_code == 1
+        assert not result.stderr
+        (error,) = cell_payloads(json_lines(result.stdout))
+        expected = UnknownFilesetArgument(fileset=FilesetName("Changes"))
+        assert (error["type"], error["code"], error["fileset"]) == ("error", expected.code, "Changes")
+        assert expected.format_message() in str(error["content"])
+        assert "depmesh filesets list" in str(error["content"])
+
+    def test_inspection_reuses_one_command_for_all_matching_and_unmatched_paths(
+        self, cli: click.Command, tmp_path: Path
+    ) -> None:
+        script = "from pathlib import Path\nPath('ran').touch(exist_ok=False)\nprint('first')\nprint('second')"
+        path = tmp_path / "depmesh.toml"
+        path.write_text(f"""version = 3
+[filesets.changes]
+command = {json.dumps([sys.executable, "-c", script])}
+properties = {{ kind = "changed" }}
+""")
+        args = ["filesets", "inspect", "@/first", "@/other", "@/second"]
+
+        result = CliRunner().invoke(cli, ["--config", str(path), "-p", "automation", *args])
+
+        assert result.exit_code == 0, result.stdout
+        assert [(row["artifact"], row["memberships"]) for row in json_lines(result.stdout)] == [
+            ("@/first", {"changes": {"kind": "changed"}}),
+            ("@/second", {"changes": {"kind": "changed"}}),
+        ]
+
+    def test_git_sources_use_only_the_configured_subtree_and_preserve_literal_paths(
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for variable in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+            monkeypatch.delenv(variable, raising=False)
+
+        def git(*args: str) -> str:
+            return subprocess.run(  # noqa: S603, S607
+                ["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True
+            ).stdout.strip()
+
+        git("init")
+        project = tmp_path / "project"
+        path = project / "depmesh.toml"
+        touch(path)
+        (project / ".gitignore").write_text("ignored.py\n")
+        for filename in ["deleted.py", "old.py", "unstaged.py"]:
+            (project / filename).write_text(filename)
+        (tmp_path / "outside.py").touch()
+        git("add", ".")
+        tree = git("write-tree")
+        (project / "old.py").rename(project / "renamed.py")
+        (project / "deleted.py").unlink()
+        (tmp_path / "outside.py").unlink()
+        git("add", "-A")
+        (project / "unstaged.py").write_text("changed")
+        (project / "ignored.py").touch()
+        touch(project / "@/literal.py")
+        (project / " café\nspace.py").touch()
+        (tmp_path / "outside-new.py").touch()
+        path.write_text(f"""version = 3
+[filesets]
+staged = {{ git = "diff", revision = "{tree}", staged = true }}
+tracked = {{ git = "diff", revision = "{tree}" }}
+untracked = {{ git = "untracked" }}
+python = "(tracked | untracked) & @/**/*.py"
+""")
+
+        def members(fileset: str) -> list[tuple[object, object]]:
+            args = ["--config", str(path), "-p", "automation", "filesets", "members", fileset]
+            result = CliRunner().invoke(cli, args)
+            assert result.exit_code == 0, (result.exception, result.stdout)
+            return [(row["artifact"], row["state"]) for row in json_lines(result.stdout)]
+
+        staged = [("@/deleted.py", "missing"), ("@/old.py", "missing"), ("@/renamed.py", "present")]
+        untracked = [("@/ café\nspace.py", "present"), ("@/@/literal.py", "present")]
+        assert members("staged") == staged
+        assert members("tracked") == sorted([*staged, ("@/unstaged.py", "present"), ("@/depmesh.toml", "present")])
+        assert members("untracked") == untracked
+        assert members("python") == sorted([*staged, *untracked, ("@/unstaged.py", "present")])
+
+    def test_unknown_git_revision_is_an_environment_error_only_when_selected(
+        self, cli: click.Command, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "depmesh.toml"
+        path.write_text('version = 3\n[filesets.changes]\ngit = "diff"\nrevision = "unknown"\n')
+        args = ["--config", str(path), "-p", "automation", "filesets"]
+
+        listed = CliRunner().invoke(cli, [*args, "list"])
+        selected = CliRunner().invoke(cli, [*args, "members", "changes"])
+
+        assert listed.exit_code == 0, listed.stdout
+        assert selected.exit_code == 3
+        (error,) = cell_payloads(json_lines(selected.stdout))
+        assert error["code"] == "fileset_command_failed"
+        assert error["returncode"]
+        assert error["stderr"]
+        assert "fileset `changes`" in str(error["content"])
+
     def test_memberships_use_configuration_root_and_invocation_directory(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         config_path = tmp_path / "custom.toml"
         config_path.write_text(
@@ -2046,7 +2277,7 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
         monkeypatch.chdir(tmp_path / "src")
 
         result = CliRunner().invoke(
-            app, ["--config", "../custom.toml", "-p", "automation", "filesets", "inspect", "tool.py"]
+            cli, ["--config", "../custom.toml", "-p", "automation", "filesets", "inspect", "tool.py"]
         )
 
         assert result.exit_code == 0
@@ -2066,12 +2297,14 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
         ]
 
     @pytest.mark.parametrize(("protocol", "separator"), [("human", ": "), ("llm", "=")])
-    def test_marks_missing_input_with_its_memberships(self, tmp_path: Path, protocol: str, separator: str) -> None:
+    def test_marks_missing_input_with_its_memberships(
+        self, cli: click.Command, tmp_path: Path, protocol: str, separator: str
+    ) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text('version = 3\n[filesets]\npython = "@/src/*.py"\n', encoding="utf-8")
 
         result = CliRunner().invoke(
-            app, ["--config", str(config_path), "-p", protocol, "filesets", "inspect", "@/src/future.py"]
+            cli, ["--config", str(config_path), "-p", protocol, "filesets", "inspect", "@/src/future.py"]
         )
 
         assert result.exit_code == 0
@@ -2082,7 +2315,9 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
         assert "- python []" in lines
 
     @pytest.mark.parametrize(("protocol", "separator"), [("human", ": "), ("llm", "="), ("automation", "")])
-    def test_inspects_path_with_trailing_space(self, tmp_path: Path, protocol: str, separator: str) -> None:
+    def test_inspects_path_with_trailing_space(
+        self, cli: click.Command, tmp_path: Path, protocol: str, separator: str
+    ) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text('version = 3\n[filesets]\nentries = "@/dir/*"\n', encoding="utf-8")
         filename = " "
@@ -2090,7 +2325,7 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
         artifact = f"@/dir/{filename}"
 
         result = CliRunner().invoke(
-            app, ["--config", str(config_path), "-p", protocol, "filesets", "inspect", artifact]
+            cli, ["--config", str(config_path), "-p", protocol, "filesets", "inspect", artifact]
         )
 
         assert result.exit_code == 0, result.exception
@@ -2109,13 +2344,15 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
             assert f"artifact{separator}{json.dumps(artifact)}" in result.stdout.splitlines()
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
-    def test_inspection_omits_artifacts_without_memberships(self, tmp_path: Path, protocol: str) -> None:
+    def test_inspection_omits_artifacts_without_memberships(
+        self, cli: click.Command, tmp_path: Path, protocol: str
+    ) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text('version = 3\n[filesets]\nreadme = "@/README.md"\n', encoding="utf-8")
         touch(tmp_path / "unmatched.txt")
 
         result = CliRunner().invoke(
-            app, ["--config", str(config_path), "-p", protocol, "filesets", "inspect", "@/unmatched.txt"]
+            cli, ["--config", str(config_path), "-p", protocol, "filesets", "inspect", "@/unmatched.txt"]
         )
 
         assert result.exit_code == 0
@@ -2123,7 +2360,9 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
         assert result.stderr == ""
 
     @pytest.mark.parametrize("kind", ["directory", "fifo"])
-    def test_inspection_omits_ineligible_paths_matching_a_fileset(self, tmp_path: Path, kind: str) -> None:
+    def test_inspection_omits_ineligible_paths_matching_a_fileset(
+        self, cli: click.Command, tmp_path: Path, kind: str
+    ) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text('version = 3\n[filesets]\nentries = "@/entry"\n', encoding="utf-8")
         entry = tmp_path / "entry"
@@ -2135,19 +2374,19 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
             pytest.skip("FIFO creation is unavailable.")
 
         result = CliRunner().invoke(
-            app, ["--config", str(config_path), "-p", "automation", "filesets", "inspect", "@/entry"]
+            cli, ["--config", str(config_path), "-p", "automation", "filesets", "inspect", "@/entry"]
         )
 
         assert result.exit_code == 0
         assert not result.stdout
         assert not result.stderr
 
-    @pytest.mark.parametrize("arguments", [["list"], ["inspect", "@/../outside"]])
-    def test_validates_selected_config_first(self, tmp_path: Path, arguments: list[str]) -> None:
+    @pytest.mark.parametrize("arguments", [["list"], ["members", "undeclared"], ["inspect", "@/../outside"]])
+    def test_validates_selected_config_first(self, cli: click.Command, tmp_path: Path, arguments: list[str]) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text("version = 1\n", encoding="utf-8")
 
-        result = CliRunner().invoke(app, ["--config", str(config_path), "-p", "automation", "filesets", *arguments])
+        result = CliRunner().invoke(cli, ["--config", str(config_path), "-p", "automation", "filesets", *arguments])
 
         assert result.exit_code == 2
         assert not result.stderr
@@ -2155,7 +2394,7 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
         assert record["type"] == "error"
         assert record["code"] == "config_validation_failed"
 
-    def test_property_failure_suppresses_earlier_memberships(self, tmp_path: Path) -> None:
+    def test_property_failure_suppresses_earlier_memberships(self, cli: click.Command, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 3
@@ -2170,7 +2409,7 @@ properties = { package = "{package}" }
         )
 
         result = CliRunner().invoke(
-            app, ["--config", str(config_path), "-p", "automation", "filesets", "inspect", "@/a.py", "@/src/api.py"]
+            cli, ["--config", str(config_path), "-p", "automation", "filesets", "inspect", "@/a.py", "@/src/api.py"]
         )
 
         assert result.exit_code == 2
@@ -2186,15 +2425,15 @@ properties = { package = "{package}" }
 
 
 class TestScanChecks:
-    def test_invalid_transitions_prevent_selector_and_cache_access(self, tmp_path: Path) -> None:
+    def test_invalid_transitions_prevent_fileset_and_cache_access(self, cli: click.Command, tmp_path: Path) -> None:
         write_project(tmp_path)
         path = tmp_path / "depmesh.toml"
-        marker = tmp_path / "selector-ran"
-        selector = [sys.executable, "-c", f"from pathlib import Path\nPath({str(marker)!r}).touch()"]
+        marker = tmp_path / "command-ran"
+        command = [sys.executable, "-c", f"from pathlib import Path\nPath({str(marker)!r}).touch()"]
         with path.open("a", encoding="utf-8") as config:
             config.write(f"""
-[file_selectors]
-probe = {json.dumps(selector)}
+[filesets.probe]
+command = {json.dumps(command)}
 [checks.audit]
 relation = "tests"
 {CHECK_STATUSES}
@@ -2208,7 +2447,7 @@ output = ["passed", "pending"]
         cache = tmp_path / "cache"
         options = ["--config", str(path), "--cache-dir", str(cache), "-p", "automation"]
 
-        result = CliRunner().invoke(app, [*options, "checks", "scan", "--context", "test"])
+        result = CliRunner().invoke(cli, [*options, "checks", "scan", "--context", "test"])
 
         assert result.exit_code == 2
         (error,) = cell_payloads(json_lines(result.stdout))
@@ -2219,51 +2458,53 @@ output = ["passed", "pending"]
         assert not marker.exists()
         assert not cache.exists()
 
-    def test_exact_context_separates_results_for_identical_inputs(self, scanned: list[str]) -> None:
-        check_payloads(scanned, "mark", "failed", "--all", "--report", "details")
-        original = check_payloads(scanned, "query")
+    def test_exact_context_separates_results_for_identical_inputs(
+        self, cli: click.Command, scanned: list[str]
+    ) -> None:
+        check_payloads(cli, scanned, "mark", "failed", "--all", "--report", "details")
+        original = check_payloads(cli, scanned, "query")
         context = " Review:ci/α "
 
-        (scan,) = check_payloads(scanned, "scan", "--mode", "full", context=context)
+        (scan,) = check_payloads(cli, scanned, "scan", "--mode", "full", context=context)
 
         assert scan["records_created"] == 4
         assert scan["statuses"] == {"pending": 4}
-        rows = check_payloads(scanned, "query", context=context)
+        rows = check_payloads(cli, scanned, "query", context=context)
         assert len(rows) == 4
         assert all(row["status"] == "pending" and row["report"] is None for row in rows)
         assert {row["record_id"] for row in original}.isdisjoint(row["record_id"] for row in rows)
         for other in (context.strip(), context.lower(), " "):
-            assert check_payloads(scanned, "query", context=other) == []
-        assert check_payloads(scanned, "query") == original
+            assert check_payloads(cli, scanned, "query", context=other) == []
+        assert check_payloads(cli, scanned, "query") == original
 
     def test_scan_invalidates_and_expires_records_only_in_its_context(
-        self, scanned: list[str], tmp_path: Path, mocker: MockerFixture
+        self, cli: click.Command, scanned: list[str], tmp_path: Path, mocker: MockerFixture
     ) -> None:
-        check_payloads(scanned, "scan", "--mode", "full", context="other")
-        untouched = check_payloads(scanned, "query", context="other")
+        check_payloads(cli, scanned, "scan", "--mode", "full", context="other")
+        untouched = check_payloads(cli, scanned, "query", context="other")
         (tmp_path / "src/b.py").write_text("changed")
 
-        check_payloads(scanned, "scan", "--mode", "full")
+        check_payloads(cli, scanned, "scan", "--mode", "full")
 
-        outdated = check_payloads(scanned, "query", "--outdated")
+        outdated = check_payloads(cli, scanned, "query", "--outdated")
         assert len(outdated) == 2
-        assert check_payloads(scanned, "query", context="other") == untouched
+        assert check_payloads(cli, scanned, "query", context="other") == untouched
         advance_two_days(mocker)
-        check_payloads(scanned, "scan", "--mode", "full", context="other")
-        assert check_payloads(scanned, "query", "--outdated") == outdated
-        (scan,) = check_payloads(scanned, "scan", "--mode", "full")
+        check_payloads(cli, scanned, "scan", "--mode", "full", context="other")
+        assert check_payloads(cli, scanned, "query", "--outdated") == outdated
+        (scan,) = check_payloads(cli, scanned, "scan", "--mode", "full")
         assert scan["records_removed"] == 2
-        assert check_payloads(scanned, "query", "--outdated") == []
+        assert check_payloads(cli, scanned, "query", "--outdated") == []
 
-    def test_group_help_lists_scan(self) -> None:
-        result = CliRunner().invoke(app, ["checks", "--help"])
+    def test_group_help_lists_scan(self, cli: click.Command) -> None:
+        result = CliRunner().invoke(cli, ["checks", "--help"])
 
         assert result.exit_code == 0
         assert "scan" in result.stdout.partition("Commands")[2].split()
 
     @pytest.mark.parametrize("option", ["--mode", "--check", "--relation"])
-    def test_rejects_malformed_identifiers(self, option: str) -> None:
-        result = CliRunner().invoke(app, ["-p", "automation", "checks", "scan", "--context", "test", option, "2_bad"])
+    def test_rejects_malformed_identifiers(self, cli: click.Command, option: str) -> None:
+        result = CliRunner().invoke(cli, ["-p", "automation", "checks", "scan", "--context", "test", option, "2_bad"])
 
         assert result.exit_code == 2
         assert not result.stdout
@@ -2280,7 +2521,7 @@ output = ["passed", "pending"]
             ["--order-by", "target"],
             ["--outdated"],
             ["--older-than", "1d"],
-            ["--selector", "changes"],
+            ["--fileset", "changes"],
             ["--files-from", "-"],
             ["--directory", "@/src"],
             ["--match", "both"],
@@ -2288,15 +2529,19 @@ output = ["passed", "pending"]
             ["@/src/a.py"],
         ],
     )
-    def test_rejects_unsupported_options_and_positional_arguments(self, arguments: list[str]) -> None:
-        result = CliRunner().invoke(app, ["checks", "scan", "--context", "test", *arguments])
+    def test_rejects_unsupported_options_and_positional_arguments(
+        self, cli: click.Command, arguments: list[str]
+    ) -> None:
+        result = CliRunner().invoke(cli, ["checks", "scan", "--context", "test", *arguments])
 
         assert result.exit_code == 2
         assert not result.stdout
         assert arguments[0] in result.stderr
 
     @pytest.mark.parametrize("protocol", ["human", "llm"])
-    def test_default_scan_queues_shared_pairs_per_check(self, tmp_path: Path, protocol: str) -> None:
+    def test_default_scan_queues_shared_pairs_per_check(
+        self, cli: click.Command, tmp_path: Path, protocol: str
+    ) -> None:
         write_project(tmp_path)
         path = tmp_path / "depmesh.toml"
         with path.open("a", encoding="utf-8") as config:
@@ -2305,7 +2550,7 @@ output = ["passed", "pending"]
         cache = tmp_path / "cache"
 
         result = CliRunner().invoke(
-            app,
+            cli,
             ["--config", str(path), "--cache-dir", str(cache), "-p", protocol, "checks", "scan", "--context", "test"],
         )
 
@@ -2322,16 +2567,19 @@ output = ["passed", "pending"]
         if protocol == "llm":
             assert "type=check_scan" in result.stdout.splitlines()
 
-    def test_applies_named_mode_and_repeated_filters_before_executing_selectors(self, tmp_path: Path) -> None:
+    def test_applies_named_mode_and_repeated_filters_before_evaluating_filesets(
+        self, cli: click.Command, tmp_path: Path
+    ) -> None:
         write_project(tmp_path)
         path = tmp_path / "depmesh.toml"
         script = tmp_path / "changed.py"
         script.write_text("from pathlib import Path\nPath('ran').touch(exist_ok=False)\nprint('src/a.py')")
         with path.open("a", encoding="utf-8") as config:
             config.write(f"""
-[file_selectors]
-changes = {json.dumps([sys.executable, script.name])}
-unused = ["./unused"]
+[filesets.changes]
+command = {json.dumps([sys.executable, script.name])}
+[filesets.unused]
+command = ["./unused"]
 [relations.links]
 reverse_id = "linked_by"
 rules = ["sources => tests"]
@@ -2362,7 +2610,7 @@ modes.feature = {{files = "unused", policy = "either"}}
         checks = ["--check", "links", "--check", "coverage", "--check", "zero", "--check", "excluded"]
 
         result = CliRunner().invoke(
-            app,
+            cli,
             [
                 *options,
                 "checks",
@@ -2398,18 +2646,48 @@ modes.feature = {{files = "unused", policy = "either"}}
             }
         ]
 
-    def test_overlapping_scans_reuse_only_the_selected_cache(self, tmp_path: Path) -> None:
+    def test_shares_a_command_across_a_composed_mode_and_relation_for_a_deleted_source(
+        self, cli: click.Command, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "depmesh.toml"
+        script = "from pathlib import Path\nPath('ran').touch(exist_ok=False)\nprint('src/gone.py')"
+        path.write_text(f"""version = 3
+[filesets]
+changes = {{ command = {json.dumps([sys.executable, "-c", script])} }}
+python = "@/src/*.py"
+changed_python = "python & changes"
+readme = "@/README.md"
+
+[relations.docs]
+reverse_id = "documents"
+rules = ["changed_python => readme"]
+
+[checks.review]
+relation = "docs"
+{CHECK_STATUSES}
+modes.default = {{ files = "changed_python", policy = "source" }}
+""")
+        touch(tmp_path / "README.md")
+        options = ["--config", str(path), "--cache-dir", str(tmp_path / "cache")]
+
+        (scan,) = check_payloads(cli, options, "scan")
+
+        assert scan["records_created"] == 1
+        (row,) = check_payloads(cli, options, "query")
+        assert (row["source"], row["source_state"], row["target"]) == ("@/src/gone.py", "missing", "@/README.md")
+
+    def test_overlapping_scans_reuse_only_the_selected_cache(self, cli: click.Command, tmp_path: Path) -> None:
         project = tmp_path / "project"
         write_project(project)
         path = project / "depmesh.toml"
         with path.open("a", encoding="utf-8") as config:
             config.write(f"""
-[file_selectors]
-changes = {json.dumps([sys.executable, "-c", "print('src/b.py')"])}
+[filesets.changes]
+command = {json.dumps([sys.executable, "-c", "print('src/b.py')"])}
 [checks.audit]
 relation = "tested_by"
 {CHECK_STATUSES}
-modes.default = {{files = "all", policy = "either"}}
+modes.default = {{policy = "either"}}
 modes.feature = {{files = "changes", policy = "source"}}
 """)
         alias = tmp_path / "alias"
@@ -2423,7 +2701,7 @@ modes.feature = {{files = "changes", policy = "source"}}
             ("first", path, "default", 2, 0),
         ]:
             options = ["--config", str(selected), "--cache-dir", str(tmp_path / root), "-p", "automation"]
-            result = CliRunner().invoke(app, [*options, "checks", "scan", "--context", "test", "--mode", mode])
+            result = CliRunner().invoke(cli, [*options, "checks", "scan", "--context", "test", "--mode", mode])
 
             assert result.exit_code == 0, result.stdout
             (summary,) = cell_payloads(json_lines(result.stdout))
@@ -2432,17 +2710,19 @@ modes.feature = {{files = "changes", policy = "source"}}
             assert summary["records_created"] == created
             assert summary["records_removed"] == 0
 
-    def test_selected_source_can_invalidate_other_checks_with_zero_matching_pairs(self, tmp_path: Path) -> None:
+    def test_selected_source_can_invalidate_other_checks_with_zero_matching_pairs(
+        self, cli: click.Command, tmp_path: Path
+    ) -> None:
         write_project(tmp_path)
         path = tmp_path / "depmesh.toml"
         with path.open("a", encoding="utf-8") as config:
             config.write(f"""
-[file_selectors]
-changes = {json.dumps([sys.executable, "-c", "print('src/a.py')"])}
+[filesets.changes]
+command = {json.dumps([sys.executable, "-c", "print('src/a.py')"])}
 [checks.review]
 relation = "tests"
 {CHECK_STATUSES}
-modes.default = {{files = "all", policy = "either"}}
+modes.default = {{policy = "either"}}
 modes.feature = {{files = "changes", policy = "target"}}
 [checks.audit]
 relation = "tested_by"
@@ -2450,12 +2730,12 @@ relation = "tested_by"
 """)
         options = ["--config", str(path), "--cache-dir", str(tmp_path / "cache"), "-p", "automation"]
         args = [*options, "checks", "scan", "--context", "test"]
-        initial = CliRunner().invoke(app, args)
+        initial = CliRunner().invoke(cli, args)
         assert initial.exit_code == 0, initial.stdout
         assert json.loads(initial.stdout)["records_created"] == 4
         (tmp_path / "src/a.py").write_text("changed")
 
-        result = CliRunner().invoke(app, [*args, "--mode", "feature", "--check", "review"])
+        result = CliRunner().invoke(cli, [*args, "--mode", "feature", "--check", "review"])
 
         assert result.exit_code == 0, result.stdout
         (summary,) = cell_payloads(json_lines(result.stdout))
@@ -2463,16 +2743,18 @@ relation = "tested_by"
         assert summary["files_examined"] == 1
         assert summary["records_created"] == 0
         assert summary["records_removed"] == 0
-        pending = check_payloads(options, "query", "--outdated", "--status", "pending")
+        pending = check_payloads(cli, options, "query", "--outdated", "--status", "pending")
         assert [(row["check"], row["source"]) for row in pending] == [
             ("review", "@/src/a.py"),
             ("audit", "@/src/a.py"),
         ]
-        restored = CliRunner().invoke(app, args)
+        restored = CliRunner().invoke(cli, args)
         assert restored.exit_code == 0, restored.stdout
         assert json.loads(restored.stdout)["records_created"] == 2
 
-    def test_cache_error_suppresses_summary_and_preserves_unrelated_data(self, tmp_path: Path) -> None:
+    def test_cache_error_suppresses_summary_and_preserves_unrelated_data(
+        self, cli: click.Command, tmp_path: Path
+    ) -> None:
         write_project(tmp_path)
         path = tmp_path / "depmesh.toml"
         with path.open("a", encoding="utf-8") as config:
@@ -2481,7 +2763,7 @@ relation = "tested_by"
         cache.write_text("unrelated")
         options = ["--config", str(path), "--cache-dir", str(cache), "-p", "automation"]
 
-        result = CliRunner().invoke(app, [*options, "checks", "scan", "--context", "test"])
+        result = CliRunner().invoke(cli, [*options, "checks", "scan", "--context", "test"])
 
         assert result.exit_code == 3
         (error,) = cell_payloads(json_lines(result.stdout))
@@ -2490,13 +2772,13 @@ relation = "tested_by"
         assert error["path"] == str(cache)
         assert cache.read_text() == "unrelated"
 
-    def test_empty_default_scan_reports_zero_totals(self, tmp_path: Path) -> None:
+    def test_empty_default_scan_reports_zero_totals(self, cli: click.Command, tmp_path: Path) -> None:
         path = tmp_path / "depmesh.toml"
         path.write_text("version = 3\n")
         cache = tmp_path / "cache"
 
         options = ["--config", str(path), "--cache-dir", str(cache), "-p", "automation"]
-        result = CliRunner().invoke(app, [*options, "checks", "scan", "--context", "test"])
+        result = CliRunner().invoke(cli, [*options, "checks", "scan", "--context", "test"])
 
         assert result.exit_code == 0, result.stdout
         assert not cache.exists()
@@ -2513,7 +2795,7 @@ relation = "tested_by"
             }
         ]
 
-    def test_reports_check_and_mode_errors_before_relation_errors(self, tmp_path: Path) -> None:
+    def test_reports_check_and_mode_errors_before_relation_errors(self, cli: click.Command, tmp_path: Path) -> None:
         path = tmp_path / "depmesh.toml"
         path.write_text(
             'version = 3\n[relations.tests]\nreverse_id = "tested_by"\n'
@@ -2524,7 +2806,7 @@ relation = "tested_by"
         options = ["--config", str(path), "--cache-dir", str(cache), "-p", "automation"]
 
         result = CliRunner().invoke(
-            app, [*options, "checks", "scan", "--context", "test", "--mode", "feature", *filters]
+            cli, [*options, "checks", "scan", "--context", "test", "--mode", "feature", *filters]
         )
 
         assert result.exit_code == 1
@@ -2541,61 +2823,61 @@ relation = "tested_by"
             assert record["code"] == error.code
             assert error.format_message() in str(record["content"])
 
-    def test_selector_failure_suppresses_summary(self, tmp_path: Path) -> None:
+    def test_fileset_failure_suppresses_summary(self, cli: click.Command, tmp_path: Path) -> None:
         path = tmp_path / "depmesh.toml"
         command = [sys.executable, "-c", "raise SystemExit(7)"]
         path.write_text(
-            f"version = 3\n[file_selectors]\nchanges = {json.dumps(command)}\n"
+            f"version = 3\n[filesets.changes]\ncommand = {json.dumps(command)}\n"
             f'[relations.tests]\nreverse_id = "tested_by"\n[checks.audit]\nrelation = "tests"\n{CHECK_STATUSES}\n'
             'modes.default = {files = "changes", policy = "either"}\n'
         )
 
         cache = tmp_path / "cache"
         options = ["--config", str(path), "--cache-dir", str(cache), "-p", "automation"]
-        result = CliRunner().invoke(app, [*options, "checks", "scan", "--context", "test"])
+        result = CliRunner().invoke(cli, [*options, "checks", "scan", "--context", "test"])
 
         assert result.exit_code == 3
         assert not cache.exists()
         assert not result.stderr
         (record,) = cell_payloads(json_lines(result.stdout))
         assert record["type"] == "error"
-        assert record["code"] == FileSelectorFailed(returncode=7, stderr="").code
+        assert record["code"] == FilesetCommandFailed(returncode=7, stderr="").code
         assert record["returncode"] == 7
-        assert "Scope: file selector `changes`" in str(record["content"])
+        assert "Scope: fileset `changes`" in str(record["content"])
 
 
 @pytest.fixture
-def scanned(tmp_path: Path) -> list[str]:
+def scanned(cli: click.Command, tmp_path: Path) -> list[str]:
     write_project(tmp_path)
     path = tmp_path / "depmesh.toml"
     with path.open("a", encoding="utf-8") as config:
         config.write(f"""
-[file_selectors]
-changes = {json.dumps([sys.executable, "-c", "print('src/b.py')"])}
+[filesets.changes]
+command = {json.dumps([sys.executable, "-c", "print('src/b.py')"])}
 [relations.links]
 reverse_id = "linked_by"
 [checks.audit]
 relation = "tested_by"
 description = "Check coverage."
 {CHECK_STATUSES}
-modes.full = {{files = "all", policy = "either"}}
+modes.full = {{policy = "either"}}
 modes.feature = {{files = "changes", policy = "source"}}
 [checks.review]
 relation = "tests"
 {CHECK_STATUSES}
-modes.full = {{files = "all", policy = "either"}}
+modes.full = {{policy = "either"}}
 """)
     options = ["--config", str(path), "--cache-dir", str(tmp_path / "cache")]
-    result = CliRunner().invoke(app, [*options, "checks", "scan", "--context", "test", "--mode", "full"])
+    result = CliRunner().invoke(cli, [*options, "checks", "scan", "--context", "test", "--mode", "full"])
     assert result.exit_code == 0, result.stdout
     return options
 
 
 def check_payloads(
-    options: list[str], *arguments: str, stdin: bytes | None = None, context: str = "test"
+    cli: click.Command, options: list[str], *arguments: str, stdin: bytes | None = None, context: str = "test"
 ) -> list[dict[str, object]]:
     args = [*options, "-p", "automation", "checks", *arguments, "--context", context]
-    result = CliRunner().invoke(app, args, input=stdin)
+    result = CliRunner().invoke(cli, args, input=stdin)
     assert result.exit_code == 0, (result.exception, result.stdout, result.stderr)
     assert not result.stderr
     return cell_payloads(json_lines(result.stdout))
@@ -2613,9 +2895,9 @@ def advance_two_days(mocker: MockerFixture) -> None:
 
 
 @pytest.fixture
-def aged_results(scanned: list[str], mocker: MockerFixture) -> list[str]:
+def aged_results(cli: click.Command, scanned: list[str], mocker: MockerFixture) -> list[str]:
     """Both checks failed for a.py two days ago. Both b.py records are still pending."""
-    check_payloads(scanned, "mark", "failed", "--source", "@/src/a.py", "--report", "initial")
+    check_payloads(cli, scanned, "mark", "failed", "--source", "@/src/a.py", "--report", "initial")
     advance_two_days(mocker)
     return scanned
 
@@ -2625,7 +2907,7 @@ class TestReadFileList:
         ("data", "paths"),
         [(b"", set()), ("café\r\n@/café\nsrc/./a.py".encode(), {"@/café", "@/src/a.py"})],
     )
-    def test_reads_selector_bytes_without_text_decoding_by_the_stream(
+    def test_reads_path_bytes_without_text_decoding_by_the_stream(
         self, mocker: MockerFixture, data: bytes, paths: set[str]
     ) -> None:
         with TextIOWrapper(BytesIO(data), encoding="ascii") as stream:
@@ -2662,26 +2944,28 @@ class TestRecordSelection:
             mode=mode,
             artifacts=None,
             directory=None,
-            selector=None,
+            fileset=None,
             files_from=None,
             match=None,
+            all_records=False,
         )
 
         assert selection.unwrap() == mode
 
-    def test_keeps_the_requested_selector_and_policy_for_resolution(self, tmp_path: Path) -> None:
-        selector = FileSelectorName("changes")
+    def test_keeps_the_requested_fileset_and_policy_for_resolution(self, tmp_path: Path) -> None:
+        fileset = FilesetName("changes")
         selection = _record_selection(
             cwd=PathInput(tmp_path),
             mode=None,
             artifacts=None,
             directory=None,
-            selector=[selector],
+            fileset=[fileset],
             files_from=None,
             match=[PairSelectionPolicy.target],
+            all_records=False,
         )
 
-        assert selection.unwrap() == CheckMode(files=selector, policy=PairSelectionPolicy.target)
+        assert selection.unwrap() == CheckMode(files=fileset, policy=PairSelectionPolicy.target)
 
     def test_conflict_precedes_reading_stdin(self, tmp_path: Path, mocker: MockerFixture) -> None:
         stdin = mocker.patch.object(sys, "stdin")
@@ -2691,9 +2975,10 @@ class TestRecordSelection:
             mode=None,
             artifacts=None,
             directory=None,
-            selector=[FileSelectorName("changes")],
+            fileset=[FilesetName("changes")],
             files_from=["-"],
             match=[PairSelectionPolicy.source],
+            all_records=False,
         )
 
         assert result.is_err(cli_errors.InvalidArguments)
@@ -2711,8 +2996,8 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         path.write_text(path.read_text().replace(CHECK_STATUSES, custom, 1))
         return scanned
 
-    def test_group_help_lists_process(self) -> None:
-        result = CliRunner().invoke(app, ["checks", "--help"])
+    def test_group_help_lists_process(self, cli: click.Command) -> None:
+        result = CliRunner().invoke(cli, ["checks", "--help"])
 
         assert result.exit_code == 0
         assert "process" in result.stdout.partition("Commands")[2].split()
@@ -2737,8 +3022,8 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             ["--outdated"],
         ],
     )
-    def test_rejects_malformed_bounds_and_unsupported_options(self, arguments: list[str]) -> None:
-        result = CliRunner().invoke(app, ["-p", "automation", "checks", "process", "--context", "test", *arguments])
+    def test_rejects_malformed_bounds_and_unsupported_options(self, cli: click.Command, arguments: list[str]) -> None:
+        result = CliRunner().invoke(cli, ["-p", "automation", "checks", "process", "--context", "test", *arguments])
 
         assert result.exit_code == 2
         assert not result.stdout
@@ -2758,26 +3043,26 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         ],
     )
     def test_rejects_invalid_requests_before_reading_stdin_or_writing_records(
-        self, automatic: list[str], arguments: list[str]
+        self, cli: click.Command, automatic: list[str], arguments: list[str]
     ) -> None:
-        before = check_payloads(automatic, "query")
+        before = check_payloads(cli, automatic, "query")
         args = [*automatic, "-p", "automation", "checks", "process", "--context", "test", *arguments]
-        result = CliRunner().invoke(app, [*args, "--files-from", "-", "--match", "source"], input=b"\xff")
+        result = CliRunner().invoke(cli, [*args, "--files-from", "-", "--match", "source"], input=b"\xff")
 
         assert result.exit_code == 1
         assert not result.stderr
         (error,) = cell_payloads(json_lines(result.stdout))
         assert (error["type"], error["code"]) == ("error", "invalid_arguments")
-        assert check_payloads(automatic, "query") == before
+        assert check_payloads(cli, automatic, "query") == before
 
     def test_dispatch_budget_splits_second_batch_and_next_invocation_resumes(
-        self, automatic: list[str], tmp_path: Path
+        self, cli: click.Command, automatic: list[str], tmp_path: Path
     ) -> None:
         args = ["--check", "audit"]
-        first, second = check_payloads(automatic, "query", *args)
+        first, second = check_payloads(cli, automatic, "query", *args)
         (tmp_path / "src/b.py").write_text("changed since scan")
 
-        limited = check_payloads(automatic, "process", *args, "--at-most", "2", "--max-dispatches", "3")
+        limited = check_payloads(cli, automatic, "process", *args, "--at-most", "2", "--max-dispatches", "3")
 
         assert limited == [
             {
@@ -2790,30 +3075,35 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
                 "content": None,
             }
         ]
-        assert check_payloads(automatic, "query", *args, "--order-by", "record_id") == [
+        assert check_payloads(cli, automatic, "query", *args, "--order-by", "record_id") == [
             {**first, "status": "passed"},
             {**second, "status": "suspected"},
         ]
-        (resumed,) = check_payloads(automatic, "process", *args, "--all")
+        (resumed,) = check_payloads(cli, automatic, "process", *args, "--all")
         assert resumed["outcome"] == "completed"
         assert (resumed["records_processed"], resumed["dispatches"], resumed["batches"]) == (1, 1, 1)
-        assert check_payloads(automatic, "query", *args) == [{**row, "status": "passed"} for row in (first, second)]
-        assert check_payloads(automatic, "query", "--outdated") == []
+        assert check_payloads(cli, automatic, "query", *args) == [
+            {**row, "status": "passed"} for row in (first, second)
+        ]
+        assert check_payloads(cli, automatic, "query", "--outdated") == []
 
-    def test_empty_context_completes_without_scanning_or_changing_another_context(self, automatic: list[str]) -> None:
-        before = check_payloads(automatic, "query")
-        (result,) = check_payloads(automatic, "process", "--all", "--mode", "full", context="other")
+    def test_empty_context_completes_without_scanning_or_changing_another_context(
+        self, cli: click.Command, automatic: list[str]
+    ) -> None:
+        before = check_payloads(cli, automatic, "query")
+        (result,) = check_payloads(cli, automatic, "process", "--all", "--mode", "full", context="other")
 
         assert result["outcome"] == "completed"
         assert (result["records_processed"], result["dispatches"], result["batches"]) == (0, 0, 0)
-        assert check_payloads(automatic, "query", context="other") == []
-        assert check_payloads(automatic, "query") == before
+        assert check_payloads(cli, automatic, "query", context="other") == []
+        assert check_payloads(cli, automatic, "query") == before
 
     @pytest.mark.parametrize(
         ("selection", "indices"),
         [
             (["--mode", "feature"], [1]),
-            (["--selector", "changes", "--match", "source"], [1]),
+            (["--fileset", "changes", "--match", "source"], [1]),
+            (["--fileset", "sources", "--match", "source"], [0, 1]),
             (["--files-from", "-", "--match", "source"], [0]),
             (["@/tests/test_b.py", "--match", "target"], [1]),
             (["--directory", "@/src", "--match", "source"], [0, 1]),
@@ -2821,62 +3111,66 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         ],
     )
     def test_all_advances_only_the_selected_records(
-        self, automatic: list[str], selection: list[str], indices: list[int]
+        self, cli: click.Command, automatic: list[str], selection: list[str], indices: list[int]
     ) -> None:
-        before = check_payloads(automatic, "query")
+        before = check_payloads(cli, automatic, "query")
         args = ["process", "--all", "--check", "audit", *selection]
-        (result,) = check_payloads(automatic, *args, stdin=b"src/a.py\n")
+        (result,) = check_payloads(cli, automatic, *args, stdin=b"src/a.py\n")
 
         assert result["outcome"] == "completed"
         assert result["records_processed"] == len(indices)
-        assert check_payloads(automatic, "query", "--order-by", "record_id") == [
+        assert check_payloads(cli, automatic, "query", "--order-by", "record_id") == [
             {**row, "status": "passed"} if i in indices else row for i, row in enumerate(before)
         ]
 
     def test_launch_window_alone_bounds_processing_with_a_compound_duration(
-        self, automatic: list[str], mocker: MockerFixture
+        self, cli: click.Command, automatic: list[str], mocker: MockerFixture
     ) -> None:
         process = mocker.spy(commands, "process_checks")
 
-        (result,) = check_payloads(automatic, "process", "--check", "audit", "--launch-window", "1m0.5s")
+        (result,) = check_payloads(cli, automatic, "process", "--check", "audit", "--launch-window", "1m0.5s")
 
         assert process.call_args is not None
         assert process.call_args.kwargs["limits"].launch_window == timedelta(seconds=60.5)
         assert result["outcome"] == "completed"
         assert (result["records_processed"], result["dispatches"], result["batches"]) == (2, 4, 2)
 
-    def test_at_most_limits_distinct_records_across_both_stages(self, automatic: list[str]) -> None:
-        first, second = check_payloads(automatic, "query", "--check", "audit")
+    def test_at_most_limits_distinct_records_across_both_stages(
+        self, cli: click.Command, automatic: list[str]
+    ) -> None:
+        first, second = check_payloads(cli, automatic, "query", "--check", "audit")
 
-        (result,) = check_payloads(automatic, "process", "--at-most", "1")
+        (result,) = check_payloads(cli, automatic, "process", "--at-most", "1")
 
         assert result["outcome"] == "limited"
         assert (result["records_processed"], result["dispatches"]) == (1, 2)
-        assert check_payloads(automatic, "query", "--check", "audit", "--order-by", "record_id") == [
+        assert check_payloads(cli, automatic, "query", "--check", "audit", "--order-by", "record_id") == [
             {**first, "status": "passed"},
             second,
         ]
 
     def test_frontier_limits_dispatch_to_initial_prerequisites(
-        self, dependent_checks: list[str], tmp_path: Path
+        self, cli: click.Command, dependent_checks: list[str], tmp_path: Path
     ) -> None:
         path = tmp_path / "depmesh.toml"
         finish = 'processors.finish = {kind = "constant", input = ["pending"], output = ["passed"]}'
         path.write_text(path.read_text().replace(CHECK_STATUSES, f"{CHECK_STATUSES}\n{finish}"))
-        audit_a, audit_b, review_a, review_b = check_payloads(dependent_checks, "query")
+        audit_a, audit_b, review_a, review_b = check_payloads(cli, dependent_checks, "query")
 
-        (result,) = check_payloads(dependent_checks, "process", "--frontier", "--jobs", "2")
+        (result,) = check_payloads(cli, dependent_checks, "process", "--frontier", "--jobs", "2")
 
         assert result["outcome"] == "limited"
-        assert check_payloads(dependent_checks, "query", "--order-by", "record_id") == [
+        assert check_payloads(cli, dependent_checks, "query", "--order-by", "record_id") == [
             audit_a,
             audit_b,
             {**review_a, "status": "passed"},
             {**review_b, "status": "passed"},
         ]
 
-    def test_repeatable_stops_take_priority_over_combined_limits(self, automatic: list[str]) -> None:
-        first, second = check_payloads(automatic, "query", "--check", "audit")
+    def test_repeatable_stops_take_priority_over_combined_limits(
+        self, cli: click.Command, automatic: list[str]
+    ) -> None:
+        first, second = check_payloads(cli, automatic, "query", "--check", "audit")
         args = [
             "process",
             "--frontier",
@@ -2889,24 +3183,24 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             "--jobs",
             "2",
         ]
-        (result,) = check_payloads(automatic, *args, "--stop-on", "suspected", "--stop-on", "passed")
+        (result,) = check_payloads(cli, automatic, *args, "--stop-on", "suspected", "--stop-on", "passed")
 
         assert result["outcome"] == "stopped"
         assert result["record_ids"] == [first["record_id"]]
         assert result["dispatches"] == 1
-        assert check_payloads(automatic, "query", "--check", "audit", "--order-by", "record_id") == [
+        assert check_payloads(cli, automatic, "query", "--check", "audit", "--order-by", "record_id") == [
             {**first, "status": "suspected"},
             second,
         ]
 
-    def test_manual_work_is_a_successful_blocked_outcome(self, scanned: list[str]) -> None:
-        before = check_payloads(scanned, "query")
-        (result,) = check_payloads(scanned, "process", "--frontier")
+    def test_manual_work_is_a_successful_blocked_outcome(self, cli: click.Command, scanned: list[str]) -> None:
+        before = check_payloads(cli, scanned, "query")
+        (result,) = check_payloads(cli, scanned, "process", "--frontier")
 
         assert result["outcome"] == "blocked"
         assert result["record_ids"] == [row["record_id"] for row in before]
         assert result["dispatches"] == 0
-        assert check_payloads(scanned, "query") == before
+        assert check_payloads(cli, scanned, "query") == before
 
     @pytest.fixture
     def command_processors(self, tmp_path: Path, scanned: list[str]) -> list[str]:
@@ -2931,7 +3225,7 @@ processors.finish.batch_by = "frontier"
 
     @pytest.mark.parametrize(("options", "jobs"), [([], 1), (["--jobs", "2"], 2)])
     def test_runs_one_command_by_default_and_drains_overlapping_commands_after_a_stop(
-        self, tmp_path: Path, command_processors: list[str], options: list[str], jobs: int
+        self, cli: click.Command, tmp_path: Path, command_processors: list[str], options: list[str], jobs: int
     ) -> None:
         path = tmp_path / "depmesh.toml"
         settings = 'processors.start.batch_by = "pair"\nprocessors.start.timeout = "5s"'
@@ -2952,23 +3246,25 @@ print(json.dumps(dict(record_id=record["record_id"], status="suspected")))
         )
         args = ["--check", "audit"]
 
-        (result,) = check_payloads(command_processors, "process", *args, "--all", "--stop-on", "suspected", *options)
+        (result,) = check_payloads(
+            cli, command_processors, "process", *args, "--all", "--stop-on", "suspected", *options
+        )
 
         assert result["outcome"] == "stopped"
         assert (result["records_processed"], result["dispatches"], result["batches"]) == (jobs, jobs, jobs)
-        stopped = check_payloads(command_processors, "query", *args, "--status", "suspected")
+        stopped = check_payloads(cli, command_processors, "query", *args, "--status", "suspected")
         assert len(stopped) == jobs
         assert result["record_ids"] == [row["record_id"] for row in stopped]
 
     def test_mixed_command_batch_stops_and_resumes_with_each_records_report(
-        self, tmp_path: Path, command_processors: list[str]
+        self, cli: click.Command, tmp_path: Path, command_processors: list[str]
     ) -> None:
         for module in "cde":
             touch(tmp_path / f"src/{module}.py")
             touch(tmp_path / f"tests/test_{module}.py")
         args = ["--check", "audit"]
-        check_payloads(command_processors, "scan", *args, "--mode", "full")
-        before = check_payloads(command_processors, "query", *args)
+        check_payloads(cli, command_processors, "scan", *args, "--mode", "full")
+        before = check_payloads(cli, command_processors, "query", *args)
         (tmp_path / "assess.py").write_text(
             r"""import json
 import sys
@@ -2984,12 +3280,12 @@ for line in reversed(list(sys.stdin.buffer)):
             encoding="utf-8",
         )
 
-        (stopped,) = check_payloads(command_processors, "process", *args, "--all", "--stop-on", "suspected")
+        (stopped,) = check_payloads(cli, command_processors, "process", *args, "--all", "--stop-on", "suspected")
 
         assert stopped["outcome"] == "stopped"
         assert (stopped["records_processed"], stopped["dispatches"], stopped["batches"]) == (5, 5, 1)
         assert stopped["record_ids"] == [before[1]["record_id"], before[4]["record_id"]]
-        assert check_payloads(command_processors, "query", *args, "--status", "passed") == [
+        assert check_payloads(cli, command_processors, "query", *args, "--status", "passed") == [
             {**before[i], "status": "passed"} for i in (0, 2, 3)
         ]
         (tmp_path / "review.py").write_text(
@@ -3006,7 +3302,7 @@ print(json.dumps({"record_id": first["record_id"], "status": "passed"}), end="")
             encoding="utf-8",
         )
 
-        (resumed,) = check_payloads(command_processors, "process", *args, "--all")
+        (resumed,) = check_payloads(cli, command_processors, "process", *args, "--all")
 
         assert resumed["outcome"] == "completed"
         assert (resumed["records_processed"], resumed["dispatches"], resumed["batches"]) == (2, 2, 1)
@@ -3015,35 +3311,35 @@ print(json.dumps({"record_id": first["record_id"], "status": "passed"}), end="")
             (before[1]["record_id"], "suspected", "Résumé\n@/src/b.py"),
             (before[4]["record_id"], "suspected", "Résumé\n@/src/e.py"),
         ]
-        assert check_payloads(command_processors, "query", *args, "--order-by", "record_id") == [
+        assert check_payloads(cli, command_processors, "query", *args, "--order-by", "record_id") == [
             {**row, "status": "passed", "report": report}
             for row, report in zip(before, [None, "Résumé\n@/src/b.py", None, None, ""], strict=True)
         ]
 
     def test_timeout_reports_the_first_id_and_leaves_the_batch_unchanged(
-        self, tmp_path: Path, command_processors: list[str]
+        self, cli: click.Command, tmp_path: Path, command_processors: list[str]
     ) -> None:
         path = tmp_path / "depmesh.toml"
         option = 'processors.start.timeout = "50ms"'
         path.write_text(path.read_text().replace("[checks.audit]", f"[checks.audit]\n{option}"))
         (tmp_path / "assess.py").write_text("import time\ntime.sleep(3)", encoding="utf-8")
-        before = check_payloads(command_processors, "query")
+        before = check_payloads(cli, command_processors, "query")
         options = [*command_processors, "-p", "automation", "checks", "process", "--context", "test", "--all"]
 
-        result = CliRunner().invoke(app, options)
+        result = CliRunner().invoke(cli, options)
 
         assert result.exit_code == 3
         assert not result.stderr
         (error,) = cell_payloads(json_lines(result.stdout))
         assert (error["type"], error["code"]) == ("error", "processor_timed_out")
         assert (error["check"], error["processor"], error["record_id"]) == ("audit", "start", before[0]["record_id"])
-        assert check_payloads(command_processors, "query") == before
+        assert check_payloads(cli, command_processors, "query") == before
 
     def test_command_changes_a_file_and_only_unaffected_decisions_are_saved_before_rescan(
-        self, tmp_path: Path, command_processors: list[str]
+        self, cli: click.Command, tmp_path: Path, command_processors: list[str]
     ) -> None:
         args = ["--check", "audit"]
-        first, stale = check_payloads(command_processors, "query", *args)
+        first, stale = check_payloads(cli, command_processors, "query", *args)
         (tmp_path / "assess.py").write_text(
             """import json
 import sys
@@ -3057,24 +3353,24 @@ Path("tests/test_b.py").write_text("changed")
         )
         options = [*command_processors, "-p", "automation", "checks", "process", "--context", "test", "--all"]
 
-        result = CliRunner().invoke(app, [*options, *args])
+        result = CliRunner().invoke(cli, [*options, *args])
 
         assert result.exit_code == 3
         assert not result.stderr
         (error,) = cell_payloads(json_lines(result.stdout))
         assert (error["type"], error["code"], error["record_id"]) == ("error", "stale_record", stale["record_id"])
         assert "checks scan" in str(error["content"])
-        assert check_payloads(command_processors, "query", *args, "--order-by", "record_id") == [
+        assert check_payloads(cli, command_processors, "query", *args, "--order-by", "record_id") == [
             {**first, "status": "passed"},
             stale,
         ]
-        check_payloads(command_processors, "scan", "--mode", "full", *args)
-        assert check_payloads(command_processors, "query", *args, "--outdated") == [stale]
-        (replacement,) = check_payloads(command_processors, "query", *args, "--status", "pending")
+        check_payloads(cli, command_processors, "scan", "--mode", "full", *args)
+        assert check_payloads(cli, command_processors, "query", *args, "--outdated") == [stale]
+        (replacement,) = check_payloads(cli, command_processors, "query", *args, "--status", "pending")
         assert replacement["record_id"] != stale["record_id"]
 
-    def test_process_help_explains_codex_requirements(self) -> None:
-        result = CliRunner().invoke(app, ["checks", "process", "--help"])
+    def test_process_help_explains_codex_requirements(self, cli: click.Command) -> None:
+        result = CliRunner().invoke(cli, ["checks", "process", "--help"])
 
         assert result.exit_code == 0
         help_text = " ".join(result.stdout.split())
@@ -3103,7 +3399,7 @@ processors.review.reasoning_effort = "high"
         return scanned
 
     def test_codex_cli_stops_on_a_candidate_then_resumes_only_that_record_with_its_report(
-        self, tmp_path: Path, codex_cli_processors: list[str], monkeypatch: pytest.MonkeyPatch
+        self, cli: click.Command, tmp_path: Path, codex_cli_processors: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         fake_codex(
             tmp_path,
@@ -3128,33 +3424,33 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None)))
 """,
         )
         args = ["--check", "audit"]
-        first, second = check_payloads(codex_cli_processors, "query", *args)
+        first, second = check_payloads(cli, codex_cli_processors, "query", *args)
 
-        (stopped,) = check_payloads(codex_cli_processors, "process", *args, "--all", "--stop-on", "suspected")
+        (stopped,) = check_payloads(cli, codex_cli_processors, "process", *args, "--all", "--stop-on", "suspected")
 
         assert stopped["outcome"] == "stopped"
         assert stopped["record_ids"] == [second["record_id"]]
         assert (stopped["dispatches"], stopped["batches"]) == (2, 1)
         candidate = {**second, "status": "suspected", "report": "Résumé\nCheck b.py."}
-        assert check_payloads(codex_cli_processors, "query", *args, "--status", "suspected") == [candidate]
+        assert check_payloads(cli, codex_cli_processors, "query", *args, "--status", "suspected") == [candidate]
 
-        (resumed,) = check_payloads(codex_cli_processors, "process", *args, "--all")
+        (resumed,) = check_payloads(cli, codex_cli_processors, "process", *args, "--all")
 
         assert resumed["outcome"] == "completed"
         assert (resumed["records_processed"], resumed["dispatches"], resumed["batches"]) == (1, 1, 1)
-        assert check_payloads(codex_cli_processors, "query", *args, "--order-by", "record_id") == [
+        assert check_payloads(cli, codex_cli_processors, "query", *args, "--order-by", "record_id") == [
             {**first, "status": "passed"},
             {**candidate, "status": "passed"},
         ]
 
     def test_codex_cli_assessment_failure_reports_an_error_without_a_success_summary(
-        self, tmp_path: Path, codex_cli_processors: list[str], monkeypatch: pytest.MonkeyPatch
+        self, cli: click.Command, tmp_path: Path, codex_cli_processors: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         fake_codex(tmp_path, monkeypatch, """write_text(response, '{"decisions":[],"error":"Missing evidence."}')""")
-        before = check_payloads(codex_cli_processors, "query", "--check", "audit")
+        before = check_payloads(cli, codex_cli_processors, "query", "--check", "audit")
         args = [*codex_cli_processors, "-p", "automation", "checks", "process", "--context", "test", "--all"]
 
-        result = CliRunner().invoke(app, args)
+        result = CliRunner().invoke(cli, args)
 
         assert result.exit_code == 3
         assert not result.stderr
@@ -3162,22 +3458,22 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None)))
         assert (error["type"], error["code"]) == ("error", "assessment_failed")
         assert (error["check"], error["processor"], error["reason"]) == ("audit", "validate", "Missing evidence.")
         assert error["record_id"] == before[0]["record_id"]
-        assert check_payloads(codex_cli_processors, "query", "--check", "audit") == before
+        assert check_payloads(cli, codex_cli_processors, "query", "--check", "audit") == before
 
 
 class TestSummarizeChecks:
-    def test_counts_only_the_requested_context(self, scanned: list[str]) -> None:
-        check_payloads(scanned, "scan", "--mode", "feature", context="other")
-        check_payloads(scanned, "mark", "failed", "--all", context="other")
+    def test_counts_only_the_requested_context(self, cli: click.Command, scanned: list[str]) -> None:
+        check_payloads(cli, scanned, "scan", "--mode", "feature", context="other")
+        check_payloads(cli, scanned, "mark", "failed", "--all", context="other")
 
-        (summary,) = check_payloads(scanned, "summary", context="other")
-        (original,) = check_payloads(scanned, "summary")
+        (summary,) = check_payloads(cli, scanned, "summary", context="other")
+        (original,) = check_payloads(cli, scanned, "summary")
 
         assert summary["statuses"] == {"failed": 1}
         assert original["statuses"] == {"pending": 4}
 
-    def test_group_help_lists_summary(self) -> None:
-        result = CliRunner().invoke(app, ["checks", "--help"])
+    def test_group_help_lists_summary(self, cli: click.Command) -> None:
+        result = CliRunner().invoke(cli, ["checks", "--help"])
 
         assert result.exit_code == 0
         assert "summary" in result.stdout.partition("Commands")[2].split()
@@ -3185,7 +3481,7 @@ class TestSummarizeChecks:
     @pytest.mark.parametrize(
         "arguments",
         [
-            ["--selector", "2_bad"],
+            ["--fileset", "@/bad"],
             ["--limit", "1"],
             ["--frontier"],
             ["--if-current"],
@@ -3202,20 +3498,24 @@ class TestSummarizeChecks:
             ["--relation", "2_bad"],
         ],
     )
-    def test_rejects_malformed_filters_and_unsupported_arguments(self, arguments: list[str]) -> None:
-        result = CliRunner().invoke(app, ["-p", "automation", "checks", "summary", "--context", "test", *arguments])
+    def test_rejects_malformed_filters_and_unsupported_arguments(
+        self, cli: click.Command, arguments: list[str]
+    ) -> None:
+        result = CliRunner().invoke(cli, ["-p", "automation", "checks", "summary", "--context", "test", *arguments])
 
         assert result.exit_code == 2
         assert not result.stdout
         assert arguments[0] in result.stderr
 
-    def test_unfiltered_summary_counts_all_current_records_after_a_narrow_scan(self, scanned: list[str]) -> None:
-        (scan,) = check_payloads(scanned, "scan", "--mode", "feature")
+    def test_unfiltered_summary_counts_all_current_records_after_a_narrow_scan(
+        self, cli: click.Command, scanned: list[str]
+    ) -> None:
+        (scan,) = check_payloads(cli, scanned, "scan", "--mode", "feature")
         assert scan["pairs"] == 1
-        check_payloads(scanned, "mark", "failed", "--mode", "feature", "--report", "details")
-        before = check_payloads(scanned, "query")
+        check_payloads(cli, scanned, "mark", "failed", "--mode", "feature", "--report", "details")
+        before = check_payloads(cli, scanned, "query")
 
-        assert check_payloads(scanned, "summary") == [
+        assert check_payloads(cli, scanned, "summary") == [
             {
                 "type": "check_summary",
                 "checks": [
@@ -3227,14 +3527,14 @@ class TestSummarizeChecks:
                 "content": None,
             }
         ]
-        assert check_payloads(scanned, "query") == before
+        assert check_payloads(cli, scanned, "query") == before
 
     @pytest.mark.parametrize(
         ("filters", "checks"),
         [
             (["--mode", "feature"], ["audit"]),
             (["@/src/b.py", "--match", "source", "--status", "failed"], ["audit", "review"]),
-            (["--selector", "changes", "--match", "source"], ["audit", "review"]),
+            (["--fileset", "changes", "--match", "source"], ["audit", "review"]),
             (["--directory", "@/tests", "--match", "both"], ["audit", "review"]),
             (["--check", "review", "-r", "tested_by"], ["review"]),
             (["--check", "review", "--check", "audit", "--status", "failed"], ["audit", "review"]),
@@ -3245,16 +3545,16 @@ class TestSummarizeChecks:
         ],
     )
     def test_counts_the_same_records_as_an_unlimited_query(
-        self, scanned: list[str], filters: list[str], checks: list[str]
+        self, cli: click.Command, scanned: list[str], filters: list[str], checks: list[str]
     ) -> None:
-        check_payloads(scanned, "mark", "failed", "--mode", "feature")
-        rows = check_payloads(scanned, "query", *filters)
+        check_payloads(cli, scanned, "mark", "failed", "--mode", "feature")
+        rows = check_payloads(cli, scanned, "query", *filters)
         expected = []
         for check in checks:
             statuses = Counter(row["status"] for row in rows if row["check"] == check)
             expected.append({"check": check, "pairs": statuses.total(), "statuses": dict(statuses)})
 
-        assert check_payloads(scanned, "summary", *filters) == [
+        assert check_payloads(cli, scanned, "summary", *filters) == [
             {
                 "type": "check_summary",
                 "checks": expected,
@@ -3264,8 +3564,10 @@ class TestSummarizeChecks:
             }
         ]
 
-    def test_empty_stdin_keeps_participating_checks_with_zero_counts(self, scanned: list[str]) -> None:
-        (summary,) = check_payloads(scanned, "summary", "--files-from", "-", "--match", "either", stdin=b"")
+    def test_empty_stdin_keeps_participating_checks_with_zero_counts(
+        self, cli: click.Command, scanned: list[str]
+    ) -> None:
+        (summary,) = check_payloads(cli, scanned, "summary", "--files-from", "-", "--match", "either", stdin=b"")
 
         assert summary["pairs"] == 0
         assert summary["statuses"] == {}
@@ -3274,13 +3576,13 @@ class TestSummarizeChecks:
             {"check": "review", "pairs": 0, "statuses": {}},
         ]
 
-    def test_age_counts_only_unchanged_results(self, aged_results: list[str]) -> None:
-        check_payloads(aged_results, "mark", "failed", "--status", "failed", "--report", "initial")
+    def test_age_counts_only_unchanged_results(self, cli: click.Command, aged_results: list[str]) -> None:
+        check_payloads(cli, aged_results, "mark", "failed", "--status", "failed", "--report", "initial")
         check_payloads(
-            aged_results, "mark", "failed", "--status", "failed", "--check", "review", "--report", "revised"
+            cli, aged_results, "mark", "failed", "--status", "failed", "--check", "review", "--report", "revised"
         )
 
-        (summary,) = check_payloads(aged_results, "summary", "--older-than", "1d12h")
+        (summary,) = check_payloads(cli, aged_results, "summary", "--older-than", "1d12h")
 
         assert summary["checks"] == [
             {"check": "audit", "pairs": 1, "statuses": {"failed": 1}},
@@ -3289,15 +3591,17 @@ class TestSummarizeChecks:
         assert summary["pairs"] == 1
         assert summary["statuses"] == {"failed": 1}
 
-    def test_repeated_record_ids_match_once_and_intersect_with_other_filters(self, scanned: list[str]) -> None:
-        first, _, review, _ = check_payloads(scanned, "query")
+    def test_repeated_record_ids_match_once_and_intersect_with_other_filters(
+        self, cli: click.Command, scanned: list[str]
+    ) -> None:
+        first, _, review, _ = check_payloads(cli, scanned, "query")
         ids = ["--record", str(first["record_id"])] * 2 + ["--record", str(review["record_id"])]
 
-        (summary,) = check_payloads(scanned, "summary", *ids, "--check", "audit")
+        (summary,) = check_payloads(cli, scanned, "summary", *ids, "--check", "audit")
 
         assert summary["checks"] == [{"check": "audit", "pairs": 1, "statuses": {"pending": 1}}]
 
-    def test_selection_error_emits_only_the_diagnostic(self, scanned: list[str]) -> None:
+    def test_selection_error_emits_only_the_diagnostic(self, cli: click.Command, scanned: list[str]) -> None:
         args = [
             *scanned,
             "-p",
@@ -3311,7 +3615,7 @@ class TestSummarizeChecks:
             "--check",
             "review",
         ]
-        result = CliRunner().invoke(app, args)
+        result = CliRunner().invoke(cli, args)
 
         assert result.exit_code == 1
         assert not result.stderr
@@ -3352,29 +3656,35 @@ class TestRecordFields:
 
 
 class TestQueryChecks:
-    def test_order_by_alone_keeps_full_records_and_breaks_ties_in_queue_order(self, scanned: list[str]) -> None:
-        audit_a, audit_b, review_a, review_b = check_payloads(scanned, "query")
-        check_payloads(scanned, "mark", "passed", "--check", "audit")
-        check_payloads(scanned, "mark", "pending", "--check", "audit")
+    def test_order_by_alone_keeps_full_records_and_breaks_ties_in_queue_order(
+        self, cli: click.Command, scanned: list[str]
+    ) -> None:
+        audit_a, audit_b, review_a, review_b = check_payloads(cli, scanned, "query")
+        check_payloads(cli, scanned, "mark", "passed", "--check", "audit")
+        check_payloads(cli, scanned, "mark", "pending", "--check", "audit")
 
-        rows = check_payloads(scanned, "query", "--order-by", "target")
+        rows = check_payloads(cli, scanned, "query", "--order-by", "target")
 
         assert rows == [review_a, audit_a, review_b, audit_b]
 
-    def test_orders_pending_records_by_omitted_fields_before_limiting(self, scanned: list[str]) -> None:
-        before = check_payloads(scanned, "query")
+    def test_orders_pending_records_by_omitted_fields_before_limiting(
+        self, cli: click.Command, scanned: list[str]
+    ) -> None:
+        before = check_payloads(cli, scanned, "query")
         options = ["--status", "pending", "--fields", "check, relation, report", "--order-by", "target, check"]
 
-        rows = check_payloads(scanned, "query", *options, "--limit", "2")
+        rows = check_payloads(cli, scanned, "query", *options, "--limit", "2")
 
         assert rows == [
             {"type": "check_record", "check": name, "relation": "tests", "report": None, "content": None}
             for name in ("audit", "review")
         ]
-        assert check_payloads(scanned, "query") == before
+        assert check_payloads(cli, scanned, "query") == before
 
     @pytest.mark.parametrize("protocol", ["human", "llm"])
-    def test_text_shows_only_requested_columns_in_order(self, scanned: list[str], protocol: str) -> None:
+    def test_text_shows_only_requested_columns_in_order(
+        self, cli: click.Command, scanned: list[str], protocol: str
+    ) -> None:
         args = [
             *scanned,
             "-p",
@@ -3389,7 +3699,7 @@ class TestQueryChecks:
             "feature",
         ]
 
-        result = CliRunner().invoke(app, args)
+        result = CliRunner().invoke(cli, args)
 
         assert result.exit_code == 0, result.exception
         assert not result.stderr
@@ -3404,14 +3714,14 @@ class TestQueryChecks:
         "values", [[""], ["check, ,status"], ["check, check"], ["Target"], ["id"], ["check", "target"]]
     )
     def test_rejects_invalid_field_lists_before_reading_stdin(
-        self, tmp_path: Path, option: str, values: list[str]
+        self, cli: click.Command, tmp_path: Path, option: str, values: list[str]
     ) -> None:
         write_project(tmp_path)
         options = ["--config", str(tmp_path / "depmesh.toml"), "-p", "automation"]
         fields = [part for value in values for part in (option, value)]
         args = [*options, "checks", "query", "--context", "test", "--files-from", "-", "--match", "either", *fields]
 
-        result = CliRunner().invoke(app, args, input=b"\xff")
+        result = CliRunner().invoke(cli, args, input=b"\xff")
 
         assert result.exit_code == 1
         assert not result.stderr
@@ -3419,7 +3729,9 @@ class TestQueryChecks:
         assert (error["type"], error["code"]) == ("error", "invalid_arguments")
         assert option in str(error["content"])
 
-    def test_rejects_invalid_fields_before_running_a_selector(self, tmp_path: Path, scanned: list[str]) -> None:
+    def test_rejects_invalid_fields_before_running_a_fileset_command(
+        self, cli: click.Command, tmp_path: Path, scanned: list[str]
+    ) -> None:
         path = tmp_path / "depmesh.toml"
         path.write_text(path.read_text().replace("print('src/b.py')", "from pathlib import Path; Path('ran').touch()"))
         args = [
@@ -3430,13 +3742,13 @@ class TestQueryChecks:
             "query",
             "--context",
             "test",
-            "--selector",
+            "--fileset",
             "changes",
             "--match",
             "source",
         ]
 
-        result = CliRunner().invoke(app, [*args, "--fields", "unknown"])
+        result = CliRunner().invoke(cli, [*args, "--fields", "unknown"])
 
         assert result.exit_code == 1
         assert not (tmp_path / "ran").exists()
@@ -3444,68 +3756,94 @@ class TestQueryChecks:
         assert error["code"] == "invalid_arguments"
         assert "unknown" in str(error["content"])
 
+    @staticmethod
     @pytest.mark.parametrize(
         ("policy", "indices"),
         [("source", [0, 2]), ("target", [1, 3]), ("either", [0, 1, 2, 3]), ("both", [])],
     )
     def test_positional_artifacts_match_canonical_endpoints_in_queue_order(
-        self, scanned: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy: str, indices: list[int]
+        cli: click.Command,
+        scanned: list[str],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        policy: str,
+        indices: list[int],
     ) -> None:
         monkeypatch.chdir(tmp_path / "src")
-        rows = check_payloads(scanned, "query")
+        rows = check_payloads(cli, scanned, "query")
 
-        matches = check_payloads(scanned, "query", "@/tests/test_b.py", "a.py", "./a.py", "--match", policy)
+        matches = check_payloads(cli, scanned, "query", "@/tests/test_b.py", "a.py", "./a.py", "--match", policy)
 
         assert matches == [rows[i] for i in indices]
 
     def test_stdin_paths_start_at_the_configuration_root(
-        self, scanned: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, cli: click.Command, scanned: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.chdir(tmp_path / "src")
-        rows = check_payloads(scanned, "query")
+        rows = check_payloads(cli, scanned, "query")
         paths = b"src/a.py\r\nsrc/./a.py\n@/tests/test_a.py"
 
-        matches = check_payloads(scanned, "query", "--files-from", "-", "--match", "both", stdin=paths)
+        matches = check_payloads(cli, scanned, "query", "--files-from", "-", "--match", "both", stdin=paths)
 
         assert matches == [rows[0], rows[2]]
 
     @pytest.mark.parametrize(("directory", "policy"), [("@/src/", "source"), ("@/", "both")])
     def test_directory_matches_stored_paths_after_the_directory_disappears(
-        self, scanned: list[str], tmp_path: Path, directory: str, policy: str
+        self, cli: click.Command, scanned: list[str], tmp_path: Path, directory: str, policy: str
     ) -> None:
-        rows = check_payloads(scanned, "query")
+        rows = check_payloads(cli, scanned, "query")
         (tmp_path / "src").rename(tmp_path / "moved")
 
-        assert check_payloads(scanned, "query", "--directory", directory, "--match", policy) == rows
+        assert check_payloads(cli, scanned, "query", "--directory", directory, "--match", policy) == rows
 
-    def test_direct_selector_applies_across_checks_before_frontier_and_limit(
-        self, dependent_checks: list[str]
+    def test_direct_filesets_support_static_and_composed_selections_including_a_declared_all(
+        self, cli: click.Command, scanned: list[str], tmp_path: Path
     ) -> None:
-        _, _, _, review_b = check_payloads(dependent_checks, "query")
-        filters = ["--selector", "changes", "--match", "source", "--status", "pending", "--frontier", "--limit", "1"]
+        path = tmp_path / "depmesh.toml"
+        with path.open("a") as config:
+            config.write(
+                '\n[filesets]\nall = "@/src/a.py"\n"v-2.changed" = "changes & sources"\n'
+                'paired = "all | @/tests/test_a.py"\n'
+            )
+        rows = check_payloads(cli, scanned, "query")
+        (tmp_path / "src/b.py").unlink()
 
-        assert check_payloads(dependent_checks, "query", *filters) == [review_b]
+        assert check_payloads(cli, scanned, "query", "--fileset", "all", "--match", "source") == [rows[0], rows[2]]
+        assert check_payloads(cli, scanned, "query", "--fileset", "paired", "--match", "both") == [rows[0], rows[2]]
+        assert check_payloads(cli, scanned, "query", "--fileset", "sources", "--match", "source") == [rows[0], rows[2]]
+        assert check_payloads(cli, scanned, "query", "--fileset", "v-2.changed", "--match", "source") == [
+            rows[1],
+            rows[3],
+        ]
+
+    def test_direct_fileset_applies_across_checks_before_frontier_and_limit(
+        self, cli: click.Command, dependent_checks: list[str]
+    ) -> None:
+        _, _, _, review_b = check_payloads(cli, dependent_checks, "query")
+        filters = ["--fileset", "changes", "--match", "source", "--status", "pending", "--frontier", "--limit", "1"]
+
+        assert check_payloads(cli, dependent_checks, "query", *filters) == [review_b]
 
     @pytest.mark.parametrize(
         "arguments",
         [
             ["42"],
-            ["--selector", "changes"],
+            ["--fileset", "changes"],
             ["--directory", "@/src"],
             ["--files-from", "-"],
             ["--match", "source"],
             ["--mode", "full", "--match", "both"],
-            ["--mode", "full", "--selector", "changes", "--match", "source"],
+            ["--mode", "full", "--fileset", "changes", "--match", "source"],
             ["@/src/a.py", "--directory", "@/src", "--match", "source"],
-            ["--directory", "@/src", "--selector", "changes", "--match", "source"],
+            ["--directory", "@/src", "--fileset", "changes", "--match", "source"],
             ["--files-from", "paths.txt", "--match", "either"],
         ],
     )
     def test_rejects_missing_or_conflicting_selection_arguments(
-        self, scanned: list[str], arguments: list[str]
+        self, cli: click.Command, scanned: list[str], arguments: list[str]
     ) -> None:
         result = CliRunner().invoke(
-            app, [*scanned, "-p", "automation", "checks", "query", "--context", "test", *arguments], input=b"\xff"
+            cli, [*scanned, "-p", "automation", "checks", "query", "--context", "test", *arguments], input=b"\xff"
         )
 
         assert result.exit_code == 1
@@ -3515,24 +3853,26 @@ class TestQueryChecks:
         assert "--all" not in str(error["content"])
 
     @pytest.mark.parametrize("name", ["Changes", "all"])
-    def test_direct_selector_must_be_declared(self, scanned: list[str], name: str) -> None:
-        selection = ["--selector", name, "--match", "source"]
+    def test_direct_fileset_must_be_declared(self, cli: click.Command, scanned: list[str], name: str) -> None:
+        selection = ["--fileset", name, "--match", "source"]
 
         result = CliRunner().invoke(
-            app, [*scanned, "-p", "automation", "checks", "query", "--context", "test", *selection]
+            cli, [*scanned, "-p", "automation", "checks", "query", "--context", "test", *selection]
         )
 
         assert result.exit_code == 1
         assert not result.stderr
         (error,) = cell_payloads(json_lines(result.stdout))
-        expected = UnknownRecordSelector(selector=FileSelectorName(name))
-        assert (error["type"], error["code"], error["selector"]) == ("error", expected.code, name)
+        expected = UnknownFilesetArgument(fileset=FilesetName(name))
+        assert (error["type"], error["code"], error["fileset"]) == ("error", expected.code, name)
         assert expected.format_message() in str(error["content"])
-        assert "--selector" in str(error["content"])
+        assert "filesets list" in str(error["content"])
 
-    def test_outdated_rejects_frontier_even_when_no_records_are_obsolete(self, scanned: list[str]) -> None:
+    def test_outdated_rejects_frontier_even_when_no_records_are_obsolete(
+        self, cli: click.Command, scanned: list[str]
+    ) -> None:
         result = CliRunner().invoke(
-            app, [*scanned, "-p", "automation", "checks", "query", "--context", "test", "--outdated", "--frontier"]
+            cli, [*scanned, "-p", "automation", "checks", "query", "--context", "test", "--outdated", "--frontier"]
         )
 
         assert result.exit_code == 1
@@ -3542,55 +3882,66 @@ class TestQueryChecks:
         assert "--outdated" in str(error["content"])
         assert "--frontier" in str(error["content"])
 
-    def test_frontier_applies_active_prerequisites_before_the_pending_limit(self, dependent_checks: list[str]) -> None:
-        audit_a, audit_b, review_a, review_b = check_payloads(dependent_checks, "query")
+    def test_frontier_applies_active_prerequisites_before_the_pending_limit(
+        self, cli: click.Command, dependent_checks: list[str]
+    ) -> None:
+        audit_a, audit_b, review_a, review_b = check_payloads(cli, dependent_checks, "query")
 
-        limited = check_payloads(dependent_checks, "query", "--status", "pending", "--frontier", "--limit", "1")
+        limited = check_payloads(cli, dependent_checks, "query", "--status", "pending", "--frontier", "--limit", "1")
 
         assert limited == [review_a]
-        assert check_payloads(dependent_checks, "query", "--check", "audit", "--frontier") == [audit_a, audit_b]
-        assert check_payloads(dependent_checks, "query") == [audit_a, audit_b, review_a, review_b]
+        assert check_payloads(cli, dependent_checks, "query", "--check", "audit", "--frontier") == [audit_a, audit_b]
+        assert check_payloads(cli, dependent_checks, "query") == [audit_a, audit_b, review_a, review_b]
 
-    def test_frontier_treats_exactly_the_matching_statuses_as_unresolved(self, dependent_checks: list[str]) -> None:
-        audit_a, _, review_a, review_b = check_payloads(dependent_checks, "query")
-        check_payloads(dependent_checks, "mark", "failed", "--record", str(review_a["record_id"]))
+    def test_frontier_treats_exactly_the_matching_statuses_as_unresolved(
+        self, cli: click.Command, dependent_checks: list[str]
+    ) -> None:
+        audit_a, _, review_a, review_b = check_payloads(cli, dependent_checks, "query")
+        check_payloads(cli, dependent_checks, "mark", "failed", "--record", str(review_a["record_id"]))
         failed = {**review_a, "status": "failed"}
 
-        assert check_payloads(dependent_checks, "query", "--frontier", "--status", "pending") == [audit_a, review_b]
+        assert check_payloads(cli, dependent_checks, "query", "--frontier", "--status", "pending") == [
+            audit_a,
+            review_b,
+        ]
         statuses = ["--status", "pending", "--status", "failed"]
-        assert check_payloads(dependent_checks, "query", "--frontier", *statuses) == [failed, review_b]
-        assert check_payloads(dependent_checks, "query", "--frontier") == [failed, review_b]
+        assert check_payloads(cli, dependent_checks, "query", "--frontier", *statuses) == [failed, review_b]
+        assert check_payloads(cli, dependent_checks, "query", "--frontier") == [failed, review_b]
 
     @pytest.mark.usefixtures("dependent_checks")
-    def test_applies_age_before_frontier_and_limit(self, aged_results: list[str]) -> None:
-        (audit,) = check_payloads(aged_results, "query", "--check", "audit", "--status", "failed")
-        check_payloads(aged_results, "mark", "passed", "--check", "review")
+    def test_applies_age_before_frontier_and_limit(self, cli: click.Command, aged_results: list[str]) -> None:
+        (audit,) = check_payloads(cli, aged_results, "query", "--check", "audit", "--status", "failed")
+        check_payloads(cli, aged_results, "mark", "passed", "--check", "review")
 
-        assert check_payloads(aged_results, "query", "--older-than", "1d", "--frontier", "--limit", "1") == [audit]
+        assert check_payloads(cli, aged_results, "query", "--older-than", "1d", "--frontier", "--limit", "1") == [
+            audit
+        ]
 
     def test_fractional_duration_matches_only_after_the_threshold(
-        self, scanned: list[str], mocker: MockerFixture
+        self, cli: click.Command, scanned: list[str], mocker: MockerFixture
     ) -> None:
         clock = mocker.patch.object(time, "time_ns", return_value=time.time_ns() + 1000)
-        check_payloads(scanned, "mark", "passed", "--check", "audit")
-        completed = check_payloads(scanned, "query", "--status", "passed")
+        check_payloads(cli, scanned, "mark", "passed", "--check", "audit")
+        completed = check_payloads(cli, scanned, "query", "--status", "passed")
         assert len(completed) == 2
 
         clock.return_value += 90 * 60 * 1_000_000_000
-        assert check_payloads(scanned, "query", "--older-than", "1.5h") == []
+        assert check_payloads(cli, scanned, "query", "--older-than", "1.5h") == []
         clock.return_value += 1000
-        assert check_payloads(scanned, "query", "--older-than", "1.5h") == completed
+        assert check_payloads(cli, scanned, "query", "--older-than", "1.5h") == completed
 
     @pytest.mark.parametrize(
         "filters",
         [["--older-than", "200000000d"], ["--older-than", "1d", "--status", "pending"]],
         ids=["large-age", "pending"],
     )
-    def test_age_filters_with_no_matches_succeed(self, aged_results: list[str], filters: list[str]) -> None:
-        assert check_payloads(aged_results, "query", *filters) == []
+    def test_age_filters_with_no_matches_succeed(
+        self, cli: click.Command, aged_results: list[str], filters: list[str]
+    ) -> None:
+        assert check_payloads(cli, aged_results, "query", *filters) == []
 
-    def test_group_help_lists_query(self) -> None:
-        result = CliRunner().invoke(app, ["checks", "--help"])
+    def test_group_help_lists_query(self, cli: click.Command) -> None:
+        result = CliRunner().invoke(cli, ["checks", "--help"])
 
         assert result.exit_code == 0
         assert "query" in result.stdout.partition("Commands")[2].split()
@@ -3599,7 +3950,8 @@ class TestQueryChecks:
         ("option", "value"),
         [
             ("--mode", "2_bad"),
-            ("--selector", "2_bad"),
+            ("--fileset", "@/bad"),
+            ("--fileset", "two words"),
             ("--match", "any"),
             ("--check", "2_bad"),
             ("--relation", "2_bad"),
@@ -3618,23 +3970,23 @@ class TestQueryChecks:
             ("--status", ""),
         ],
     )
-    def test_rejects_malformed_filters_and_limits(self, option: str, value: str) -> None:
-        result = CliRunner().invoke(app, ["-p", "automation", "checks", "query", "--context", "test", option, value])
+    def test_rejects_malformed_filters_and_limits(self, cli: click.Command, option: str, value: str) -> None:
+        result = CliRunner().invoke(cli, ["-p", "automation", "checks", "query", "--context", "test", option, value])
 
         assert result.exit_code == 2
         assert not result.stdout
         assert option in result.stderr
 
-    @pytest.mark.parametrize("argument", ["--all", "--unconfigured", "--if-current"])
-    def test_rejects_unsupported_arguments(self, argument: str) -> None:
-        result = CliRunner().invoke(app, ["-p", "automation", "checks", "query", "--context", "test", argument])
+    @pytest.mark.parametrize("argument", ["--all", "--unconfigured", "--if-current", "--selector"])
+    def test_rejects_unsupported_arguments(self, cli: click.Command, argument: str) -> None:
+        result = CliRunner().invoke(cli, ["-p", "automation", "checks", "query", "--context", "test", argument])
 
         assert result.exit_code == 2
         assert not result.stdout
         assert argument in result.stderr
 
     def test_reports_stored_endpoints_and_current_descriptions_for_a_reverse_check(
-        self, tmp_path: Path, scanned: list[str], monkeypatch: pytest.MonkeyPatch
+        self, cli: click.Command, tmp_path: Path, scanned: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.chdir(tmp_path / "src")
         (tmp_path / "src/b.py").unlink()
@@ -3665,7 +4017,7 @@ class TestQueryChecks:
         ]
 
         result = CliRunner().invoke(
-            app, [*scanned, "-p", "automation", "checks", "query", "--context", "test", *filters]
+            cli, [*scanned, "-p", "automation", "checks", "query", "--context", "test", *filters]
         )
 
         assert result.exit_code == 0, result.exception
@@ -3689,15 +4041,17 @@ class TestQueryChecks:
             "content": None,
         }
 
-    def test_narrow_scan_does_not_limit_later_queries_or_reserve_batches(self, scanned: list[str]) -> None:
+    def test_narrow_scan_does_not_limit_later_queries_or_reserve_batches(
+        self, cli: click.Command, scanned: list[str]
+    ) -> None:
         runner = CliRunner()
         args = [*scanned, "-p", "automation", "checks"]
-        limited = runner.invoke(app, [*args, "scan", "--context", "test", "--mode", "feature"])
+        limited = runner.invoke(cli, [*args, "scan", "--context", "test", "--mode", "feature"])
         assert limited.exit_code == 0, limited.stdout
         assert json.loads(limited.stdout)["pairs"] == 1
 
         def query(*filters: str) -> list[dict[str, object]]:
-            result = runner.invoke(app, [*args, "query", "--context", "test", *filters])
+            result = runner.invoke(cli, [*args, "query", "--context", "test", *filters])
             assert result.exit_code == 0, result.stdout
             return cell_payloads(json_lines(result.stdout))
 
@@ -3720,7 +4074,7 @@ class TestQueryChecks:
         assert query() == rows
 
     def test_removed_status_preserves_exact_spelling_and_multiline_report(
-        self, tmp_path: Path, scanned: list[str]
+        self, cli: click.Command, tmp_path: Path, scanned: list[str]
     ) -> None:
         path = tmp_path / "depmesh.toml"
         original = path.read_text()
@@ -3730,13 +4084,13 @@ class TestQueryChecks:
             f'statuses = {{ pending = "No result.", "{status}" = "Needs review." }}\n' f'final_statuses = ["{status}"]'
         )
         path.write_text(original.replace(CHECK_STATUSES, custom, 1))
-        (first,) = check_payloads(scanned, "query", "--check", "audit", "--limit", "1")
-        check_payloads(scanned, "mark", status, "--record", str(first["record_id"]), "--report", report)
+        (first,) = check_payloads(cli, scanned, "query", "--check", "audit", "--limit", "1")
+        check_payloads(cli, scanned, "mark", status, "--record", str(first["record_id"]), "--report", report)
         path.write_text(original)
         args = [*scanned, "-p", "automation", "checks", "query", "--context", "test", "--status"]
 
-        result = CliRunner().invoke(app, [*args, status])
-        trimmed = CliRunner().invoke(app, [*args, status.strip()])
+        result = CliRunner().invoke(cli, [*args, status])
+        trimmed = CliRunner().invoke(cli, [*args, status.strip()])
 
         assert result.exit_code == trimmed.exit_code == 0
         (row,) = cell_payloads(json_lines(result.stdout))
@@ -3744,9 +4098,9 @@ class TestQueryChecks:
         assert not trimmed.stdout
 
     @pytest.mark.parametrize("protocol", ["human", "llm"])
-    def test_text_identifies_the_selected_record(self, scanned: list[str], protocol: str) -> None:
+    def test_text_identifies_the_selected_record(self, cli: click.Command, scanned: list[str], protocol: str) -> None:
         result = CliRunner().invoke(
-            app, [*scanned, "-p", protocol, "checks", "query", "--context", "test", "--mode", "feature"]
+            cli, [*scanned, "-p", protocol, "checks", "query", "--context", "test", "--mode", "feature"]
         )
 
         assert result.exit_code == 0, result.stdout
@@ -3758,9 +4112,11 @@ class TestQueryChecks:
             assert "type=check_records" in result.stdout.splitlines()
 
     @pytest.mark.parametrize("protocol", ["human", "llm"])
-    def test_text_shares_descriptions_across_one_ordered_listing(self, scanned: list[str], protocol: str) -> None:
+    def test_text_shares_descriptions_across_one_ordered_listing(
+        self, cli: click.Command, scanned: list[str], protocol: str
+    ) -> None:
         result = CliRunner().invoke(
-            app, [*scanned, "-p", protocol, "checks", "query", "--context", "test", "--limit", "3"]
+            cli, [*scanned, "-p", protocol, "checks", "query", "--context", "test", "--limit", "3"]
         )
 
         assert result.exit_code == 0, result.stdout
@@ -3781,9 +4137,9 @@ class TestQueryChecks:
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
     @pytest.mark.usefixtures("scanned")
-    def test_empty_cache_emits_no_records(self, tmp_path: Path, protocol: str) -> None:
+    def test_empty_cache_emits_no_records(self, cli: click.Command, tmp_path: Path, protocol: str) -> None:
         options = ["--config", str(tmp_path / "depmesh.toml"), "--cache-dir", str(tmp_path / "other")]
-        result = CliRunner().invoke(app, [*options, "-p", protocol, "checks", "query", "--context", "test"])
+        result = CliRunner().invoke(cli, [*options, "-p", protocol, "checks", "query", "--context", "test"])
 
         assert result.exit_code == 0, result.exception
         assert not result.stdout
@@ -3799,10 +4155,10 @@ class TestQueryChecks:
         ],
     )
     def test_invalid_path_preserves_original_spelling(
-        self, scanned: list[str], options: list[str], invalid: str
+        self, cli: click.Command, scanned: list[str], options: list[str], invalid: str
     ) -> None:
         result = CliRunner().invoke(
-            app, [*scanned, "-p", "automation", "checks", "query", "--context", "test", *options, invalid]
+            cli, [*scanned, "-p", "automation", "checks", "query", "--context", "test", *options, invalid]
         )
 
         assert result.exit_code == 1
@@ -3812,10 +4168,10 @@ class TestQueryChecks:
             [cli_errors.InvalidArguments(reason=InvalidProjectPath(path=invalid).format_message())],
         )
 
-    def test_check_without_requested_mode_fails_the_whole_query(self, scanned: list[str]) -> None:
+    def test_check_without_requested_mode_fails_the_whole_query(self, cli: click.Command, scanned: list[str]) -> None:
         filters = ["--mode", "feature", "--check", "audit", "--check", "review"]
         result = CliRunner().invoke(
-            app, [*scanned, "-p", "automation", "checks", "query", "--context", "test", *filters]
+            cli, [*scanned, "-p", "automation", "checks", "query", "--context", "test", *filters]
         )
 
         assert result.exit_code == 1
@@ -3863,100 +4219,100 @@ class TestReadReport:
 
 class TestMarkChecks:
     def test_nonfinal_result_survives_rescan_until_manual_requeue(
-        self, tmp_path: Path, scanned: list[str], mocker: MockerFixture
+        self, cli: click.Command, tmp_path: Path, scanned: list[str], mocker: MockerFixture
     ) -> None:
         path = tmp_path / "depmesh.toml"
         custom = """statuses = { pending = "No result.", suspected = "Review needed.", passed = "OK." }
 final_statuses = ["passed"]
 processors.review = { kind = "command", command = ["./unused"], input = ["suspected"], output = ["passed"] }"""
         path.write_text(path.read_text().replace(CHECK_STATUSES, custom, 1))
-        (original,) = check_payloads(scanned, "query", "--mode", "feature")
+        (original,) = check_payloads(cli, scanned, "query", "--mode", "feature")
         record = ["--record", str(original["record_id"])]
-        check_payloads(scanned, "mark", "suspected", *record, "--report", "Check the example.")
+        check_payloads(cli, scanned, "mark", "suspected", *record, "--report", "Check the example.")
         expected = {**original, "status": "suspected", "report": "Check the example."}
         advance_two_days(mocker)
 
-        (scan,) = check_payloads(scanned, "scan", "--mode", "feature")
+        (scan,) = check_payloads(cli, scanned, "scan", "--mode", "feature")
 
         assert scan["records_created"] == 0
         assert scan["statuses"] == {"suspected": 1}
-        assert check_payloads(scanned, "query", "--status", "pending", *record) == []
-        assert check_payloads(scanned, "query", "--older-than", "1d", *record) == [expected]
-        assert check_payloads(scanned, "query", "--frontier", *record) == [expected]
-        (marked,) = check_payloads(scanned, "mark", "pending", *record)
+        assert check_payloads(cli, scanned, "query", "--status", "pending", *record) == []
+        assert check_payloads(cli, scanned, "query", "--older-than", "1d", *record) == [expected]
+        assert check_payloads(cli, scanned, "query", "--frontier", *record) == [expected]
+        (marked,) = check_payloads(cli, scanned, "mark", "pending", *record)
         assert marked["records_changed"] == 1
-        assert check_payloads(scanned, "query", *record) == [original]
+        assert check_payloads(cli, scanned, "query", *record) == [original]
 
     def test_if_current_updates_only_matching_pending_ids_in_the_selected_context(
-        self, scanned: list[str], tmp_path: Path
+        self, cli: click.Command, scanned: list[str], tmp_path: Path
     ) -> None:
-        current, obsolete = check_payloads(scanned, "query", "--check", "audit")
-        check_payloads(scanned, "scan", "--mode", "feature", context="other")
-        (foreign,) = check_payloads(scanned, "query", context="other")
+        current, obsolete = check_payloads(cli, scanned, "query", "--check", "audit")
+        check_payloads(cli, scanned, "scan", "--mode", "feature", context="other")
+        (foreign,) = check_payloads(cli, scanned, "query", context="other")
         (tmp_path / "src/b.py").write_text("changed")
-        check_payloads(scanned, "scan", "--mode", "full")
+        check_payloads(cli, scanned, "scan", "--mode", "full")
         (tmp_path / "src/a.py").write_text("not yet scanned")
         ids = [part for row in (current, obsolete, foreign) for part in ("--record", str(row["record_id"]))]
         filters = ["--if-current", "--status", "pending", *ids]
 
-        assert check_payloads(scanned, "query", "--status", "pending", *ids) == [current]
+        assert check_payloads(cli, scanned, "query", "--status", "pending", *ids) == [current]
         for report, expected in [("details", 1), ("retry", 0)]:
-            marked = check_payloads(scanned, "mark", "failed", *filters, "--report", report)
+            marked = check_payloads(cli, scanned, "mark", "failed", *filters, "--report", report)
             assert marked == [{"type": "check_mark", "records_changed": expected, "content": None}]
 
-        assert check_payloads(scanned, "query", "--status", "failed") == [
+        assert check_payloads(cli, scanned, "query", "--status", "failed") == [
             {**current, "status": "failed", "report": "details"}
         ]
-        assert check_payloads(scanned, "query", "--outdated", *ids) == [obsolete]
-        assert check_payloads(scanned, "query", context="other") == [foreign]
+        assert check_payloads(cli, scanned, "query", "--outdated", *ids) == [obsolete]
+        assert check_payloads(cli, scanned, "query", context="other") == [foreign]
 
     @pytest.mark.parametrize("obsolete", [False, True])
     def test_foreign_record_rejects_the_entire_request(
-        self, scanned: list[str], tmp_path: Path, obsolete: bool
+        self, cli: click.Command, scanned: list[str], tmp_path: Path, obsolete: bool
     ) -> None:
-        check_payloads(scanned, "scan", "--mode", "feature", context="other")
-        (foreign,) = check_payloads(scanned, "query", context="other")
+        check_payloads(cli, scanned, "scan", "--mode", "feature", context="other")
+        (foreign,) = check_payloads(cli, scanned, "query", context="other")
         scope = ["--outdated"] if obsolete else []
         if obsolete:
             (tmp_path / "src/b.py").write_text("changed")
-            check_payloads(scanned, "scan", "--mode", "feature", context="other")
-        assert check_payloads(scanned, "query", *scope, context="other") == [foreign]
-        before = check_payloads(scanned, "query")
+            check_payloads(cli, scanned, "scan", "--mode", "feature", context="other")
+        assert check_payloads(cli, scanned, "query", *scope, context="other") == [foreign]
+        before = check_payloads(cli, scanned, "query")
         ids = ["--record", str(before[0]["record_id"]), "--record", str(foreign["record_id"])]
 
         args = [*scanned, "-p", "automation", "checks", "mark", "passed", "--context", "test", *ids]
-        result = CliRunner().invoke(app, args)
+        result = CliRunner().invoke(cli, args)
 
         assert result.exit_code == 1
         (error,) = cell_payloads(json_lines(result.stdout))
         assert (error["code"], error["record_id"]) == ("record_not_current", foreign["record_id"])
-        assert check_payloads(scanned, "query") == before
-        assert check_payloads(scanned, "query", *scope, context="other") == [foreign]
+        assert check_payloads(cli, scanned, "query") == before
+        assert check_payloads(cli, scanned, "query", *scope, context="other") == [foreign]
 
     def test_late_result_stays_with_its_file_version_until_a_revert(
-        self, scanned: list[str], tmp_path: Path, mocker: MockerFixture
+        self, cli: click.Command, scanned: list[str], tmp_path: Path, mocker: MockerFixture
     ) -> None:
         selection = ["--mode", "feature"]
-        (original,) = check_payloads(scanned, "query", *selection)
+        (original,) = check_payloads(cli, scanned, "query", *selection)
         record = ["--record", str(original["record_id"])]
         source = tmp_path / "src/b.py"
         source.write_text("changed")
-        check_payloads(scanned, "scan", *selection)
-        (replacement,) = check_payloads(scanned, "query", *selection)
+        check_payloads(cli, scanned, "scan", *selection)
+        (replacement,) = check_payloads(cli, scanned, "query", *selection)
         assert replacement["record_id"] != original["record_id"]
         assert replacement["status"] == "pending"
-        assert check_payloads(scanned, "query", "--outdated", *record) == [original]
-        assert check_payloads(scanned, "query", "--frontier", *selection) == [replacement]
-        (summary,) = check_payloads(scanned, "summary", *selection)
+        assert check_payloads(cli, scanned, "query", "--outdated", *record) == [original]
+        assert check_payloads(cli, scanned, "query", "--frontier", *selection) == [replacement]
+        (summary,) = check_payloads(cli, scanned, "summary", *selection)
         assert summary["statuses"] == {"pending": 1}
 
         advance_two_days(mocker)
-        assert check_payloads(scanned, "query", "--outdated", "--older-than", "1d") == []
+        assert check_payloads(cli, scanned, "query", "--outdated", "--older-than", "1d") == []
         mark = ["mark", "failed", *record, "--status", "pending", "--report", "details"]
-        (marked,) = check_payloads(scanned, *mark)
+        (marked,) = check_payloads(cli, scanned, *mark)
 
         assert marked["records_changed"] == 1
-        retry = CliRunner().invoke(app, [*scanned, "-p", "automation", "checks", *mark, "--context", "test"])
+        retry = CliRunner().invoke(cli, [*scanned, "-p", "automation", "checks", *mark, "--context", "test"])
         assert retry.exit_code == 1
         (error,) = cell_payloads(json_lines(retry.stdout))
         assert (error["code"], error["record_id"]) == ("record_not_current", original["record_id"])
@@ -3965,28 +4321,30 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
             error["content"]
         )
         expected = {**original, "status": "failed", "report": "details"}
-        assert check_payloads(scanned, "query", "--outdated", *record) == [expected]
-        assert check_payloads(scanned, "query", *selection) == [replacement]
-        (pending,) = check_payloads(scanned, "query", "--outdated", "--status", "pending")
+        assert check_payloads(cli, scanned, "query", "--outdated", *record) == [expected]
+        assert check_payloads(cli, scanned, "query", *selection) == [replacement]
+        (pending,) = check_payloads(cli, scanned, "query", "--outdated", "--status", "pending")
         assert pending["check"] == "review"
 
         source.write_text("")
-        (scan,) = check_payloads(scanned, "scan", *selection)
+        (scan,) = check_payloads(cli, scanned, "scan", *selection)
         assert scan["records_created"] == 0
         assert scan["records_removed"] == 2
-        assert check_payloads(scanned, "query", *selection) == [expected]
-        assert check_payloads(scanned, "query", "--outdated") == []
+        assert check_payloads(cli, scanned, "query", *selection) == [expected]
+        assert check_payloads(cli, scanned, "query", "--outdated") == []
 
-    def test_updates_all_matches_including_records_that_are_blocked(self, dependent_checks: list[str]) -> None:
-        before = check_payloads(dependent_checks, "query")
+    def test_updates_all_matches_including_records_that_are_blocked(
+        self, cli: click.Command, dependent_checks: list[str]
+    ) -> None:
+        before = check_payloads(cli, dependent_checks, "query")
 
-        assert check_payloads(dependent_checks, "mark", "passed", "--all") == [
+        assert check_payloads(cli, dependent_checks, "mark", "passed", "--all") == [
             {"type": "check_mark", "records_changed": 4, "content": None}
         ]
-        assert check_payloads(dependent_checks, "query") == [{**row, "status": "passed"} for row in before]
+        assert check_payloads(cli, dependent_checks, "query") == [{**row, "status": "passed"} for row in before]
 
-    def test_group_help_lists_mark(self) -> None:
-        result = CliRunner().invoke(app, ["checks", "--help"])
+    def test_group_help_lists_mark(self, cli: click.Command) -> None:
+        result = CliRunner().invoke(cli, ["checks", "--help"])
 
         assert result.exit_code == 0
         assert "mark" in result.stdout.partition("Commands")[2].split()
@@ -4007,8 +4365,10 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
             ["passed", "--match", "any"],
         ],
     )
-    def test_rejects_malformed_arguments_and_query_only_options(self, arguments: list[str]) -> None:
-        result = CliRunner().invoke(app, ["-p", "automation", "checks", "mark", "--context", "test", *arguments])
+    def test_rejects_malformed_arguments_and_query_only_options(
+        self, cli: click.Command, arguments: list[str]
+    ) -> None:
+        result = CliRunner().invoke(cli, ["-p", "automation", "checks", "mark", "--context", "test", *arguments])
 
         assert result.exit_code == 2
         assert not result.stdout
@@ -4032,25 +4392,27 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
         ],
     )
     def test_rejects_invalid_requests_before_reading_stdin_or_writing_records(
-        self, scanned: list[str], arguments: list[str]
+        self, cli: click.Command, scanned: list[str], arguments: list[str]
     ) -> None:
-        before = check_payloads(scanned, "query")
+        before = check_payloads(cli, scanned, "query")
         result = CliRunner().invoke(
-            app, [*scanned, "-p", "automation", "checks", "mark", "--context", "test", *arguments], input=b"\xff"
+            cli, [*scanned, "-p", "automation", "checks", "mark", "--context", "test", *arguments], input=b"\xff"
         )
 
         assert result.exit_code == 1
         assert not result.stderr
         (error,) = json_lines(result.stdout)
         assert (error["type"], error["code"]) == ("error", "invalid_arguments")
-        assert check_payloads(scanned, "query") == before
+        assert check_payloads(cli, scanned, "query") == before
 
-    def test_if_current_requires_ids_before_running_a_selector(self, scanned: list[str], tmp_path: Path) -> None:
+    def test_if_current_requires_ids_before_running_a_fileset_command(
+        self, cli: click.Command, scanned: list[str], tmp_path: Path
+    ) -> None:
         path = tmp_path / "depmesh.toml"
         path.write_text(path.read_text().replace("print('src/b.py')", "from pathlib import Path; Path('ran').touch()"))
         args = [*scanned, "-p", "automation", "checks", "mark", "passed", "--context", "test", "--if-current"]
 
-        result = CliRunner().invoke(app, [*args, "--selector", "changes", "--match", "source"])
+        result = CliRunner().invoke(cli, [*args, "--fileset", "changes", "--match", "source"])
 
         assert result.exit_code == 1
         assert not (tmp_path / "ran").exists()
@@ -4059,6 +4421,7 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
             [cli_errors.InvalidArguments(reason="--if-current requires at least one --record ID.")],
         )
 
+    @staticmethod
     @pytest.mark.parametrize(
         ("filters", "indices"),
         [
@@ -4067,7 +4430,7 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
             (["--status", "failed"], []),
             (["--mode", "feature"], [1]),
             (["a.py", "../tests/test_a.py", "--match", "both"], [0, 2]),
-            (["--selector", "changes", "--match", "source"], [1, 3]),
+            (["--fileset", "changes", "--match", "source"], [1, 3]),
             (["--directory", ".", "--match", "source", "--check", "review"], [2, 3]),
             (["--check", "audit"], [0, 1]),
             (["--relation", "links"], []),
@@ -4078,7 +4441,7 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
         ],
     )
     def test_updates_only_matching_records(
-        self,
+        cli: click.Command,
         scanned: list[str],
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
@@ -4086,25 +4449,25 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
         indices: list[int],
     ) -> None:
         monkeypatch.chdir(tmp_path / "src")
-        rows = check_payloads(scanned, "query")
+        rows = check_payloads(cli, scanned, "query")
 
-        marked = check_payloads(scanned, "mark", "passed", *filters)
+        marked = check_payloads(cli, scanned, "mark", "passed", *filters)
 
         assert marked == [{"type": "check_mark", "records_changed": len(indices), "content": None}]
-        assert check_payloads(scanned, "query", "--status", "passed") == [
+        assert check_payloads(cli, scanned, "query", "--status", "passed") == [
             {**rows[i], "status": "passed"} for i in indices
         ]
-        assert check_payloads(scanned, "query", "--status", "pending") == [
+        assert check_payloads(cli, scanned, "query", "--status", "pending") == [
             row for i, row in enumerate(rows) if i not in indices
         ]
 
     @pytest.mark.parametrize(("protocol", "separator"), [("human", ": "), ("llm", "=")])
     def test_shows_changed_record_count_including_zero(
-        self, scanned: list[str], protocol: str, separator: str
+        self, cli: click.Command, scanned: list[str], protocol: str, separator: str
     ) -> None:
         for expected in [2, 0]:
             result = CliRunner().invoke(
-                app, [*scanned, "-p", protocol, "checks", "mark", "--context", "test", "passed", "--check", "audit"]
+                cli, [*scanned, "-p", protocol, "checks", "mark", "--context", "test", "passed", "--check", "audit"]
             )
             assert result.exit_code == 0, result.stdout
             assert not result.stderr
@@ -4114,28 +4477,36 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
                 assert "type=check_mark" in result.stdout.splitlines()
 
     @pytest.mark.parametrize("report", ["", " café\r\nline two\n"])
-    def test_applies_one_stdin_report_to_every_selected_record(self, scanned: list[str], report: str) -> None:
-        marked = check_payloads(scanned, "mark", "failed", "--check", "audit", "--report", "-", stdin=report.encode())
+    def test_applies_one_stdin_report_to_every_selected_record(
+        self, cli: click.Command, scanned: list[str], report: str
+    ) -> None:
+        marked = check_payloads(
+            cli, scanned, "mark", "failed", "--check", "audit", "--report", "-", stdin=report.encode()
+        )
 
         assert marked == [{"type": "check_mark", "records_changed": 2, "content": None}]
-        rows = check_payloads(scanned, "query", "--status", "failed")
+        rows = check_payloads(cli, scanned, "query", "--status", "failed")
         assert [row["report"] for row in rows] == [report, report]
 
     @pytest.mark.parametrize("reports", [["--report", "details"], ["--report", "first", "--report", "details"]])
-    def test_stdin_selection_uses_the_last_literal_report(self, scanned: list[str], reports: list[str]) -> None:
-        rows = check_payloads(scanned, "query")
+    def test_stdin_selection_uses_the_last_literal_report(
+        self, cli: click.Command, scanned: list[str], reports: list[str]
+    ) -> None:
+        rows = check_payloads(cli, scanned, "query")
         filters = ["--files-from", "-", "--match", "target", *reports]
 
-        (marked,) = check_payloads(scanned, "mark", "failed", *filters, stdin=b"tests/test_a.py\n")
+        (marked,) = check_payloads(cli, scanned, "mark", "failed", *filters, stdin=b"tests/test_a.py\n")
 
         assert marked["records_changed"] == 2
-        assert check_payloads(scanned, "query", "--status", "failed") == [
+        assert check_payloads(cli, scanned, "query", "--status", "failed") == [
             {**rows[i], "status": "failed", "report": "details"} for i in (0, 2)
         ]
-        assert check_payloads(scanned, "query", "--status", "pending") == [rows[1], rows[3]]
+        assert check_payloads(cli, scanned, "query", "--status", "pending") == [rows[1], rows[3]]
 
-    def test_invalid_stdin_preserves_records_and_suppresses_summary(self, scanned: list[str]) -> None:
-        before = check_payloads(scanned, "query")
+    def test_invalid_stdin_preserves_records_and_suppresses_summary(
+        self, cli: click.Command, scanned: list[str]
+    ) -> None:
+        before = check_payloads(cli, scanned, "query")
         args = [
             *scanned,
             "-p",
@@ -4150,20 +4521,22 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
             "-",
         ]
 
-        result = CliRunner().invoke(app, args, input=b"\xff")
+        result = CliRunner().invoke(cli, args, input=b"\xff")
 
         assert result.exit_code == 3
         assert not result.stderr
         (error,) = json_lines(result.stdout)
         assert error["code"] == ReportReadFailed(reason="").code
-        assert check_payloads(scanned, "query") == before
+        assert check_payloads(cli, scanned, "query") == before
 
     @pytest.mark.parametrize("selection", [[], ["--files-from", "-", "--match", "either"]])
-    def test_unavailable_record_rejects_the_entire_request(self, scanned: list[str], selection: list[str]) -> None:
-        before = check_payloads(scanned, "query")
+    def test_unavailable_record_rejects_the_entire_request(
+        self, cli: click.Command, scanned: list[str], selection: list[str]
+    ) -> None:
+        before = check_payloads(cli, scanned, "query")
         filters = [*selection, "--record", str(before[0]["record_id"]), "--record", "999"]
         result = CliRunner().invoke(
-            app, [*scanned, "-p", "automation", "checks", "mark", "--context", "test", "passed", *filters]
+            cli, [*scanned, "-p", "automation", "checks", "mark", "--context", "test", "passed", *filters]
         )
 
         assert result.exit_code == 1
@@ -4172,13 +4545,13 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
         (error,) = cell_payloads(json_lines(result.stdout))
         assert (error["type"], error["code"], error["record_id"]) == ("error", expected.code, 999)
         assert expected.format_message() in str(error["content"])
-        assert check_payloads(scanned, "query") == before
+        assert check_payloads(cli, scanned, "query") == before
 
-    def test_disallowed_status_reports_check_and_exact_status(self, scanned: list[str]) -> None:
-        before = check_payloads(scanned, "query")
+    def test_disallowed_status_reports_check_and_exact_status(self, cli: click.Command, scanned: list[str]) -> None:
+        before = check_payloads(cli, scanned, "query")
         args = [*scanned, "-p", "automation", "checks", "mark", "--context", "test", " Passed ", "--check", "audit"]
 
-        result = CliRunner().invoke(app, args)
+        result = CliRunner().invoke(cli, args)
 
         assert result.exit_code == 1
         assert not result.stderr
@@ -4187,96 +4560,102 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
         assert (error["type"], error["code"]) == ("error", expected.code)
         assert (error["check"], error["status"]) == ("audit", " Passed ")
         assert expected.format_message() in str(error["content"])
-        assert check_payloads(scanned, "query") == before
+        assert check_payloads(cli, scanned, "query") == before
 
-    def test_repeated_record_ids_change_once_and_requeue_after_survivors(self, scanned: list[str]) -> None:
-        rows = check_payloads(scanned, "query")
+    def test_repeated_record_ids_change_once_and_requeue_after_survivors(
+        self, cli: click.Command, scanned: list[str]
+    ) -> None:
+        rows = check_payloads(cli, scanned, "query")
         ids = ["--record", str(rows[1]["record_id"]), "--record", str(rows[0]["record_id"])]
         filters = [*ids, "--record", str(rows[0]["record_id"]), "--status", "pending"]
 
         for expected in [2, 0]:
-            marked = check_payloads(scanned, "mark", "failed", *filters, "--report", "details")
+            marked = check_payloads(cli, scanned, "mark", "failed", *filters, "--report", "details")
             assert marked == [{"type": "check_mark", "records_changed": expected, "content": None}]
-        assert check_payloads(scanned, "query", "--status", "pending", "--limit", "1") == rows[2:3]
-        check_payloads(scanned, "mark", "pending", "--status", "failed")
-        assert check_payloads(scanned, "query") == [*rows[2:], *rows[:2]]
+        assert check_payloads(cli, scanned, "query", "--status", "pending", "--limit", "1") == rows[2:3]
+        check_payloads(cli, scanned, "mark", "pending", "--status", "failed")
+        assert check_payloads(cli, scanned, "query") == [*rows[2:], *rows[:2]]
 
-    def test_age_alone_requeues_old_results_after_pending_work(self, aged_results: list[str]) -> None:
-        check_payloads(aged_results, "mark", "passed", "--check", "audit", "--status", "failed")
-        recent, old, *pending = check_payloads(aged_results, "query")
+    def test_age_alone_requeues_old_results_after_pending_work(
+        self, cli: click.Command, aged_results: list[str]
+    ) -> None:
+        check_payloads(cli, aged_results, "mark", "passed", "--check", "audit", "--status", "failed")
+        recent, old, *pending = check_payloads(cli, aged_results, "query")
 
-        (marked,) = check_payloads(aged_results, "mark", "pending", "--older-than", "12h")
+        (marked,) = check_payloads(cli, aged_results, "mark", "pending", "--older-than", "12h")
 
         assert marked["records_changed"] == 1
-        assert check_payloads(aged_results, "query") == [
+        assert check_payloads(cli, aged_results, "query") == [
             recent,
             *pending,
             {**old, "status": "pending", "report": None},
         ]
 
     def test_rescan_reuses_the_original_result_and_report_after_a_revert(
-        self, scanned: list[str], tmp_path: Path, mocker: MockerFixture
+        self, cli: click.Command, scanned: list[str], tmp_path: Path, mocker: MockerFixture
     ) -> None:
-        (row,) = check_payloads(scanned, "query", "--mode", "feature")
+        (row,) = check_payloads(cli, scanned, "query", "--mode", "feature")
         record = ["--record", str(row["record_id"])]
-        check_payloads(scanned, "mark", "failed", *record, "--report", "Review the implementation.")
+        check_payloads(cli, scanned, "mark", "failed", *record, "--report", "Review the implementation.")
         expected = {**row, "status": "failed", "report": "Review the implementation."}
-        assert check_payloads(scanned, "query", *record) == [expected]
+        assert check_payloads(cli, scanned, "query", *record) == [expected]
 
         advance_two_days(mocker)
         source = tmp_path / "src/b.py"
         source.write_text("changed")
-        check_payloads(scanned, "scan", "--mode", "feature")
-        assert check_payloads(scanned, "query", *record) == []
-        (replacement,) = check_payloads(scanned, "query", "--mode", "feature")
+        check_payloads(cli, scanned, "scan", "--mode", "feature")
+        assert check_payloads(cli, scanned, "query", *record) == []
+        (replacement,) = check_payloads(cli, scanned, "query", "--mode", "feature")
         assert replacement["record_id"] != row["record_id"]
         assert replacement["status"] == "pending"
         assert replacement["report"] is None
 
         source.write_text("")
-        check_payloads(scanned, "scan", "--mode", "feature")
-        assert check_payloads(scanned, "query", "--mode", "feature") == [expected]
-        assert check_payloads(scanned, "query", "--mode", "feature", "--older-than", "1d") == [expected]
+        check_payloads(cli, scanned, "scan", "--mode", "feature")
+        assert check_payloads(cli, scanned, "query", "--mode", "feature") == [expected]
+        assert check_payloads(cli, scanned, "query", "--mode", "feature", "--older-than", "1d") == [expected]
 
 
 class TestDeleteChecks:
     @pytest.mark.parametrize("unconfigured", [False, True])
     def test_deletes_only_in_the_requested_context(
-        self, scanned: list[str], tmp_path: Path, unconfigured: bool
+        self, cli: click.Command, scanned: list[str], tmp_path: Path, unconfigured: bool
     ) -> None:
-        check_payloads(scanned, "scan", "--mode", "full", context="other")
-        original = check_payloads(scanned, "query")
-        survivors = check_payloads(scanned, "query", "--check", "audit", context="other")
+        check_payloads(cli, scanned, "scan", "--mode", "full", context="other")
+        original = check_payloads(cli, scanned, "query")
+        survivors = check_payloads(cli, scanned, "query", "--check", "audit", context="other")
         path = tmp_path / "depmesh.toml"
         configuration = path.read_text()
         if unconfigured:
             path.write_text(configuration.partition("[checks.review]")[0])
         filters = ["--unconfigured"] if unconfigured else ["--check", "review"]
 
-        (deleted,) = check_payloads(scanned, "delete", *filters, context="other")
+        (deleted,) = check_payloads(cli, scanned, "delete", *filters, context="other")
 
         assert deleted["records_removed"] == 2
         path.write_text(configuration)
-        assert check_payloads(scanned, "query") == original
-        assert check_payloads(scanned, "query", context="other") == survivors
+        assert check_payloads(cli, scanned, "query") == original
+        assert check_payloads(cli, scanned, "query", context="other") == survivors
 
-    def test_deletes_only_outdated_pending_versions(self, scanned: list[str], tmp_path: Path) -> None:
-        check_payloads(scanned, "mark", "passed", "--mode", "feature")
-        completed, pending = check_payloads(scanned, "query", "--source", "@/src/b.py")
+    def test_deletes_only_outdated_pending_versions(
+        self, cli: click.Command, scanned: list[str], tmp_path: Path
+    ) -> None:
+        check_payloads(cli, scanned, "mark", "passed", "--mode", "feature")
+        completed, pending = check_payloads(cli, scanned, "query", "--source", "@/src/b.py")
         (tmp_path / "src/b.py").write_text("changed")
-        check_payloads(scanned, "scan", "--mode", "full")
-        current = check_payloads(scanned, "query")
+        check_payloads(cli, scanned, "scan", "--mode", "full")
+        current = check_payloads(cli, scanned, "query")
         filters = ["--outdated", "--status", "pending"]
 
-        assert check_payloads(scanned, "query", *filters) == [pending]
-        (deleted,) = check_payloads(scanned, "delete", *filters)
+        assert check_payloads(cli, scanned, "query", *filters) == [pending]
+        (deleted,) = check_payloads(cli, scanned, "delete", *filters)
 
         assert deleted["records_removed"] == 1
-        assert check_payloads(scanned, "query", "--outdated") == [completed]
-        assert check_payloads(scanned, "query") == current
+        assert check_payloads(cli, scanned, "query", "--outdated") == [completed]
+        assert check_payloads(cli, scanned, "query") == current
 
-    def test_group_help_lists_delete(self) -> None:
-        result = CliRunner().invoke(app, ["checks", "--help"])
+    def test_group_help_lists_delete(self, cli: click.Command) -> None:
+        result = CliRunner().invoke(cli, ["checks", "--help"])
 
         assert result.exit_code == 0
         assert "delete" in result.stdout.partition("Commands")[2].split()
@@ -4284,7 +4663,7 @@ class TestDeleteChecks:
     @pytest.mark.parametrize(
         "arguments",
         [
-            ["--selector", "2_bad"],
+            ["--fileset", "@/bad"],
             ["--limit", "1"],
             ["--frontier"],
             ["--if-current"],
@@ -4299,8 +4678,10 @@ class TestDeleteChecks:
             ["--relation", "2_bad"],
         ],
     )
-    def test_rejects_malformed_filters_and_unsupported_arguments(self, arguments: list[str]) -> None:
-        result = CliRunner().invoke(app, ["-p", "automation", "checks", "delete", "--context", "test", *arguments])
+    def test_rejects_malformed_filters_and_unsupported_arguments(
+        self, cli: click.Command, arguments: list[str]
+    ) -> None:
+        result = CliRunner().invoke(cli, ["-p", "automation", "checks", "delete", "--context", "test", *arguments])
 
         assert result.exit_code == 2
         assert not result.stdout
@@ -4312,15 +4693,15 @@ class TestDeleteChecks:
             [],
             ["--all", "--mode", "full"],
             ["--directory", "", "--match", "either"],
-            ["--all", "--selector", "changes", "--match", "source"],
+            ["--all", "--fileset", "changes", "--match", "source"],
             ["--directory", "@/src", "--directory", "@/", "--match", "both"],
-            ["--selector", "changes", "--selector", "changes", "--match", "source"],
+            ["--fileset", "changes", "--fileset", "changes", "--match", "source"],
             ["--files-from", "-", "--files-from", "-", "--match", "source"],
             ["@/src/a.py", "--match", "target", "--match", "either"],
             ["--all", "--match", "either"],
             ["--unconfigured", "@/src/a.py", "--match", "source"],
             ["--unconfigured", "--directory", "@/src", "--match", "source"],
-            ["--unconfigured", "--selector", "changes", "--match", "source"],
+            ["--unconfigured", "--fileset", "changes", "--match", "source"],
             ["--unconfigured", "--files-from", "-", "--match", "source"],
             ["--unconfigured", "--all"],
             ["--unconfigured", "--outdated"],
@@ -4335,15 +4716,15 @@ class TestDeleteChecks:
         ],
     )
     def test_rejects_unsafe_combinations_before_deletion(
-        self, scanned: list[str], tmp_path: Path, arguments: list[str]
+        self, cli: click.Command, scanned: list[str], tmp_path: Path, arguments: list[str]
     ) -> None:
-        before = check_payloads(scanned, "query")
+        before = check_payloads(cli, scanned, "query")
         path = tmp_path / "depmesh.toml"
         original = path.read_text()
         path.write_text(original.partition("[checks.review]")[0])
 
         result = CliRunner().invoke(
-            app, [*scanned, "-p", "automation", "checks", "delete", "--context", "test", *arguments]
+            cli, [*scanned, "-p", "automation", "checks", "delete", "--context", "test", *arguments]
         )
 
         assert result.exit_code == 1
@@ -4351,8 +4732,9 @@ class TestDeleteChecks:
         (error,) = cell_payloads(json_lines(result.stdout))
         assert (error["type"], error["code"]) == ("error", "invalid_arguments")
         path.write_text(original)
-        assert check_payloads(scanned, "query") == before
+        assert check_payloads(cli, scanned, "query") == before
 
+    @staticmethod
     @pytest.mark.parametrize(
         ("filters", "indices"),
         [
@@ -4361,7 +4743,7 @@ class TestDeleteChecks:
             (["--status", "failed"], []),
             (["--mode", "feature"], [1]),
             (["a.py", "--match", "source"], [0, 2]),
-            (["--selector", "changes", "--match", "target"], []),
+            (["--fileset", "changes", "--match", "target"], []),
             (["--directory", "../tests/", "--match", "target", "--source", "b.py"], [1, 3]),
             (["--files-from", "-", "--match", "either"], []),
             (["--relation", "links"], []),
@@ -4372,7 +4754,7 @@ class TestDeleteChecks:
         ],
     )
     def test_deletes_only_current_matches_and_preserves_surviving_queue_order(
-        self,
+        cli: click.Command,
         scanned: list[str],
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
@@ -4380,21 +4762,25 @@ class TestDeleteChecks:
         indices: list[int],
     ) -> None:
         monkeypatch.chdir(tmp_path / "src")
-        rows = check_payloads(scanned, "query")
+        rows = check_payloads(cli, scanned, "query")
 
-        deleted = check_payloads(scanned, "delete", *filters)
+        deleted = check_payloads(cli, scanned, "delete", *filters)
 
         assert deleted == [{"type": "check_delete", "records_removed": len(indices), "content": None}]
-        assert check_payloads(scanned, "query") == [row for i, row in enumerate(rows) if i not in indices]
+        assert check_payloads(cli, scanned, "query") == [row for i, row in enumerate(rows) if i not in indices]
 
     @pytest.mark.parametrize(
         ("invalid", "expected"),
         [(b"\xff", InvalidPathEncoding(line=2)), (b"../outside", InvalidSelectedPath(line=2, path="../outside"))],
     )
     def test_malformed_stdin_rejects_all_paths_before_deletion(
-        self, scanned: list[str], invalid: bytes, expected: InvalidPathEncoding | InvalidSelectedPath
+        self,
+        cli: click.Command,
+        scanned: list[str],
+        invalid: bytes,
+        expected: InvalidPathEncoding | InvalidSelectedPath,
     ) -> None:
-        before = check_payloads(scanned, "query")
+        before = check_payloads(cli, scanned, "query")
         args = [
             *scanned,
             "-p",
@@ -4409,7 +4795,7 @@ class TestDeleteChecks:
             "source",
         ]
 
-        result = CliRunner().invoke(app, args, input=b"src/a.py\n" + invalid)
+        result = CliRunner().invoke(cli, args, input=b"src/a.py\n" + invalid)
 
         assert result.exit_code == 3
         assert not result.stderr
@@ -4417,113 +4803,117 @@ class TestDeleteChecks:
         assert (error["type"], error["code"], error["line"]) == ("error", expected.code, 2)
         assert "--files-from -" in str(error["content"])
         assert expected.format_message() in str(error["content"])
-        assert check_payloads(scanned, "query") == before
+        assert check_payloads(cli, scanned, "query") == before
 
     @pytest.mark.parametrize("scope", [[], ["--outdated"]], ids=["current", "obsolete"])
     def test_age_deletes_only_previewed_visible_results(
-        self, aged_results: list[str], tmp_path: Path, scope: list[str]
+        self, cli: click.Command, aged_results: list[str], tmp_path: Path, scope: list[str]
     ) -> None:
-        check_payloads(aged_results, "mark", "failed", "--source", "@/src/b.py")
+        check_payloads(cli, aged_results, "mark", "failed", "--source", "@/src/b.py")
         if scope:
             for name in ("a.py", "b.py"):
                 (tmp_path / "src" / name).write_text("changed")
-            check_payloads(aged_results, "scan", "--mode", "full")
-        audit, *survivors = check_payloads(aged_results, "query", *scope)
+            check_payloads(cli, aged_results, "scan", "--mode", "full")
+        audit, *survivors = check_payloads(cli, aged_results, "query", *scope)
         path = tmp_path / "depmesh.toml"
         original = path.read_text()
         path.write_text(original.partition("[checks.review]")[0])
         filters = [*scope, "--older-than", "1d"]
 
-        assert check_payloads(aged_results, "query", *filters) == [audit]
-        (deleted,) = check_payloads(aged_results, "delete", *filters)
+        assert check_payloads(cli, aged_results, "query", *filters) == [audit]
+        (deleted,) = check_payloads(cli, aged_results, "delete", *filters)
 
         assert deleted["records_removed"] == 1
         path.write_text(original)
-        assert check_payloads(aged_results, "query", *scope) == survivors
+        assert check_payloads(cli, aged_results, "query", *scope) == survivors
 
     @pytest.mark.parametrize(
         "selection", [["--mode", "feature"], ["--directory", "@/src", "--match", "source", "--check", "audit"]]
     )
     def test_deleting_one_previewed_result_prevents_reuse_only_for_that_check_on_revert(
-        self, scanned: list[str], tmp_path: Path, selection: list[str]
+        self, cli: click.Command, scanned: list[str], tmp_path: Path, selection: list[str]
     ) -> None:
         source = tmp_path / "src/b.py"
-        check_payloads(scanned, "mark", "failed", "--source", "@/src/b.py", "--report", "details")
-        audit, review = check_payloads(scanned, "query", "--status", "failed")
+        check_payloads(cli, scanned, "mark", "failed", "--source", "@/src/b.py", "--report", "details")
+        audit, review = check_payloads(cli, scanned, "query", "--status", "failed")
         source.write_text("changed")
-        check_payloads(scanned, "scan", "--mode", "full")
-        current = check_payloads(scanned, "query")
+        check_payloads(cli, scanned, "scan", "--mode", "full")
+        current = check_payloads(cli, scanned, "query")
         filters = ["--outdated", *selection, "--status", "failed", "-r", "tested_by"]
 
-        assert check_payloads(scanned, "query", "--outdated") == [audit, review]
-        assert check_payloads(scanned, "query", *filters) == [audit]
-        assert check_payloads(scanned, "delete", *filters) == [
+        assert check_payloads(cli, scanned, "query", "--outdated") == [audit, review]
+        assert check_payloads(cli, scanned, "query", *filters) == [audit]
+        assert check_payloads(cli, scanned, "delete", *filters) == [
             {"type": "check_delete", "records_removed": 1, "content": None}
         ]
-        assert check_payloads(scanned, "query", "--outdated") == [review]
-        assert check_payloads(scanned, "query") == current
+        assert check_payloads(cli, scanned, "query", "--outdated") == [review]
+        assert check_payloads(cli, scanned, "query") == current
 
         source.write_text("")
-        check_payloads(scanned, "scan", "--mode", "full")
-        restored, fresh = check_payloads(scanned, "query", "--source", "@/src/b.py")
+        check_payloads(cli, scanned, "scan", "--mode", "full")
+        restored, fresh = check_payloads(cli, scanned, "query", "--source", "@/src/b.py")
         assert restored == review
         assert fresh["record_id"] != audit["record_id"]
         assert fresh == {**audit, "record_id": fresh["record_id"], "status": "pending", "report": None}
 
     @pytest.mark.parametrize("flags", [["--all"], ["--outdated"], ["--outdated", "--all"]])
     def test_explicit_scope_removes_only_the_selected_versions(
-        self, scanned: list[str], tmp_path: Path, flags: list[str]
+        self, cli: click.Command, scanned: list[str], tmp_path: Path, flags: list[str]
     ) -> None:
-        check_payloads(scanned, "mark", "passed", "--source", "@/src/a.py", "--report", "assessed")
+        check_payloads(cli, scanned, "mark", "passed", "--source", "@/src/a.py", "--report", "assessed")
         (tmp_path / "src/a.py").write_text("changed")
-        check_payloads(scanned, "scan", "--mode", "full")
-        current = check_payloads(scanned, "query")
-        obsolete = check_payloads(scanned, "query", "--outdated")
+        check_payloads(cli, scanned, "scan", "--mode", "full")
+        current = check_payloads(cli, scanned, "query")
+        obsolete = check_payloads(cli, scanned, "query", "--outdated")
         outdated = "--outdated" in flags
 
-        assert check_payloads(scanned, "delete", *flags) == [
+        assert check_payloads(cli, scanned, "delete", *flags) == [
             {"type": "check_delete", "records_removed": 2 if outdated else 4, "content": None}
         ]
-        assert check_payloads(scanned, "query") == (current if outdated else [])
-        assert check_payloads(scanned, "query", "--outdated") == ([] if outdated else obsolete)
+        assert check_payloads(cli, scanned, "query") == (current if outdated else [])
+        assert check_payloads(cli, scanned, "query", "--outdated") == ([] if outdated else obsolete)
 
-    def test_record_ids_select_matches_once_and_ignore_unavailable_ids(self, scanned: list[str]) -> None:
-        first, *others = check_payloads(scanned, "query")
+    def test_record_ids_select_matches_once_and_ignore_unavailable_ids(
+        self, cli: click.Command, scanned: list[str]
+    ) -> None:
+        first, *others = check_payloads(cli, scanned, "query")
         ids = ["--record", str(first["record_id"])] * 2 + ["--record", "999"]
 
         for expected in [1, 0]:
-            assert check_payloads(scanned, "delete", *ids) == [
+            assert check_payloads(cli, scanned, "delete", *ids) == [
                 {"type": "check_delete", "records_removed": expected, "content": None}
             ]
-            assert check_payloads(scanned, "query") == others
+            assert check_payloads(cli, scanned, "query") == others
 
     def test_unconfigured_removes_all_hidden_versions_without_affecting_configured_checks(
-        self, scanned: list[str], tmp_path: Path
+        self, cli: click.Command, scanned: list[str], tmp_path: Path
     ) -> None:
-        check_payloads(scanned, "mark", "failed", "--all", "--report", "details")
+        check_payloads(cli, scanned, "mark", "failed", "--all", "--report", "details")
         (tmp_path / "src/a.py").write_text("changed")
-        check_payloads(scanned, "scan", "--mode", "full")
+        check_payloads(cli, scanned, "scan", "--mode", "full")
         path = tmp_path / "depmesh.toml"
         original = path.read_text()
         path.write_text(original.partition("[checks.review]")[0])
-        current = check_payloads(scanned, "query")
-        obsolete = check_payloads(scanned, "query", "--outdated")
+        current = check_payloads(cli, scanned, "query")
+        obsolete = check_payloads(cli, scanned, "query", "--outdated")
         assert len(current) == 2 and len(obsolete) == 1
 
         for expected in [3, 0]:
-            assert check_payloads(scanned, "delete", "--unconfigured") == [
+            assert check_payloads(cli, scanned, "delete", "--unconfigured") == [
                 {"type": "check_delete", "records_removed": expected, "content": None}
             ]
 
         path.write_text(original)
-        assert check_payloads(scanned, "query") == current
-        assert check_payloads(scanned, "query", "--outdated") == obsolete
+        assert check_payloads(cli, scanned, "query") == current
+        assert check_payloads(cli, scanned, "query", "--outdated") == obsolete
 
     @pytest.mark.parametrize(("protocol", "separator"), [("human", ": "), ("llm", "=")])
-    def test_shows_removed_count_even_after_retry(self, scanned: list[str], protocol: str, separator: str) -> None:
+    def test_shows_removed_count_even_after_retry(
+        self, cli: click.Command, scanned: list[str], protocol: str, separator: str
+    ) -> None:
         for expected in [2, 0]:
             result = CliRunner().invoke(
-                app, [*scanned, "-p", protocol, "checks", "delete", "--context", "test", "--check", "audit"]
+                cli, [*scanned, "-p", protocol, "checks", "delete", "--context", "test", "--check", "audit"]
             )
             assert result.exit_code == 0, result.stdout
             assert not result.stderr
@@ -4531,16 +4921,18 @@ class TestDeleteChecks:
             if protocol == "llm":
                 assert result.stdout.count(" BEGIN--\n") == 1
                 assert "type=check_delete" in result.stdout.splitlines()
-        assert check_payloads(scanned, "query", "--check", "audit") == []
+        assert check_payloads(cli, scanned, "query", "--check", "audit") == []
 
 
 class TestProjectCommandContext:
     @pytest.mark.parametrize("arguments", [["list"], ["delete", "test"]])
-    def test_requires_a_project_before_accessing_storage(self, tmp_path: Path, arguments: list[str]) -> None:
+    def test_requires_a_project_before_accessing_storage(
+        self, cli: click.Command, tmp_path: Path, arguments: list[str]
+    ) -> None:
         cache = tmp_path / "cache"
         options = ["--config", str(tmp_path / "missing.toml"), "--cache-dir", str(cache), "-p", "automation"]
 
-        result = CliRunner().invoke(app, [*options, "context", *arguments])
+        result = CliRunner().invoke(cli, [*options, "context", *arguments])
 
         assert result.exit_code == 2
         (error,) = cell_payloads(json_lines(result.stdout))
@@ -4550,17 +4942,17 @@ class TestProjectCommandContext:
 
 class TestListContexts:
     def test_counts_all_versions_without_loading_configuration(
-        self, scanned: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, cli: click.Command, scanned: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        check_payloads(scanned, "mark", "failed", "--check", "audit", "--report", "details")
+        check_payloads(cli, scanned, "mark", "failed", "--check", "audit", "--report", "details")
         (tmp_path / "src/a.py").write_text("changed")
-        check_payloads(scanned, "scan", "--mode", "full")
-        check_payloads(scanned, "scan", "--mode", "feature", context=" Test ")
+        check_payloads(cli, scanned, "scan", "--mode", "full")
+        check_payloads(cli, scanned, "scan", "--mode", "feature", context=" Test ")
         (tmp_path / "depmesh.toml").write_bytes(b"\xff")
         monkeypatch.chdir(tmp_path / "src")
 
         options = ["--cache-dir", str(tmp_path / "cache"), "-p", "automation"]
-        result = CliRunner().invoke(app, [*options, "context", "list"])
+        result = CliRunner().invoke(cli, [*options, "context", "list"])
 
         assert result.exit_code == 0, result.stdout
         assert not result.stderr
@@ -4571,27 +4963,29 @@ class TestListContexts:
 
     @pytest.mark.usefixtures("scanned")
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
-    def test_empty_cache_emits_nothing(self, tmp_path: Path, protocol: str) -> None:
+    def test_empty_cache_emits_nothing(self, cli: click.Command, tmp_path: Path, protocol: str) -> None:
         options = ["--config", str(tmp_path / "depmesh.toml"), "--cache-dir", str(tmp_path / "other")]
-        result = CliRunner().invoke(app, [*options, "-p", protocol, "context", "list"])
+        result = CliRunner().invoke(cli, [*options, "-p", protocol, "context", "list"])
 
         assert result.exit_code == 0, result.exception
         assert not result.output
 
 
 class TestDeleteContext:
-    def test_deletes_one_exact_name_and_rescanning_assigns_fresh_ids(self, scanned: list[str], tmp_path: Path) -> None:
+    def test_deletes_one_exact_name_and_rescanning_assigns_fresh_ids(
+        self, cli: click.Command, scanned: list[str], tmp_path: Path
+    ) -> None:
         name = "-test "
-        survivors = check_payloads(scanned, "query")
-        check_payloads(scanned, "scan", "--mode", "feature", context=name)
-        check_payloads(scanned, "mark", "failed", "--all", "--report", "details", context=name)
-        (previous,) = check_payloads(scanned, "query", context=name)
+        survivors = check_payloads(cli, scanned, "query")
+        check_payloads(cli, scanned, "scan", "--mode", "feature", context=name)
+        check_payloads(cli, scanned, "mark", "failed", "--all", "--report", "details", context=name)
+        (previous,) = check_payloads(cli, scanned, "query", context=name)
         path = tmp_path / "depmesh.toml"
         configuration = path.read_bytes()
         path.write_bytes(b"\xff")
 
         for expected in [1, 0]:
-            result = CliRunner().invoke(app, [*scanned, "-p", "automation", "context", "delete", "--", name])
+            result = CliRunner().invoke(cli, [*scanned, "-p", "automation", "context", "delete", "--", name])
 
             assert result.exit_code == 0, result.stdout
             assert not result.stderr
@@ -4599,35 +4993,37 @@ class TestDeleteContext:
                 {"type": "context_delete", "records_removed": expected, "content": None}
             ]
         path.write_bytes(configuration)
-        assert check_payloads(scanned, "query") == survivors
-        assert check_payloads(scanned, "query", context=name) == []
-        check_payloads(scanned, "scan", "--mode", "feature", context=name)
-        (fresh,) = check_payloads(scanned, "query", context=name)
+        assert check_payloads(cli, scanned, "query") == survivors
+        assert check_payloads(cli, scanned, "query", context=name) == []
+        check_payloads(cli, scanned, "scan", "--mode", "feature", context=name)
+        (fresh,) = check_payloads(cli, scanned, "query", context=name)
         assert fresh["record_id"] != previous["record_id"]
         assert fresh == {**previous, "record_id": fresh["record_id"], "status": "pending", "report": None}
 
-    def test_rejects_an_empty_name_before_deletion(self, scanned: list[str]) -> None:
-        before = check_payloads(scanned, "query")
+    def test_rejects_an_empty_name_before_deletion(self, cli: click.Command, scanned: list[str]) -> None:
+        before = check_payloads(cli, scanned, "query")
 
-        result = CliRunner().invoke(app, [*scanned, "-p", "automation", "context", "delete", ""])
+        result = CliRunner().invoke(cli, [*scanned, "-p", "automation", "context", "delete", ""])
 
         assert result.exit_code == 1
         assert not result.stderr
         assert_error_cells(
             json_lines(result.stdout), [cli_errors.InvalidArguments(reason="Supply a nonempty context name.")]
         )
-        assert check_payloads(scanned, "query") == before
+        assert check_payloads(cli, scanned, "query") == before
 
     @pytest.mark.parametrize("arguments", [[], ["test", "other"], ["test", "--all"], ["--context", "test"]])
-    def test_requires_one_positional_name_without_filters(self, scanned: list[str], arguments: list[str]) -> None:
-        before = check_payloads(scanned, "query")
+    def test_requires_one_positional_name_without_filters(
+        self, cli: click.Command, scanned: list[str], arguments: list[str]
+    ) -> None:
+        before = check_payloads(cli, scanned, "query")
 
-        result = CliRunner().invoke(app, [*scanned, "-p", "automation", "context", "delete", *arguments])
+        result = CliRunner().invoke(cli, [*scanned, "-p", "automation", "context", "delete", *arguments])
 
         assert result.exit_code == 2
         assert not result.stdout
         assert result.stderr
-        assert check_payloads(scanned, "query") == before
+        assert check_payloads(cli, scanned, "query") == before
 
 
 class TestCacheClean:
@@ -4636,7 +5032,7 @@ class TestCacheClean:
         [([], "project", (2, 0)), (["--global"], "global", (0, 0)), (["--all"], "all", (2, 2))],
     )
     def test_removes_only_selected_entries_without_loading_configuration(
-        self, tmp_path: Path, flags: list[str], scope: str, recreated: tuple[int, int]
+        self, cli: click.Command, tmp_path: Path, flags: list[str], scope: str, recreated: tuple[int, int]
     ) -> None:
         cache = CacheRootPath(tmp_path / "cache")
         options = ["--cache-dir", str(cache), "-p", "automation"]
@@ -4645,7 +5041,7 @@ class TestCacheClean:
 
         def scan(root: Path) -> int:
             result = CliRunner().invoke(
-                app, [*options, "--config", str(root / "depmesh.toml"), "checks", "scan", "--context", "test"]
+                cli, [*options, "--config", str(root / "depmesh.toml"), "checks", "scan", "--context", "test"]
             )
             assert result.exit_code == 0, result.stdout
             (summary,) = cell_payloads(json_lines(result.stdout))
@@ -4670,7 +5066,7 @@ class TestCacheClean:
             selected.write_bytes(b"\xff")
 
         for outcome in ("cleaned", "unchanged"):
-            result = CliRunner().invoke(app, [*options, "--config", str(selected), "cache", "clean", *flags])
+            result = CliRunner().invoke(cli, [*options, "--config", str(selected), "cache", "clean", *flags])
 
             assert result.exit_code == 0, result.stdout
             assert cell_payloads(json_lines(result.stdout)) == [
@@ -4688,26 +5084,32 @@ class TestCacheClean:
 
         assert (scan(first), scan(second)) == recreated
 
+    @staticmethod
     @pytest.mark.parametrize(
         "flags, exit_code, code", [([], 2, "config_not_found"), (["--global", "--all"], 1, "invalid_arguments")]
     )
     def test_invalid_scope_or_project_fails_before_cleanup(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str], exit_code: int, code: str
+        cli: click.Command,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        flags: list[str],
+        exit_code: int,
+        code: str,
     ) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
         cache = tmp_path / "cache"
         options = ["--cache-dir", str(cache), "--config", "missing.toml", "-p", "automation"]
 
-        result = CliRunner().invoke(app, [*options, "cache", "clean", *flags])
+        result = CliRunner().invoke(cli, [*options, "cache", "clean", *flags])
 
         assert result.exit_code == exit_code
         (error,) = cell_payloads(json_lines(result.stdout))
         assert error["code"] == code
         assert not cache.exists()
 
-    def test_help_explains_scope_and_data_loss(self) -> None:
-        result = CliRunner().invoke(app, ["cache", "clean", "--help"])
+    def test_help_explains_scope_and_data_loss(self, cli: click.Command) -> None:
+        result = CliRunner().invoke(cli, ["cache", "clean", "--help"])
 
         assert result.exit_code == 0
         help_text = " ".join(result.stdout.split())
@@ -4720,8 +5122,8 @@ class TestCacheClean:
 
 
 class TestSkill:
-    def test_human_protocol(self) -> None:
-        result = CliRunner().invoke(app, ["-p", "human", "skill"])
+    def test_human_protocol(self, cli: click.Command) -> None:
+        result = CliRunner().invoke(cli, ["-p", "human", "skill"])
 
         assert result.exit_code == 0
         assert result.stderr == ""
@@ -4731,7 +5133,7 @@ class TestSkill:
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
     @pytest.mark.parametrize("content", [None, b"\xff"])
     def test_unreadable_document_reports_shared_error(
-        self, tmp_path: Path, mocker: MockerFixture, protocol: str, content: bytes | None
+        self, cli: click.Command, tmp_path: Path, mocker: MockerFixture, protocol: str, content: bytes | None
     ) -> None:
         fixtures = tmp_path / "fixtures"
         fixtures.mkdir()
@@ -4739,7 +5141,7 @@ class TestSkill:
             (fixtures / "usage.md").write_bytes(content)
         mocker.patch("llm_tool_cli.skills.fixtures.importlib.resources.files", return_value=tmp_path)
 
-        result = CliRunner().invoke(app, ["-p", protocol, "skill"])
+        result = CliRunner().invoke(cli, ["-p", protocol, "skill"])
 
         assert result.exit_code == 3
         if protocol == "automation":
@@ -4759,8 +5161,8 @@ class TestSkill:
             assert f"code{separator}skill_unreadable\n" in result.stdout
             assert f"document{separator}usage\n" in result.stdout
 
-    def test_skill_defaults_to_llm_protocol(self) -> None:
-        result = CliRunner().invoke(app, ["skill"])
+    def test_skill_defaults_to_llm_protocol(self, cli: click.Command) -> None:
+        result = CliRunner().invoke(cli, ["skill"])
 
         assert result.exit_code == 0
         assert result.output.startswith("--DEPMESH-CELL ")
@@ -4768,36 +5170,36 @@ class TestSkill:
         assert "# `depmesh` Usage\n" in result.output
 
     @pytest.mark.parametrize("document", ["usage", "configuration", "initialization"])
-    def test_skill_documents_refer_to_migrations(self, document: str) -> None:
-        result = CliRunner().invoke(app, ["skill", document])
+    def test_skill_documents_refer_to_migrations(self, cli: click.Command, document: str) -> None:
+        result = CliRunner().invoke(cli, ["skill", document])
 
         assert result.exit_code == 0
         assert result.output.startswith("--DEPMESH-CELL ")
         assert f"# `depmesh` {document.title()}\n" in result.output
         assert "depmesh -p llm skill migrations" in result.output
 
-    def test_skill_rejects_unknown_document(self) -> None:
-        result = CliRunner().invoke(app, ["skill", "missing"])
+    def test_skill_rejects_unknown_document(self, cli: click.Command) -> None:
+        result = CliRunner().invoke(cli, ["skill", "missing"])
 
         assert result.exit_code != 0
         assert "usage" in result.output
         assert "configuration" in result.output
         assert "initialization" in result.output
 
-    def test_skill_automation_protocol(self) -> None:
-        result = CliRunner().invoke(app, ["--protocol", "automation", "skill"])
+    def test_skill_automation_protocol(self, cli: click.Command) -> None:
+        result = CliRunner().invoke(cli, ["--protocol", "automation", "skill"])
 
         assert result.exit_code == 0
         assert json.loads(result.output)["type"] == "skill"
 
     @pytest.mark.parametrize("document", list(SkillDocument))
     def test_skill_automation_protocol_includes_selected_document(
-        self, tmp_path: Path, document: SkillDocument
+        self, cli: click.Command, tmp_path: Path, document: SkillDocument
     ) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text("version = 1\n", encoding="utf-8")
 
-        result = CliRunner().invoke(app, ["--config", str(config_path), "-p", "automation", "skill", document])
+        result = CliRunner().invoke(cli, ["--config", str(config_path), "-p", "automation", "skill", document])
 
         assert result.exit_code == 0
         assert result.stderr == ""
@@ -4809,7 +5211,7 @@ class TestSkill:
         assert expected.startswith("# `depmesh` ")
         assert records[0]["content"] == expected
 
-    def test_usage_check_examples_match_the_configuration_fixture(self, tmp_path: Path) -> None:
+    def test_usage_check_examples_match_the_configuration_fixture(self, cli: click.Command, tmp_path: Path) -> None:
         configuration = read_skill_fixture(SkillDocument.configuration)
         examples = re.findall(r"```toml\n(.*?)\n```", configuration, re.DOTALL)
         checks = next(example for example in examples if "[checks.strict_consistency]" in example)
@@ -4826,7 +5228,7 @@ class TestSkill:
         check_options = ["--config", str(path), "--cache-dir", str(tmp_path / "cache")]
         options = [*check_options, "-p", "automation"]
         result = CliRunner().invoke(
-            app, [*options, "checks", "scan", "--context", "test", "--check", "strict_consistency"]
+            cli, [*options, "checks", "scan", "--context", "test", "--check", "strict_consistency"]
         )
 
         assert result.exit_code == 0, result.stdout
@@ -4835,7 +5237,7 @@ class TestSkill:
         (expected_summary,) = [record for record in records if record["type"] == "check_summary"]
         del expected_summary["id"]
         summary = CliRunner().invoke(
-            app,
+            cli,
             [
                 *options,
                 "checks",
@@ -4854,7 +5256,7 @@ class TestSkill:
         (expected_record,) = [record for record in records if record["type"] == "check_record"]
         del expected_record["id"]
         queried = CliRunner().invoke(
-            app,
+            cli,
             [
                 *options,
                 "checks",
@@ -4876,7 +5278,7 @@ class TestSkill:
         (expected_mark,) = [record for record in records if record["type"] == "check_mark"]
         del expected_mark["id"]
         marked = CliRunner().invoke(
-            app,
+            cli,
             [
                 *options,
                 "checks",
@@ -4899,9 +5301,9 @@ class TestSkill:
         del expected_delete["id"]
         (tmp_path / "src/app.py").write_text("changed")
         selected = ["--check", "strict_consistency"]
-        check_payloads(check_options, "scan", *selected)
-        assert check_payloads(check_options, "delete", "--outdated", *selected) == [expected_delete]
-        assert check_payloads(check_options, "query", "--outdated", *selected) == []
+        check_payloads(cli, check_options, "scan", *selected)
+        assert check_payloads(cli, check_options, "delete", "--outdated", *selected) == [expected_delete]
+        assert check_payloads(cli, check_options, "query", "--outdated", *selected) == []
 
     def test_migrations_lists_every_step_to_the_supported_version(self) -> None:
         starter = resources.files("depmesh.workspace").joinpath("fixtures", "base_config.toml")
@@ -4913,6 +5315,7 @@ class TestSkill:
         assert re.findall(r"depmesh -p llm skill (migration-[\w-]+)", index) == steps
         assert {doc.value for doc in SkillDocument if doc.startswith("migration-")} == set(steps)
 
+    @staticmethod
     @pytest.mark.parametrize(
         ("relation", "reverse", "endpoints", "other_files"),
         [
@@ -4926,7 +5329,12 @@ class TestSkill:
         ],
     )
     def test_migration_1_to_2_examples_preserve_dependency_pairs(
-        self, tmp_path: Path, relation: str, reverse: str, endpoints: tuple[str, str], other_files: list[str]
+        cli: click.Command,
+        tmp_path: Path,
+        relation: str,
+        reverse: str,
+        endpoints: tuple[str, str],
+        other_files: list[str],
     ) -> None:
         guide = read_skill_fixture(SkillDocument.migration_1_to_2)
         examples = re.findall(r"```toml\n(.*?)\n```", guide, re.DOTALL)
@@ -4947,7 +5355,7 @@ class TestSkill:
         queries = {source: [(relation, target)], target: [(reverse, source)], "@/README.md": []}
         for artifact, expected in queries.items():
             result = CliRunner().invoke(
-                app, ["--config", str(config_path), "-p", "automation", "dependencies", artifact]
+                cli, ["--config", str(config_path), "-p", "automation", "dependencies", artifact]
             )
 
             assert result.exit_code == 0, result.stdout
@@ -4961,15 +5369,19 @@ class TestSkill:
         ],
     )
     def test_migration_2_to_3_preserves_dependency_pair_after_renaming_identifiers(
-        self, tmp_path: Path, relation: str, artifact: str, dependency: str
+        self, cli: click.Command, tmp_path: Path, relation: str, artifact: str, dependency: str
     ) -> None:
         guide = read_skill_fixture(SkillDocument.migration_2_to_3)
         before, after = re.findall(r"```toml\n(.*?)\n```", guide, re.DOTALL)
         original = tomllib.loads(before)
         assert original["version"] == 2
         assert original["relations"]["2_links"]["reverse_id"] == "2_linked_by"
-        assert original["filesets"]["documents"]["properties"] == {"2_kind": "guide"}
-        assert tomllib.loads(after)["filesets"]["documents"]["properties"] == {"doc_kind": "guide"}
+        assert original["filesets"]["2.guides"]["properties"] == {"2_kind": "guide"}
+        assert original["relations"]["2_links"]["rules"] == ['readme => 2.guides[2_kind="guide"]']
+
+        migrated = tomllib.loads(after)
+        assert migrated["filesets"]["docs.guides"]["properties"] == {"doc_kind": "guide"}
+        assert migrated["relations"]["docs_Links"]["rules"] == ['readme => docs.guides[doc_kind="guide"]']
 
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(after, encoding="utf-8")
@@ -4977,7 +5389,7 @@ class TestSkill:
         touch(tmp_path / "docs/guide.md")
 
         result = CliRunner().invoke(
-            app, ["--config", str(config_path), "-p", "automation", "dependencies", "-r", relation, artifact]
+            cli, ["--config", str(config_path), "-p", "automation", "dependencies", "-r", relation, artifact]
         )
 
         assert result.exit_code == 0, result.stdout
@@ -4985,8 +5397,8 @@ class TestSkill:
             {"type": "dependency", "relation": relation, "dependency": dependency, "state": "present", "content": None}
         ]
 
-    def test_global_config_option_is_accepted(self, tmp_path: Path) -> None:
-        result = CliRunner().invoke(app, ["--config", str(tmp_path / "missing.toml"), "skill"])
+    def test_global_config_option_is_accepted(self, cli: click.Command, tmp_path: Path) -> None:
+        result = CliRunner().invoke(cli, ["--config", str(tmp_path / "missing.toml"), "skill"])
 
         assert result.exit_code == 0
         assert result.output.startswith("--DEPMESH-CELL ")
@@ -4998,7 +5410,7 @@ class TestInit:
         "text, code", [("version =", "config_invalid_toml"), ("version = 2", "config_validation_failed")]
     )
     def test_invalid_starter_is_not_published_as_a_project(
-        self, mocker: MockerFixture, tmp_path: Path, text: str, code: str
+        self, cli: click.Command, mocker: MockerFixture, tmp_path: Path, text: str, code: str
     ) -> None:
         fixtures = tmp_path / "fixtures"
         fixtures.mkdir()
@@ -5006,21 +5418,23 @@ class TestInit:
         mocker.patch("llm_tool_cli.config.files.importlib.resources.files", return_value=tmp_path)
         path = tmp_path / "depmesh.toml"
 
-        result = CliRunner().invoke(app, ["--config", str(path), "-p", "automation", "init"])
+        result = CliRunner().invoke(cli, ["--config", str(path), "-p", "automation", "init"])
 
         assert result.exit_code == 2
         assert [record["code"] for record in json_lines(result.stdout)] == [code]
         assert path.read_text(encoding="utf-8") == text
         assert not project_config.is_set()
 
-    def test_parent_config_is_not_reused(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_parent_config_is_not_reused(
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         parent_config = tmp_path / "depmesh.toml"
         parent_config.write_text("version = 3", encoding="utf-8")
         project = tmp_path / "project"
         project.mkdir()
         monkeypatch.chdir(project)
 
-        result = CliRunner().invoke(app, ["-p", "automation", "init"])
+        result = CliRunner().invoke(cli, ["-p", "automation", "init"])
 
         assert result.exit_code == 0
         assert (project / "depmesh.toml").is_file()
@@ -5037,7 +5451,7 @@ class TestInit:
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
     @pytest.mark.parametrize("content", [None, b"\xff"])
     def test_template_failure_uses_shared_configuration_error(
-        self, mocker: MockerFixture, tmp_path: Path, protocol: str, content: bytes | None
+        self, cli: click.Command, mocker: MockerFixture, tmp_path: Path, protocol: str, content: bytes | None
     ) -> None:
         fixtures = tmp_path / "fixtures"
         fixtures.mkdir()
@@ -5046,7 +5460,7 @@ class TestInit:
         mocker.patch("llm_tool_cli.config.files.importlib.resources.files", return_value=tmp_path)
         config_path = tmp_path / "depmesh.toml"
 
-        result = CliRunner().invoke(app, ["--config", str(config_path), "-p", protocol, "init"])
+        result = CliRunner().invoke(cli, ["--config", str(config_path), "-p", protocol, "init"])
 
         assert result.exit_code == 2
         assert not config_path.exists()
@@ -5070,10 +5484,12 @@ class TestInit:
             assert f"template{separator}base_config.toml\n" in result.stdout
 
     @pytest.mark.parametrize("protocol", ["llm", "automation"])
-    def test_success_respects_protocol(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol: str) -> None:
+    def test_success_respects_protocol(
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol: str
+    ) -> None:
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["-p", protocol, "init"])
+        result = CliRunner().invoke(cli, ["-p", protocol, "init"])
 
         assert result.exit_code == 0
         assert result.stderr == ""
@@ -5093,23 +5509,25 @@ class TestInit:
             assert f"path={tmp_path / 'depmesh.toml'}\n" in result.stdout
             assert "Configuration created.\n" in result.stdout
 
-    def test_expands_home_in_config_path(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_expands_home_in_config_path(
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         home_dir = tmp_path / "home"
         home_dir.mkdir()
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("HOME", str(home_dir))
 
-        result = CliRunner().invoke(app, ["--config", "~/custom.toml", "init"])
+        result = CliRunner().invoke(cli, ["--config", "~/custom.toml", "init"])
 
         assert result.exit_code == 0
         assert f"path: {home_dir / 'custom.toml'}\n" in result.stdout
         assert "Configuration created.\n" in result.stdout
         assert (home_dir / "custom.toml").is_file()
 
-    def test_creates_default_config(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_creates_default_config(self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["init"])
+        result = CliRunner().invoke(cli, ["init"])
 
         config_path = tmp_path / "depmesh.toml"
         assert result.exit_code == 0
@@ -5121,21 +5539,25 @@ class TestInit:
         assert 'reverse_id = "governed_by"' in config
         assert "# [checks.conformance]" in config.splitlines()
 
-    def test_uses_global_config_path(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_uses_global_config_path(
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         monkeypatch.chdir(tmp_path)
 
-        result = CliRunner().invoke(app, ["--config", "custom.toml", "init"])
+        result = CliRunner().invoke(cli, ["--config", "custom.toml", "init"])
 
         assert result.exit_code == 0
         assert (tmp_path / "custom.toml").is_file()
         assert f"path: {tmp_path / 'custom.toml'}\n" in result.stdout
 
-    def test_does_not_overwrite_existing_config(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_does_not_overwrite_existing_config(
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         monkeypatch.chdir(tmp_path)
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text("version = 1\n", encoding="utf-8")
 
-        result = CliRunner().invoke(app, ["init"])
+        result = CliRunner().invoke(cli, ["init"])
 
         assert result.exit_code == 2
         assert "File exists" in result.stdout
@@ -5145,11 +5567,13 @@ class TestInit:
 
 class TestVersion:
     @pytest.mark.parametrize("protocol", [None, "human", "llm", "automation"])
-    def test_version_output(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol: str | None) -> None:
+    def test_version_output(
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol: str | None
+    ) -> None:
         monkeypatch.chdir(tmp_path)
         options = [] if protocol is None else ["-p", protocol]
 
-        result = CliRunner().invoke(app, [*options, "version"])
+        result = CliRunner().invoke(cli, [*options, "version"])
 
         assert result.exit_code == 0
         assert not result.stderr
@@ -5167,13 +5591,13 @@ class TestVersion:
             assert result.stdout == f"version: {version}\n\n"
 
     @pytest.mark.parametrize("content", [None, "not valid TOML"])
-    def test_global_options_are_accepted(self, tmp_path: Path, content: str | None) -> None:
+    def test_global_options_are_accepted(self, cli: click.Command, tmp_path: Path, content: str | None) -> None:
         config_path = tmp_path / "depmesh.toml"
         if content is not None:
             config_path.write_text(content, encoding="utf-8")
 
         result = CliRunner().invoke(
-            app,
+            cli,
             ["--config", str(config_path), "--protocol", "automation", "version"],
         )
 

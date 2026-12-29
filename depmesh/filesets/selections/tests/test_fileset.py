@@ -7,7 +7,7 @@ import pytest
 from llm_tool_cli.paths import ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
 
-from depmesh.filesets import Bindings, FilesetDiscovery, FilesetMatcher, errors
+from depmesh.filesets import Bindings, errors
 from depmesh.filesets.entities import BindingName, FilesetName
 from depmesh.filesets.selections import FilesetSelection
 from depmesh.filesets.tests.make import (
@@ -37,10 +37,8 @@ class TestFilesetSelection:
         )
 
         with workspace_scope(catalog):
-            discovery = FilesetDiscovery()
-            assert reference("alias").discover_matches(
-                discovery, frozenset({BindingName("package")})
-            ).unwrap().partitions == (
+
+            assert reference("alias").discover_matches(frozenset({BindingName("package")})).unwrap().partitions == (
                 make_selection_partition("@/src/api.py", "@/src/other/api.py"),
             )
 
@@ -48,8 +46,8 @@ class TestFilesetSelection:
         (tmp_path / "linked").symlink_to(tmp_path)
 
         with workspace_scope(make_valid_catalog(source=define(glob("@/linked/*.py")))):
-            discovery = FilesetDiscovery()
-            assert reference("source").discover_matches(discovery, frozenset()).is_err(InvalidProjectPath)
+
+            assert reference("source").discover_matches(frozenset()).is_err(InvalidProjectPath)
 
     def test_discover_matches__does_not_hide_referenced_ambiguity(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/library/storage/operations.py")
@@ -57,13 +55,13 @@ class TestFilesetSelection:
         selection = reference("source")
 
         with workspace_scope(catalog):
-            discovery = FilesetDiscovery()
-            (failure,) = selection.discover_matches(discovery, frozenset()).unwrap_err()
+
+            (failure,) = selection.discover_matches(frozenset()).unwrap_err()
 
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.scope == ("fileset `source`", "union")
 
-    @pytest.mark.parametrize(("identity", "expected"), [("@/src/api.py", Bindings()), ("@/other.py", None)])
+    @pytest.mark.parametrize(("identity", "expected"), [("@/src/api.py", Bindings({})), ("@/other.py", None)])
     def test_match__hides_bindings_and_does_not_render_properties(
         self, identity: str, expected: Bindings | None
     ) -> None:
@@ -71,7 +69,7 @@ class TestFilesetSelection:
         path = ProjectPathId(identity)
 
         with workspace_scope(catalog):
-            result = reference("source").match(FilesetMatcher(), path, frozenset({BindingName("package")}))
+            result = reference("source").match(path, frozenset({BindingName("package")}))
 
         assert result.unwrap() == expected
 
@@ -81,7 +79,7 @@ class TestFilesetSelection:
         path = ProjectPathId("@/src/library/storage/operations.py")
 
         with workspace_scope(catalog):
-            (failure,) = selection.match(FilesetMatcher(), path, frozenset()).unwrap_err()
+            (failure,) = selection.match(path, frozenset()).unwrap_err()
 
         assert isinstance(failure, errors.AmbiguousSelection)
         assert failure.scope == ("fileset `source`", "union")
@@ -113,11 +111,11 @@ class TestFilesetSelection:
             errors.UnknownFileset(fileset=FilesetName("absent"))
         ]
 
-    @pytest.mark.parametrize("name", ["spec.documentation.Readme", "@file", " "])
+    @pytest.mark.parametrize("name", ["spec.documentation.Readme", "_file-2"])
     def test_model_validate__preserves_literal_fileset_name(self, name: str) -> None:
         assert FilesetSelection.model_validate({"fileset": name}).fileset == name
 
-    @pytest.mark.parametrize("name", ["", "@/", "@/src"])
+    @pytest.mark.parametrize("name", ["", " ", "@file", "@/", "@/src"])
     def test_model_validate__invalid_fileset_name(self, name: str) -> None:
         with pytest.raises(pydantic.ValidationError):
             FilesetSelection.model_validate({"fileset": name})

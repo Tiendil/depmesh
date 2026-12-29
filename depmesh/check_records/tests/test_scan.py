@@ -17,13 +17,12 @@ from depmesh import storage
 from depmesh.check_records import scan
 from depmesh.check_records.entities import ScanObservations
 from depmesh.check_records.scan import _reconcile
-from depmesh.checks import FileSelectorCache, file_selector_cache
-from depmesh.checks.entities import CheckName, ModeName, RecordCutoff
-from depmesh.checks.errors import FileSelectorFailed
+from depmesh.checks.entities import CheckName, ModeName, RecordCutoff, RecordFilters
 from depmesh.checks.tests.make import STATUS_FIELDS
 from depmesh.discovery.entities import RelationPair
 from depmesh.domain.entities import FileDigest, RelationId
-from depmesh.filesets.errors import FileReadFailed
+from depmesh.filesets import FilesetCache, fileset_cache
+from depmesh.filesets.errors import FileReadFailed, FilesetCommandFailed
 from depmesh.storage.errors import CheckDatabaseError
 from depmesh.storage.tests.helpers import database_path, read_records, seed_completed_result, storage_scope
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
@@ -44,12 +43,11 @@ class TestScan:
         review = CheckName("review")
         opened = mocker.spy(Path, "open")
 
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            result = scan(
-                ModeName("default"),
-                check_names=[review, CheckName("coverage")],
-                relation_filters=[RelationId("docs")],
-            ).unwrap()
+        result = scan(
+            ModeName("default"),
+            check_names=[review, CheckName("coverage")],
+            relation_filters=[RelationId("docs")],
+        ).unwrap()
 
         assert result.statuses_by_check == {review: {"pending": 1}}
         assert result.files_examined == 2
@@ -64,7 +62,7 @@ class TestScan:
         assert collected_output.cells == []
 
     def test_no_participating_checks_does_not_open_cache(self) -> None:
-        result = scan(ModeName("feature"), relation_filters=[RelationId("docs")]).unwrap()
+        result = scan(ModeName("feature"), check_names=(), relation_filters=[RelationId("docs")]).unwrap()
 
         assert result.statuses_by_check == {}
         assert result.files_examined == result.records_removed == result.records_created == 0
@@ -74,20 +72,18 @@ class TestScan:
         (project / "changes.py").touch()
         checks = [CheckName("review"), CheckName("coverage")]
 
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            result = scan(ModeName("default"), check_names=checks).unwrap()
+        result = scan(ModeName("default"), check_names=checks, relation_filters=()).unwrap()
 
         assert list(result.statuses_by_check.items()) == [(name, {}) for name in checks]
         assert result.files_examined == result.records_removed == result.records_created == 0
         assert not runtime_config.get().cache_dir.exists()
 
-    def test_empty_selectors_do_not_exclude_an_unrestricted_check(self, project: PathInput) -> None:
+    def test_empty_filesets_do_not_exclude_an_unrestricted_check(self, project: PathInput) -> None:
         (project / "src").mkdir()
         (project / "src/a.py").touch()
         (project / "changes.py").touch()
 
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            result = scan(ModeName("default")).unwrap()
+        result = scan(ModeName("default"), check_names=(), relation_filters=()).unwrap()
 
         assert result.statuses_by_check == {"documentation": {"pending": 1}, "review": {}, "coverage": {}}
         assert result.files_examined == 2
@@ -103,20 +99,19 @@ class TestScan:
         (project / "src").mkdir()
         (project / "src/a.py").touch()
         (project / "src/b.py").touch()
-        selector = project / "changes.py"
-        selector.write_text("print('src/a.py')\nprint('tests/a.py')\nprint('src/b.py')\nprint('tests/b.py')")
+        command = project / "changes.py"
+        command.write_text("print('src/a.py')\nprint('tests/a.py')\nprint('src/b.py')\nprint('tests/b.py')")
         checks = [CheckName("coverage")]
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            scan(ModeName(mode), check_names=checks).unwrap()
+        scan(ModeName(mode), check_names=checks, relation_filters=()).unwrap()
         before = read_records()
         assert {row.source for row in before} == {"@/src/a.py", "@/src/b.py"}
 
-        selector.write_text("print('src/a.py')\nprint('tests/a.py')")
+        command.write_text("print('src/a.py')\nprint('tests/a.py')")
         current = mocker.spy(storage, "current_records")
         differing = mocker.spy(storage, "differing_current_records")
         known = mocker.spy(storage, "known_pairs")
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            result = scan(ModeName(mode), check_names=checks).unwrap()
+        with fileset_cache.scope(FilesetCache()):
+            result = scan(ModeName(mode), check_names=checks, relation_filters=()).unwrap()
 
         assert result.statuses_by_check == {"coverage": {"pending": count}}
         assert result.records_created == result.records_removed == 0
@@ -125,13 +120,12 @@ class TestScan:
         assert {pair.source for batch in known.spy_return_list for pair in batch.unwrap()} == {"@/src/a.py"}
         assert read_records() == before
 
-    def test_selector_failure_precedes_opening_the_cache(self, project: PathInput) -> None:
+    def test_fileset_failure_precedes_opening_the_cache(self, project: PathInput) -> None:
         (project / "changes.py").write_text("raise SystemExit(7)")
 
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            result = scan(ModeName("default"))
+        result = scan(ModeName("default"), check_names=(), relation_filters=())
 
-        assert result.unwrap_err() == [FileSelectorFailed(scope=("file selector `changes`",), returncode=7, stderr="")]
+        assert result.unwrap_err() == [FilesetCommandFailed(scope=("fileset `changes`",), returncode=7, stderr="")]
         assert not runtime_config.get().cache_dir.exists()
 
     def test_propagates_discovery_failure_without_emitting_output(
@@ -139,7 +133,7 @@ class TestScan:
     ) -> None:
         (project / "src").symlink_to(project / "tests")
 
-        result = scan(ModeName("default"), check_names=[CheckName("documentation")])
+        result = scan(ModeName("default"), check_names=[CheckName("documentation")], relation_filters=())
 
         assert result.is_err(InvalidProjectPath)
         assert collected_output.cells == []
@@ -149,10 +143,11 @@ class TestScan:
         module = project / "src/a.py"
         module.touch()
         documentation = CheckName("documentation")
-        first = scan(ModeName("default"), check_names=[documentation]).unwrap()
+        first = scan(ModeName("default"), check_names=[documentation], relation_filters=()).unwrap()
         module.unlink()
 
-        second = scan(ModeName("default"), check_names=[documentation]).unwrap()
+        with fileset_cache.scope(FilesetCache()):
+            second = scan(ModeName("default"), check_names=[documentation], relation_filters=()).unwrap()
 
         assert first.statuses_by_check == second.statuses_by_check == {documentation: {"pending": 1}}
         assert second.files_examined == 2
@@ -172,16 +167,15 @@ class TestScan:
         source.touch()
         (project / "changes.py").write_text("print('README.md')")
         checks = [CheckName("documentation"), CheckName("review")]
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            scan(ModeName("default"), check_names=checks).unwrap()
+        scan(ModeName("default"), check_names=checks, relation_filters=()).unwrap()
         assert [(row.check, row.source, row.target, row.status) for row in read_records()] == [
             (name, "@/src/a.py", "@/README.md", "pending") for name in checks
         ]
         source.unlink()
         source.mkdir()
 
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            summary = scan(ModeName("default"), check_names=[CheckName(check)]).unwrap()
+        with fileset_cache.scope(FilesetCache()):
+            summary = scan(ModeName("default"), check_names=[CheckName(check)], relation_filters=()).unwrap()
 
         assert summary.statuses_by_check == {check: {}}
         assert summary.files_examined == 2
@@ -195,16 +189,15 @@ class TestScan:
         (project / "src").mkdir()
         source = project / "src/a.py"
         source.touch()
-        scan(ModeName("default"), check_names=[CheckName("documentation")]).unwrap()
+        scan(ModeName("default"), check_names=[CheckName("documentation")], relation_filters=()).unwrap()
         (original,) = read_records()
         assert original.source == "@/src/a.py"
         source.unlink()
-        source.mkdir()
         (project / "changes.py").write_text("print('src/a.py')\nprint('unrelated.txt')")
         review = CheckName("review")
 
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            result = scan(ModeName("default"), check_names=[review]).unwrap()
+        with fileset_cache.scope(FilesetCache()):
+            result = scan(ModeName("default"), check_names=[review], relation_filters=()).unwrap()
 
         assert result.statuses_by_check == {review: {}}
         assert result.files_examined == 1
@@ -222,8 +215,7 @@ class TestScan:
         source.touch()
         (project / "changes.py").write_text("print('src/a.py')\nprint('README.md')")
         review, coverage = CheckName("review"), CheckName("coverage")
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            scan(ModeName("default"), check_names=[coverage, review] if lost else [coverage]).unwrap()
+        scan(ModeName("default"), check_names=[coverage, review] if lost else [coverage], relation_filters=()).unwrap()
         assert {row.target for row in read_records() if row.check == coverage} == {"@/tests/a.py", "@/tests/shared.py"}
 
         if lost:
@@ -233,8 +225,8 @@ class TestScan:
             source.write_text("changed")
         (project / "changes.py").write_text("print('README.md')")
         opened = mocker.spy(Path, "open")
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            result = scan(ModeName("default"), check_names=[review]).unwrap()
+        with fileset_cache.scope(FilesetCache()):
+            result = scan(ModeName("default"), check_names=[review], relation_filters=()).unwrap()
 
         assert result.files_examined == 2
         assert not any(project / "tests" in call.args[0].parents for call in opened.call_args_list)
@@ -257,7 +249,7 @@ class TestScan:
         (project / "src").mkdir()
         (project / "src/a.py").touch()
         check = CheckName("documentation")
-        scan(ModeName("default"), check_names=[check]).unwrap()
+        scan(ModeName("default"), check_names=[check], relation_filters=()).unwrap()
         before = read_records()
         (project / "src/a.py").write_text("different")
         cause = PermissionError("read denied")
@@ -271,7 +263,8 @@ class TestScan:
 
         mocker.patch.object(Path, "open", autospec=True, side_effect=open_file)
 
-        result = scan(ModeName("default"), check_names=[check])
+        with fileset_cache.scope(FilesetCache()):
+            result = scan(ModeName("default"), check_names=[check], relation_filters=())
 
         error = FileReadFailed(path=ProjectPathId("@/README.md"), reason=str(cause)).with_cause(cause)
         assert result.unwrap_err() == [error]
@@ -284,7 +277,7 @@ class TestScan:
         source = project / "src/a.py"
         source.touch()
         check = CheckName("documentation")
-        scan(ModeName("default"), check_names=[check]).unwrap()
+        scan(ModeName("default"), check_names=[check], relation_filters=()).unwrap()
         (pending,) = read_records()
         seed_completed_result(pending.id, " needs review ", report)
         (original,) = read_records()
@@ -292,7 +285,8 @@ class TestScan:
         assert original.report == report
 
         source.unlink()
-        change = scan(ModeName("default"), check_names=[check]).unwrap()
+        with fileset_cache.scope(FilesetCache()):
+            change = scan(ModeName("default"), check_names=[check], relation_filters=()).unwrap()
 
         assert change.records_created == 1
         assert change.records_removed == 0
@@ -305,7 +299,8 @@ class TestScan:
         assert replacement.source_digest is None
 
         source.touch()
-        revert = scan(ModeName("default"), check_names=[check]).unwrap()
+        with fileset_cache.scope(FilesetCache()):
+            revert = scan(ModeName("default"), check_names=[check], relation_filters=()).unwrap()
 
         assert revert.records_created == 0
         assert revert.records_removed == 0
@@ -325,17 +320,19 @@ class TestScan:
         mode = ModeName("default")
         clock = mocker.patch.object(time, "time_ns", return_value=time.time_ns())
         with workspace.scope(workspace.get().replace(obsolete_pending_retention=retention)):
-            scan(mode, check_names=checks).unwrap()
+            scan(mode, check_names=checks, relation_filters=()).unwrap()
             (original,) = read_records()
             clock.return_value += (retention // timedelta(microseconds=1)) * 1000
             source.write_text("changed")
-            assert scan(mode, check_names=checks).unwrap().records_removed == 0
+            with fileset_cache.scope(FilesetCache()):
+                assert scan(mode, check_names=checks, relation_filters=()).unwrap().records_removed == 0
             obsolete, replacement = read_records()
             assert obsolete == original._replace(current=False, queued_at=None)
             assert replacement.current
 
             clock.return_value += 1000
-            result = scan(mode, check_names=checks).unwrap()
+            with fileset_cache.scope(FilesetCache()):
+                result = scan(mode, check_names=checks, relation_filters=()).unwrap()
 
         assert result.records_removed == 1
         assert result.records_created == 0
@@ -350,15 +347,17 @@ class TestScan:
         (project / "src/b.py").touch()
         checks = [CheckName("documentation")]
         mode = ModeName("default")
-        scan(mode, check_names=checks).unwrap()
+        scan(mode, check_names=checks, relation_filters=()).unwrap()
         original, survivor = read_records()
         source.write_text("changed")
-        scan(mode, check_names=checks).unwrap()
+        with fileset_cache.scope(FilesetCache()):
+            scan(mode, check_names=checks, relation_filters=()).unwrap()
         mocker.patch.object(time, "time_ns", return_value=time.time_ns() + 2 * 86_400 * 1_000_000_000)
         source.write_text("")
         (project / "src/c.py").touch()
 
-        result = scan(mode, check_names=checks).unwrap()
+        with fileset_cache.scope(FilesetCache()):
+            result = scan(mode, check_names=checks, relation_filters=()).unwrap()
 
         assert result.records_removed == 1
         assert result.records_created == 1
@@ -367,7 +366,12 @@ class TestScan:
         assert first == survivor
         assert restored == original._replace(queued_at=restored.queued_at)
         assert fresh.source == "@/src/c.py"
-        assert [row.record_id for row in storage.record_details(checks).unwrap()] == [
+        assert [
+            row.record_id
+            for row in storage.record_details(
+                checks, filters=RecordFilters(), selections=None, obsolete=False, limit=None
+            ).unwrap()
+        ] == [
             survivor.id,
             original.id,
             fresh.id,
@@ -383,18 +387,19 @@ class TestScan:
         docs, review = CheckName("documentation"), CheckName("review")
         mode = ModeName("default")
         active = workspace.get()
-        with file_selector_cache.scope(FileSelectorCache(active.file_selectors)):
-            scan(mode, check_names=[docs, review]).unwrap()
+        scan(mode, check_names=[docs, review], relation_filters=()).unwrap()
         source.write_text("changed")
-        scan(mode, check_names=[docs]).unwrap()
+        with fileset_cache.scope(FilesetCache()):
+            scan(mode, check_names=[docs], relation_filters=()).unwrap()
         obsolete = {row.check: row for row in read_records() if not row.current}
         assert set(obsolete) == {docs, review}
         mocker.patch.object(time, "time_ns", return_value=time.time_ns() + 2 * 86_400 * 1_000_000_000)
 
-        with workspace.scope(active.replace(checks={docs: active.checks[docs]})):
-            assert scan(mode, check_names=[docs]).unwrap().records_removed == 1
+        with workspace.scope(active.replace(checks={docs: active.checks[docs]})), fileset_cache.scope(FilesetCache()):
+            assert scan(mode, check_names=[docs], relation_filters=()).unwrap().records_removed == 1
         assert [row for row in read_records() if not row.current] == [obsolete[review]]
-        assert scan(mode, check_names=[docs]).unwrap().records_removed == 1
+        with fileset_cache.scope(FilesetCache()):
+            assert scan(mode, check_names=[docs], relation_filters=()).unwrap().records_removed == 1
         assert all(row.current for row in read_records())
 
     def test_leaves_hidden_queue_positions_untouched_until_the_check_returns(self, project: PathInput) -> None:
@@ -402,7 +407,7 @@ class TestScan:
         source = project / "src/a.py"
         source.touch()
         check = CheckName("documentation")
-        scan(ModeName("default"), check_names=[check]).unwrap()
+        scan(ModeName("default"), check_names=[check], relation_filters=()).unwrap()
         (original,) = read_records()
         source.write_text("changed")
         config = Config.model_validate(
@@ -415,8 +420,8 @@ class TestScan:
         )
         validate_declarations(config).unwrap()
 
-        with workspace.scope(construct_workspace(config)):
-            result = scan(ModeName("default")).unwrap()
+        with workspace.scope(construct_workspace(config)), fileset_cache.scope(FilesetCache()):
+            result = scan(ModeName("default"), check_names=(), relation_filters=()).unwrap()
 
         assert result.records_created == 1
         assert result.records_removed == 0
@@ -426,7 +431,8 @@ class TestScan:
         assert hidden.queued_at is not None and latest.queued_at is not None
         assert latest.queued_at > hidden.queued_at
         source.write_bytes(b"")
-        restored = scan(ModeName("default"), check_names=[check]).unwrap()
+        with fileset_cache.scope(FilesetCache()):
+            restored = scan(ModeName("default"), check_names=[check], relation_filters=()).unwrap()
         assert restored.records_removed == restored.records_created == 0
         assert read_records() == [original, latest]
 
@@ -439,10 +445,10 @@ class TestScan:
         source.touch()
         (project / "changes.py").write_text("print('README.md')")
         check = CheckName(name)
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            scan(ModeName("default"), check_names=[check]).unwrap()
-            source.unlink()
-            scan(ModeName("default"), check_names=[check]).unwrap()
+        scan(ModeName("default"), check_names=[check], relation_filters=()).unwrap()
+        source.unlink()
+        with fileset_cache.scope(FilesetCache()):
+            scan(ModeName("default"), check_names=[check], relation_filters=()).unwrap()
         previous, pending = read_records()
         assert not previous.current and pending.current
         seed_completed_result(pending.id, "failed", "details")
@@ -456,16 +462,16 @@ class TestScan:
         )
         validate_declarations(config).unwrap()
 
-        with workspace.scope(construct_workspace(config)):
-            removed = scan(ModeName("default")).unwrap()
+        with workspace.scope(construct_workspace(config)), fileset_cache.scope(FilesetCache()):
+            removed = scan(ModeName("default"), check_names=(), relation_filters=()).unwrap()
 
         assert removed.statuses_by_check == {check: {}}
         assert removed.files_examined == 2
         assert removed.records_created == removed.records_removed == 0
         assert read_records() == [previous, original._replace(current=False)]
 
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            restored = scan(ModeName("default"), check_names=[check]).unwrap()
+        with fileset_cache.scope(FilesetCache()):
+            restored = scan(ModeName("default"), check_names=[check], relation_filters=()).unwrap()
 
         assert restored.statuses_by_check == {check: {"failed": 1}}
         assert restored.records_created == restored.records_removed == 0
@@ -478,13 +484,14 @@ class TestScan:
         source = project / "src/a.py"
         source.touch()
         check = CheckName("documentation")
-        scan(ModeName("default"), check_names=[check]).unwrap()
+        scan(ModeName("default"), check_names=[check], relation_filters=()).unwrap()
         before = read_records()
         source.write_text("changed")
         failure = CheckDatabaseError(path=database_path(), reason="write failed")
         mocker.patch.object(storage, "apply", return_value=Err([failure]))
 
-        result = scan(ModeName("default"), check_names=[check])
+        with fileset_cache.scope(FilesetCache()):
+            result = scan(ModeName("default"), check_names=[check], relation_filters=())
 
         assert result.unwrap_err() == [failure]
         assert read_records() == before
@@ -499,7 +506,9 @@ class TestReconcile:
         third = RelationPair(ProjectPathId("@/rules"), first.target)
         pairs = {review: frozenset({third, second, first}), audit: frozenset({first})}
         observations = ScanObservations(
-            pairs_by_check=pairs, digests={path: None for pair in pairs[review] for path in pair}
+            pairs_by_check=pairs,
+            digests={path: None for pair in pairs[review] for path in pair},
+            ineligible=frozenset(),
         )
 
         result = _reconcile({}, set(), observations, checks=[review, audit], cutoff=RecordCutoff(0)).unwrap()
@@ -515,9 +524,11 @@ class TestReconcile:
             (audit, *first),
         ]
         overlap = ScanObservations(
-            pairs_by_check={review: frozenset({second})}, digests={path: None for path in second}
+            pairs_by_check={review: frozenset({second})},
+            digests={path: None for path in second},
+            ineligible=frozenset(),
         )
-        current = storage.current_records([review, audit]).unwrap()
+        current = storage.current_records([review, audit], paths=None).unwrap()
         scope = {identity for identity in current if identity.target == second.target}
         unchanged = _reconcile(current, scope, overlap, checks=[review, audit], cutoff=RecordCutoff(0)).unwrap()
 
@@ -533,15 +544,18 @@ class TestReconcile:
         original = ScanObservations(
             pairs_by_check={review: frozenset({first, second}), audit: frozenset({reverse})},
             digests={first.source: None, first.target: None, second.target: None},
+            ineligible=frozenset(),
         )
         _reconcile({}, set(), original, checks=[review, audit], cutoff=RecordCutoff(0)).unwrap()
         before = read_records()
         digest = FileDigest(hashlib.sha256(b"").digest())
         observed = ScanObservations(
-            pairs_by_check={review: frozenset({first})}, digests={first.source: digest, first.target: None}
+            pairs_by_check={review: frozenset({first})},
+            digests={first.source: digest, first.target: None},
+            ineligible=frozenset(),
         )
 
-        current = storage.current_records([review, audit]).unwrap()
+        current = storage.current_records([review, audit], paths=None).unwrap()
         scope = {identity for identity in current if identity.target == first.target}
         result = _reconcile(current, scope, observed, checks=[review, audit], cutoff=RecordCutoff(0)).unwrap()
 

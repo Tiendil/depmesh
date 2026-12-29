@@ -58,6 +58,13 @@ class UnknownFileset(EnvironmentError):
     fileset: FilesetName
 
 
+class UnknownFilesetArgument(UnknownFileset):
+    cli_exit_code: ClassVar[ExitCode] = ExitCode.invalid_arguments
+    code: str = "unknown_fileset_argument"
+    message: str = "Unknown fileset `{error.fileset}`."
+    ways_to_fix: list[str] = ["Choose a name listed by `depmesh filesets list`."]
+
+
 class CircularFilesetReference(EnvironmentError):
     code: str = "circular_fileset_reference"
     message: str = "circular fileset reference: {error.cycle}"
@@ -183,3 +190,41 @@ class RequiredPropertyBinding(EnvironmentError):
     ways_to_fix: list[str] = ["Supply a nonempty value for the binding or make the template reference optional."]
     binding: BindingName
     template: pydantic.StrictStr
+
+
+class FilesetCommandStartFailed(EnvironmentError):
+    cli_exit_code: ClassVar[ExitCode] = ExitCode.environment_error
+    code: str = "fileset_command_start_failed"
+    message: str = "could not start the command ({error.reason})"
+    ways_to_fix: list[str] = ["Check the executable path, permissions and arguments from the configuration root."]
+    reason: core_errors.DiagnosticText
+
+
+class FilesetCommandFailed(EnvironmentError):
+    cli_exit_code: ClassVar[ExitCode] = ExitCode.environment_error
+    code: str = "fileset_command_failed"
+    message: str = "command failed with exit code {error.returncode} (stderr {error.stderr!r})"
+    ways_to_fix: list[str] = ["Run the command from the configuration root and fix the reported failure."]
+    returncode: int
+    stderr: core_errors.DiagnosticText
+
+
+class InvalidPathEncoding(EnvironmentError):
+    cli_exit_code: ClassVar[ExitCode] = ExitCode.environment_error
+    code: str = "invalid_path_encoding"
+    message: str = "path on line {error.line} is not valid UTF-8"
+    ways_to_fix: list[str] = ["Encode the path list as UTF-8."]
+    line: int
+
+
+class InvalidSelectedPath(EnvironmentError):
+    cli_exit_code: ClassVar[ExitCode] = ExitCode.environment_error
+    code: str = "invalid_selected_path"
+    message: str = "invalid project path {error.path!r} on line {error.line}"
+    ways_to_fix: list[str] = [
+        "Supply one nonempty path per line, relative to the configuration root or starting with `@/`.",
+        "Keep paths inside the configuration root. Omit a trailing `/` except for `@/`.",
+        "Use LF or CRLF line endings and omit NUL bytes.",
+    ]
+    line: int
+    path: core_errors.DiagnosticText

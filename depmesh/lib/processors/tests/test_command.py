@@ -32,10 +32,21 @@ class TestConfig:
         assert processor.max_batch_size is None
         assert processor.timeout is None
 
-    def test_model_validate__accepts_a_positive_batch_timeout(self) -> None:
-        processor = Config.model_validate({**COMMAND, "timeout": "1m0.5s"})
+    @pytest.mark.parametrize(
+        ("timeout", "expected"), [("1m0.5s", timedelta(seconds=60.5)), ("24d", timedelta(days=24))]
+    )
+    def test_model_validate__accepts_batch_timeouts_up_to_24_days(self, timeout: str, expected: timedelta) -> None:
+        processor = Config.model_validate({**COMMAND, "timeout": timeout})
 
-        assert processor.timeout == timedelta(seconds=60.5)
+        assert processor.timeout == expected
+
+    def test_model_validate__rejects_timeouts_above_24_days(self) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            Config.model_validate({**COMMAND, "timeout": "24d1us"})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("timeout",)
+        assert "24 days" in error["msg"]
 
     @pytest.mark.parametrize("value", ["", "0s", "-1s", "1ns", "1", 1, True])
     def test_model_validate__rejects_invalid_timeouts(self, value: object) -> None:
@@ -68,7 +79,7 @@ class TestCommandDecision:
 
 @pytest.mark.usefixtures("workspace_scope")
 class TestRun:
-    @pytest.mark.parametrize("timeout", [None, timedelta(days=30)], ids=["unbounded", "beyond-poll-limit"])
+    @pytest.mark.parametrize("timeout", [None, timedelta(days=24)], ids=["unbounded", "maximum"])
     def test_sends_stored_states_and_reports_in_batch_order_and_accepts_reversed_decisions(
         self, project: PathInput, timeout: timedelta | None
     ) -> None:

@@ -1,12 +1,9 @@
-import subprocess  # noqa: S404
 import sys
-from datetime import timedelta
 
 import pytest
-from pytest_mock import MockerFixture
 
 from depmesh.checks.entities import ProcessorName
-from depmesh.lib.processors.execution import _communicate, execute, unique_fields
+from depmesh.lib.processors.execution import execute, unique_fields
 from depmesh.lib.processors.tests.make import review_batch
 from depmesh.processing.errors import ProcessorFailed, ProcessorStartFailed
 from depmesh.workspace.tests.fixtures import project, workspace_scope
@@ -26,12 +23,13 @@ class TestExecute:
 
         assert output.unwrap() == b"\xff\n"
 
-    @pytest.mark.parametrize("program", ["./missing", "invalid\x00path"])
-    def test_reports_start_failure(self, program: str) -> None:
+    @pytest.mark.parametrize(("program", "cause"), [("./missing", FileNotFoundError), ("invalid\x00path", ValueError)])
+    def test_reports_start_failure(self, program: str, cause: type[Exception]) -> None:
         (error,) = execute(NAME, BATCH[0], (program,), b"", None).unwrap_err()
 
         assert isinstance(error, ProcessorStartFailed)
         assert (error.check, error.processor, error.record_id) == ("review", "assess", 7)
+        assert isinstance(error.cause, cause)
         assert error.reason
 
     def test_nonzero_exit_precedes_response_errors_and_reports_stderr(self) -> None:
@@ -42,16 +40,6 @@ class TestExecute:
         assert isinstance(error, ProcessorFailed)
         assert (error.check, error.processor, error.record_id) == ("review", "assess", 7)
         assert (error.returncode, error.stderr) == (7, "échec")
-
-
-class TestCommunicate:
-    def test_continues_waiting_without_resending_the_request(self, mocker: MockerFixture) -> None:
-        mocker.patch("depmesh.lib.processors.execution._MAX_WAIT_SECONDS", 2)
-        process = mocker.Mock(spec=subprocess.Popen)
-        process.communicate.side_effect = [subprocess.TimeoutExpired("tool", 2), (b"output", b"diagnostic")]
-
-        assert _communicate(process, b"request", timedelta(seconds=3)) == (b"output", b"diagnostic")
-        assert process.communicate.call_args_list == [mocker.call(b"request", timeout=2), mocker.call(None, timeout=1)]
 
 
 class TestUniqueFields:

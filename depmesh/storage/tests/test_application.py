@@ -36,10 +36,10 @@ class TestStorage:
         with ThreadPoolExecutor(max_workers=1) as pool:
             with storage.scope(state), record_context.scope(CheckContext("test")), closing(state):
                 assert not cache.root.exists()
-                assert current_records([CheckName("review")]).unwrap() == {}
+                assert current_records([CheckName("review")], paths=None).unwrap() == {}
                 assert database_path().is_file()
                 assert pool.submit(other.clean_project, project).result().is_err(errors.LockTimeout)
-                assert known_pairs(CheckName("review")).unwrap() == frozenset()
+                assert known_pairs(CheckName("review"), paths=None).unwrap() == frozenset()
 
             assert pool.submit(other.clean_project, project).result().unwrap()
         assert not database_path().exists()

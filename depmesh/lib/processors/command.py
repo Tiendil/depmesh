@@ -10,12 +10,12 @@ from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
 from depmesh.checks.entities import (
     CheckReport,
-    CommandArguments,
-    PositiveDuration,
     ProcessorConfig,
     ProcessorName,
+    ProcessorTimeout,
     RecordDetails,
 )
+from depmesh.core.commands import CommandArguments
 from depmesh.lib.processors.execution import execute, unique_fields
 from depmesh.processing.entities import ProcessorDecision
 from depmesh.processing.errors import InvalidProcessorResponse
@@ -24,7 +24,7 @@ from depmesh.workspace import workspace
 
 class Config(ProcessorConfig):
     command: CommandArguments
-    timeout: PositiveDuration | None = None
+    timeout: ProcessorTimeout | None = None
 
 
 class CommandDecision(ProcessorDecision):

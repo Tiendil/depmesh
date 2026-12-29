@@ -24,6 +24,7 @@ Help MUST use plain text.
 Framework parsing MAY use ordinary non-JSON stderr diagnostics even under automation.
 
 For a fixed configuration, filesystem state and initial cache contents, the same arguments, working directory, and invocation environment MUST produce the same payloads and order.
+The invocation environment includes the results of any fileset commands and Git queries.
 For [result age](./check_records.md#result-age) filters and [retention](./check_records.md#retention-of-obsolete-pending-records), the invocation environment includes the reference time.
 For `checks process`, the invocation environment includes processor responses and the timing of batch dispatches and completions.
 Completion order can change which batches start before a stop or a work limit.
@@ -39,6 +40,7 @@ Each command MUST have a single accepted name.
 - `dependencies [OPTIONS] ARTIFACT...` — Query one or more artifacts.
 - `relations` — List both directions of each configured relation.
 - `filesets list` — List fileset names and their property definitions.
+- `filesets members NAME` — List one fileset's members, states and resolved properties.
 - `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
 - `checks scan --context TEXT [--mode NAME] [--check NAME]... [--relation ID]...` — Reconcile selected pairs with cached check records.
 - `checks process --context TEXT [OPTIONS] [ARTIFACT]...` — Advance current records through configured processors within explicit work bounds.
@@ -244,12 +246,25 @@ A fileset with no property declarations MUST use an empty array.
 {"content":null,"fileset":"backend_modules","id":"<id-1>","properties":["kind=module_artifacts","module={module}"],"type":"fileset"}
 ```
 
+### List members
+
+`filesets members NAME` MUST discover the [members](./config.md#file-existence) of one declared fileset and resolve their properties.
+It MUST evaluate only that fileset and the definitions it needs.
+An undeclared name MUST fail as an argument error.
+An empty fileset MUST produce no cells.
+Each member MUST appear once, sorted by normalized path.
+
+Human and LLM output MUST use one `fileset_members` Markdown cell identifying the fileset.
+Each line MUST show the path with a ` (missing)` suffix for absent files, then any resolved properties in name order.
+Automation MUST emit one `fileset_member` record per path with `fileset`, `artifact`, `state`, a `properties` object, `id` and null `content`.
+
 ### Inspect memberships
 
 `filesets inspect ARTIFACT...` MUST receive one or more artifact identifiers and use the same path normalization as `dependencies`.
 It MUST evaluate the filesets for each distinct normalized identity, including missing paths.
 It MUST report each membership with its own resolved property map, including empty maps.
 Membership evaluation MUST use the fileset definitions independently of relation rules.
+This can run every configured [fileset source](./config.md#source-execution).
 
 Each distinct normalized identity with at least one membership MUST produce one cell of kind and type `fileset_memberships`.
 Cells MUST be sorted by normalized artifact identity and carry `artifact` and `state` metadata.
@@ -266,7 +281,7 @@ Each entry in `memberships` MUST be that fileset's resolved property map, includ
 ### Check context
 
 Every `checks` subcommand MUST require exactly one `--context TEXT` and restrict its work to that [check context](./check_records.md#check-contexts).
-The command MUST reject a missing, repeated or empty value as an argument error before reading standard input, starting a selector or accessing records.
+The command MUST reject a missing, repeated or empty value as an argument error before reading standard input, evaluating a fileset or accessing records.
 The value MUST be passed through unchanged.
 It requires no declaration in the configuration.
 
@@ -348,8 +363,8 @@ The caller MUST supply the selection in one of the following forms.
   For `checks mark`, these paths MUST follow the new status.
 - `--directory PATH` selects descendants of a project directory.
   The command MUST use the same path rules as for artifacts except that it MUST also accept trailing directory separators.
-- `--selector NAME` requests a declared [file selector](./config.md#file-selectors).
-- `--files-from -` reads standard input once in the [file selector output format](./config.md#file-selector-output), including its rules for relative paths and diagnostics.
+- `--fileset NAME` selects the discovered paths of a declared [fileset](./config.md#filesets).
+- `--files-from -` reads standard input once in the [command output format](./config.md#command-output), including its rules for relative paths and diagnostics.
   An input read failure or invalid stream MUST be an environment error.
 
 A direct selection with its policy MUST satisfy the filter requirement for marking or deleting records.
@@ -357,8 +372,8 @@ The command MUST reject a direct selection together with `--mode`.
 Marking and deletion MUST also reject a direct selection with `--all`.
 It MUST reject repeated or conflicting direct selection options, a missing or repeated policy, and `--match` without a direct selection.
 The command MUST report these invalid combinations as argument errors.
-Unknown policies, undeclared selectors including `all`, and values other than `-` for `--files-from` MUST also be argument errors.
-The command MUST reject conflicting input sources before reading standard input or starting a selector.
+Unknown policies, undeclared filesets, and values other than `-` for `--files-from` MUST also be argument errors.
+The command MUST reject conflicting input sources before reading standard input or evaluating a fileset.
 
 ### Process check records
 
@@ -370,7 +385,7 @@ The command MUST accept repeatable `--stop-on STATUS` options and match any supp
 A stopping status alone MUST NOT count as a work bound.
 
 The command MUST accept `--jobs N` to run up to N batches concurrently across the selection.
-It MUST default to one and reject nonpositive or noninteger values as argument errors before reading standard input, starting selectors or accessing records.
+It MUST default to one and reject nonpositive or noninteger values as argument errors before reading standard input, evaluating filesets or accessing records.
 `--jobs` MUST work with any valid choice of bounds, including `--all`.
 It MUST NOT satisfy the work bound requirement.
 
@@ -386,7 +401,7 @@ The caller MUST supply one or more of the following [work bounds](./processing.m
 
 `--all` MUST allow unbounded work within the requested selection, including with `--mode` or a direct selection.
 It MUST preserve stopping statuses.
-The command MUST reject missing, conflicting or invalid bounds as argument errors before reading standard input, starting selectors or accessing records.
+The command MUST reject missing, conflicting or invalid bounds as argument errors before reading standard input, evaluating filesets or accessing records.
 
 On success every protocol MUST emit one cell of kind and type `check_process`, even when no work ran.
 Human and LLM output MUST show the outcome, work counts and any returned record IDs in a Markdown cell.
@@ -466,7 +481,7 @@ Both options MUST accept the same record fields for current and obsolete records
 
 Each option MUST take one comma-separated list of distinct, case-sensitive names.
 The command MUST ignore surrounding whitespace on each name.
-It MUST reject repeated options, empty names and unknown or duplicate names within a list as argument errors before reading standard input or starting a selector.
+It MUST reject repeated options, empty names and unknown or duplicate names within a list as argument errors before reading standard input or evaluating a fileset.
 The protocol fields `id`, `type` and `content` MUST NOT be accepted in either list.
 Omitting `--order-by` MUST preserve the default processing order.
 Omitting `--fields` MUST return full records.
@@ -519,7 +534,7 @@ Without `--if-current`, the command MUST reject ineligible IDs, including attemp
 
 The mark-only flag `--if-current` MUST restrict the update to matching current records in the selected context.
 The command MUST skip all other IDs, including obsolete pending records, without failing the batch.
-It MUST reject `--if-current` without at least one `--record` as an argument error before reading standard input or starting a selector.
+It MUST reject `--if-current` without at least one `--record` as an argument error before reading standard input or evaluating a fileset.
 The flag MUST NOT imply a status filter or trigger a scan.
 
 The positional `STATUS` MUST be a nonempty new status.
@@ -571,7 +586,7 @@ Its `records_removed` field MUST count the records deleted, including zero when 
 ## Context Command
 
 Both commands MUST use [project discovery](./config.md#configuration-file-discovery) and the [selected cache](#--cache-dir-directory) for [context management](./check_records.md#managing-contexts).
-They MUST NOT load the configuration or run file selectors.
+They MUST NOT load the configuration or evaluate filesets.
 
 ### List contexts
 
@@ -638,7 +653,7 @@ The command MUST report the installed version of distribution `depmesh` under th
 
 Commands MUST follow the Command error handling and Exit statuses contracts in `specs/behavior/cli.md` in `llm-tool-cli`.
 Configuration diagnostics MUST propagate unchanged.
-For invalid [processor definitions](./config.md#processor-definitions) or [automatic transitions](./config.md#automatic-transitions), the command MUST report the configuration failure before running selectors or accessing records.
+For invalid [processor definitions](./config.md#processor-definitions) or [automatic transitions](./config.md#automatic-transitions), the command MUST report the configuration failure before evaluating filesets or accessing records.
 After schema validation, each distinct kind of declaration error MUST have its own code.
 The CLI MUST emit one error cell per reported declaration error in validation order, preserving its context, scope and corrective guidance.
 Protocol-option parsing MUST retain the distinct diagnostics and fallback protocol required by the shared contract.

@@ -43,6 +43,8 @@ The configuration skill illustrates two ways to connect files.
 
 Use a property when a shared value determines which files form a pair. Ask the developer to approve new property names or changes to their meaning.
 
+If only changed targets need assessment, keep the full relation and use a Git fileset to filter processing. Using that fileset in the rule itself would make the relationships change with the diff.
+
 ## Describe Both Directions
 
 Name each direction and describe the files it returns. Call the queried file an “artifact” by default. If the description calls the results “artifacts,” name the queried file's role.
@@ -54,12 +56,13 @@ The starter illustrates this with two descriptions.
 
 ## Check the Configuration
 
-For each relation, pick a representative pair and list the results you expect in each direction. Check the descriptions, fileset memberships, and query results using your project's IDs and paths.
+For each relation, pick a representative pair and list the results you expect in each direction. Check the descriptions, fileset memberships, and query results using your project's IDs and paths. Review any fileset commands before running them. `filesets inspect` can run every configured fileset command.
 
 In the configuration skill's test example, `tested_by` should return the matching test and `tests` should return its module.
 
 ```bash
 depmesh -p llm relations
+depmesh -p llm filesets members production
 depmesh -p llm filesets inspect @/src/app.py @/src/tests/test_app.py
 depmesh -p llm dependencies -r tested_by @/src/app.py
 depmesh -p llm dependencies -r tests @/src/tests/test_app.py

@@ -9,7 +9,7 @@ from typing import assert_never
 from llm_tool_cli.core.errors import EnvironmentErrors
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
-from depmesh.check_records import apply_decisions, processing_frontier
+from depmesh.check_records import apply_decisions, processing_frontier, resolve_record_selection
 from depmesh.check_records.entities import FrontierAction
 from depmesh.checks import BUILTIN_PROCESSORS, processor_module_name
 from depmesh.checks.entities import (
@@ -41,12 +41,15 @@ type _ActiveBatches = dict[Future[Result[BatchDecisions]], tuple[ProcessorConfig
 def process(
     *,
     limits: ProcessingLimits,
-    selection: RecordSelection | None = None,
-    check_names: Sequence[CheckName] = (),
-    relation_filters: Sequence[RelationId] = (),
-    stop_on: Set[CheckStatus] = frozenset(),
+    selection: RecordSelection | None,
+    check_names: Sequence[CheckName],
+    relation_filters: Sequence[RelationId],
+    stop_on: Set[CheckStatus],
 ) -> Result[ProcessingResult]:
     """Keep record selection, work limits and commits on the coordinating thread."""
+    resolved = resolve_record_selection(
+        selection=selection, check_names=check_names, relation_filters=relation_filters
+    ).unwrap()
     admitted: set[RecordId] = set()
     initial_ids: set[RecordId] | None = None
     deadline: float | None = None
@@ -54,9 +57,7 @@ def process(
     active: _ActiveBatches = {}
     with ThreadPoolExecutor(max_workers=limits.jobs) as pool:
         while True:
-            listing = processing_frontier(
-                selection=selection, check_names=check_names, relation_filters=relation_filters, stop_on=stop_on
-            )
+            listing = processing_frontier(selection=resolved, stop_on=stop_on)
             if listing.is_err():
                 drained = _finish_batches(active, drain=True)
                 return Err([*(drained.err() or []), *listing.unwrap_err()])

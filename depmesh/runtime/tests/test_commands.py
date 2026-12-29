@@ -1,6 +1,8 @@
 import time
+from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
+from typing import TypedDict
 
 import pytest
 from llm_tool_cli.cli.errors import InvalidArguments
@@ -15,7 +17,6 @@ from pytest_mock import MockerFixture
 from depmesh.check_records import mark_records, scan
 from depmesh.check_records.entities import FileCount, ScanResult
 from depmesh.check_records.tests.helpers import queue
-from depmesh.checks import FileSelectorCache, file_selector_cache
 from depmesh.checks.entities import (
     PENDING,
     CheckFileSelection,
@@ -31,11 +32,18 @@ from depmesh.checks.entities import (
     RecordId,
     RecordLimit,
     RecordQueryScope,
+    RecordSelection,
 )
 from depmesh.checks.errors import MissingCheckMode
 from depmesh.discovery.errors import UnknownRelationFilter
-from depmesh.domain.entities import ArtifactId, Dependency, FileState, RelationId
-from depmesh.filesets import FilesetDefinition, GlobSelection, PropertyTemplate
+from depmesh.domain.entities import ArtifactId, Dependency, FilesetName, FileState, RelationId
+from depmesh.filesets import (
+    FilesetCache,
+    GlobSelection,
+    Selection,
+    fileset_cache,
+)
+from depmesh.filesets.errors import FilesetCommandFailed, UnknownFilesetArgument
 from depmesh.processing.entities import JobCount, ProcessingLimits, ProcessingOutcome
 from depmesh.protocol.cells import (
     CheckProcessCell,
@@ -44,7 +52,7 @@ from depmesh.protocol.cells import (
     CheckSummaryCell,
     ContextCell,
     DependenciesCell,
-    FilesetCell,
+    FilesetMembersCell,
     FilesetMembershipsCell,
 )
 from depmesh.runtime import commands
@@ -83,7 +91,9 @@ class TestNormalizeInputArtifacts:
             ArtifactId("b.py"),
         ]
 
-        assert commands.normalize_input_artifacts(artifacts, root, cwd=cwd).unwrap() == [
+        assert commands.normalize_input_artifacts(
+            artifacts, root, cwd=cwd, allow_trailing_separator=False
+        ).unwrap() == [
             ProjectPathId("@/src/a.py"),
             ProjectPathId("@/src/b.py"),
         ]
@@ -92,34 +102,43 @@ class TestNormalizeInputArtifacts:
     def test_rejects_empty_path_with_shared_diagnostic(self, root: ProjectRootPath, base: str | None) -> None:
         cwd = None if base is None else PathInput(root / base)
 
-        result = commands.normalize_input_artifacts([ArtifactId("")], root, cwd=cwd)
+        result = commands.normalize_input_artifacts([ArtifactId("")], root, cwd=cwd, allow_trailing_separator=False)
 
         assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path="").format_message())]
 
     def test_dot_identifies_explicit_non_root_base(self, root: ProjectRootPath) -> None:
-        result = commands.normalize_input_artifacts([ArtifactId(".")], root, cwd=PathInput(root / "nested"))
+        result = commands.normalize_input_artifacts(
+            [ArtifactId(".")],
+            root,
+            cwd=PathInput(root / "nested"),
+            allow_trailing_separator=False,
+        )
 
         assert result.unwrap() == [ProjectPathId("@/nested")]
 
-    def test_file_paths_reject_trailing_separators_by_default(self, root: ProjectRootPath) -> None:
-        result = commands.normalize_input_artifacts([ArtifactId("@/src//")], root)
+    def test_file_paths_reject_trailing_separators(self, root: ProjectRootPath) -> None:
+        result = commands.normalize_input_artifacts(
+            [ArtifactId("@/src//")], root, cwd=None, allow_trailing_separator=False
+        )
 
         assert result.is_err(InvalidArguments)
 
     def test_directory_paths_accept_trailing_separators(self, root: ProjectRootPath) -> None:
-        result = commands.normalize_input_artifacts([ArtifactId("@/src//")], root, allow_trailing_separator=True)
+        result = commands.normalize_input_artifacts(
+            [ArtifactId("@/src//")], root, cwd=None, allow_trailing_separator=True
+        )
 
         assert result.unwrap() == [ProjectPathId("@/src")]
 
     def test_directory_error_preserves_trailing_separators(self, root: ProjectRootPath) -> None:
         invalid = ArtifactId("@/../")
 
-        result = commands.normalize_input_artifacts([invalid], root, allow_trailing_separator=True)
+        result = commands.normalize_input_artifacts([invalid], root, cwd=None, allow_trailing_separator=True)
 
         assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path=invalid).format_message())]
 
     def test_empty_input(self, root: ProjectRootPath) -> None:
-        assert commands.normalize_input_artifacts([], root).unwrap() == []
+        assert commands.normalize_input_artifacts([], root, cwd=None, allow_trailing_separator=False).unwrap() == []
 
 
 @pytest.mark.usefixtures("workspace_scope")
@@ -154,8 +173,7 @@ class TestScanChecks:
         (project / "src/a.py").touch()
         (project / "changes.py").write_text("print('src/a.py')")
 
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            commands.scan_checks(ModeName("default")).unwrap()
+        commands.scan_checks(ModeName("default"), check_names=(), relation_filters=()).unwrap()
 
         (cell,) = collected_output.cells
         assert isinstance(cell, CheckScanCell)
@@ -188,7 +206,7 @@ class TestScanChecks:
         )
         mocker.patch.object(commands, "scan", return_value=Ok(result))
 
-        commands.scan_checks(ModeName("default"), check_names=[check]).unwrap()
+        commands.scan_checks(ModeName("default"), check_names=[check], relation_filters=()).unwrap()
 
         (cell,) = collected_output.cells
         assert isinstance(cell, CheckScanCell)
@@ -206,7 +224,7 @@ class TestScanChecks:
     def test_mode_failure_suppresses_summary(self, collected_output: CollectingEmitter) -> None:
         check, mode = CheckName("review"), ModeName("feature")
 
-        result = commands.scan_checks(mode, check_names=[check])
+        result = commands.scan_checks(mode, check_names=[check], relation_filters=())
 
         assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
         assert collected_output.cells == []
@@ -216,7 +234,9 @@ class TestScanChecks:
     ) -> None:
         (project / "src").symlink_to(project / "tests")
 
-        result = commands.scan_checks(ModeName("default"), check_names=[CheckName("documentation")])
+        result = commands.scan_checks(
+            ModeName("default"), check_names=[CheckName("documentation")], relation_filters=()
+        )
 
         assert result.is_err(InvalidProjectPath)
         assert collected_output.cells == []
@@ -257,7 +277,13 @@ class TestProcessChecks:
             at_most=RecordLimit(1), max_dispatches=None, frontier=False, jobs=JobCount(1), launch_window=None
         )
 
-        result = commands.process_checks(limits=limits, selection=mode, check_names=[check])
+        result = commands.process_checks(
+            limits=limits,
+            selection=mode,
+            check_names=[check],
+            relation_filters=(),
+            stop_on=frozenset(),
+        )
 
         assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
         assert not collected_output.cells
@@ -284,35 +310,66 @@ class TestOrderedStatusCounts:
         ]
 
 
+class CommandFilters(TypedDict):
+    selection: RecordSelection | None
+    check_names: Sequence[CheckName]
+    relation_filters: Sequence[RelationId]
+    sources: Sequence[ArtifactId]
+    targets: Sequence[ArtifactId]
+    statuses: Sequence[CheckStatus]
+    record_ids: Sequence[RecordId]
+    older_than: timedelta | None
+
+
+@pytest.fixture
+def command_filters() -> CommandFilters:
+    return CommandFilters(
+        selection=None,
+        check_names=(),
+        relation_filters=(),
+        sources=(),
+        targets=(),
+        statuses=(),
+        record_ids=(),
+        older_than=None,
+    )
+
+
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestSummarizeChecks:
     def test_normalizes_both_endpoints_and_submits_one_summary(
-        self, project: PathInput, collected_output: CollectingEmitter
+        self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         queue(("coverage", "@/src/a.py", "@/tests/a.py"), ("coverage", "@/src/a.py", "@/tests/b.py"))
 
-        commands.summarize_checks(
-            cwd=PathInput(project / "tests"),
-            relation_filters=[RelationId("tested_by")],
-            sources=[ArtifactId("../src/a.py")],
-            targets=[ArtifactId("./a.py"), ArtifactId("@/tests/a.py")],
-        ).unwrap()
+        command_filters["relation_filters"] = [RelationId("tested_by")]
+        command_filters["sources"] = [ArtifactId("../src/a.py")]
+        command_filters["targets"] = [ArtifactId("./a.py"), ArtifactId("@/tests/a.py")]
+
+        commands.summarize_checks(cwd=PathInput(project / "tests"), **command_filters).unwrap()
 
         (cell,) = collected_output.cells
         assert isinstance(cell, CheckSummaryCell)
         assert cell.statuses_by_check == {"coverage": {PENDING: 1}}
 
-    def test_invalid_path_suppresses_summary(self, project: PathInput, collected_output: CollectingEmitter) -> None:
-        result = commands.summarize_checks(cwd=project, sources=[ArtifactId("@/../outside")])
+    def test_invalid_path_suppresses_summary(
+        self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
+    ) -> None:
+        command_filters["sources"] = [ArtifactId("@/../outside")]
+
+        result = commands.summarize_checks(cwd=project, **command_filters)
 
         assert result.is_err(InvalidArguments)
         assert not collected_output.cells
 
     def test_selection_failure_suppresses_summary(
-        self, project: PathInput, collected_output: CollectingEmitter
+        self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         mode, check = ModeName("feature"), CheckName("review")
-        result = commands.summarize_checks(cwd=project, selection=mode, check_names=[check])
+        command_filters["selection"] = mode
+        command_filters["check_names"] = [check]
+
+        result = commands.summarize_checks(cwd=project, **command_filters)
 
         assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
         assert not collected_output.cells
@@ -321,7 +378,7 @@ class TestSummarizeChecks:
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestQueryChecks:
     def test_passes_selected_fields_independently_of_order_and_limit(
-        self, project: PathInput, collected_output: CollectingEmitter
+        self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         first, selected = queue(("coverage", "@/a", "@/z"), ("review", "@/b", "@/doc"))
         seed_completed_result(first.id, "passed", None)
@@ -329,7 +386,12 @@ class TestQueryChecks:
         fields = (RecordField.relation, RecordField.source)
 
         commands.query_checks(
-            cwd=project, fields=fields, order_by=(RecordField.target,), limit=RecordLimit(1)
+            cwd=project,
+            scope=RecordQueryScope.current,
+            fields=fields,
+            order_by=(RecordField.target,),
+            limit=RecordLimit(1),
+            **command_filters,
         ).unwrap()
 
         (cell,) = collected_output.cells
@@ -342,19 +404,35 @@ class TestQueryChecks:
         assert cell.checks[record.check].relation.id == "docs"
 
     def test_emits_the_retained_version_with_active_check_context(
-        self, project: PathInput, collected_output: CollectingEmitter
+        self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         (project / "src").mkdir()
         source = project / "src/a.py"
         source.touch()
         checks = [CheckName("documentation")]
-        scan(ModeName("default"), check_names=checks).unwrap()
+        scan(ModeName("default"), check_names=checks, relation_filters=()).unwrap()
         (original,) = read_records()
-        mark_records(CheckStatus("failed"), report=CheckReport("details")).unwrap()
+        mark_records(
+            CheckStatus("failed"),
+            report=CheckReport("details"),
+            if_current=False,
+            selection=None,
+            check_names=(),
+            relation_filters=(),
+            filters=RecordFilters(),
+        ).unwrap()
         source.write_text("changed")
-        scan(ModeName("default"), check_names=checks).unwrap()
+        with fileset_cache.scope(FilesetCache()):
+            scan(ModeName("default"), check_names=checks, relation_filters=()).unwrap()
 
-        commands.query_checks(cwd=project, scope=RecordQueryScope.obsolete).unwrap()
+        commands.query_checks(
+            cwd=project,
+            scope=RecordQueryScope.obsolete,
+            fields=None,
+            order_by=None,
+            limit=None,
+            **command_filters,
+        ).unwrap()
 
         (cell,) = collected_output.cells
         assert isinstance(cell, CheckRecordsCell)
@@ -363,12 +441,19 @@ class TestQueryChecks:
         assert cell.checks[record.check].relation.id == "docs"
 
     def test_frontier_uses_check_direction_and_emits_only_ready_record_context(
-        self, project: PathInput, collected_output: CollectingEmitter
+        self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         _, ready = queue(("review", "@/a", "@/b"), ("review", "@/b", "@/c"))
 
+        command_filters["relation_filters"] = [RelationId("docs")]
+
         commands.query_checks(
-            cwd=project, relation_filters=[RelationId("docs")], scope=RecordQueryScope.frontier
+            cwd=project,
+            scope=RecordQueryScope.frontier,
+            fields=None,
+            order_by=None,
+            limit=None,
+            **command_filters,
         ).unwrap()
 
         (cell,) = collected_output.cells
@@ -378,26 +463,31 @@ class TestQueryChecks:
         assert cell.checks[record.check].relation.id == "docs"
 
     def test_normalizes_endpoint_filters_and_emits_matching_records_in_order(
-        self, project: PathInput, collected_output: CollectingEmitter
+        self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         source = project / "src"
         source.mkdir()
         (source / "a.py").touch()
         (project / "changes.py").write_text("print('src/a.py')")
         check = CheckName("coverage")
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            scan(ModeName("default"), check_names=[check]).unwrap()
+        with fileset_cache.scope(FilesetCache()):
+            scan(ModeName("default"), check_names=[check], relation_filters=()).unwrap()
         first, second = read_records()
+
+        command_filters["check_names"] = [check]
+        command_filters["relation_filters"] = [RelationId("tested_by")]
+        command_filters["sources"] = [ArtifactId("a.py"), ArtifactId("@/src/./a.py")]
+        command_filters["targets"] = [ArtifactId("../tests/shared.py")]
+        command_filters["statuses"] = [PENDING]
+        command_filters["record_ids"] = [RecordId(second.id), RecordId(first.id)]
 
         commands.query_checks(
             cwd=PathInput(source),
-            check_names=[check],
-            relation_filters=[RelationId("tested_by")],
-            sources=[ArtifactId("a.py"), ArtifactId("@/src/./a.py")],
-            targets=[ArtifactId("../tests/shared.py")],
-            statuses=[PENDING],
-            record_ids=[RecordId(second.id), RecordId(first.id)],
+            scope=RecordQueryScope.current,
+            fields=None,
+            order_by=None,
             limit=RecordLimit(1),
+            **command_filters,
         ).unwrap()
 
         (cell,) = collected_output.cells
@@ -411,15 +501,22 @@ class TestQueryChecks:
         assert cell.checks[check].description is None
 
     def test_submits_one_ordered_result_with_canonical_relations(
-        self, project: PathInput, collected_output: CollectingEmitter
+        self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         (project / "src").mkdir()
         (project / "src/a.py").touch()
         (project / "changes.py").write_text("print('src/a.py')\nprint('README.md')")
-        with file_selector_cache.scope(FileSelectorCache(workspace.get().file_selectors)):
-            scan(ModeName("default")).unwrap()
+        with fileset_cache.scope(FilesetCache()):
+            scan(ModeName("default"), check_names=(), relation_filters=()).unwrap()
 
-        commands.query_checks(cwd=project).unwrap()
+        commands.query_checks(
+            cwd=project,
+            scope=RecordQueryScope.current,
+            fields=None,
+            order_by=None,
+            limit=None,
+            **command_filters,
+        ).unwrap()
 
         (cell,) = collected_output.cells
         assert isinstance(cell, CheckRecordsCell)
@@ -437,9 +534,15 @@ class TestQueryChecks:
 
     @pytest.mark.parametrize("scope", list(RecordQueryScope))
     def test_no_matches_submit_an_empty_result(
-        self, project: PathInput, collected_output: CollectingEmitter, scope: RecordQueryScope
+        self,
+        project: PathInput,
+        collected_output: CollectingEmitter,
+        scope: RecordQueryScope,
+        command_filters: CommandFilters,
     ) -> None:
-        commands.query_checks(cwd=project, scope=scope).unwrap()
+        commands.query_checks(
+            cwd=project, scope=scope, fields=None, order_by=None, limit=None, **command_filters
+        ).unwrap()
 
         (cell,) = collected_output.cells
         assert isinstance(cell, CheckRecordsCell)
@@ -447,23 +550,39 @@ class TestQueryChecks:
         assert cell.checks == {}
 
     def test_propagates_selection_failure_without_emitting_cells(
-        self, project: PathInput, collected_output: CollectingEmitter
+        self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         mode, check = ModeName("feature"), CheckName("review")
-        result = commands.query_checks(cwd=project, selection=mode, check_names=[check])
+        command_filters["selection"] = mode
+        command_filters["check_names"] = [check]
+
+        result = commands.query_checks(
+            cwd=project,
+            scope=RecordQueryScope.current,
+            fields=None,
+            order_by=None,
+            limit=None,
+            **command_filters,
+        )
 
         assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
         assert collected_output.cells == []
 
     @pytest.mark.parametrize("endpoint", ["source", "target"])
     def test_rejects_invalid_endpoints_without_emitting_cells(
-        self, endpoint: str, project: PathInput, collected_output: CollectingEmitter
+        self, endpoint: str, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         invalid = ArtifactId("@/../outside")
+        command_filters["sources"] = [invalid] if endpoint == "source" else []
+        command_filters["targets"] = [invalid] if endpoint == "target" else []
+
         result = commands.query_checks(
             cwd=project,
-            sources=[invalid] if endpoint == "source" else [],
-            targets=[invalid] if endpoint == "target" else [],
+            scope=RecordQueryScope.current,
+            fields=None,
+            order_by=None,
+            limit=None,
+            **command_filters,
         )
 
         assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path=invalid).format_message())]
@@ -591,24 +710,27 @@ class TestNormalizeRecordFilters:
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestMarkChecks:
     def test_marks_normalized_matches_and_emits_the_committed_count(
-        self, project: PathInput, collected_output: CollectingEmitter
+        self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         source = project / "src"
         source.mkdir()
         (source / "a.py").touch()
         (source / "b.py").touch()
         check = CheckName("documentation")
-        scan(ModeName("default"), check_names=[check]).unwrap()
+        scan(ModeName("default"), check_names=[check], relation_filters=()).unwrap()
+
+        command_filters["check_names"] = [check]
+        command_filters["relation_filters"] = [RelationId("docs_for")]
+        command_filters["sources"] = [ArtifactId("b.py")]
+        command_filters["targets"] = [ArtifactId("../README.md")]
+        command_filters["statuses"] = [PENDING]
 
         commands.mark_checks(
             CheckStatus("failed"),
             cwd=PathInput(source),
             report=CheckReport("details"),
-            check_names=[check],
-            relation_filters=[RelationId("docs_for")],
-            sources=[ArtifactId("b.py")],
-            targets=[ArtifactId("../README.md")],
-            statuses=[PENDING],
+            if_current=False,
+            **command_filters,
         ).unwrap()
 
         (cell,) = collected_output.cells
@@ -620,26 +742,38 @@ class TestMarkChecks:
 
     @pytest.mark.parametrize("if_current", [False, True])
     def test_no_matches_emit_a_zero_count(
-        self, project: PathInput, collected_output: CollectingEmitter, if_current: bool
+        self,
+        project: PathInput,
+        collected_output: CollectingEmitter,
+        if_current: bool,
+        command_filters: CommandFilters,
     ) -> None:
-        record_ids = [RecordId(17)] if if_current else []
-        commands.mark_checks(PENDING, cwd=project, if_current=if_current, record_ids=record_ids).unwrap()
+        command_filters["record_ids"] = [RecordId(17)] if if_current else []
+
+        commands.mark_checks(PENDING, cwd=project, report=None, if_current=if_current, **command_filters).unwrap()
 
         (cell,) = collected_output.cells
         assert cell.model_dump()["meta"] == {"type": "check_mark", "records_changed": 0}
 
-    def test_invalid_filter_suppresses_summary(self, project: PathInput, collected_output: CollectingEmitter) -> None:
+    def test_invalid_filter_suppresses_summary(
+        self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
+    ) -> None:
         invalid = ArtifactId("@/../outside")
-        result = commands.mark_checks(PENDING, cwd=project, targets=[invalid])
+        command_filters["targets"] = [invalid]
+
+        result = commands.mark_checks(PENDING, cwd=project, report=None, if_current=False, **command_filters)
 
         assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path=invalid).format_message())]
         assert not collected_output.cells
 
     def test_selection_failure_suppresses_summary(
-        self, project: PathInput, collected_output: CollectingEmitter
+        self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         mode, check = ModeName("feature"), CheckName("review")
-        result = commands.mark_checks(PENDING, cwd=project, selection=mode, check_names=[check])
+        command_filters["selection"] = mode
+        command_filters["check_names"] = [check]
+
+        result = commands.mark_checks(PENDING, cwd=project, report=None, if_current=False, **command_filters)
 
         assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
         assert not collected_output.cells
@@ -648,37 +782,43 @@ class TestMarkChecks:
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestDeleteChecks:
     def test_normalizes_both_endpoints_and_reports_only_committed_removals(
-        self, project: PathInput, collected_output: CollectingEmitter
+        self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         _, survivor = queue(("coverage", "@/src/a.py", "@/tests/a.py"), ("coverage", "@/src/a.py", "@/tests/b.py"))
 
-        commands.delete_checks(
-            cwd=PathInput(project / "tests"),
-            sources=[ArtifactId("../src/a.py")],
-            targets=[ArtifactId("a.py"), ArtifactId("@/tests/a.py")],
-            relation_filters=[RelationId("tested_by")],
-        ).unwrap()
+        command_filters["sources"] = [ArtifactId("../src/a.py")]
+        command_filters["targets"] = [ArtifactId("a.py"), ArtifactId("@/tests/a.py")]
+        command_filters["relation_filters"] = [RelationId("tested_by")]
+
+        commands.delete_checks(cwd=PathInput(project / "tests"), obsolete=False, **command_filters).unwrap()
 
         (cell,) = collected_output.cells
         assert cell.model_dump()["meta"] == {"type": "check_delete", "records_removed": 1}
         assert read_records() == [survivor]
 
     def test_invalid_path_leaves_records_intact_and_suppresses_count(
-        self, project: PathInput, collected_output: CollectingEmitter
+        self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         before = queue(("review", "@/a", "@/doc"))
 
-        result = commands.delete_checks(cwd=project, targets=[ArtifactId("@/../outside")])
+        command_filters["targets"] = [ArtifactId("@/../outside")]
+
+        result = commands.delete_checks(cwd=project, obsolete=False, **command_filters)
 
         assert result.is_err(InvalidArguments)
         assert not collected_output.cells
         assert read_records() == before
 
-    def test_selection_error_suppresses_count(self, project: PathInput, collected_output: CollectingEmitter) -> None:
+    def test_selection_error_suppresses_count(
+        self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
+    ) -> None:
         mode, check = ModeName("feature"), CheckName("review")
         before = queue((check, "@/a", "@/doc"))
 
-        result = commands.delete_checks(cwd=project, selection=mode, check_names=[check])
+        command_filters["selection"] = mode
+        command_filters["check_names"] = [check]
+
+        result = commands.delete_checks(cwd=project, obsolete=False, **command_filters)
 
         assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
         assert not collected_output.cells
@@ -801,10 +941,15 @@ class TestDependencies:
 
         (project / "tests/new.py").touch()
         commands.dependencies(artifacts, [RelationId("tests")], cwd=project).unwrap()
+        assert discover.call_count == 1
+
+        with fileset_cache.scope(FilesetCache()):
+            commands.dependencies(artifacts, [RelationId("tests")], cwd=project).unwrap()
 
         assert discover.call_count == 2
-        initial, updated = collected_output.cells
+        initial, repeated, updated = collected_output.cells
         assert isinstance(initial, DependenciesCell)
+        assert repeated == initial
         assert isinstance(updated, DependenciesCell)
         new_test = Dependency(
             relation=RelationId("tests"), artifact=ArtifactId("@/tests/new.py"), state=FileState.present
@@ -826,7 +971,7 @@ class TestDependencies:
         artifacts = [ArtifactId("@/future.md"), ArtifactId("README.md"), ArtifactId("future.md")]
         state = mocker.patch("depmesh.filesets.context.resolve_project_path", wraps=resolve_project_path)
 
-        with workspace.scope(construct_workspace(config)):
+        with workspace.scope(construct_workspace(config)), fileset_cache.scope(FilesetCache()):
             commands.dependencies(artifacts, [], cwd=project).unwrap()
 
         assert sorted(call.args[0] for call in state.call_args_list) == ["@/README.md", "@/future.md"]
@@ -851,7 +996,7 @@ class TestDependencies:
             artifacts, [RelationId("docs"), RelationId("docs_for"), RelationId("docs")], cwd=cwd
         ).unwrap()
 
-        assert [call.args[2] for call in collect.call_args_list] == ["@/README.md", "@/src/a.py"]
+        assert [call.args[1] for call in collect.call_args_list] == ["@/README.md", "@/src/a.py"]
         cell = collected_output.cells[-1]
         assert isinstance(cell, DependenciesCell)
         assert cell.result.dependencies == (
@@ -941,15 +1086,12 @@ class TestListFilesets:
     def test_catalog_lists_ordered_definitions(self, collected_output: CollectingEmitter) -> None:
         commands.list_filesets().unwrap()
 
-        definitions = []
-        for cell in collected_output.cells:
-            assert isinstance(cell, FilesetCell)
-            definitions.append((cell.fileset, cell.properties))
-        assert definitions == [
-            ("code", {"module": PropertyTemplate("{module}")}),
-            ("named_tests", {"module": PropertyTemplate("{module}")}),
-            ("readme", {}),
-            ("shared_test", {}),
+        assert [cell.model_dump()["meta"] for cell in collected_output.cells] == [
+            {"type": "fileset", "fileset": "changes", "properties": []},
+            {"type": "fileset", "fileset": "code", "properties": ["module={module}"]},
+            {"type": "fileset", "fileset": "named_tests", "properties": ["module={module}"]},
+            {"type": "fileset", "fileset": "readme", "properties": []},
+            {"type": "fileset", "fileset": "shared_test", "properties": []},
         ]
 
     def test_empty_catalog(self, collected_output: CollectingEmitter) -> None:
@@ -960,15 +1102,52 @@ class TestListFilesets:
 
 
 @pytest.mark.usefixtures("workspace_scope")
+class TestListFilesetMembers:
+    def test_orders_paths_and_resolves_only_the_requested_fileset(self, collected_output: CollectingEmitter) -> None:
+        commands.list_fileset_members(FilesetName("named_tests")).unwrap()
+
+        (cell,) = collected_output.cells
+        assert isinstance(cell, FilesetMembersCell)
+        assert cell.fileset == "named_tests"
+        assert list(cell.members.items()) == [
+            ("@/tests/a.py", (FileState.present, {"module": "a"})),
+            ("@/tests/b.py", (FileState.present, {"module": "b"})),
+        ]
+
+    def test_includes_missing_exact_paths(self, collected_output: CollectingEmitter) -> None:
+        commands.list_fileset_members(FilesetName("shared_test")).unwrap()
+
+        (cell,) = collected_output.cells
+        assert isinstance(cell, FilesetMembersCell)
+        assert cell.members == {"@/tests/shared.py": (FileState.missing, {})}
+
+    def test_rejects_unknown_names_without_emitting_members(self, collected_output: CollectingEmitter) -> None:
+        absent = FilesetName("Code")
+
+        assert commands.list_fileset_members(absent).unwrap_err() == [UnknownFilesetArgument(fileset=absent)]
+        assert collected_output.cells == []
+
+    def test_preserves_source_errors_without_emitting_members(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        (project / "changes.py").write_text("print('src/a.py')\nraise SystemExit(7)")
+
+        result = commands.list_fileset_members(FilesetName("changes"))
+
+        assert result.is_err(FilesetCommandFailed)
+        assert collected_output.cells == []
+
+
+@pytest.mark.usefixtures("workspace_scope")
 class TestInspectFilesetMemberships:
-    def test_shares_matches_only_within_one_inspection(
+    def test_shares_matches_only_within_one_workspace(
         self, collected_output: CollectingEmitter, project: PathInput, mocker: MockerFixture
     ) -> None:
-        evaluate = mocker.spy(FilesetDefinition, "match_steps")
+        evaluate = mocker.spy(Selection, "match_fileset_steps")
         for path in ("@/a.py", "@/b.py"):
             config = Config.model_validate({"version": 3, "filesets": {"base": path, "alias": "base"}})
             validate_declarations(config).unwrap()
-            with workspace.scope(construct_workspace(config)):
+            with workspace.scope(construct_workspace(config)), fileset_cache.scope(FilesetCache()):
                 commands.inspect_fileset_memberships([ArtifactId("@/a.py")], cwd=project).unwrap()
 
             assert evaluate.call_count == 2
@@ -989,6 +1168,7 @@ class TestInspectFilesetMemberships:
         (project / "src").mkdir()
         (project / "src/b.py").touch()
 
+        (project / "changes.py").write_text("print('src/b.py')")
         commands.inspect_fileset_memberships(artifacts, cwd=project).unwrap()
 
         results = []
@@ -997,7 +1177,7 @@ class TestInspectFilesetMemberships:
             results.append((cell.artifact, cell.state, cell.memberships))
         assert results == [
             ("@/src/a.py", FileState.missing, {"code": {"module": "a"}}),
-            ("@/src/b.py", FileState.present, {"code": {"module": "b"}}),
+            ("@/src/b.py", FileState.present, {"code": {"module": "b"}, "changes": {}}),
             ("@/tests/shared.py", FileState.missing, {"named_tests": {"module": "shared"}, "shared_test": {}}),
         ]
 

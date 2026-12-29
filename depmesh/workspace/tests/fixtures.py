@@ -7,6 +7,7 @@ from llm_tool_cli.config import load_config
 from llm_tool_cli.config.project import ProjectConfig, project_config
 from llm_tool_cli.paths import PathInput, ProjectConfigPath
 
+from depmesh.filesets import FilesetCache, fileset_cache
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
 
@@ -57,8 +58,8 @@ properties = { module = "{module}" }
 files = "@/tests/{*module}.py"
 properties = { module = "{module}" }
 
-[file_selectors]
-""" f'changes = ["{sys.executable}", "changes.py"]\n',
+[filesets.changes]
+""" f'command = ["{sys.executable}", "changes.py"]\n',
         encoding="utf-8",
     )
     (tmp_path / "tests").mkdir()
@@ -72,5 +73,9 @@ def workspace_scope(project: PathInput) -> Iterator[None]:
     path = ProjectConfigPath(project / "depmesh.toml")
     config = load_config(path, Config).unwrap()
     validate_declarations(config).unwrap()
-    with project_config.scope(ProjectConfig(config_path=path)), workspace.scope(construct_workspace(config)):
+    with (
+        project_config.scope(ProjectConfig(config_path=path)),
+        workspace.scope(construct_workspace(config)),
+        fileset_cache.scope(FilesetCache()),
+    ):
         yield

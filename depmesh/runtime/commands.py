@@ -43,8 +43,9 @@ from depmesh.discovery.entities import DependencyMatches
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.discovery.query import collect_dependency_matches, resolve_dependency_matches
 from depmesh.domain.entities import ArtifactId, RelationDirection, RelationId
-from depmesh.filesets import FilesetDiscovery, FilesetMatcher, file_state
+from depmesh.filesets import fileset_cache
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
+from depmesh.filesets.errors import UnknownFilesetArgument
 from depmesh.processing import process
 from depmesh.processing.entities import ProcessingLimits
 from depmesh.protocol.cells import (
@@ -54,11 +55,12 @@ from depmesh.protocol.cells import (
     CheckSummaryCell,
     ContextCell,
     DependenciesCell,
-    FilesetCell,
+    FilesetMembersCell,
     FilesetMembershipsCell,
     check_delete_cell,
     check_mark_cell,
     context_delete_cell,
+    fileset_cell,
     relation_cells,
 )
 from depmesh.workspace import Workspace, workspace
@@ -73,16 +75,15 @@ def dependencies(
 ) -> Result[None]:
     compiled_workspace, root = _artifact_query_context().unwrap()
     relation_ids = selected_relation_ids(compiled_workspace.directions_by_id, relation_filters).unwrap()
-    identities = normalize_input_artifacts(artifacts, root, cwd=cwd).unwrap()
+    identities = normalize_input_artifacts(artifacts, root, cwd=cwd, allow_trailing_separator=False).unwrap()
 
-    discovery = FilesetDiscovery()
     matches: DependencyMatches = {}
     for identity in identities:
         collect_dependency_matches(
-            discovery, compiled_workspace.relations, identity, relation_ids=relation_ids, matches=matches
+            compiled_workspace.relations, identity, relation_ids=relation_ids, matches=matches
         ).unwrap()
 
-    result = resolve_dependency_matches(discovery, matches).unwrap()
+    result = resolve_dependency_matches(matches).unwrap()
     return output.get().emit(
         [DependenciesCell(result=result, directions=tuple(compiled_workspace.directions_by_id.values()))]
     )
@@ -92,8 +93,8 @@ def dependencies(
 def scan_checks(
     mode: ModeName,
     *,
-    check_names: Sequence[CheckName] = (),
-    relation_filters: Sequence[RelationId] = (),
+    check_names: Sequence[CheckName],
+    relation_filters: Sequence[RelationId],
 ) -> Result[None]:
     """Present the committed scan statistics in configured status order."""
     result = scan(mode, check_names=check_names, relation_filters=relation_filters).unwrap()
@@ -110,10 +111,10 @@ def scan_checks(
 def process_checks(
     *,
     limits: ProcessingLimits,
-    selection: RecordSelection | None = None,
-    check_names: Sequence[CheckName] = (),
-    relation_filters: Sequence[RelationId] = (),
-    stop_on: Set[CheckStatus] = frozenset(),
+    selection: RecordSelection | None,
+    check_names: Sequence[CheckName],
+    relation_filters: Sequence[RelationId],
+    stop_on: Set[CheckStatus],
 ) -> Result[None]:
     result = process(
         limits=limits, selection=selection, check_names=check_names, relation_filters=relation_filters, stop_on=stop_on
@@ -125,14 +126,14 @@ def process_checks(
 def summarize_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds RecordFilters.
     *,
     cwd: PathInput,
-    selection: RecordSelection | None = None,
-    check_names: Sequence[CheckName] = (),
-    relation_filters: Sequence[RelationId] = (),
-    sources: Sequence[ArtifactId] = (),
-    targets: Sequence[ArtifactId] = (),
-    statuses: Sequence[CheckStatus] = (),
-    record_ids: Sequence[RecordId] = (),
-    older_than: timedelta | None = None,
+    selection: RecordSelection | None,
+    check_names: Sequence[CheckName],
+    relation_filters: Sequence[RelationId],
+    sources: Sequence[ArtifactId],
+    targets: Sequence[ArtifactId],
+    statuses: Sequence[CheckStatus],
+    record_ids: Sequence[RecordId],
+    older_than: timedelta | None,
 ) -> Result[None]:
     """Present current record counts across scans, including an empty selection."""
     _, root = _artifact_query_context().unwrap()
@@ -168,18 +169,18 @@ def _ordered_status_counts(
 def query_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds RecordFilters.
     *,
     cwd: PathInput,
-    selection: RecordSelection | None = None,
-    check_names: Sequence[CheckName] = (),
-    relation_filters: Sequence[RelationId] = (),
-    sources: Sequence[ArtifactId] = (),
-    targets: Sequence[ArtifactId] = (),
-    statuses: Sequence[CheckStatus] = (),
-    record_ids: Sequence[RecordId] = (),
-    older_than: timedelta | None = None,
-    scope: RecordQueryScope = RecordQueryScope.current,
-    fields: tuple[RecordField, ...] | None = None,
-    order_by: tuple[RecordField, ...] | None = None,
-    limit: RecordLimit | None = None,
+    selection: RecordSelection | None,
+    check_names: Sequence[CheckName],
+    relation_filters: Sequence[RelationId],
+    sources: Sequence[ArtifactId],
+    targets: Sequence[ArtifactId],
+    statuses: Sequence[CheckStatus],
+    record_ids: Sequence[RecordId],
+    older_than: timedelta | None,
+    scope: RecordQueryScope,
+    fields: tuple[RecordField, ...] | None,
+    order_by: tuple[RecordField, ...] | None,
+    limit: RecordLimit | None,
 ) -> Result[None]:
     """Normalize endpoint filters and describe each stored record using the active configuration."""
     project, root = _artifact_query_context().unwrap()
@@ -211,16 +212,16 @@ def mark_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint norm
     status: CheckStatus,
     *,
     cwd: PathInput,
-    report: CheckReport | None = None,
-    if_current: bool = False,
-    selection: RecordSelection | None = None,
-    check_names: Sequence[CheckName] = (),
-    relation_filters: Sequence[RelationId] = (),
-    sources: Sequence[ArtifactId] = (),
-    targets: Sequence[ArtifactId] = (),
-    statuses: Sequence[CheckStatus] = (),
-    record_ids: Sequence[RecordId] = (),
-    older_than: timedelta | None = None,
+    report: CheckReport | None,
+    if_current: bool,
+    selection: RecordSelection | None,
+    check_names: Sequence[CheckName],
+    relation_filters: Sequence[RelationId],
+    sources: Sequence[ArtifactId],
+    targets: Sequence[ArtifactId],
+    statuses: Sequence[CheckStatus],
+    record_ids: Sequence[RecordId],
+    older_than: timedelta | None,
 ) -> Result[None]:
     """Report only the changes committed for this selection."""
     _, root = _artifact_query_context().unwrap()
@@ -249,15 +250,15 @@ def mark_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint norm
 def delete_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds RecordFilters.
     *,
     cwd: PathInput,
-    selection: RecordSelection | None = None,
-    check_names: Sequence[CheckName] = (),
-    relation_filters: Sequence[RelationId] = (),
-    sources: Sequence[ArtifactId] = (),
-    targets: Sequence[ArtifactId] = (),
-    statuses: Sequence[CheckStatus] = (),
-    record_ids: Sequence[RecordId] = (),
-    older_than: timedelta | None = None,
-    obsolete: bool = False,
+    selection: RecordSelection | None,
+    check_names: Sequence[CheckName],
+    relation_filters: Sequence[RelationId],
+    sources: Sequence[ArtifactId],
+    targets: Sequence[ArtifactId],
+    statuses: Sequence[CheckStatus],
+    record_ids: Sequence[RecordId],
+    older_than: timedelta | None,
+    obsolete: bool,
 ) -> Result[None]:
     """Apply the same filters as the query preview and report committed deletions."""
     _, root = _artifact_query_context().unwrap()
@@ -305,7 +306,7 @@ def normalize_record_artifacts(
 ) -> Result[CheckFileSelection]:
     """Resolve explicit file arguments relative to the invocation directory."""
     _, root = _artifact_query_context().unwrap()
-    paths = normalize_input_artifacts(artifacts, root, cwd=cwd).unwrap()
+    paths = normalize_input_artifacts(artifacts, root, cwd=cwd, allow_trailing_separator=False).unwrap()
     return Ok(CheckFileSelection(paths=frozenset(paths), policy=policy))
 
 
@@ -337,8 +338,12 @@ def normalize_record_filters(  # noqa: CFQ002 - Path resolution needs both root 
         updated_before = RecordCutoff(time.time_ns() // 1000 - age_us)
     return Ok(
         RecordFilters(
-            sources=frozenset(normalize_input_artifacts(sources, root, cwd=cwd).unwrap()),
-            targets=frozenset(normalize_input_artifacts(targets, root, cwd=cwd).unwrap()),
+            sources=frozenset(
+                normalize_input_artifacts(sources, root, cwd=cwd, allow_trailing_separator=False).unwrap()
+            ),
+            targets=frozenset(
+                normalize_input_artifacts(targets, root, cwd=cwd, allow_trailing_separator=False).unwrap()
+            ),
             statuses=frozenset(statuses),
             record_ids=frozenset(record_ids),
             updated_before=updated_before,
@@ -353,27 +358,40 @@ def relations() -> Result[None]:
 
 def list_filesets() -> Result[None]:
     definitions = sorted(workspace.get().catalog.definitions.items())
-    return output.get().emit(
-        [FilesetCell(fileset=name, properties=definition.properties) for name, definition in definitions]
-    )
+    return output.get().emit([fileset_cell(name, definition.properties) for name, definition in definitions])
+
+
+@unwrap_to_error
+def list_fileset_members(name: FilesetName) -> Result[None]:
+    """Enumerate only the requested fileset, with its own resolved properties."""
+    if name not in workspace.get().catalog.fileset_names:
+        return Err([UnknownFilesetArgument(fileset=name)])
+    cache = fileset_cache.get()
+    members = {}
+    for partition in cache.discover_fileset(name).unwrap():
+        for path in partition.files:
+            state = cache.file_state(path).unwrap()
+            assert state is not None  # Discovery includes only eligible paths.
+            members[path] = (state, partition.properties)
+    return output.get().emit([FilesetMembersCell(fileset=name, members=dict(sorted(members.items())))])
 
 
 @unwrap_to_error
 def inspect_fileset_memberships(artifacts: list[ArtifactId], *, cwd: PathInput) -> Result[None]:
     compiled_workspace, root = _artifact_query_context().unwrap()
-    identities = normalize_input_artifacts(artifacts, root, cwd=cwd).unwrap()
-    fileset_names = sorted(compiled_workspace.catalog.definitions)
-    matcher = FilesetMatcher()
+    identities = normalize_input_artifacts(artifacts, root, cwd=cwd, allow_trailing_separator=False).unwrap()
+    fileset_names = sorted(compiled_workspace.catalog.fileset_names)
+    cache = fileset_cache.get()
     cells: list[LogicCell] = []
     for identity in identities:
-        state = file_state(identity).unwrap()
+        state = cache.file_state(identity).unwrap()
         if state is None:
             continue
 
         memberships: dict[FilesetName, ResolvedProperties] = {}
         with error_scope("fileset query", environment=True):
             for name in fileset_names:
-                properties = matcher.resolve_member_properties(name, identity).unwrap()
+                properties = cache.resolve_member_properties(name, identity).unwrap()
                 if properties is not None:
                     memberships[name] = properties
         if memberships:
@@ -395,8 +413,8 @@ def normalize_input_artifacts(
     artifacts: Sequence[ArtifactId],
     root: ProjectRootPath,
     *,
-    cwd: PathInput | None = None,
-    allow_trailing_separator: bool = False,
+    cwd: PathInput | None,
+    allow_trailing_separator: bool,
 ) -> Result[list[ProjectPathId]]:
     """Resolve command arguments to distinct, sorted project identities."""
     identities: set[ProjectPathId] = set()

@@ -18,10 +18,10 @@ from depmesh.workspace import workspace
 def scan(
     mode: ModeName,
     *,
-    check_names: Sequence[CheckName] = (),
-    relation_filters: Sequence[RelationId] = (),
+    check_names: Sequence[CheckName],
+    relation_filters: Sequence[RelationId],
 ) -> Result[ScanResult]:
-    """Resolve selectors before taking exclusive access to the records for this scan."""
+    """Resolve filesets before taking exclusive access to the records for this scan."""
     selections = resolve_check_selections(mode, check_names=check_names, relation_filters=relation_filters).unwrap()
     unrestricted = {name for name, selection in selections.items() if selection.paths is None}
     selected = {path for selection in selections.values() if selection.paths for path in selection.paths}
@@ -39,7 +39,7 @@ def scan(
     # touches a selected path. Selected paths can also invalidate filtered checks.
     project = workspace.get()
     remaining = project.checks.keys() - unrestricted
-    current = storage.current_records(unrestricted).unwrap() if unrestricted else {}
+    current = storage.current_records(unrestricted, paths=None).unwrap() if unrestricted else {}
     if selected and remaining:
         current.update(storage.current_records(remaining, paths=selected).unwrap())
 

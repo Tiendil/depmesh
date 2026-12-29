@@ -7,17 +7,16 @@ from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.filesets.bindings import Bindings, SelectionMatches, agree_matches
+from depmesh.filesets.context import Evaluation, fileset_cache
 from depmesh.filesets.entities import (
     BindingAvailability,
     BindingGuarantee,
     BindingName,
     StructuralSelectorKey,
 )
-from depmesh.filesets.selections.base import Evaluation, SetOperation
+from depmesh.filesets.selections.base import SetOperation
 
 if TYPE_CHECKING:
-    from depmesh.filesets.discovery import FilesetDiscovery
-    from depmesh.filesets.matching import FilesetMatcher
     from depmesh.filesets.selections import SelectionExpression
 
 
@@ -37,26 +36,23 @@ class UnionSelection(SetOperation):
             positions[key] = index
         return self
 
-    def discovery_steps(
-        self, discovery: FilesetDiscovery, relevant: frozenset[BindingName]
-    ) -> Evaluation[SelectionMatches]:
+    def discovery_steps(self, relevant: frozenset[BindingName]) -> Evaluation[SelectionMatches]:
         with error_scope("union", environment=True):
             matches = []
             for alternative in self.alternatives:
-                matches.append((yield from alternative.discovery_steps(discovery, relevant)))
+                matches.append((yield from alternative.discovery_steps(relevant)))
             combined = SelectionMatches.union(matches).unwrap()
-        return self._match_missing(discovery.matcher, relevant, combined, combined.missing_filenames).unwrap()
+        return self._match_missing(relevant, combined, fileset_cache.get().missing_paths(combined.paths)).unwrap()
 
     def match_steps(
         self,
-        matcher: FilesetMatcher,
         identity: ProjectPathId,
         relevant: frozenset[BindingName],
     ) -> Evaluation[Bindings | None]:
         with error_scope("union", environment=True):
             matches = []
             for alternative in self.alternatives:
-                matches.append((yield from alternative.match_steps(matcher, identity, relevant)))
+                matches.append((yield from alternative.match_steps(identity, relevant)))
             return agree_matches(identity, matches).unwrap()
 
     def binding_availability(self) -> BindingAvailability:
