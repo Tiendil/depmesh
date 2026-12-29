@@ -78,20 +78,6 @@ RelationOption = Annotated[
     ),
 ]
 
-CheckContextArgument = Annotated[
-    str,
-    typer.Argument(metavar="TEXT", help="Exact context name from context list. Case and surrounding spaces matter."),
-]
-
-CheckContextOption = Annotated[
-    list[str],
-    typer.Option(
-        "--context",
-        metavar="TEXT",
-        help="Select an independent set of records. Use the same nonempty text across check commands.",
-    ),
-]
-
 CheckOption = Annotated[
     list[CheckName] | None,
     typer.Option(
@@ -106,7 +92,11 @@ ScanOption = Annotated[
     bool,
     typer.Option(
         "--scan",
-        help="Refresh all pairs of the selected checks before processing matching records.",
+        help=(
+            "Refresh all pairs of the selected checks before processing. "
+            "File changes can invalidate records and retire requests across checks. "
+            "Only selected checks get replacement records."
+        ),
     ),
 ]
 
@@ -231,7 +221,7 @@ UnconfiguredOption = Annotated[
     bool,
     typer.Option(
         "--unconfigured",
-        help="Delete records of absent checks in this context, including pending work. Omit all record filters.",
+        help="Delete records of absent checks, including pending work. Omit all record filters.",
     ),
 ]
 

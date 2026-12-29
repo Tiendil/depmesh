@@ -75,36 +75,31 @@ def complete_action_request(
     if request is None or request.options.config_path != config_path:
         return Err([ActionRequestUnavailable(action_request_id=action_request_id)])
 
-    with storage.record_context.scope(request.context):
-        records = query_records(
-            selection=None,
-            check_names=(),
-            relation_filters=(),
-            filters=RecordFilters(record_ids=frozenset({request.record_id})),
-            scope=RecordQueryScope.current,
-            fields=None,
-            order_by=None,
-            limit=None,
-        ).unwrap()
-        if not records:
-            return Err([ActionRequestUnavailable(action_request_id=action_request_id)])
-        (record,) = records
-        processor = workspace.get().checks[record.check].processor_for(record.status)
-        if (
-            not isinstance(processor, ActionRequestConfig)
-            or ActionRequest.from_record(record, processor).digest != request.digest
-        ):
-            return Err([ActionRequestUnavailable(action_request_id=action_request_id)])
-        if status not in processor.output:
-            return Err([ActionRequestStatusNotAllowed(action_request_id=action_request_id, status=status)])
+    records = query_records(
+        selection=None,
+        check_names=(),
+        relation_filters=(),
+        filters=RecordFilters(record_ids=frozenset({request.record_id})),
+        scope=RecordQueryScope.current,
+        fields=None,
+        order_by=None,
+        limit=None,
+    ).unwrap()
+    if not records:
+        return Err([ActionRequestUnavailable(action_request_id=action_request_id)])
+    (record,) = records
+    processor = workspace.get().checks[record.check].processor_for(record.status)
+    if (
+        not isinstance(processor, ActionRequestConfig)
+        or ActionRequest.from_record(record, processor).digest != request.digest
+    ):
+        return Err([ActionRequestUnavailable(action_request_id=action_request_id)])
+    if status not in processor.output:
+        return Err([ActionRequestStatusNotAllowed(action_request_id=action_request_id, status=status)])
 
-        changes = _calculate_result_changes([(record, (status, report))])
-        storage.update_results(changes, completed_record=request.record_id).unwrap()
-        return Ok(
-            ActionRequestCompletion(
-                records_changed=RecordCount(len(changes)), context=request.context, options=request.options
-            )
-        )
+    changes = _calculate_result_changes([(record, (status, report))])
+    storage.update_results(changes, completed_record=request.record_id).unwrap()
+    return Ok(ActionRequestCompletion(records_changed=RecordCount(len(changes)), options=request.options))
 
 
 @unwrap_to_error

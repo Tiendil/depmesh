@@ -22,13 +22,11 @@ from depmesh.domain.entities import (
     RelationId,
 )
 
-_CheckContext = NewType("_CheckContext", str)
 _CheckDescription = NewType("_CheckDescription", str)
 _CheckStatus = NewType("_CheckStatus", str)
 _StatusDescription = NewType("_StatusDescription", str)
 _BatchSize = NewType("_BatchSize", int)
 
-CheckContext = Annotated[_CheckContext, pydantic.StringConstraints(strict=True, min_length=1)]
 CheckDescription = Annotated[_CheckDescription, pydantic.StringConstraints(strict=True, min_length=1)]
 CheckStatus = Annotated[_CheckStatus, pydantic.StringConstraints(strict=True, min_length=1)]
 StatusDescription = Annotated[_StatusDescription, pydantic.StringConstraints(strict=True, min_length=1)]

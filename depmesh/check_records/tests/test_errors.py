@@ -66,7 +66,7 @@ class TestStaleRecord:
         assert (record["code"], record["record_id"]) == ("stale_record", 17)
         assert "17" in error.format_message()
         guidance = " ".join(error.ways_to_fix)
-        assert all(fragment in guidance for fragment in ("checks process", "--scan", "--context"))
+        assert all(fragment in guidance for fragment in ("checks process", "--scan"))
 
 
 class TestStatusNotAllowed:

@@ -5,7 +5,6 @@ from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.checks.entities import (
-    CheckContext,
     CheckName,
     CheckStatus,
     ProcessingOptions,
@@ -18,7 +17,6 @@ from depmesh.checks.entities import (
 from depmesh.discovery.entities import RelationPair
 from depmesh.domain.entities import FileDigest, RelationId
 
-type ContextListing = list[tuple[CheckContext, RecordCount]]
 type PairsByCheck = dict[CheckName, frozenset[RelationPair]]
 type PairsBySelection = dict[tuple[RelationId, frozenset[ProjectPathId] | None], frozenset[RelationPair]]
 # Candidate checks for storage reads and the full set of participating checks, including empty selections.
@@ -30,10 +28,9 @@ type FrontierListing = list[tuple[RecordDetails, ProcessorDefinition]]
 
 
 class ActionRequestCompletion(BaseEntity):
-    """The committed update and inputs for continuing in the original context."""
+    """The committed update and saved options for continuing processing."""
 
     records_changed: RecordCount
-    context: CheckContext
     options: ProcessingOptions
 
 

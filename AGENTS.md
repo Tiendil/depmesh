@@ -407,7 +407,7 @@ Run `donna -p llm run @/workflows/inconsistency-check.donna.md` to execute the w
 
 Check artifacts against their specifications and repeat after each fix or dismissal.
 The default incremental mode compares tracked targets in the working tree directly with the local `main` branch, including staged and unstaged edits.
-The `incremental` context reuses results for unchanged file pairs even when `main` moves.
+The incremental check reuses results for unchanged file pairs even when `main` moves.
 The scan also checks deleted paths supplied by Git against the relation rules.
 Pass `--var mode=strict` to check every pair independently of Git.
 Use `--var jobs=2` to limit concurrency for the run. The default is 20 Codex sessions at once.
@@ -589,9 +589,8 @@ The following topics are out of scope:
 - `relation id` — the identifier used to query one direction of a configured relation.
 - `relation description` — optional text that describes the results of one query direction.
 - `check definition` — a named assessment of one relation, declared as a `check` in configuration.
-- `check context` — a caller-supplied text value that identifies an independent set of check records in a project's cache.
 - `check record` — one named check applied to a canonical source and target with their observed file digests.
-- `record identity` — the combination of check name, ordered paths, and file digests used to match a check record within a check context.
+- `record identity` — the combination of check name, ordered paths, and file digests used to match a check record.
 - `record ID` — the integer a database assigns to a stored check record.
 - `check result` — a status other than `pending` and an optional report for a check record.
 - `processor` — a named part of a check definition that accepts specified input statuses and declares the possible output statuses for each record.
@@ -601,7 +600,7 @@ The following topics are out of scope:
 - `dispatch` — one record supplied to a processor as part of a batch.
 - `current record` — a record matched by a scan and still valid according to the observations made so far.
 - `obsolete record` — a record retained after invalidation, with or without a result.
-- `queue` — the current pending records of configured checks in the selected check context, in processing order.
+- `queue` — the current pending records of configured checks in the selected project's cache, in processing order.
 - `frontier` — the matching current records that can be processed first under the precedence rules for checks.
 - `rule` — a declaration that establishes a relation between artifacts selected by its source and target expressions.
 - `protocol` — a CLI output contract selected by `--protocol`.
@@ -953,7 +952,6 @@ The following modules are its direct children.
   It MUST validate [processor transitions](../behavior/config.md#processor-transitions) and action request templates using only the definition.
   It owns the checked action request ID, the decision presented to the caller and the processing options shared by scheduling and storage.
   For a given status it MUST return the processor accepting it, or no processor.
-  The module defines the type for the [check context](../behavior/check_records.md#check-contexts).
   It MUST represent the immutable record identity and the integer record ID as distinct types.
   It owns the shared types for record query scope, stored record details, per-record updates and filters on stored values.
   It defines the positive duration type that the configuration schema MUST use for [obsolete pending retention](../behavior/config.md#obsolete-pending-retention) and [processor timeouts](../behavior/config.md#processor-definitions).
@@ -1010,11 +1008,10 @@ The following modules are its direct children.
   For automatic updates, it MUST accept validated decisions for the current batch under the invocation's exclusive cache lock.
   It MUST [verify processor decisions](../behavior/processing.md#verifying-processor-decisions) using file digests from `depmesh.filesets` and stored identities from `depmesh.storage`.
   It MUST issue the selected [action request](../behavior/processing.md#action-requests) with its processing options.
-  For completion, it MUST select the request's record and context, validate the current processor and transition, and return the committed count and inputs for continuation.
+  For completion, it MUST select the request's record, validate the current processor and transition, and return the committed count and inputs for continuation.
   All update paths MUST share report handling and submit only changed results together.
   [Filtered deletion](../behavior/check_records.md#deleting-records) MUST share record selection with queries and request the same current or obsolete records.
   For deletion limited to hidden records, the module MUST supply the complete set of configured check names to preserve.
-  It MUST [list and delete contexts](../behavior/check_records.md#managing-contexts) independently of the active workspace.
   The module MUST remain independent of command invocation, output and database representation.
 - `depmesh.lib` owns built-in implementations of the [processor module interface](../behavior/processing.md#python-processor-modules) under `depmesh.lib.processors`.
   Each built-in processor MUST define its configuration model and batch operation in its own Python module.
@@ -1029,7 +1026,7 @@ The following modules are its direct children.
   It MUST obtain the processing frontier and commit each batch through `depmesh.check_records`.
   Concurrent processor calls MUST return decisions or failures to the coordinator without accessing the record database.
 - `depmesh.storage` owns the [check record database](./storage.md), including cache access and transactions.
-  It counts records by context across the project, resolves outstanding requests by ID for completion and MUST restrict all other record operations to the active check context.
+  It resolves outstanding requests by ID for completion.
   It reads stored pairs and records and applies the record changes requested by its caller.
   It MUST apply different statuses and reports by record ID in a single transaction.
   It cleans up obsolete pending records after applying the scan changes in the same transaction and returns the removal count.
@@ -1202,11 +1199,6 @@ File digest reads MUST observe the filesystem independently of cached file state
 
 Each configuration-dependent command MUST bind fresh storage state for the lifetime of the workspace.
 The state owns the lazy connection and catalog described in [storage](./storage.md).
-Each `checks` command MUST bind the caller's check context through a shared context value for the duration of record access.
-Check context selection MUST remain independent of file selection and pair discovery.
-
-The [context commands](../behavior/cli.md#context-command) MUST bind the selected project and fresh storage state without compiling a workspace.
-Context deletion MUST use the same check context binding as the `checks` commands.
 
 The filesets module MUST use `llm_tool_cli.paths` for path processing, glob matching, and file enumeration.
 It MUST use shared capture validation during schema loading.

@@ -9,8 +9,7 @@ from llm_tool_cli.config.project import project_config
 from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.paths import path_hash
 
-from depmesh.checks import record_context
-from depmesh.checks.entities import CheckContext, CheckReport, CheckStatus, RecordCutoff, RecordId
+from depmesh.checks.entities import CheckReport, CheckStatus, RecordCutoff, RecordId
 from depmesh.storage import Storage, storage
 from depmesh.storage.records import apply, update_results
 
@@ -18,7 +17,7 @@ from depmesh.storage.records import apply, update_results
 @pytest.fixture
 def storage_scope() -> Iterator[None]:
     state = Storage()
-    with storage.scope(state), record_context.scope(CheckContext("test")), closing(state):
+    with storage.scope(state), closing(state):
         yield
 
 

@@ -122,42 +122,44 @@ This repository's [`depmesh.toml`](./depmesh.toml) defines a `strict_consistency
 Try it from the repository root with the [development setup](#development).
 For the working-tree CLI, replace `depmesh` at the start of each command with `mise run depmesh:cli --`.
 
-Every `checks` command requires `--context`.
-Use `depmesh context list` to choose an unused name such as `demo` and keep it throughout the example.
 First, scan all pairs for this check to record their file versions without starting Codex.
 
 ```bash
-depmesh checks scan --context demo --check strict_consistency
+depmesh checks scan --check strict_consistency
 ```
+
+If this scan detects a change to the README, it also marks the old `incremental_consistency` record obsolete and retires any request for it.
+Scan `incremental_consistency` to get its record for the new version.
 
 Optionally, use the Git fileset to list records whose targets differ from the local `main` branch.
 The query leaves all scanned pairs available when Depmesh determines processing order.
 
 ```bash
-depmesh checks query --context demo --check strict_consistency --fileset changed_targets --match target
+depmesh checks query --check strict_consistency --fileset changed_targets --match target
 ```
 
 The following `checks process` commands can start live Codex sessions.
 You need an authenticated `codex` on `PATH` with access to the configured models.
 Limit processing to one record for this README and its [governing specification](./specs/documentation/readme.md).
-Pause before independent review to inspect the validator's result.
+For a new record, pause before independent review to inspect the validator's result.
 
 ```bash
-depmesh checks process --context demo --check strict_consistency \
+depmesh checks process --check strict_consistency \
     --max-dispatches 1 --match target @/README.md
-depmesh checks query --context demo --check strict_consistency --target @/README.md
+depmesh checks query --check strict_consistency --target @/README.md
 ```
 
-The first command allows one dispatch, so only the validator runs on this new record.
+The first command allows one dispatch, so only the validator runs on a pending record.
+If you already checked these file versions, processing resumes from the saved status.
 Depmesh reports the work counts and remaining frontier size, then summarizes all selected current records.
 If the query shows `consistent`, you're done.
 For `suspected`, read the validator's evidence under `Report`.
 Run the following commands to have a fresh Codex session review that report and inspect its decision.
 
 ```bash
-depmesh checks process --context demo --check strict_consistency \
+depmesh checks process --check strict_consistency \
     --at-most 1 --match target @/README.md
-depmesh checks query --context demo --check strict_consistency --target @/README.md
+depmesh checks query --check strict_consistency --target @/README.md
 ```
 
 If the reviewer rejects every claim, the status becomes `consistent`.
@@ -177,9 +179,10 @@ A fix changes the files. Leave the old record alone and rescan.
 After editing either file, add `--scan` to the first `checks process` command to refresh all pairs for `strict_consistency` before processing just the README.
 Use `checks scan` separately if you need scan statistics.
 
-Depmesh reuses results for the same check, paths and file versions in the same context.
+Depmesh reuses results for the same check, paths and file versions.
 Changing a prompt or model alone leaves saved results in place.
-To reassess with new criteria and keep the original results, repeat the example with an unused context such as `--context demo-v2`.
+To reassess the README while keeping the original results, repeat the example with a fresh cache.
+Put `--cache-dir DIRECTORY` before `checks` or `complete-action-request` on every command in that run.
 See `depmesh skill configuration` for processor settings and the [processing specification](./specs/behavior/processing.md) for scheduling and resumption.
 
 ### Manual results and cache cleanup
@@ -189,11 +192,7 @@ If the checker read live files, rescan the pair first. Add `--if-current --statu
 By default, scans delete obsolete pending records last updated more than one day ago. This can happen in the scan that makes them obsolete.
 Set `obsolete_pending_retention` at the top of `depmesh.toml` to change the age threshold.
 
-`depmesh context list` shows each stored context and its record count.
-`depmesh context delete demo` removes all records in `demo` **without confirmation**, including obsolete records and records of checks you removed from the configuration.
-Other contexts keep their queues and results.
-
-`depmesh cache clean` deletes all current and obsolete check records across every context of the current project **without confirmation**.
+`depmesh cache clean` deletes all current and obsolete check records for the current project **without confirmation**.
 Use `--global` for shared data only or `--all` for shared data and every project in the selected cache.
 
 ### Set up your own project
@@ -240,7 +239,7 @@ Human and LLM output group dependencies by relation and mark missing files with 
 Ordinary results appear after successful command completion.
 Warnings appear after results or reported errors.
 Expected failures suppress pending output and exit nonzero.
-If processing fails, earlier batches keep their saved results. Use `checks query` in the same context to inspect them.
+If processing fails, earlier batches keep their saved results. Use `checks query` to inspect them.
 If continuation fails after a decision, the decision is saved. Retry the original `checks process` command.
 All output cells, including errors, go to stdout; framework argument-parsing diagnostics may still use stderr.
 

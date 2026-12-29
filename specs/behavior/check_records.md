@@ -9,40 +9,9 @@ This document describes how Depmesh maintains check records and their results ac
 This specification covers the lifecycle and selection of check records in the selected project's cache.
 Running checkers and deciding the outcome of an assessment are out of scope.
 
-## Check contexts
-
-Each check context MUST have an independent set of records and queue within the selected project's cache.
-Invocations MUST share those records exactly when their resolved configuration root, cache root and check context match.
-Depmesh MUST compare context values as exact text, including case and surrounding whitespace.
-An unused context MUST behave as an empty set of records without prior registration.
-
-All operations in this specification except [listing contexts](#managing-contexts) MUST apply only to the selected context.
-[Action request completion](./processing.md#action-requests) selects the context through the outstanding request's record before applying the update.
-The context restriction includes discovery of previously stored pairs, invalidation across checks and cleanup of obsolete pending records.
-Only records in that context MAY contribute to the frontier, including connections through nonmatching records.
-An ID belonging to another context MUST behave like an absent ID, including during validation of late results.
-Deleting records of unconfigured checks MUST leave every other context unchanged.
-
-For example, scanning the same pair and file versions in two contexts creates two records with distinct IDs.
-Marking one record as passed leaves the other pending.
-Changing a file and rescanning the first context leaves the second context's record current until a scan there observes the change.
-
-### Managing contexts
-
-The context list MUST include exactly the contexts with at least one stored record in the selected project's cache.
-It MUST give the total number of records that deleting each context would remove.
-Listing MUST leave records and queue order unchanged.
-A context MUST disappear from the list when its last record is deleted.
-
-Deleting a context MUST remove every record in that context, including its report and any place in the queue.
-It MUST preserve every other context.
-The [deletion guarantees](#deleting-records) for atomicity, counts and subsequent scans apply.
-Deleting an unused context MUST succeed with zero removals.
-
-Both operations MUST include current and obsolete records, even for checks absent from the configuration.
-Neither operation depends on the active check definitions.
-
 ## Visibility and currency
+
+Invocations MUST share one set of records and one queue exactly when their resolved configuration root and cache root match.
 
 Only records whose check name appears in the active configuration are visible.
 A scan MUST leave hidden records unchanged, including their queue positions.
@@ -92,6 +61,11 @@ It MUST NOT replace a record outside the scan scope.
 
 **Example:** A specification governs two implementations.
 When the specification changes, a scan refreshes both pairs even if the check selects only one implementation as a target for processing.
+
+**Example:** Two checks assess the same pair and store separate results.
+After the target changes, scanning just the first check makes both records obsolete.
+Only the first check gets a replacement record.
+The second check gets its replacement when a scan includes it.
 
 ## Matching and reuse
 

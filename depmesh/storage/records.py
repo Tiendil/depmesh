@@ -11,12 +11,10 @@ from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
 from sqlite_utils import Database
 
-from depmesh.checks import record_context
 from depmesh.checks.entities import (
     PENDING,
     ActionRequest,
     ActionRequestId,
-    CheckContext,
     CheckName,
     CheckReport,
     CheckStatus,
@@ -43,19 +41,6 @@ _pairs = pydantic.TypeAdapter(frozenset[RelationPair])
 _current_pair = pydantic.TypeAdapter(tuple[CheckName, RecordId, RelationPair])
 _count_group = pydantic.TypeAdapter(tuple[CheckName, CheckStatus])
 _reports = pydantic.TypeAdapter(dict[RecordId, CheckReport])
-_context_counts = pydantic.TypeAdapter(dict[CheckContext, RecordCount])
-
-
-@unwrap_to_error
-def context_record_counts() -> Result[dict[CheckContext, RecordCount]]:
-    """Count all stored versions per context, independently of check visibility."""
-    db = get_database().unwrap()
-    try:
-        words = get_catalog().words
-        rows = db.execute("SELECT context_id, count(*) FROM check_records GROUP BY context_id")
-        return Ok(_context_counts.validate_python({words.get(context_id): count for context_id, count in rows}))
-    except (sqlite3.DatabaseError, pydantic.ValidationError) as error:
-        return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
 
 
 def issue_action_request(request: ActionRequest, options: ProcessingOptions) -> Result[ActionRequestId]:
@@ -63,18 +48,16 @@ def issue_action_request(request: ActionRequest, options: ProcessingOptions) -> 
 
     def write(db: Database) -> ActionRequestId:
         row = db.execute(
-            """
-            SELECT a.id, a.digest, a.processing_options
-            FROM current_records LEFT JOIN action_requests AS a USING (record_id)
-            WHERE context_id = ? AND record_id = ?
-            """,
-            (_context_id(), request.record_id),
+            "SELECT id, digest, processing_options FROM action_requests WHERE record_id = ?",
+            (request.record_id,),
         ).fetchone()
-        assert row is not None  # The scheduler selected a current record under this cache lock.
-        request_id, saved_digest, saved_options = row
         digest = request.digest
-        if saved_digest == digest and options.is_equivalent_to(ProcessingOptions.model_validate_json(saved_options)):
-            return ActionRequestId.build(request_id)
+        if row is not None:
+            request_id, saved_digest, options_json = row
+            if saved_digest == digest and options.is_equivalent_to(
+                ProcessingOptions.model_validate_json(options_json)
+            ):
+                return ActionRequestId.build(request_id)
 
         (request_id,) = db.execute(
             """
@@ -93,24 +76,20 @@ def issue_action_request(request: ActionRequest, options: ProcessingOptions) -> 
 
 @unwrap_to_error
 def find_action_request(action_request_id: ActionRequestId) -> Result[StoredActionRequest | None]:
-    """Resolve the current record, context and processing inputs by project-wide request ID."""
+    """Resolve the current record and processing inputs by project-wide request ID."""
     db = get_database().unwrap()
     try:
         # Bind decimal text so a checked ID outside SQLite's integer range simply matches nothing.
         row = db.execute(
-            """
-            SELECT context_id, record_id, digest, processing_options
-            FROM action_requests JOIN current_records USING (record_id) WHERE id = ?
-            """,
+            "SELECT record_id, digest, processing_options FROM action_requests WHERE id = ?",
             (str(action_request_id.number),),
         ).fetchone()
         if row is None:
             return Ok(None)
-        context_id, record_id, digest, options = row
+        record_id, digest, options = row
         return Ok(
             StoredActionRequest.model_validate(
                 {
-                    "context": get_catalog().words.get(context_id),
                     "record_id": record_id,
                     "digest": digest,
                     "options": ProcessingOptions.model_validate_json(options),
@@ -119,11 +98,6 @@ def find_action_request(action_request_id: ActionRequestId) -> Result[StoredActi
         )
     except (sqlite3.DatabaseError, pydantic.ValidationError) as error:
         return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
-
-
-def _context_id() -> int | None:
-    """An unknown context has no records. Allocate its catalog ID only on enqueue."""
-    return get_catalog().ids.get(record_context.get())
 
 
 def _catalog_ids(words: Collection[str] | None) -> str | None:
@@ -144,15 +118,15 @@ def known_pairs(check: CheckName, *, paths: Collection[ProjectPathId] | None) ->
             """
             WITH selected_paths AS (SELECT value FROM json_each(:paths))
             SELECT source_id, target_id FROM check_records
-            WHERE context_id = :context AND check_id = :check AND source_id IN selected_paths
+            WHERE check_id = :check AND source_id IN selected_paths
             UNION
             SELECT source_id, target_id FROM check_records
-            WHERE context_id = :context AND check_id = :check AND target_id IN selected_paths
+            WHERE check_id = :check AND target_id IN selected_paths
             UNION ALL
             SELECT DISTINCT source_id, target_id FROM check_records
-            WHERE :paths IS NULL AND context_id = :context AND check_id = :check
+            WHERE :paths IS NULL AND check_id = :check
             """,
-            {"context": _context_id(), "check": catalog.ids.get(check), "paths": _catalog_ids(paths)},
+            {"check": catalog.ids.get(check), "paths": _catalog_ids(paths)},
         )
         pairs = ((catalog.words.get(source_id), catalog.words.get(target_id)) for source_id, target_id in rows)
         return Ok(_pairs.validate_python(pairs))
@@ -176,9 +150,9 @@ def current_record_pairs(checks: Collection[CheckName]) -> Result[CurrentRecordP
         rows = db.execute(
             """
             SELECT check_id, record_id, source_id, target_id FROM current_records
-            WHERE context_id = :context AND check_id IN (SELECT value FROM json_each(:checks))
+            WHERE check_id IN (SELECT value FROM json_each(:checks))
             """,
-            {"context": _context_id(), "checks": _catalog_ids(checks)},
+            {"checks": _catalog_ids(checks)},
         )
         pairs: CurrentRecordPairs = {}
         for check, record, source, target in rows:
@@ -244,7 +218,7 @@ def _matching_records(
     if obsolete:
         query.append("""
             SELECT *, NULL AS queued_at FROM check_records
-            WHERE context_id = :context AND id NOT IN (SELECT record_id FROM current_records)
+            WHERE id NOT IN (SELECT record_id FROM current_records)
             """)
     else:
         # Use the current mapping's indexes even when a pair has many retained versions.
@@ -253,16 +227,14 @@ def _matching_records(
                    r.source_digest, r.target_digest, r.status_id, r.updated_at, c.queued_at
             FROM current_records AS c
             JOIN check_records AS r ON r.id = c.record_id
-            WHERE c.context_id = :context
             """)
     query.append("), matches AS (SELECT c.* FROM")
     parameters: dict[str, str | int | None] = {
         **_selection_parameters(selections),
-        "context": _context_id(),
         "checks": _catalog_ids(checks),
     }
     if filters.record_ids:
-        # Look up each requested ID directly before applying the context and check filters.
+        # Look up each requested ID directly before applying the check filters.
         query.append("json_each(:records) AS requested CROSS JOIN eligible AS c ON c.id = requested.value")
         parameters["records"] = json.dumps(list(filters.record_ids))
     else:
@@ -391,10 +363,10 @@ def record_reports(record_ids: Collection[RecordId]) -> Result[dict[RecordId, Ch
     try:
         rows = db.execute(
             """
-            SELECT record_id, report FROM check_reports JOIN check_records ON id = record_id
-            WHERE context_id = ? AND record_id IN (SELECT value FROM json_each(?))
+            SELECT record_id, report FROM check_reports
+            WHERE record_id IN (SELECT value FROM json_each(?))
             """,
-            (_context_id(), json.dumps(list(record_ids))),
+            (json.dumps(list(record_ids)),),
         )
         return Ok(_reports.validate_python(dict(rows)))
     except (sqlite3.DatabaseError, pydantic.ValidationError) as error:
@@ -446,23 +418,23 @@ def _read_current_records(
                      SELECT c.record_id FROM selected_paths AS p
                      CROSS JOIN current_records AS c
                      JOIN check_records AS r ON r.id = c.record_id
-                     WHERE c.context_id = :context AND c.check_id IN selected_checks AND c.source_id = p.path_id
+                     WHERE c.check_id IN selected_checks AND c.source_id = p.path_id
                        AND hex(r.source_digest) IS NOT p.digest
                      UNION
                      SELECT c.record_id FROM selected_paths AS p
                      CROSS JOIN current_records AS c
                      JOIN check_records AS r ON r.id = c.record_id
-                     WHERE c.context_id = :context AND c.check_id IN selected_checks AND c.target_id = p.path_id
+                     WHERE c.check_id IN selected_checks AND c.target_id = p.path_id
                        AND hex(r.target_digest) IS NOT p.digest
                      UNION ALL
                      SELECT record_id FROM current_records
-                     WHERE :paths IS NULL AND context_id = :context AND check_id IN selected_checks
+                     WHERE :paths IS NULL AND check_id IN selected_checks
                  )
             SELECT r.check_id, r.id, r.status_id, r.source_id, r.source_digest, r.target_id, r.target_digest
             FROM records
             JOIN check_records AS r ON r.id = records.record_id
             """,
-            {"context": _context_id(), "checks": json.dumps(list(checks_by_id)), "paths": selected_paths},
+            {"checks": json.dumps(list(checks_by_id)), "paths": selected_paths},
         )
         for check_id, record_id, status_id, source_id, source_digest, target_id, target_digest in rows:
             identity = RecordIdentity.model_validate(
@@ -490,14 +462,12 @@ def find(identity: RecordIdentity) -> Result[StoredRecord | None]:
             """
             SELECT id, status_id
             FROM check_records
-            WHERE context_id = ?
-              AND check_id = ?
+            WHERE check_id = ?
               AND source_id = ?
               AND target_id = ?
               AND source_digest IS ? AND target_digest IS ?
             """,
             (
-                _context_id(),
                 catalog.ids.get(identity.check),
                 catalog.ids.get(identity.source),
                 catalog.ids.get(identity.target),
@@ -524,10 +494,7 @@ def apply(
     """Apply a scan and count obsolete pending records of the supplied checks removed by the cutoff."""
 
     def write(db: Database) -> RecordCount:
-        context_id = _context_id()
-        db.conn.executemany(
-            "DELETE FROM current_records WHERE context_id = ? AND record_id = ?", ((context_id, i) for i in deactivate)
-        )
+        db.conn.executemany("DELETE FROM current_records WHERE record_id = ?", ((i,) for i in deactivate))
         if reactivate or enqueue:
             now = time.time_ns() // 1000
             # New IDs follow every retained ID, so one timestamp orders both groups.
@@ -535,11 +502,11 @@ def apply(
             pending = get_catalog().ids.get(PENDING)
             db.conn.executemany(
                 """
-                INSERT INTO current_records (context_id, check_id, source_id, target_id, record_id, queued_at)
-                SELECT context_id, check_id, source_id, target_id, id, CASE WHEN status_id = ? THEN ? END
-                FROM check_records WHERE context_id = ? AND id = ?
+                INSERT INTO current_records (check_id, source_id, target_id, record_id, queued_at)
+                SELECT check_id, source_id, target_id, id, CASE WHEN status_id = ? THEN ? END
+                FROM check_records WHERE id = ?
                 """,
-                ((pending, queued_at, context_id, i) for i in reactivate),
+                ((pending, queued_at, i) for i in reactivate),
             )
             if enqueue:
                 _enqueue(enqueue, created_at=now, queued_at=queued_at)
@@ -553,12 +520,11 @@ def _delete_obsolete_pending(db: Database, checks: Collection[CheckName], cutoff
     cursor = db.execute(
         """
         DELETE FROM check_records
-        WHERE context_id = :context AND status_id = :pending AND updated_at < :cutoff
+        WHERE status_id = :pending AND updated_at < :cutoff
           AND check_id IN (SELECT value FROM json_each(:checks))
           AND id NOT IN (SELECT record_id FROM current_records)
         """,
         {
-            "context": _context_id(),
             "pending": get_catalog().ids.get(PENDING),
             "cutoff": max(cutoff, -(2**63)),
             "checks": _catalog_ids(checks),
@@ -599,9 +565,9 @@ def delete_records_except(checks: Collection[CheckName]) -> Result[RecordCount]:
         cursor = db.execute(
             """
             DELETE FROM check_records
-            WHERE context_id = :context AND check_id NOT IN (SELECT value FROM json_each(:checks))
+            WHERE check_id NOT IN (SELECT value FROM json_each(:checks))
             """,
-            {"context": _context_id(), "checks": _catalog_ids(checks)},
+            {"checks": _catalog_ids(checks)},
         )
         return RecordCount(cursor.rowcount)
 
@@ -616,43 +582,36 @@ def update_results(
         return Ok(None)
 
     def write(db: Database) -> None:
-        # Restrict the entire batch once, including report writes keyed only by database-wide record ID.
         affected = set(changes)
         if completed_record is not None:
             affected.add(completed_record)
-        rows = db.execute(
-            "SELECT id FROM check_records WHERE context_id = ? AND id IN (SELECT value FROM json_each(?))",
-            (_context_id(), json.dumps(list(affected))),
-        )
-        record_ids = [key for (key,) in rows]
         db.execute(
             "DELETE FROM action_requests WHERE record_id IN (SELECT value FROM json_each(?))",
-            (json.dumps(record_ids),),
+            (json.dumps(list(affected)),),
         )
-        selected = {key: changes[key] for key in record_ids if key in changes}
-        if not selected:
+        if not changes:
             return
         timestamp = time.time_ns() // 1000
-        requeue = any(status == PENDING for status, _ in selected.values())
+        requeue = any(status == PENDING for status, _ in changes.values())
         queued_at = _queue_timestamp(db, timestamp) if requeue else None
         db.conn.executemany(
             "UPDATE check_records SET status_id = ?, updated_at = max(updated_at + 1, ?) WHERE id = ?",
-            ((_id_for(status), timestamp, record_id) for record_id, (status, _) in selected.items()),
+            ((_id_for(status), timestamp, record_id) for record_id, (status, _) in changes.items()),
         )
         db.conn.executemany(
             "UPDATE current_records SET queued_at = ?1 WHERE record_id = ?2 AND queued_at IS NOT ?1",
-            ((queued_at if status == PENDING else None, record_id) for record_id, (status, _) in selected.items()),
+            ((queued_at if status == PENDING else None, record_id) for record_id, (status, _) in changes.items()),
         )
         db.conn.executemany(
             "DELETE FROM check_reports WHERE record_id = ?",
-            ((record_id,) for record_id, (_, report) in selected.items() if report is None),
+            ((record_id,) for record_id, (_, report) in changes.items() if report is None),
         )
         db.conn.executemany(
             """
             INSERT INTO check_reports (record_id, report) VALUES (?, ?)
             ON CONFLICT (record_id) DO UPDATE SET report = excluded.report
             """,
-            ((record_id, report) for record_id, (_, report) in selected.items() if report is not None),
+            ((record_id, report) for record_id, (_, report) in changes.items() if report is not None),
         )
 
     return _write(write)
@@ -675,33 +634,30 @@ def _write[T](operation: Callable[[Database], T]) -> Result[T]:
 
 def _queue_timestamp(db: Database, now: int) -> int:
     """Append after all current pending records, including hidden ones, even if the clock moves back."""
-    (latest,) = db.execute(
-        "SELECT max(queued_at) FROM current_records WHERE context_id = ?", (_context_id(),)
-    ).fetchone()
+    (latest,) = db.execute("SELECT max(queued_at) FROM current_records").fetchone()
     return now if latest is None else max(now, latest + 1)
 
 
 def _enqueue(identities: Sequence[RecordIdentity], *, created_at: int, queued_at: int) -> None:
     """Create pending records in the supplied order and add them to the queue."""
     db = get_database().unwrap()
-    context_id = _id_for(record_context.get())
     pending = _id_for(PENDING)
     for identity in identities:
-        pair = (context_id, _id_for(identity.check), _id_for(identity.source), _id_for(identity.target))
+        pair = (_id_for(identity.check), _id_for(identity.source), _id_for(identity.target))
         (record_id,) = db.execute(
             """
             INSERT INTO check_records (
-                context_id, check_id, source_id, target_id, source_digest, target_digest,
+                check_id, source_id, target_id, source_digest, target_digest,
                 status_id, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
             """,
             (*pair, identity.source_digest, identity.target_digest, pending, created_at, created_at),
         ).fetchone()
         db.execute(
             """
-                INSERT INTO current_records (context_id, check_id, source_id, target_id, record_id, queued_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
+            INSERT INTO current_records (check_id, source_id, target_id, record_id, queued_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
             (*pair, record_id, queued_at),
         )
 

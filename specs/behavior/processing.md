@@ -12,7 +12,7 @@ Command syntax and output formatting are out of scope.
 ## Processing frontier
 
 The caller MAY select checks by name and relation and override each check's default files or pair selection policy independently.
-Depmesh MUST apply the [record selection](./check_records.md#record-selection) rules to visible current records in the selected [check context](./check_records.md#check-contexts).
+Depmesh MUST apply the [record selection](./check_records.md#record-selection) rules to visible current records.
 Depmesh MUST report `status_not_allowed` if a selected record has a status absent from its check's [status table](./config.md#status-definitions).
 A selected record counts as unresolved exactly when a [processor](./config.md#processor-definitions) accepts its status.
 Depmesh MUST return the [frontier](./check_records.md#frontier) of these records, once each, in the default [processing order](./check_records.md#processing-order).
@@ -46,7 +46,7 @@ Repeating a processing command MUST still run the requested scan and scheduling 
 An unchanged scan MUST preserve outstanding requests.
 Making the record obsolete, deleting it or changing its status or report MUST retire its request.
 
-[Completing a request](./cli.md#complete-an-action-request) MUST use the outstanding ID to select the record and its context within the selected project cache.
+[Completing a request](./cli.md#complete-an-action-request) MUST use the outstanding ID to select the record within the selected project cache.
 The configuration path MUST match the issuing path.
 The record MUST be visible and current and its status MUST still select an action request processor with the same rendered instructions and ordered choices.
 Otherwise, completion MUST fail with `action_request_unavailable`.
@@ -54,7 +54,7 @@ The requested status MUST belong to that processor's `output` or completion MUST
 Completion MUST atomically apply the [result update rules](./check_records.md#recording-results) to that record and retire the request, even for an unchanged result.
 A rejected decision MUST leave the request and records unchanged.
 
-By default, after committing the decision Depmesh MUST start a fresh processing invocation in the same context with the saved options.
+By default, after committing the decision Depmesh MUST start a fresh processing invocation with the saved options.
 It MUST resolve the selection again, repeat the scan only if requested and start with fresh work bounds.
 Failure during continuation MUST preserve the completed decision and any subsequent committed work.
 When the caller disables continuation, completion MUST stop after the decision without evaluating filesets, scanning or scheduling.
@@ -67,7 +67,7 @@ Completing the replacement starts a new invocation with four jobs.
 
 A processing invocation MUST use the same resolved selection throughout.
 By default it MUST use current records from earlier scans.
-If requested, it MUST complete one [scan](./check_records.md#scan-scope) in the same context before computing the first frontier.
+If requested, it MUST complete one [scan](./check_records.md#scan-scope) before computing the first frontier.
 A scan failure MUST prevent dispatch.
 After the scan, scheduling MUST leave the stored file versions unchanged.
 The caller MAY set a positive integer limit on the number of active batches across all selected checks.
@@ -182,12 +182,6 @@ Depmesh MUST reject malformed results, missing, repeated or unexpected IDs and d
 If a third-party module raises an exception during its batch operation, Depmesh MUST report `processor_execution_failed` with the reason.
 
 ### External processors
-
-The [check context](./check_records.md#check-contexts) selects the records available for processing.
-Depmesh MUST NOT interpret the context name as assessment instructions or add it to external processor inputs.
-
-**Example:** A project stores records in the `incremental` context and uses a fileset to select targets that differ from `main`.
-Changing the context selects a different set of records without changing the fileset or the assessment criteria.
 
 For both `command` and `codex_cli`, Depmesh MUST run the executable directly once per batch in the configuration root.
 If the process cannot start, Depmesh MUST report `processor_start_failed` with the reason.

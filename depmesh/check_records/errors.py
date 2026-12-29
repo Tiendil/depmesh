@@ -16,9 +16,9 @@ class RecordNotCurrent(EnvironmentError):
     code: str = "record_not_current"
     message: str = "Record {error.record_id} is not eligible for this update."
     ways_to_fix: list[str] = [
-        "Check the original ID in the same project, cache and context with "
-        "`depmesh checks query --context CONTEXT --record {error.record_id}` "
-        "and `depmesh checks query --context CONTEXT --outdated --record {error.record_id}`.",
+        "Check the original ID in the same project and cache with "
+        "`depmesh checks query --record {error.record_id}` "
+        "and `depmesh checks query --outdated --record {error.record_id}`.",
         "Keep the result tied to the ID you assessed. An obsolete record can receive a result only while pending.",
     ]
     record_id: RecordId
@@ -31,9 +31,7 @@ class StaleRecord(EnvironmentError):
         "Files for record {error.record_id} no longer match the scan. Depmesh skipped this decision "
         "and saved decisions for matching records."
     )
-    ways_to_fix: list[str] = [
-        "Run `depmesh checks process` again with `--scan` in the same `--context` to refresh the affected pairs."
-    ]
+    ways_to_fix: list[str] = ["Run `depmesh checks process` again with `--scan` to refresh the affected pairs."]
     record_id: RecordId
 
 

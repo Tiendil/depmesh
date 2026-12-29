@@ -4,7 +4,6 @@ from llm_tool_cli.core.entities import BaseEntity
 
 from depmesh.checks.entities import (
     ActionRequestDigest,
-    CheckContext,
     CheckName,
     CheckStatus,
     ProcessingOptions,
@@ -25,7 +24,6 @@ class Catalog(NamedTuple):
 class StoredActionRequest(BaseEntity):
     """The offered decision and processing inputs for a current record."""
 
-    context: CheckContext
     record_id: RecordId
     digest: ActionRequestDigest
     options: ProcessingOptions

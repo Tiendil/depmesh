@@ -23,7 +23,7 @@
 - Moved the repository's incremental and strict consistency checks to `checks process` and saved suspected inconsistencies for independent review across runs.
 - Replaced `consistency.toml` with Donna inputs to choose the incremental or strict check and set concurrency. The workflow presented each confirmed finding with its report and completion commands.
 - Removed the repository coordinator's preview and dismissal commands. The consistency processors assessed missing and non-text artifacts.
-- Moved changed-target selection into `depmesh.toml`. Incremental checks used a fixed `incremental` context and compared the working tree directly with local `main` for selection, validation and review.
+- Moved changed-target selection into `depmesh.toml`. Incremental checks compared the working tree directly with local `main` for selection, validation and review.
 - Allowed consistency cycles to start newly eligible pairs within the same launch window.
 - Moved the consistency cycle and its exit codes into Donna and removed the standalone script.
 - Added optional `prerequisites` to check definitions and validated references to other checks during configuration loading.
@@ -47,8 +47,6 @@
 - Accepted late results by ID with `checks mark` until deletion. After reusing matching versions, scans deleted obsolete pending records whose last update was older than `obsolete_pending_retention` (one day by default).
 - Added `checks mark --if-current` to update only the specified IDs that still match a query of current records.
 - Preserved record age when pending work left or reentered the queue. Ordered obsolete pending records by last update, oldest first.
-- Required `--context TEXT` on every `checks` command and isolated queues and results by context within each project's cache.
-- Added `context list` to show stored record counts by context and `context delete TEXT` to remove one context with all its records.
 - Added `cache clean` for the current project, `--global` for shared data only and `--all` for the entire selected cache.
 - Added `checks query` to list current records across scans. Grouped human and LLM results into one table with shared descriptions and indented reports. Kept each automation record on its own JSON line.
 - Added `--fields` and `--order-by` to `checks query` so callers can sort records before limiting the results and show only the fields they need.

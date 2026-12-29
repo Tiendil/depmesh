@@ -15,7 +15,7 @@ contract.inputs = ["mode", "jobs"]
 
 Check artifacts against their specifications and repeat after each fix or dismissal.
 The default incremental mode compares tracked targets in the working tree directly with the local `main` branch, including staged and unstaged edits.
-The `incremental` context reuses results for unchanged file pairs even when `main` moves.
+The incremental check reuses results for unchanged file pairs even when `main` moves.
 The scan also checks deleted paths supplied by Git against the relation rules.
 Pass `--var mode=strict` to check every pair independently of Git.
 Use `--var jobs=2` to limit concurrency for the run. The default is 20 Codex sessions at once.
@@ -51,11 +51,10 @@ if int(jobs) < 1:
 cache = ".session/inconsistency-check/depmesh"
 check = f"{mode}_consistency"
 depmesh = ["mise", "run", "depmesh:cli", "--", "--cache-dir", cache]
-scope = ["--context", mode, "--check", check]
-print(f"check: {check}\ncontext: {mode}\ncache directory: {cache}", flush=True)
+print(f"check: {check}\ncache directory: {cache}", flush=True)
 
 result = subprocess.run(
-    [*depmesh, "-p", "automation", "checks", "process", *scope, "--scan", "--jobs", jobs, "--launch-window", "5m"],
+    [*depmesh, "-p", "automation", "checks", "process", "--check", check, "--scan", "--jobs", jobs, "--launch-window", "5m"],
     stdout=subprocess.PIPE, encoding="utf-8",
 )
 try:
@@ -116,7 +115,7 @@ kind = "donna.lib.request_action"
 
 Diagnose the failure under AGENTS.md. Invalid workflow inputs block this run. Report how to correct them.
 When an error gives a `record_id`, inspect the saved record before retrying.
-Use `mise run depmesh:cli -- -p llm --cache-dir '<cache>' checks query --context '<context>' --check '<check>' --record '<id>'` with the reported values.
+Use `mise run depmesh:cli -- -p llm --cache-dir '<cache>' checks query --check '<check>' --record '<id>'` with the reported values.
 Preserve saved reports so review can resume.
 Only for a current `suspected` record with a missing or blank report, replace `query` with `mark pending --if-current --status suspected` to repeat validation.
 After a repair, choose {{ donna.lib.goto("cycle") }}. If unresolved, choose {{ donna.lib.goto("blocked") }}.

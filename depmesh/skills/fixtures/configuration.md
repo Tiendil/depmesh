@@ -291,7 +291,7 @@ text = "Check {target} against {source}."
 
 Set `relation` to the canonical ID or the reverse ID to specify processing order within the check. For a chain `a → b → c`, `governs` gives `(a, b)` precedence over `(b, c)`. With `governed_by`, `(b, c)` takes precedence. The source and target of each pair stay the same.
 
-Use `depmesh -p llm checks query --context local --status pending --frontier` to apply this precedence and any prerequisites to pending work. An ordinary query returns all matches in processing order.
+Use `depmesh -p llm checks query --status pending --frontier` to apply this precedence and any prerequisites to pending work. An ordinary query returns all matches in processing order.
 
 If you include `description`, supply a nonempty string explaining what the check assesses.
 
@@ -301,9 +301,9 @@ Give every status a nonempty name and description. Depmesh preserves case and wh
 
 Include `pending` in any position. It is the only status without a result. A result can still need work. For example, `suspected` can carry a report for a reviewer. In `incremental_consistency`, `inconsistent` asks the caller to resolve a finding.
 
-Within one check context, scans reuse records by check name, canonical source and target paths, and both file versions. Changing descriptions, processors, file selections or the direction of the same relation preserves matching records. Removing a check hides its records until you restore its name.
+Scans reuse records by check name, canonical source and target paths, and both file versions. Changing descriptions, processors, file selections or the direction of the same relation preserves matching records. Removing a check hides its records until you restore its name.
 
-Choose the context on each `checks` command with `--context TEXT`. Contexts need no configuration. Different contexts keep independent records even for the same check and file versions.
+Each check keeps its own results. When a scan observes a change to either file, records for the old version become obsolete across all configured checks, even those outside the scan filters.
 
 ### Declare Processors
 
@@ -345,7 +345,7 @@ output = ["skipped"]
 batch_by = "frontier"
 ```
 
-A `constant` processor assigns its single output status to every record in the batch. It preserves each existing report unless the output is `pending`, which withdraws the result and report. Use a separate context for debugging. Replacing a processor preserves saved results. See `depmesh -p llm skill usage` for a bounded run.
+A `constant` processor assigns its single output status to every record in the batch. It preserves each existing report unless the output is `pending`, which withdraws the result and report. For an independent debugging run, use a fresh cache directory with `--cache-dir DIRECTORY`. See `depmesh -p llm skill usage` for a bounded run.
 
 To automate assessment and review, replace only `incremental_consistency.processors.assess` above with the two tables below. Keep `resolve` for the caller's decision. In this example the project supplies two executables. The first assesses up to five files against the same specification. The second reviews each suspected contradiction separately.
 
@@ -463,7 +463,7 @@ Depmesh supplies a JSON Schema for each batch and checks the final message again
 
 Each decision includes a report string to replace the saved text or `null` to preserve it. Returning to `pending` requires `null` and clears the report. An inability to assess even one pair leaves the whole batch unchanged.
 
-The reviewer receives the saved report in its own session. For the processing and completion commands, see `depmesh -p llm skill usage`. Use a new context if the comparison base or criteria change and earlier results should stay separate.
+The reviewer receives the saved report in its own session. For the processing and completion commands, see `depmesh -p llm skill usage`. Changing the comparison base or prompt alone preserves stored results. To keep those results and reassess the same files, use a separate cache directory.
 
 ### Keep Pending Records for Late Results
 
@@ -509,7 +509,7 @@ List each prerequisite once by its case-sensitive check name. Omitting `prerequi
 
 ### Filter Checks by Name and Relation
 
-Use `depmesh -p llm checks scan --context local --relation governs` to scan both consistency checks in the example above. Filtering checks by `governed_by` selects the same checks. For `dependencies`, each ID selects a single query direction.
+Use `depmesh -p llm checks scan --relation governs` to scan both consistency checks in the example above. Filtering checks by `governed_by` selects the same checks. For `dependencies`, each ID selects a single query direction.
 
 Omit `--check` or `--relation` to leave that filter unrestricted. With neither filter, the scan includes every configured check.
 
@@ -542,9 +542,9 @@ A scan refreshes **all pairs** for the selected checks. It follows the relation'
 To compare the full scan with the selection for processing without running processors, use the same fileset with `checks summary`.
 
 ```bash
-depmesh -p llm checks scan --context local --check incremental_consistency
-depmesh -p llm checks summary --context local --check incremental_consistency --fileset branch_changes
-depmesh -p llm checks summary --context local --check incremental_consistency --fileset branch_changes --match either
+depmesh -p llm checks scan --check incremental_consistency
+depmesh -p llm checks summary --check incremental_consistency --fileset branch_changes
+depmesh -p llm checks summary --check incremental_consistency --fileset branch_changes --match either
 ```
 
 Suppose one specification governs ten modules and only the specification changed. The scan reports ten pairs. The first summary uses the check's `target` policy and counts zero. The second overrides the policy and counts ten.

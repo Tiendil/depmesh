@@ -92,25 +92,19 @@ Suppose `production` contains only `@/src/app.py` with no properties. Then `depm
 {"artifact":"@/src/app.py","content":null,"fileset":"production","id":"<id>","properties":{},"state":"present","type":"fileset_member"}
 ```
 
-## Choose a Check Context
+## Check Records and the Cache
 
-Supply `--context TEXT` once on every `checks` command. Choose any nonempty text. Case and surrounding spaces matter. The examples below use `local`.
+Each project root has one database in the selected cache. Configuration files in the same directory share that database. Checks share a queue, but each check keeps its own results for a given pair of files.
 
-Checks in the same context share a queue. Across scans, each check reuses its own matching results. Choose another context when the same files need independent assessments. For example, a review against a different comparison base can use its own context. A new context starts empty and needs no setup.
-
-Each project root has its own database in the selected cache. Configuration files in the same directory share that database. If you use `--cache-dir DIRECTORY`, put it before `checks` and repeat it for the same database. Keep the directory outside scanned filesets.
-
-Record IDs are unique across contexts in that database. An ID from another context matches nothing in a query or deletion. It makes `checks mark` fail by default and is skipped with `--if-current`. For `checks mark` and `checks delete`, `--context` does not count as a record filter.
-
-Use `depmesh -p llm context list` to find [stored contexts and their record counts](#list-and-delete-check-contexts).
+For an independent run, use a fresh cache directory outside scanned filesets. Put `--cache-dir DIRECTORY` before the command and repeat it for every operation on those records. Record IDs are unique within one database.
 
 ## Scan Check Pairs
 
-`checks scan` refreshes all pairs for the selected checks in one context. It examines both files of each pair and updates the queue without running processors. Use `--check` and `--relation` to choose which checks to scan. Use [file filters](#select-records-by-file) on record commands after the scan.
+`checks scan` refreshes all pairs for the selected checks. It examines both files of each pair and updates the queue without running processors. Use `--check` and `--relation` to choose which checks to scan. Use [file filters](#select-records-by-file) on record commands after the scan.
 
 ```bash
-depmesh -p llm checks scan --context local
-depmesh -p llm checks scan --context local --check strict_consistency --relation governs
+depmesh -p llm checks scan
+depmesh -p llm checks scan --check strict_consistency --relation governs
 ```
 
 With no filters, the scan includes every configured check. It evaluates the filesets needed by the rules and uses each check's configured fileset for additional discovery paths. A Git diff can supply a deleted file that a glob alone would miss. If that diff is empty, the scan still refreshes every pair.
@@ -123,7 +117,7 @@ When a scan observes a changed file, records for the old version become obsolete
 
 If a scan matches retained versions again, it reuses the result or returns the pending record to the end of the queue. After matching, the scan deletes obsolete pending records whose age exceeds the configured period (one day by default). Age starts at creation or when you reset a result to `pending`. Scans preserve that age, so a record can be deleted in the scan that makes it obsolete.
 
-Invalidation and cleanup cover all configured checks in the selected context. A scan with no participating checks leaves the cache untouched.
+Invalidation and cleanup cover all configured checks. A scan with no participating checks leaves the cache untouched.
 
 ### Read the Scan Summary
 
@@ -141,16 +135,16 @@ Suppose `strict_consistency` selects one pair connecting `@/specs/python.md` and
 {"checks":[{"check":"strict_consistency","pairs":1,"statuses":{"pending":1}}],"content":null,"files_examined":2,"id":"<id>","pairs":1,"records_created":1,"records_removed":0,"statuses":{"pending":1},"type":"check_scan"}
 ```
 
-Repeat the scan with unchanged inputs in the same cache and context. The pair stays pending and both `records_created` and `records_removed` are zero.
+Repeat the scan with unchanged inputs in the same cache. The pair stays pending and both `records_created` and `records_removed` are zero.
 
 ## Summarize Check Records
 
-`checks summary` counts current records of configured checks across scans in the selected context. It leaves the queue unchanged. Use the same filters as a query of current records to count the matches before applying `--frontier` or `--limit`.
+`checks summary` counts current records of configured checks across scans. It leaves the queue unchanged. Use the same filters as a query of current records to count the matches before applying `--frontier` or `--limit`.
 
 ```bash
-depmesh -p llm checks summary --context local
-depmesh -p llm checks summary --context local --fileset branch_changes --match target
-depmesh -p llm checks summary --context local --check strict_consistency --status pending
+depmesh -p llm checks summary
+depmesh -p llm checks summary --fileset branch_changes --match target
+depmesh -p llm checks summary --check strict_consistency --status pending
 ```
 
 Suppose a scan queues 500 records and the `branch_changes` fileset includes the targets of 20 of them. The first summary counts all 500, even if processing is configured to cover only changed targets. The second evaluates the fileset and counts 20.
@@ -167,12 +161,12 @@ For the single pending pair in the scan example, the last command with `-p autom
 
 ## Query Check Records
 
-`checks query` reads current records for configured checks across all scans in the selected context by default. It leaves the queue unchanged. File states reflect the scan that matched each record. A file edit alone does not update a record.
+`checks query` reads current records for configured checks across all scans by default. It leaves the queue unchanged. File states reflect the scan that matched each record. A file edit alone does not update a record.
 
 ```bash
-depmesh -p llm checks query --context local --status pending --limit 10
-depmesh -p llm checks query --context local --check strict_consistency --target @/src/app.py
-depmesh -p llm checks query --context local --record 1
+depmesh -p llm checks query --status pending --limit 10
+depmesh -p llm checks query --check strict_consistency --target @/src/app.py
+depmesh -p llm checks query --record 1
 ```
 
 Combine filters to narrow the results. Repeat `--check`, `--relation`, `--source`, `--target`, `--status` or `--record` to accept any of that filter's values. A query with no matches succeeds and prints nothing.
@@ -185,7 +179,7 @@ By default, current pending records appear in queue order when all matches are p
 
 In `human` and `llm`, one `check_records` cell lists the matches in processing order. In the full output, each check names its canonical relation above the table. Descriptions appear once per check and relation. A ` (missing)` suffix marks a file that was missing at scan time. Each report appears indented below its row.
 
-For the example pair above, `depmesh -p llm checks query --context local --status pending --limit 10` can show this table.
+For the example pair above, `depmesh -p llm checks query --status pending --limit 10` can show this table.
 
 ```text
 Check strict_consistency (relation governs) — Check for all inconsistencies between an artifact and its specification.
@@ -195,13 +189,13 @@ ID  Status   Check               Source             Target
 1   pending  strict_consistency  @/specs/python.md  @/src/app.py
 ```
 
-Automation emits one `check_record` per match. For example, `depmesh -p automation checks query --context local --check strict_consistency --status pending --limit 1` can return this record.
+Automation emits one `check_record` per match. For example, `depmesh -p automation checks query --check strict_consistency --status pending --limit 1` can return this record.
 
 ```jsonl
 {"check":"strict_consistency","check_description":"Check for all inconsistencies between an artifact and its specification.","content":null,"id":"<id>","record_id":1,"relation":"governs","relation_description":"Artifacts governed by the specification.","report":null,"source":"@/specs/python.md","source_state":"present","status":"pending","target":"@/src/app.py","target_state":"present","type":"check_record"}
 ```
 
-Use the numeric `ID` from the table or `record_id` from automation with `--record` in the same context. The generated `id` identifies only the output cell. Querying the same record again produces a new cell ID.
+Use the numeric `ID` from the table or `record_id` from automation with `--record` in the same project and cache. The generated `id` identifies only the output cell. Querying the same record again produces a new cell ID.
 
 ### Choose Query Fields and Order
 
@@ -214,7 +208,7 @@ Use `--fields` to choose which values to show and `--order-by` to sort the match
 For example, get up to ten pending records that can run first, ordered by target path and then by check name. The table shows only the ID and target, even though the query also uses the status and check name.
 
 ```bash
-depmesh -p llm checks query --context local --status pending --frontier --order-by target,check --limit 10 --fields record_id,target
+depmesh -p llm checks query --status pending --frontier --order-by target,check --limit 10 --fields record_id,target
 ```
 
 For the single pair above, the table contains one row.
@@ -244,10 +238,10 @@ Relative file and directory arguments start at the current directory. Paths from
 Each check uses its own policy, which defaults to `either`. Optionally pass `--match` to override the policy for all checks. Choose `source` or `target` to require that canonical endpoint, `both` to require both endpoints, or `either` to require at least one. Other filters still apply.
 
 ```bash
-depmesh -p llm checks query --context local --status pending @/src/app.py
-depmesh -p llm checks summary --context local --directory @/src --match target
-depmesh -p llm checks query --context local --fileset production --match target
-printf 'specs/python.md\nsrc/app.py\n' | depmesh -p llm checks query --context local --files-from - --match both
+depmesh -p llm checks query --status pending @/src/app.py
+depmesh -p llm checks summary --directory @/src --match target
+depmesh -p llm checks query --fileset production --match target
+printf 'specs/python.md\nsrc/app.py\n' | depmesh -p llm checks query --files-from - --match both
 ```
 
 For the single pending pair above, each command matches one record when `production` contains `@/src/app.py`. The first uses the check's default `either` policy. With only `src/app.py` on standard input, the last command matches nothing.
@@ -255,19 +249,19 @@ For the single pending pair above, each command matches one record when `product
 To keep dependencies through unchanged files, scan all pairs for the check and filter the query by changed targets. With the `branch_changes` fileset and `strict_consistency` check from `depmesh -p llm skill configuration`, these commands show which changed targets are ready for assessment.
 
 ```bash
-depmesh -p llm checks scan --context local --check strict_consistency
-depmesh -p llm checks query --context local --check strict_consistency --status pending --frontier --fileset branch_changes --match target
+depmesh -p llm checks scan --check strict_consistency
+depmesh -p llm checks query --check strict_consistency --status pending --frontier --fileset branch_changes --match target
 ```
 
-`--fileset` on a query only filters stored pairs. On the first scan in a context, a glob alone cannot discover a deleted target. To include such targets, configure the Git fileset on the check or supply it to `checks process --scan`. Later scans can recheck the stored pair.
+`--fileset` on a query only filters stored pairs. On the first scan for a check, a glob alone cannot discover a deleted target. To include such targets, configure the Git fileset on the check or supply it to `checks process --scan`. Later scans can recheck the stored pair.
 
 ### Find Records That Can Run First
 
 Add `--frontier` to return the matches that can run first. Your filters decide which records count as unresolved, regardless of processor declarations. Without `--status`, even results with no further processor can block dependent work in a query. The first query considers only pending work. The second also counts failed checks.
 
 ```bash
-depmesh -p llm checks query --context local --status pending --frontier --limit 10
-depmesh -p llm checks query --context local --status pending --status failed --frontier
+depmesh -p llm checks query --status pending --frontier --limit 10
+depmesh -p llm checks query --status pending --status failed --frontier
 ```
 
 Within a check, its configured relation direction sets precedence. Across checks, a prerequisite takes precedence when the records share a file. Include both checks in the query if you want the prerequisite to block work. Records in a cycle can run together.
@@ -281,7 +275,7 @@ Depmesh applies the requested or default order and the limit after finding the f
 Suppose a check named `review` allows the custom status `skipped` and follows `rules.md → guide.md → app.py`. Both pairs are pending. The scan found `rules.md` missing.
 
 ```bash
-depmesh -p llm checks query --context local --check review --status pending --frontier
+depmesh -p llm checks query --check review --status pending --frontier
 ```
 
 Only the first pair is ready. Its source appears as `@/rules.md (missing)`. Automation reports `source_state` as `missing`.
@@ -289,8 +283,8 @@ Only the first pair is ready. Its source appears as `@/rules.md (missing)`. Auto
 If your policy allows skipping this pair and its record ID is 21, record the reason and request the frontier again.
 
 ```bash
-depmesh -p llm checks mark skipped --context local --check review --record 21 --status pending --report "The source file was missing."
-depmesh -p llm checks query --context local --check review --status pending --frontier
+depmesh -p llm checks mark skipped --check review --record 21 --status pending --report "The source file was missing."
+depmesh -p llm checks query --check review --status pending --frontier
 ```
 
 The pending frontier now contains `guide.md → app.py`. Adding `--status skipped` to that query would include the first pair as unresolved again, so only that pair would appear. If `rules.md` appears, scan again to check the new file versions.
@@ -301,10 +295,10 @@ The pending frontier now contains `guide.md → app.py`. Adding `--status skippe
 
 A `constant` processor assigns a status without assessing the files. A `command` processor runs an external program. A `codex_cli` processor starts a fresh ephemeral session per batch and needs an authenticated `codex` on `PATH` where Depmesh runs. Both external processors can return a different status and report per record.
 
-This example uses the two-stage `bootstrap` check from `depmesh -p llm skill configuration` in a separate context.
+This example uses the two-stage `bootstrap` check from `depmesh -p llm skill configuration`.
 
 ```bash
-depmesh -p llm checks process --context debug --check bootstrap --scan --at-most 2 --max-dispatches 3
+depmesh -p llm checks process --check bootstrap --scan --at-most 2 --max-dispatches 3
 ```
 
 Suppose the scan queued two independent pairs. Both advance to `ready` in one batch. Only one can advance to `skipped` in the next batch. The `-p automation` result shows three dispatches across two batches.
@@ -349,7 +343,7 @@ For example, the `incremental_consistency` check in the configuration skill can 
 {"action_request_id":"AR-42-Q","content":"Verify the finding for @/src/app.py against @/specs/python.md.\nFix the issue and rescan, dismiss with consistent and a reason, or retry with pending.\n\nReport from the previous assessment\nMissing input validation.\n","id":"<id-3>","transitions":["consistent","pending"],"type":"action_request"}
 ```
 
-For a dismissal, copy the full `action_request_id` from the request and supply a reason. Keep the same configuration and cache. The ID selects the context automatically.
+For a dismissal, copy the full `action_request_id` from the request and supply a reason. Keep the same configuration and cache.
 
 ```bash
 depmesh -p llm complete-action-request AR-42-Q consistent --report "The caller validates this input."
@@ -372,9 +366,9 @@ Configure `incremental_consistency` as shown in “Assess and Review With Codex�
 For one newly queued target, limit the first invocation to one dispatch. Inspect the validator's report, then resume processing the target.
 
 ```bash
-depmesh -p llm checks process --context local --check incremental_consistency --scan --max-dispatches 1 --match target @/src/app.py
-depmesh -p llm checks query --context local --check incremental_consistency --target @/src/app.py
-depmesh -p llm checks process --context local --check incremental_consistency --all --match target @/src/app.py
+depmesh -p llm checks process --check incremental_consistency --scan --max-dispatches 1 --match target @/src/app.py
+depmesh -p llm checks query --check incremental_consistency --target @/src/app.py
+depmesh -p llm checks process --check incremental_consistency --all --match target @/src/app.py
 ```
 
 A `suspected` result sends the saved report to an independent reviewer in a fresh session. A new report replaces the saved text. A null Codex report or an omitted command report preserves it unless the record returns to `pending`.
@@ -383,23 +377,23 @@ A `suspected` result sends the saved report to an independent reviewer in a fres
 
 If you see `action_request_continuation_failed`, Depmesh already saved your decision. Fix the reported problem and rerun the original `checks process` command. The completed ID is no longer available.
 
-If either external processor cannot start, times out, exits unsuccessfully or returns an invalid response, its entire batch stays unchanged. An `assessment_failed` error means Codex could not assess the batch. Check the reason and retry in the same context. A failed review leaves the suspected result and its report available for retry.
+If either external processor cannot start, times out, exits unsuccessfully or returns an invalid response, its entire batch stays unchanged. An `assessment_failed` error means Codex could not assess the batch. Check the reason and retry. A failed review leaves the suspected result and its report available for retry.
 
 A custom Python processor runs inside Depmesh. An exception in its batch operation produces `processor_execution_failed`. An invalid batch result produces `invalid_processor_response`. Both leave the batch unchanged.
 
-On any failure, Depmesh dispatches no further batches and still saves valid results from active batches. It reports all failures in batch dispatch order, even if another batch reached an action request. Query the same context to inspect saved results.
+On any failure, Depmesh dispatches no further batches and still saves valid results from active batches. It reports all failures in batch dispatch order, even if another batch reached an action request. Use `checks query` to inspect saved results.
 
-On `stale_record`, one or both files differed from the scan when Depmesh checked the response. Depmesh skipped each reported ID, saved the other decisions and stopped. Repeat the processing command with `--scan` in the same context.
+On `stale_record`, one or both files differed from the scan when Depmesh checked the response. Depmesh skipped each reported ID, saved the other decisions and stopped. Repeat the processing command with `--scan`.
 
 ## Record a Result or Requeue Work
 
 Use `checks mark` to record a result, including one that needs further review. You can assign any status allowed by the check, independently of its processor transitions. Supply the new status after `mark`. Use `--status` to restrict the update to records with a particular previous status.
 
-For example, suppose the checker found missing validation for record 1 above and the check allows `failed`. Preview the selection, then record the finding in the same project, cache and context.
+For example, suppose the checker found missing validation for record 1 above and the check allows `failed`. Preview the selection, then record the finding in the same project and cache.
 
 ```bash
-depmesh -p llm checks query --context local --record 1 --status pending
-depmesh -p automation checks mark failed --context local --record 1 --status pending --report "Missing validation"
+depmesh -p llm checks query --record 1 --status pending
+depmesh -p automation checks mark failed --record 1 --status pending --report "Missing validation"
 ```
 
 ```jsonl
@@ -413,7 +407,7 @@ Use the same filters as a query of current records. Marking does not accept `--f
 **Batch records that share a result.** If you already have the same decision for several records, repeat `--record` in one command so the CLI starts only once. In one benchmark, marking ten IDs together was about 10× faster than running ten commands. This example marks two reviewed records that both passed.
 
 ```bash
-depmesh -p llm checks mark passed --context local --record 2 --record 3 --status pending
+depmesh -p llm checks mark passed --record 2 --record 3 --status pending
 ```
 
 With `--status pending`, Depmesh skips current records that already have results. By default, every supplied ID must belong to a configured check and identify a current record or an obsolete pending record eligible for a late result. With `--if-current`, Depmesh skips IDs outside the current selection. In both cases, every matching check must allow the new status. A failed update leaves the entire batch unchanged.
@@ -425,18 +419,18 @@ One supplied report applies to every match. Use separate commands for different 
 To withdraw a current result and remove its report, mark the record pending without `--report`.
 
 ```bash
-depmesh -p llm checks mark pending --context local --record 1
+depmesh -p llm checks mark pending --record 1
 ```
 
 Requeued records go to the end of the queue in ascending record ID order. Already pending records keep their positions.
 
 ### Update Only Current Records
 
-If a checker read live files, scan the assessed pairs again in the same context before submitting their original IDs. This example submits results only if the scan succeeds.
+If a checker read live files, scan the assessed pairs again before submitting their original IDs. This example submits results only if the scan succeeds.
 
 ```bash
-depmesh -p llm checks scan --context local &&
-    depmesh -p llm checks mark passed --context local --record 16 --record 17 --if-current --status pending
+depmesh -p llm checks scan &&
+    depmesh -p llm checks mark passed --record 16 --record 17 --if-current --status pending
 ```
 
 Suppose the scan replaced 17 with 18 and left 16 current and pending. Only 16 receives the result. Depmesh skips 17 even if it is still pending and leaves 18 untouched. If neither original ID matches, the command succeeds with zero changes.
@@ -445,31 +439,31 @@ Use `--if-current` with one or more `--record` IDs. It uses stored records and c
 
 ### Record a Late Result
 
-Suppose a checker assessed the versions in record 17. Before it reports the result, a scan observes a change to `src/app.py`, retains record 17 and queues record 18. Use the original ID in the same project, cache and context. The same `mark` command works whether 17 is still current or has become obsolete.
+Suppose a checker assessed the versions in record 17. Before it reports the result, a scan observes a change to `src/app.py`, retains record 17 and queues record 18. Use the original ID in the same project and cache. The same `mark` command works whether 17 is still current or has become obsolete.
 
 ```bash
-depmesh -p llm checks mark passed --context local --record 17 --status pending
-depmesh -p llm checks query --context local --outdated --record 17
-depmesh -p llm checks query --context local --record 18
+depmesh -p llm checks mark passed --record 17 --status pending
+depmesh -p llm checks query --outdated --record 17
+depmesh -p llm checks query --record 18
 ```
 
 Record 17 stays obsolete with its result. Record 18 stays pending. A later scan that matches the original versions can reuse 17 and its result.
 
 Only an explicit `--record` without `--if-current` can give an obsolete pending record a result. Other filters still apply. The ID remains eligible until deletion, even after the retention period has elapsed. By default, Depmesh rejects attempts to mark an obsolete record that already has a result or to requeue an obsolete record.
 
-If a retry fails, inspect the original ID with `checks query --context local --record 17` and `checks query --context local --outdated --record 17`. The first update may already have succeeded. If neither query finds the ID, verify the project, cache and context and check that the check is still configured. A scan may already have deleted the record. Never transfer its result to a replacement ID.
+If a retry fails, inspect the original ID with `checks query --record 17` and `checks query --outdated --record 17`. The first update may already have succeeded. If neither query finds the ID, verify that you selected the same project and cache and that the check is still configured. A scan may already have deleted the record. Never transfer its result to a replacement ID.
 
 ## Preview and Delete Check Records
 
-`checks delete` permanently removes matching records and their reports **without confirmation**. For configured checks, preview the selection with `checks query` in the same project, cache and context. Use the same filters and omit `--all` from the query. Each command evaluates its filters independently, so a fileset's members can change between preview and deletion.
+`checks delete` permanently removes matching records and their reports **without confirmation**. For configured checks, preview the selection with `checks query` in the same project and cache. Use the same filters and omit `--all` from the query. Each command evaluates its filters independently, so a fileset's members can change between preview and deletion.
 
 To delete only reviewed records, repeat `--record` with their IDs. Depmesh skips missing, hidden or otherwise excluded IDs and still deletes every matching record. The query options `--limit` and `--frontier` cannot restrict a deletion.
 
-By default, both commands select current records of configured checks. For example, to clear pending work while keeping completed results, use these commands.
+By default, both commands select current records of configured checks. To clear pending work for `strict_consistency` only, keep `--check` on both commands. Omitting it here selects pending records across all configured checks.
 
 ```bash
-depmesh -p llm checks query --context local --status pending
-depmesh -p llm checks delete --context local --status pending
+depmesh -p llm checks query --check strict_consistency --status pending
+depmesh -p llm checks delete --check strict_consistency --status pending
 ```
 
 Add `--outdated` to both commands to select only obsolete records, including those still awaiting results. Several versions of the same pair can have different record IDs. Summaries and the frontier cover only current records.
@@ -477,8 +471,8 @@ Add `--outdated` to both commands to select only obsolete records, including tho
 For a separate example, start with record 1 still marked `failed`. Edit `src/app.py` and scan again. Record 1 becomes obsolete. Preview it and remove it while keeping its replacement.
 
 ```bash
-depmesh -p llm checks query --context local --outdated --record 1
-depmesh -p automation checks delete --context local --outdated --record 1
+depmesh -p llm checks query --outdated --record 1
+depmesh -p automation checks delete --outdated --record 1
 ```
 
 ```jsonl
@@ -493,7 +487,7 @@ Supply a filter or `--all`. A direct file selection counts as a filter and canno
 
 **Hidden records** belong to checks absent from the selected configuration. Ordinary queries and deletions skip them. Restoring a check makes its retained records visible again.
 
-`depmesh -p llm checks delete --context local --unconfigured` removes every hidden record in `local`, including pending work and obsolete results, even for temporarily absent checks. Omit all record filters. With no checks configured, it deletes every record in `local` and leaves other contexts untouched.
+`depmesh -p llm checks delete --unconfigured` removes every hidden record, including pending work and obsolete results, even for temporarily absent checks. Omit all record filters. With no checks configured, it deletes every check record for the project in the selected cache.
 
 ## Filter by Result Age
 
@@ -503,44 +497,18 @@ Supply a positive duration such as `30m`, `1.5h`, `1d12h`, `2w` or `3y`. Use `m`
 
 Repeating an identical result or scanning again preserves its age. Suppose you recorded a result 40 days ago and a scan made it obsolete today. It already matches `--outdated --older-than 30d`.
 
-To preview and then delete obsolete results older than 30 days, keep `--outdated` on both commands. Omitting it selects current results.
+To preview and then delete obsolete results older than 30 days for `strict_consistency`, keep `--outdated` on both commands. Omitting it selects current results.
 
 ```bash
-depmesh -p llm checks query --context local --outdated --older-than 30d
-depmesh -p llm checks delete --context local --outdated --older-than 30d
+depmesh -p llm checks query --check strict_consistency --outdated --older-than 30d
+depmesh -p llm checks delete --check strict_consistency --outdated --older-than 30d
 ```
 
 Each command evaluates age independently. More results can cross the threshold after the preview. To delete only reviewed results, add their IDs with `--record` to the deletion command.
 
-## List and Delete Check Contexts
-
-Use the same project and cache as the scan. Both commands locate the configuration file without reading its contents.
-
-```bash
-depmesh -p llm context list
-```
-
-Each `context` cell gives a name and a `records` count. This count includes obsolete records and records of checks removed from the configuration. An empty context has no entry.
-
-For example, a context can have three stored records even when `checks summary` shows only one current pair. With `-p automation`, the listing preserves the exact name.
-
-```jsonl
-{"content":null,"context":"local","id":"<id>","records":3,"type":"context"}
-```
-
-Human and LLM output quote ambiguous names as JSON strings. Pass the original name as a single positional argument. For a name beginning with `-`, use `context delete -- -draft`.
-
-The following command permanently removes **all** records and reports in `local` **without confirmation**. Other contexts keep their records.
-
-```bash
-depmesh -p llm context delete local
-```
-
-The `context_delete` cell reports `records_removed`. Repeating the deletion returns zero. A later scan with `--context local` starts with an empty queue and assigns fresh record IDs.
-
 ## Clean the Cache
 
-`cache clean` deletes all current and obsolete check records in **every context** of the current project **without confirmation**. It locates the configuration file without reading its contents. Use the same `--cache-dir` as the scan if you selected a custom cache.
+`cache clean` deletes all current and obsolete check records for the current project **without confirmation**. It locates the configuration file without reading its contents. Use the same `--cache-dir` as the scan if you selected a custom cache.
 
 ```bash
 depmesh -p llm cache clean

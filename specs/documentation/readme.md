@@ -96,7 +96,7 @@ It MUST mention and illustrate these primary workflows:
 The introduction and `Features` MUST explain that configured checks can automate assessments of related files.
 `Quick Usage` MUST illustrate a two-stage check using this repository's `codex_cli` processors and link to their configuration.
 The walkthrough MUST identify the prerequisites for running Codex and which commands can start a session.
-It MUST show how to do the following in one [check context](../behavior/check_records.md#check-contexts).
+It MUST show how to do the following.
 
 - Scan the check without starting processors.
 - Limit [processing](../behavior/cli.md#process-check-records) to a specific target and stop before independent review.

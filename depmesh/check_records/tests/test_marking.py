@@ -24,7 +24,6 @@ from depmesh.checks.entities import (
     PENDING,
     ActionRequest,
     ActionRequestId,
-    CheckContext,
     CheckDefinition,
     CheckName,
     CheckReport,
@@ -529,23 +528,19 @@ class TestCompleteActionRequest:
     @pytest.mark.parametrize(
         ("report", "expected"), [(None, "Evidence."), (CheckReport(""), ""), (CheckReport(" New.\n"), " New.\n")]
     )
-    def test_updates_only_the_identified_record_in_its_own_context_and_restores_the_original_context(
+    def test_updates_only_the_identified_record_for_a_shared_pair(
         self, options: ProcessingOptions, report: CheckReport | None, expected: str
     ) -> None:
-        (other,) = queue(REVIEW)
-        with storage.record_context.scope(CheckContext(" Test ")):
-            _, target = queue(REVIEW)
-            request_id = self.issue_review(target.id, "Evidence.", options)
+        other, target = queue(DOCUMENTATION, REVIEW)
+        request_id = self.issue_review(target.id, "Evidence.", options)
 
         completed = complete_action_request(
             request_id, CheckStatus("passed"), report=report, config_path=options.config_path
         ).unwrap()
 
         assert completed.records_changed == 1
-        assert completed.context == " Test "
         assert completed.options == options
         assert storage.find_action_request(request_id).unwrap() is None
-        assert storage.record_context.get() == "test"
         stored = read_records()
         assert other in stored
         assert {row.id: (row.status, row.report) for row in stored} == {

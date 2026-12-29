@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
 from depmesh import storage
-from depmesh.check_records.entities import ContextListing, FrontierListing, ResolvedRecordSelection
+from depmesh.check_records.entities import FrontierListing, ResolvedRecordSelection
 from depmesh.check_records.errors import StatusNotAllowed
 from depmesh.check_records.frontier import frontier_ids
 from depmesh.checks.entities import (
@@ -234,18 +234,6 @@ def delete_records(
 def delete_unconfigured_records() -> Result[RecordCount]:
     """Preserve every check in the active configuration, independent of filters."""
     return storage.delete_records_except(workspace.get().checks.keys())
-
-
-@unwrap_to_error
-def list_contexts() -> Result[ContextListing]:
-    """List nonempty contexts in exact name order, with the size of each deletion."""
-    counts = storage.context_record_counts().unwrap()
-    return Ok(sorted(counts.items()))
-
-
-def delete_context() -> Result[RecordCount]:
-    """Remove every stored version in the selected context, including checks absent from configuration."""
-    return storage.delete_records_except(())
 
 
 def _order_records(records: list[RecordDetails], checks: CheckDefinitions) -> None:

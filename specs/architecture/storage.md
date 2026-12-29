@@ -27,12 +27,7 @@ Each migration MUST commit together with its entry in `_sqlite_migrations`.
 A failed migration MUST remain pending and prevent further use in that invocation.
 
 Storage MUST enforce foreign keys.
-The database MUST store all [check contexts](../behavior/check_records.md#check-contexts) for that project together.
-Storage MUST count stored records by context across the project for [context listing](../behavior/check_records.md#managing-contexts).
-It MUST derive these counts from the records without loading individual record details or reports.
-For [action request completion](../behavior/processing.md#action-requests), storage MUST resolve the current record and its context by the outstanding request ID.
-All other record reads and writes MUST use the active check context, including deletion of a whole context, operations by record ID and reads of reports.
-Storage MUST NOT add catalog entries merely to look up a context.
+For [action request completion](../behavior/processing.md#action-requests), storage MUST resolve the current record by the outstanding request ID.
 It MUST provide typed access to current and obsolete records, previously stored pairs and individual record identities.
 For [record selection](../behavior/check_records.md#record-selection), storage MUST apply the same filters to record details, current record counts and filtered deletions.
 It MUST restrict matches to the supplied checks and apply the supplied ID, status and endpoint filters.
@@ -61,7 +56,7 @@ Cache acquisition failures MUST retain their original diagnostics.
 ## Catalog
 
 The single `catalog` table MUST assign a unique integer `id` to each distinct `word`.
-Check contexts, normalized project paths, check names and status names MUST share this mapping.
+Normalized project paths, check names and status names MUST share this mapping.
 Identical text MUST use the same ID in every role.
 Different text, including differences in case or surrounding whitespace, MUST remain distinct.
 Storage MUST load the mapping into memory on first use and share it across operations in the invocation.
@@ -70,24 +65,23 @@ The active configuration determines visibility and status ordering independently
 
 ## Check records
 
-Each row of `check_records` MUST represent one [record identity](../behavior/config.md#check-record-identity) in one check context.
+Each row of `check_records` MUST represent one [record identity](../behavior/config.md#check-record-identity).
 Its integer primary key `id` MUST be database-assigned and never reused after deletion.
 The following columns MUST reference `catalog.id`.
 
-- `context_id` identifies the check context.
 - `check_id` identifies the check name.
 - `source_id` and `target_id` identify the canonical paths.
 - `status_id` identifies the status.
 
-Within each context, the database MUST enforce uniqueness across the check ID, both ordered path IDs and their respective `source_digest` and `target_digest`.
+The database MUST enforce uniqueness across the check ID, both ordered path IDs and their respective `source_digest` and `target_digest`.
 Each digest MUST be a 32-byte value or SQL NULL for a missing file.
 Two missing values at the same endpoint MUST compare equal for uniqueness.
 
 ## Current records and reports
 
 A record is current exactly when `current_records` references it.
-The primary key MUST be `(context_id, check_id, source_id, target_id)`.
-The unique `record_id` MUST reference the matching record with the same context, check and endpoints.
+The primary key MUST be `(check_id, source_id, target_id)`.
+The unique `record_id` MUST reference the matching record with the same check and endpoints.
 Invalidation MUST remove only the current mapping.
 Reactivation MUST restore the mapping.
 An unchanged match MUST leave the mapping in place.
@@ -122,6 +116,6 @@ Invalidation and reactivation MUST leave the row unchanged.
 For a pending record, `current_records.queued_at` MUST record when it most recently entered the queue, in integer microseconds since the Unix epoch.
 For a record with a result, `queued_at` MUST be SQL NULL.
 Current pending records MUST be ordered by ascending `(queued_at, record_id)`.
-Newly queued and requeued records MUST use a timestamp later than every existing current pending timestamp in the same context, including those of hidden records.
+Newly queued and requeued records MUST use a timestamp later than every existing current pending timestamp, including those of hidden records.
 Records created together MAY share a timestamp.
 Records requeued together MUST share one timestamp so their IDs determine their relative order.

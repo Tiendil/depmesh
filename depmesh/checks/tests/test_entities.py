@@ -14,7 +14,6 @@ from depmesh.checks.entities import (
     ActionRequestConfig,
     ActionRequestId,
     BatchPolicy,
-    CheckContext,
     CheckDefinition,
     CheckDescription,
     CheckFileSelection,
@@ -317,19 +316,6 @@ class TestRecordDetails:
         )
 
         assert record.replace(report=None).field_value(field, context) is None
-
-
-class TestCheckContext:
-    adapter: pydantic.TypeAdapter[CheckContext] = pydantic.TypeAdapter(CheckContext)
-
-    @pytest.mark.parametrize("value", [" Review:ci/α ", " "])
-    def test_validate_python__preserves_exact_text(self, value: str) -> None:
-        assert self.adapter.validate_python(value) == value
-
-    @pytest.mark.parametrize("value", ["", 42, b"review"])
-    def test_validate_python__requires_nonempty_text(self, value: object) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            self.adapter.validate_python(value)
 
 
 class TestCheckDescription:

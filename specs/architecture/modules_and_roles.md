@@ -37,7 +37,6 @@ The following modules are its direct children.
   It MUST validate [processor transitions](../behavior/config.md#processor-transitions) and action request templates using only the definition.
   It owns the checked action request ID, the decision presented to the caller and the processing options shared by scheduling and storage.
   For a given status it MUST return the processor accepting it, or no processor.
-  The module defines the type for the [check context](../behavior/check_records.md#check-contexts).
   It MUST represent the immutable record identity and the integer record ID as distinct types.
   It owns the shared types for record query scope, stored record details, per-record updates and filters on stored values.
   It defines the positive duration type that the configuration schema MUST use for [obsolete pending retention](../behavior/config.md#obsolete-pending-retention) and [processor timeouts](../behavior/config.md#processor-definitions).
@@ -94,11 +93,10 @@ The following modules are its direct children.
   For automatic updates, it MUST accept validated decisions for the current batch under the invocation's exclusive cache lock.
   It MUST [verify processor decisions](../behavior/processing.md#verifying-processor-decisions) using file digests from `depmesh.filesets` and stored identities from `depmesh.storage`.
   It MUST issue the selected [action request](../behavior/processing.md#action-requests) with its processing options.
-  For completion, it MUST select the request's record and context, validate the current processor and transition, and return the committed count and inputs for continuation.
+  For completion, it MUST select the request's record, validate the current processor and transition, and return the committed count and inputs for continuation.
   All update paths MUST share report handling and submit only changed results together.
   [Filtered deletion](../behavior/check_records.md#deleting-records) MUST share record selection with queries and request the same current or obsolete records.
   For deletion limited to hidden records, the module MUST supply the complete set of configured check names to preserve.
-  It MUST [list and delete contexts](../behavior/check_records.md#managing-contexts) independently of the active workspace.
   The module MUST remain independent of command invocation, output and database representation.
 - `depmesh.lib` owns built-in implementations of the [processor module interface](../behavior/processing.md#python-processor-modules) under `depmesh.lib.processors`.
   Each built-in processor MUST define its configuration model and batch operation in its own Python module.
@@ -113,7 +111,7 @@ The following modules are its direct children.
   It MUST obtain the processing frontier and commit each batch through `depmesh.check_records`.
   Concurrent processor calls MUST return decisions or failures to the coordinator without accessing the record database.
 - `depmesh.storage` owns the [check record database](./storage.md), including cache access and transactions.
-  It counts records by context across the project, resolves outstanding requests by ID for completion and MUST restrict all other record operations to the active check context.
+  It resolves outstanding requests by ID for completion.
   It reads stored pairs and records and applies the record changes requested by its caller.
   It MUST apply different statuses and reports by record ID in a single transaction.
   It cleans up obsolete pending records after applying the scan changes in the same transaction and returns the removal count.
@@ -286,11 +284,6 @@ File digest reads MUST observe the filesystem independently of cached file state
 
 Each configuration-dependent command MUST bind fresh storage state for the lifetime of the workspace.
 The state owns the lazy connection and catalog described in [storage](./storage.md).
-Each `checks` command MUST bind the caller's check context through a shared context value for the duration of record access.
-Check context selection MUST remain independent of file selection and pair discovery.
-
-The [context commands](../behavior/cli.md#context-command) MUST bind the selected project and fresh storage state without compiling a workspace.
-Context deletion MUST use the same check context binding as the `checks` commands.
 
 The filesets module MUST use `llm_tool_cli.paths` for path processing, glob matching, and file enumeration.
 It MUST use shared capture validation during schema loading.

@@ -16,18 +16,15 @@ from llm_tool_cli.protocol.logic_cells.base import LogicCell
 
 from depmesh.check_records import complete_action_request as complete_request
 from depmesh.check_records import (
-    delete_context,
     delete_records,
     delete_unconfigured_records,
     issue_action_request,
-    list_contexts,
     mark_records,
     query_records,
     resolve_record_selection,
 )
 from depmesh.check_records import scan as scan_records
 from depmesh.check_records import summarize_records
-from depmesh.checks import record_context
 from depmesh.checks.entities import (
     ActionRequestId,
     CheckName,
@@ -60,13 +57,11 @@ from depmesh.protocol.cells import (
     CheckRecordsCell,
     CheckScanCell,
     CheckSummaryCell,
-    ContextCell,
     DependenciesCell,
     FilesetMembersCell,
     FilesetMembershipsCell,
     check_delete_cell,
     check_mark_cell,
-    context_delete_cell,
     fileset_cell,
     relation_cells,
 )
@@ -172,14 +167,13 @@ def complete_action_request(
         return Ok(None)
 
     options = completion.options
-    with record_context.scope(completion.context):
-        result = process_checks(
-            scan=options.scan,
-            limits=options.limits,
-            selection=options.selection,
-            check_names=options.check_names,
-            relation_filters=options.relation_filters,
-        )
+    result = process_checks(
+        scan=options.scan,
+        limits=options.limits,
+        selection=options.selection,
+        check_names=options.check_names,
+        relation_filters=options.relation_filters,
+    )
     if result.is_err():
         return Err([*result.unwrap_err(), ActionRequestContinuationFailed(action_request_id=action_request_id)])
     return result
@@ -350,18 +344,6 @@ def delete_unconfigured_checks() -> Result[None]:
     """Report removals for check names absent from the active configuration."""
     removed = delete_unconfigured_records().unwrap()
     return output.get().emit([check_delete_cell(removed)])
-
-
-@unwrap_to_error
-def list_check_contexts() -> Result[None]:
-    contexts = list_contexts().unwrap()
-    return output.get().emit([ContextCell(context=name, records=count) for name, count in contexts])
-
-
-@unwrap_to_error
-def delete_check_context() -> Result[None]:
-    removed = delete_context().unwrap()
-    return output.get().emit([context_delete_cell(removed)])
 
 
 @unwrap_to_error

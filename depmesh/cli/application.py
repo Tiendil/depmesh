@@ -21,10 +21,8 @@ from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result
 from llm_tool_cli.paths import PathInput, ProjectPathId
 
-from depmesh.checks import record_context
 from depmesh.checks.entities import (
     PENDING,
-    CheckContext,
     CheckReport,
     CheckStatus,
     DispatchCount,
@@ -42,8 +40,6 @@ from depmesh.cli.entities import (
     AllRecordsOption,
     ArtifactsArgument,
     AtMostOption,
-    CheckContextArgument,
-    CheckContextOption,
     CheckOption,
     DirectoryOption,
     FieldsOption,
@@ -87,18 +83,15 @@ filesets_app = typer.Typer(
     help="List filesets, enumerate members and inspect artifact memberships.", no_args_is_help=True
 )
 app.add_typer(filesets_app, name="filesets")
-checks_app = typer.Typer(help="Manage check records. Each command requires --context TEXT.", no_args_is_help=True)
+checks_app = typer.Typer(help="Manage check records in the project cache.", no_args_is_help=True)
 app.add_typer(checks_app, name="checks")
-context_app = typer.Typer(help="List or delete stored check contexts for this project.", no_args_is_help=True)
-app.add_typer(context_app, name="context")
 cache_app = typer.Typer(help="Manage the selected Depmesh cache.", no_args_is_help=True)
 app.add_typer(cache_app, name="cache")
 register_cache_clean_command(
     cache_app,
     cache_factory=lambda context: Ok(selected_cache()),
     help=(
-        "Delete the current project's cache without confirmation, including pending checks and retained results "
-        "in every context. "
+        "Delete the current project's cache without confirmation, including pending checks and retained results. "
         "Use --global for shared data only or --all for shared data and every project."
     ),
 )
@@ -127,32 +120,16 @@ def main() -> None:
 
 
 @contextmanager
-def _project_command_context(context: typer.Context) -> Iterator[PathInput]:
+def _workspace_command_context(context: typer.Context) -> Iterator[PathInput]:
     with command_context(context) as command:
         cwd = PathInput(Path.cwd())
         context.with_resource(project_context(cwd=cwd, path=command.config_input)).unwrap()
         state = Storage()
         context.with_resource(storage.scope(state))
         context.call_on_close(state.close)
-        yield cwd
-
-
-@contextmanager
-def _workspace_command_context(context: typer.Context) -> Iterator[PathInput]:
-    with _project_command_context(context) as cwd:
         config = load_project_config(Config).unwrap()
         context.with_resource(workspace.scope(construct_workspace(config)))
         context.with_resource(fileset_cache.scope(FilesetCache()))
-        yield cwd
-
-
-@contextmanager
-def _check_command_context(context: typer.Context, values: list[str]) -> Iterator[PathInput]:
-    with _workspace_command_context(context) as cwd:
-        if len(values) != 1 or not values[0]:
-            reason = "Supply --context exactly once with a nonempty value."
-            Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
-        context.with_resource(record_context.scope(CheckContext(values[0])))
         yield cwd
 
 
@@ -193,57 +170,30 @@ def relations(context: typer.Context) -> None:
         commands.relations().unwrap()
 
 
-@context_app.command("list")
-def list_contexts(context: typer.Context) -> None:
-    """List check contexts with stored records and count what deleting each would remove.
-
-    Counts include obsolete records and records of checks absent from the configuration.
-    Contexts with no records are omitted.
-    """
-    with _project_command_context(context):
-        commands.list_check_contexts().unwrap()
-
-
-@context_app.command("delete")
-def delete_context(context: typer.Context, name: CheckContextArgument) -> None:
-    """Permanently delete all records and reports in one context without confirmation.
-
-    This includes pending work, obsolete records and records of checks absent from the configuration.
-    Use context list to preview counts. Pass the exact name, including case and surrounding spaces.
-    For a name starting with a dash, use context delete -- -draft. An unknown name removes zero records.
-    """
-    with _project_command_context(context):
-        if not name:
-            Err([cli_errors.InvalidArguments(reason="Supply a nonempty context name.")]).unwrap()
-        context.with_resource(record_context.scope(CheckContext(name)))
-        commands.delete_check_context().unwrap()
-
-
 @checks_app.command("scan")
 def scan_checks(
     context: typer.Context,
-    check_context: CheckContextOption,
     check: CheckOption = None,
     relation: RelationOption = None,
 ) -> None:
     """Update all pairs of the selected checks without running checkers.
 
     Scan evaluates the required filesets and queues new file versions as pending.
+    Observed file changes invalidate stale records and retire their requests across all configured checks.
+    Only selected checks get replacement records.
     Invalidated pending records leave the queue and can receive late results until deletion.
     After matching, the scan cleans up obsolete pending records across all configured checks.
     By default, it deletes records last updated more than one day ago, even if they just left the queue.
-    Each context has its own queue. Scans only invalidate and clean up records in the selected context.
     Include every check by default. Either relation ID selects the same checks.
     Configured filesets can add missing paths to discovery. They do not limit which pairs are refreshed.
     """
-    with _check_command_context(context, check_context):
+    with _workspace_command_context(context):
         commands.scan_checks(check_names=check or (), relation_filters=relation or ()).unwrap()
 
 
 @checks_app.command("process")
 def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
     context: typer.Context,
-    check_context: CheckContextOption,
     artifacts: RecordArtifactsArgument = None,
     directory: DirectoryOption = None,
     fileset: FilesetOption = None,
@@ -274,7 +224,7 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
 
     Depmesh verifies both files before saving decisions from every automatic processor except the built-in constant.
     If files no longer match the scan, Depmesh skips affected decisions, saves the rest and stops with an error.
-    Rescan in the same context before resuming.
+    Rescan before resuming.
 
     Combine --at-most, --max-dispatches, --launch-window and --frontier, or use --all alone for the work bound.
     Use --jobs N to run up to N batches at once. Each completion can unlock new work on the frontier.
@@ -284,7 +234,7 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
     Repeating the same request reuses its ID. Changing processing options replaces the ID for that record.
     With no request, resume if the frontier size is positive.
     """
-    with _check_command_context(context, check_context) as cwd:
+    with _workspace_command_context(context) as cwd:
         bounded = at_most is not None or max_dispatches is not None or launch_window is not None or frontier
         if not bounded and not process_all:
             reason = "checks process requires --at-most, --max-dispatches, --launch-window, --frontier or --all."
@@ -328,7 +278,7 @@ def complete_action_request(
 ) -> None:
     """Save one allowed decision and continue processing with the original options.
 
-    Use the same configuration file and cache. The request ID selects the record and context.
+    Use the same configuration file and cache. The request ID selects the record.
     Each continuation starts with fresh limits and repeats the scan if you used --scan.
     Follow any new request in the output. Use --no-continue to stop after saving the decision.
     """
@@ -343,7 +293,6 @@ def complete_action_request(
 @checks_app.command("summary")
 def summarize_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
     context: typer.Context,
-    check_context: CheckContextOption,
     artifacts: RecordArtifactsArgument = None,
     directory: DirectoryOption = None,
     fileset: FilesetOption = None,
@@ -363,7 +312,7 @@ def summarize_checks(  # noqa: CFQ002 - Typer needs a separate parameter for eac
     A check with zero pairs participated but had no matching records.
     Use --status pending to count all pending work, including records waiting on other checks.
     """
-    with _check_command_context(context, check_context) as cwd:
+    with _workspace_command_context(context) as cwd:
         selection = _record_selection(
             cwd=cwd,
             artifacts=artifacts,
@@ -389,7 +338,6 @@ def summarize_checks(  # noqa: CFQ002 - Typer needs a separate parameter for eac
 @checks_app.command("query")
 def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
     context: typer.Context,
-    check_context: CheckContextOption,
     artifacts: RecordArtifactsArgument = None,
     directory: DirectoryOption = None,
     fileset: FilesetOption = None,
@@ -418,7 +366,7 @@ def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
     Add --frontier for current records that can run first. Records in a cycle can run together.
     Use --order-by target --fields record_id,target for IDs and paths in target order.
     """
-    with _check_command_context(context, check_context) as cwd:
+    with _workspace_command_context(context) as cwd:
         if outdated and frontier:
             Err([cli_errors.InvalidArguments(reason="--outdated and --frontier cannot be used together.")]).unwrap()
         selected_fields = _record_fields("--fields", fields).unwrap()
@@ -481,7 +429,6 @@ def _record_fields(option: str, values: list[str] | None) -> Result[tuple[Record
 def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
     context: typer.Context,
     new_status: StatusArgument,
-    check_context: CheckContextOption,
     artifacts: RecordArtifactsArgument = None,
     directory: DirectoryOption = None,
     fileset: FilesetOption = None,
@@ -500,7 +447,7 @@ def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
 ) -> None:
     """Record a result or requeue current records without scanning files.
 
-    Supply a filter or --all. Preview current matches with checks query in the same context and with the same filters.
+    Supply a filter or --all. Preview current matches with checks query using the same filters.
     Every matching check must allow the new STATUS. --status filters by the previous status.
     Use pending to withdraw a result and its report.
     Only current records can be requeued. Use --record ID to give an obsolete pending record a late result.
@@ -508,7 +455,7 @@ def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
     Add --if-current --status pending to update only the IDs that are still current and pending.
     All changes succeed or fail together.
     """
-    with _check_command_context(context, check_context) as cwd:
+    with _workspace_command_context(context) as cwd:
         if if_current and not record:
             Err([cli_errors.InvalidArguments(reason="--if-current requires at least one --record ID.")]).unwrap()
         if new_status == PENDING and report:
@@ -548,7 +495,6 @@ def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
 @checks_app.command("delete")
 def delete_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
     context: typer.Context,
-    check_context: CheckContextOption,
     artifacts: RecordArtifactsArgument = None,
     directory: DirectoryOption = None,
     fileset: FilesetOption = None,
@@ -567,15 +513,15 @@ def delete_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
 ) -> None:
     """Permanently delete check records and their reports without confirmation.
 
-    For configured checks, preview with checks query in the same context using the same filters, omitting --all.
+    For configured checks, preview with checks query using the same filters, omitting --all.
     Repeat --record to delete just the IDs you reviewed. IDs outside the selection are skipped.
     Use --all for all current records of configured checks or --outdated for all their obsolete records,
     including those still awaiting a result. Deleted IDs cannot receive late results.
     Use --unconfigured without filters to delete all records of absent checks, even temporarily removed ones.
     These records are hidden from checks query.
-    If no checks are configured, --unconfigured deletes every record in the selected context.
+    If no checks are configured, --unconfigured deletes every record in the project's cache.
     """
-    with _check_command_context(context, check_context) as cwd:
+    with _workspace_command_context(context) as cwd:
         selected = any((check, relation, status, source, target, record, older_than, all_records, outdated))
         if unconfigured:
             if selected or any((artifacts, directory, fileset, files_from, match)):
