@@ -3,7 +3,14 @@ from depmesh.domain.entities import RelationId
 
 STATUS_FIELDS = {
     "statuses": {"passed": "Passed.", "failed": "Failed.", "pending": "No result yet."},
-    "final_statuses": ["passed", "failed"],
+    "processors": {
+        "review": {
+            "kind": "action_request",
+            "input": ["pending"],
+            "output": ["passed", "failed"],
+            "text": "Check {source} against {target}.",
+        }
+    },
 }
 
 

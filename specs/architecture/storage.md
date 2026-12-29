@@ -30,6 +30,7 @@ Storage MUST enforce foreign keys.
 The database MUST store all [check contexts](../behavior/check_records.md#check-contexts) for that project together.
 Storage MUST count stored records by context across the project for [context listing](../behavior/check_records.md#managing-contexts).
 It MUST derive these counts from the records without loading individual record details or reports.
+For [action request completion](../behavior/processing.md#action-requests), storage MUST resolve a current record's context by its project-wide record ID.
 All other record reads and writes MUST use the active check context, including deletion of a whole context, operations by record ID and reads of reports.
 Storage MUST NOT add catalog entries merely to look up a context.
 It MUST provide typed access to current and obsolete records, previously stored pairs and individual record identities.
@@ -111,7 +112,7 @@ Storage MUST advance `updated_at` on each [result change](../behavior/check_reco
 Invalidation and reactivation MUST leave the row unchanged.
 
 For a pending record, `current_records.queued_at` MUST record when it most recently entered the queue, in integer microseconds since the Unix epoch.
-For a record with a result, `queued_at` MUST be SQL NULL regardless of finality.
+For a record with a result, `queued_at` MUST be SQL NULL.
 Current pending records MUST be ordered by ascending `(queued_at, record_id)`.
 Newly queued and requeued records MUST use a timestamp later than every existing current pending timestamp in the same context, including those of hidden records.
 Records created together MAY share a timestamp.

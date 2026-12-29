@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+import shlex
 from collections import Counter
 from collections.abc import Mapping
 from typing import ClassVar, Literal
 
 import pydantic
-from llm_tool_cli.paths import ProjectPathId
+from llm_tool_cli.paths import CacheRootPath, ProjectConfigPath, ProjectPathId
 from llm_tool_cli.protocol.logic_cells import ContentCell
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
 from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutputCell, LLMOutputCell
@@ -26,7 +27,7 @@ from depmesh.discovery.entities import QueryResult
 from depmesh.domain.entities import FileState, RelationDescription, RelationDirection, RelationId
 from depmesh.filesets import PropertyDefinitions
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
-from depmesh.processing.entities import ProcessingResult
+from depmesh.processing.entities import ActionRequest, ProcessingResult
 
 _MISSING_SUFFIX = " (missing)"
 
@@ -278,13 +279,11 @@ class CheckProcessCell(LogicCell):
 
     def _render_text(self, cell_type: type[OutputCell]) -> list[OutputCell]:
         lines = [
-            f"Outcome            {self.result.outcome}",
             f"Records processed  {self.result.records_processed}",
             f"Dispatches         {self.result.dispatches}",
             f"Batches            {self.result.batches}",
+            f"Frontier size      {self.result.frontier_size}",
         ]
-        if self.result.record_ids:
-            lines.append("Record IDs         " + ", ".join(map(str, self.result.record_ids)))
         return [cell_type.build_markdown(kind=self._kind, type=self._kind, content="\n".join(lines))]
 
     def render_automation(self) -> list[OutputCell]:
@@ -293,9 +292,81 @@ class CheckProcessCell(LogicCell):
                 kind=self._kind,
                 media_type=None,
                 content=None,
-                record={"type": self._kind, **self.result.model_dump(mode="json")},
+                record={"type": self._kind, **self.result.model_dump(mode="json", exclude={"action_request"})},
             )
         ]
+
+
+class ActionRequestCell(LogicCell):
+    _kind: ClassVar[str] = "action_request"
+
+    is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
+    request: ActionRequest
+    config_path: ProjectConfigPath
+    cache_dir: CacheRootPath
+
+    def render_human(self) -> list[OutputCell]:
+        return self._render_text(HumanOutputCell, ["depmesh"])
+
+    def render_llm(self) -> list[OutputCell]:
+        return self._render_text(LLMOutputCell, ["depmesh", "-p", "llm"])
+
+    def _render_text(self, cell_type: type[OutputCell], command: list[str]) -> list[OutputCell]:
+        request = self.request
+        prefix = [
+            *command,
+            "--config",
+            str(self.config_path),
+            "--cache-dir",
+            str(self.cache_dir),
+            "complete-action-request",
+            request.action_request_id,
+        ]
+        text = "".join(
+            char if char.isprintable() or char == "\n" else ascii(char)[1:-1]
+            for char in request.text.replace("\r\n", "\n")
+        )
+        lines = [
+            text,
+            "",
+            "## Complete the action request",
+            "",
+            "To record a decision, choose one command.",
+            'For a status other than `pending`, add `--report "reason"` before the ID to replace the report.',
+            "",
+            "```bash",
+        ]
+        for status in request.transitions:
+            args = ["--", status] if status.startswith("-") else [status]
+            lines.append(" ".join(_bash_argument(value) for value in [*prefix, *args]))
+        lines.append("```")
+        return [
+            cell_type.build_markdown(
+                kind=self._kind, type=self._kind, action_request_id=request.action_request_id, content="\n".join(lines)
+            )
+        ]
+
+    def render_automation(self) -> list[OutputCell]:
+        return [
+            AutomationOutputCell.build_markdown(
+                kind=self._kind,
+                type=self._kind,
+                action_request_id=self.request.action_request_id,
+                content=self.request.text,
+                transitions=list(self.request.transitions),
+            )
+        ]
+
+
+def _bash_argument(value: str) -> str:
+    """Keep commands on one line and let Bash restore any control characters."""
+    if value.isprintable():
+        return shlex.quote(value)
+    escaped = "".join(
+        char if char.isprintable() and char not in "'\\" else "".join(f"\\x{byte:02x}" for byte in char.encode())
+        for char in value
+    )
+    return f"$'{escaped}'"
 
 
 def check_mark_cell(records_changed: RecordCount) -> ContentCell:

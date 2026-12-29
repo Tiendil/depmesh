@@ -6,7 +6,7 @@ from llm_tool_cli.paths import PathInput
 
 from depmesh.check_records import processing_frontier, resolve_record_selection
 from depmesh.check_records.tests.helpers import ALL_CHECKS, queue
-from depmesh.checks.entities import CheckName, CheckReport, CheckStatus, ProcessorConfig, ProcessorName, RecordId
+from depmesh.checks.entities import CheckReport, CheckStatus, ProcessorConfig, ProcessorName, RecordId
 from depmesh.checks.tests.fixtures import custom_processor
 from depmesh.lib.processors.command import CommandDecision
 from depmesh.lib.processors.tests.make import review_batch
@@ -26,7 +26,7 @@ PROCESSOR = ProcessorConfig.model_validate({"kind": "command", "input": ["review
 CUSTOM = {
     "kind": "depmesh_test_processors.review",
     "reason": "Evidence",
-    "input": ["review"],
+    "input": ["pending", "review"],
     "output": ["passed", "pending"],
     "batch_by": "frontier",
 }
@@ -91,10 +91,10 @@ class TestDispatch:
             finish={"kind": "constant", "input": ["pending"], "output": ["passed"], "batch_by": "frontier"}
         ):
             selection = resolve_record_selection(**ALL_CHECKS).unwrap()
-            ready = [record for record, _ in processing_frontier(selection=selection, stop_on=frozenset()).unwrap()]
-            finish = workspace.get().checks[CheckName("documentation")].processors[ProcessorName("finish")]
+            (start, finish), _, (end, _) = processing_frontier(selection=selection).unwrap()
+            assert isinstance(finish, ProcessorConfig)
 
-            decisions = dispatch(finish, [ready[0], ready[2]]).unwrap()
+            decisions = dispatch(finish, [start, end]).unwrap()
 
         assert decisions == {first.id: ("passed", None), last.id: ("passed", None)}
         assert read_records() == [first, other, last]
@@ -116,6 +116,7 @@ class TestDispatch:
             assess={**adapter, "input": ["review"], "output": ["passed"], "batch_by": "frontier"},
         ):
             selected = workspace.get().checks[batch[0].check].processors[ProcessorName("assess")]
+            assert isinstance(selected, ProcessorConfig)
 
             (error,) = dispatch(selected, batch).unwrap_err()
 
@@ -165,6 +166,7 @@ def run(name, processor, batch):
 """)
         with processors(assess=CUSTOM):
             selected = workspace.get().checks[BATCH[0].check].processors[NAME]
+            assert isinstance(selected, ProcessorConfig)
 
             (error,) = dispatch(selected, BATCH).unwrap_err()
 
@@ -183,6 +185,7 @@ def run(name, processor, batch):
 """)
         with processors(assess=CUSTOM):
             selected = workspace.get().checks[BATCH[0].check].processors[NAME]
+            assert isinstance(selected, ProcessorConfig)
 
             (error,) = dispatch(selected, BATCH).unwrap_err()
 
@@ -206,6 +209,7 @@ def run(name, processor, batch):
         custom_processor.write_text(custom_processor.read_text() + "\n" + implementation)
         with processors(assess=CUSTOM):
             selected = workspace.get().checks[BATCH[0].check].processors[NAME]
+            assert isinstance(selected, ProcessorConfig)
 
             (error,) = dispatch(selected, BATCH).unwrap_err()
 

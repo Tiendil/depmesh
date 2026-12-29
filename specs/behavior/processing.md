@@ -2,7 +2,7 @@
 
 ## Goal of the document
 
-This document describes how Depmesh selects and advances check records through automatic transitions.
+This document describes how Depmesh selects and advances check records through configured processors.
 
 ## Scope
 
@@ -13,40 +13,35 @@ Command syntax and output formatting are out of scope.
 
 The caller MAY select checks by name and relation and override each check's default files or pair selection policy independently.
 Depmesh MUST apply the [record selection](./check_records.md#record-selection) rules to visible current records in the selected [check context](./check_records.md#check-contexts).
-The caller MAY supply a set of stopping statuses.
-Omitting the set MUST be equivalent to supplying an empty set.
-Depmesh MUST compare stopping statuses with stored statuses by exact text, independently of which checks declare them.
-
-A selected record MUST count as unresolved exactly when its status is a stopping status or is absent from its own check's [final statuses](./config.md#status-definitions).
-Depmesh MUST determine the [frontier](./check_records.md#frontier) of all unresolved records before considering whether a processor accepts each status.
-Depmesh MUST return exactly the records on that frontier, once each, in the default [processing order](./check_records.md#processing-order).
-Each record MUST include its check name, record ID and stored status.
+Depmesh MUST report `status_not_allowed` if a selected record has a status absent from its check's [status table](./config.md#status-definitions).
+A selected record counts as unresolved exactly when a [processor](./config.md#processor-definitions) accepts its status.
+Depmesh MUST return the [frontier](./check_records.md#frontier) of these records, once each, in the default [processing order](./check_records.md#processing-order).
+Each record MUST include its accepting processor, check name, record ID and stored status.
 It MUST include both canonical paths with their file states at scan time and any stored report.
-An empty frontier MUST produce an empty result.
-
-Each returned record MUST have exactly one action, determined by the first applicable rule.
-
-1. `stop` if the stored status matches a stopping status, even if it is final or has a processor.
-2. `process` if a [processor](./config.md#processor-definitions) of this check accepts the stored status.
-3. `manual` otherwise, including when the check no longer declares the stored status.
-
-**Example:** A processor accepts `pending` and the caller specifies no stopping statuses.
-Both a missing target and an existing image receive the action `process` for pending records on the frontier.
-The processor can assess whether the image is required or whether it meets a design specification.
 
 Selection MUST leave records, reports and queue order unchanged.
 It MUST NOT scan pairs, read file digests or run processors.
 If selection or a storage read fails, Depmesh MUST propagate the failure without returning partial results.
 
-**Example:** In the canonical direction, `(a, b)` awaits a manual decision and `(b, c)` is pending.
-An independent pending pair `(x, y)` has a processor.
-The frontier includes `(a, b)` with `manual` and `(x, y)` with `process`.
-After `(a, b)` receives a final `failed` result, `(b, c)` can advance.
-If `failed` is a stopping status, `(a, b)` instead appears with `stop` and still blocks `(b, c)`.
+## Action requests
+
+An `action_request` processor MUST present its [rendered instructions](./config.md#processor-definitions) and allowed output statuses in declaration order to the caller.
+It MUST NOT start a batch, consume a dispatch or change the record.
+The request ID MUST encode the numeric record ID in the checked `AR` format used by Donna.
+Depmesh MUST derive the request from the current record and active configuration without storing it separately.
+The same record can therefore present a different request later under the same ID.
+
+[Completing a request](./cli.md#complete-an-action-request) MUST use the ID to select the record's context within the selected project cache.
+The record MUST be visible and current and its status MUST still select an action request processor.
+Otherwise, completion MUST fail with `action_request_unavailable`.
+The requested status MUST belong to that processor's `output` or completion MUST fail with `action_request_status_not_allowed`.
+Completion MUST apply the [result update rules](./check_records.md#recording-results) to this record only.
+It MUST NOT require an earlier invocation, reconstruct its file selection, check the frontier, scan or resume processing.
+A failed completion MUST leave records unchanged.
 
 ## Scheduling
 
-A processing invocation MUST use the same resolved selection and stopping statuses throughout.
+A processing invocation MUST use the same resolved selection throughout.
 By default it MUST use current records from earlier scans.
 If requested, it MUST complete one [scan](./check_records.md#scan-scope) in the same context before computing the first frontier.
 A scan failure MUST prevent dispatch.
@@ -63,39 +58,27 @@ When handling several finished batches together, it MUST commit them in dispatch
 It MUST fill available slots from the current frontier without waiting for unrelated batches to finish.
 If no further batch can start while work is active, it MUST wait for a completion.
 
-When any record on the frontier has action `stop` or an operation fails, Depmesh MUST stop dispatching immediately.
+When an action request appears anywhere on the frontier or an operation fails, Depmesh MUST stop dispatching immediately, even when work bounds exclude the record.
 It MUST let all active batches finish and apply the [normal result and failure rules](#execution-and-resumption) to each one.
-If no operation failed, it MUST use the frontier after the last commit to report the outcome.
+If any operation failed, the invocation MUST report the failures.
+Otherwise, Depmesh MUST return only the first action request in processing order on the frontier after the last commit.
+Other requests remain available for the next invocation.
 
 **Example:** A full scan records the chain `(a, b)`, `(b, c)`, `(c, d)` and an independent pair `(x, y)`.
 For processing, a [fileset](./config.md#filesets) contains only changed targets `b`, `d` and `y`.
 With two slots, `(a, b)` and `(x, y)` start in separate batches.
 The unselected pair `(b, c)` still carries precedence from `(a, b)` to `(c, d)`.
-If `(a, b)` becomes final without a stop while the launch window is open, `(c, d)` can start while `(x, y)` is still active.
+If `(a, b)` receives a status with no processor while the launch window is open, `(c, d)` can start while `(x, y)` is still active.
 Restricting dispatch to the initial frontier leaves `(c, d)` for another invocation.
 
-When no batches remain active and no operation failed, Depmesh MUST apply the following rules in order.
+In the absence of requests or failures, processing MUST continue until no batches are active and no further batch can start under the work bounds.
+Each successful invocation MUST return the counts of distinct record IDs processed, dispatches and batches.
+It MUST report the size of the full processing frontier after the last commit, including records excluded from dispatch by the bounds.
+It MUST also return a [summary](./check_records.md#record-summaries) of all current records matching the resolved selection, including records that did not reach the frontier.
 
-1. If the frontier is empty, return `completed`.
-   This includes an empty selection and does not imply a favorable assessment.
-2. If any record has action `stop`, return `stopped` with the IDs of all such records.
-   This applies even when a bound prevents dispatching those records.
-3. If all records have action `manual`, return `blocked` with their IDs.
-4. If the work bounds exclude every record with action `process`, return `limited`.
-5. Otherwise, continue dispatching eligible batches.
-   Manual records MUST NOT prevent independent work.
-
-All four outcomes MUST be successful.
-The result MUST include the counts of distinct record IDs processed, dispatches and batches in this invocation.
-It MUST list IDs in frontier order for `stopped` and `blocked` and return no IDs for other outcomes.
-Each successful invocation MUST also return a [summary](./check_records.md#record-summaries) of all current records matching the resolved selection after the last commit.
-The summary MUST include final records and records that did not reach the frontier or were excluded from dispatch by a work bound.
-
-**Example:** Two active reviews confirm inconsistencies before processing returns `stopped`.
-The caller can use the returned IDs to read both reports in the same check context.
-
-**Example:** Both `completed` and `limited` indicate success.
-A workflow script can inspect the outcome and return different exit codes to finish the workflow or start another cycle.
+**Example:** Two concurrent reviews confirm inconsistencies.
+Depmesh saves both reports, returns one action request and counts both records in the frontier.
+After the caller completes the first request, processing can present the next one.
 
 ### Work bounds
 
@@ -112,21 +95,20 @@ The concurrency limit MUST NOT count as a work bound.
   The restriction MUST allow IDs on that frontier to advance through several processors.
 - A positive launch window MUST start with the first batch dispatch and measure elapsed time independently of wall clock adjustments.
   At or after expiry, Depmesh MUST NOT dispatch another batch, even for a record that has already advanced.
-  Depmesh MUST let active batches finish and apply the usual result, failure and outcome rules.
+  Depmesh MUST let active batches finish and apply the usual result and failure rules.
   Without a launch window, elapsed time MUST NOT limit dispatch.
 
-**Example:** A validator starts during a five-minute launch window and returns a suspected inconsistency after the window closes.
-Depmesh saves the candidate report and returns `limited` if review is the only remaining work.
-A later invocation can review the saved candidate without repeating validation.
+**Warning:** An automatic cycle can run indefinitely with unbounded work, a record limit or an initial frontier restriction.
+A dispatch limit or launch window bounds new dispatches even when processors keep returning the same status.
 
-**Example:** Two records advance together from `pending` to `review`.
-With a record limit of two and a dispatch limit of three, only the first eligible record can advance from `review` to a final status.
-The outcome is `limited` with two distinct records, three dispatches and two batches.
-A later invocation can resume the other record at `review`.
+**Example:** A validator starts during a five-minute launch window and returns a suspected inconsistency after the window closes.
+Depmesh saves the candidate report.
+A nonempty frontier without an action request tells the caller to resume automatic work.
+If the validator instead reaches an action request, Depmesh presents it immediately.
 
 ### Batch selection
 
-For each batch, Depmesh MUST choose the first inactive record with action `process` allowed by the bounds, in frontier order.
+For each batch, Depmesh MUST choose the first inactive record with an automatic processor allowed by the bounds, in frontier order.
 It MUST fill the batch in that order with other inactive records from the same frontier, check and processor that fit the remaining bounds.
 Records with different input statuses MAY share a batch if that processor accepts them.
 Depmesh MUST skip ineligible records without excluding eligible records later in the order.
@@ -139,14 +121,14 @@ It MUST respect the configured [batch size and grouping](./config.md#processor-d
 ### Execution and resumption
 
 A `constant` processor MUST assign its sole output status to each record without assessing files, starting a program or supplying a report.
-Every processor MUST supply one independent decision per record to succeed.
+Every automatic processor MUST supply one independent decision per record to succeed.
 For each finished batch, Depmesh MUST commit all eligible decisions together using the [result update rules](./check_records.md#recording-results).
 Each batch MUST commit independently of other batches, even when an earlier batch is still running.
 A later invocation MUST resume from the stored statuses and reports under the active check definitions.
 
 Processor failures MUST identify the check, processor name and first record ID of the batch.
 Except for [stale records](#verifying-processor-decisions), a failed batch MUST leave all its records unchanged.
-Depmesh MUST preserve successful commits and propagate all failures to the caller, even if a stopping status was reached.
+Depmesh MUST preserve successful commits and propagate all failures to the caller, even if an action request is ready.
 It MUST report batch failures in dispatch order and record failures within each batch in batch order.
 
 ### Python processor modules

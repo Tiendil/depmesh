@@ -1,18 +1,18 @@
 """Select or delete stored check records without discovering pairs or reading digests."""
 
-from collections.abc import Sequence, Set
+from collections.abc import Sequence
 
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
 from depmesh import storage
-from depmesh.check_records.entities import ContextListing, FrontierAction, FrontierListing, ResolvedRecordSelection
+from depmesh.check_records.entities import ContextListing, FrontierListing, ResolvedRecordSelection
+from depmesh.check_records.errors import StatusNotAllowed
 from depmesh.check_records.frontier import frontier_ids
 from depmesh.checks.entities import (
     PENDING,
     CheckDefinitions,
     CheckFileSelection,
     CheckName,
-    CheckStatus,
     DirectorySelection,
     RecordCount,
     RecordCounts,
@@ -142,35 +142,26 @@ def query_records(  # noqa: CFQ002 - Keep query options separate from shared rec
 
 
 @unwrap_to_error
-def processing_frontier(
-    *,
-    selection: ResolvedRecordSelection,
-    stop_on: Set[CheckStatus],
-) -> Result[FrontierListing]:
-    """Return the ordered frontier of unfinished records and exact stop matches without running processors.
-
-    A stop takes priority over processing for that record. Manual records still block their dependents.
-    """
+def processing_frontier(*, selection: ResolvedRecordSelection) -> Result[FrontierListing]:
+    """Return records that can advance first, with their configured processors."""
     records = _select_records(
         selection=selection, filters=RecordFilters(), storage_limit=None, obsolete=False
     ).unwrap()
     checks = workspace.get().checks
-    unresolved = [
-        record for record in records if record.status in stop_on or not checks[record.check].is_final(record.status)
-    ]
+    processors = {}
+    unresolved = []
+    for record in records:
+        check = checks[record.check]
+        if record.status not in check.statuses:
+            return Err([StatusNotAllowed(check=record.check, status=record.status)])
+        processor = check.processor_for(record.status)
+        if processor is not None:
+            unresolved.append(record)
+            processors[record.record_id] = processor
+
     ready = _restrict_to_frontier(unresolved, checks).unwrap()
     _order_records(ready, checks)
-
-    result: FrontierListing = []
-    for record in _with_reports(ready).unwrap():
-        if record.status in stop_on:
-            action = FrontierAction.stop
-        elif checks[record.check].processor_for(record.status) is not None:
-            action = FrontierAction.process
-        else:
-            action = FrontierAction.manual
-        result.append((record, action))
-    return Ok(result)
+    return Ok([(record, processors[record.record_id]) for record in _with_reports(ready).unwrap()])
 
 
 @unwrap_to_error

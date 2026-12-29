@@ -38,6 +38,7 @@ timeout = 7800
 ```python donna script
 #!/usr/bin/env python3
 import json
+import shlex
 import subprocess
 import sys
 
@@ -49,40 +50,43 @@ if int(jobs) < 1:
 
 cache = ".session/inconsistency-check/depmesh"
 check = f"{mode}_consistency"
-checks = ["mise", "run", "depmesh:cli", "--", "-p", "automation", "--cache-dir", cache, "checks"]
+depmesh = ["mise", "run", "depmesh:cli", "--", "--cache-dir", cache]
 scope = ["--context", mode, "--check", check]
 print(f"check: {check}\ncontext: {mode}\ncache directory: {cache}", flush=True)
 
 result = subprocess.run(
-    [*checks, "process", *scope, "--scan", "--jobs", jobs, "--launch-window", "5m", "--stop-on", "inconsistent"],
+    [*depmesh, "-p", "automation", "checks", "process", *scope, "--scan", "--jobs", jobs, "--launch-window", "5m"],
     stdout=subprocess.PIPE, encoding="utf-8",
 )
-print(result.stdout, end="")
 try:
-    cells = (json.loads(line) for line in result.stdout.split("\n") if line)
+    cells = [json.loads(line) for line in result.stdout.split("\n") if line]
     messages = [cell for cell in cells if cell["type"] != "warning"]
 except (ValueError, KeyError, TypeError):
+    print(result.stdout, end="")
     sys.exit("Invalid Depmesh output")
 
 if result.returncode:
-    if messages and all(cell["type"] == "error" and cell.get("code") == "stale_record" for cell in messages):
+    print(result.stdout, end="")
+    if messages and all(cell.get("code") == "stale_record" and cell["type"] == "error" for cell in messages):
         sys.exit(20)
     sys.exit(1)
 
-if len(messages) != 2 or messages[0]["type"] != "check_process" or messages[1]["type"] != "check_summary":
-    sys.exit("Expected check_process followed by check_summary")
+for cell in cells:
+    if cell["type"] != "action_request":
+        print(json.dumps(cell, ensure_ascii=False))
 
-match messages[0]:
-    case {"outcome": "completed"}:
-        sys.exit(0)
-    case {"outcome": "stopped", "record_ids": [_, *_]}:
+match messages:
+    case [{"type": "check_process", "frontier_size": int(size)}, {"type": "check_summary"}]:
+        sys.exit(20 if size else 0)
+    case [{"type": "check_process"}, {"type": "check_summary"},
+          {"type": "action_request", "action_request_id": request, "content": text, "transitions": statuses}]:
+        print("".join(c if c.isprintable() or c == "\n" else ascii(c)[1:-1] for c in text.replace("\r\n", "\n")))
+        print("\nDepmesh completion commands for this finding")
+        for status in statuses:
+            print(shlex.join([*depmesh, "-p", "llm", "complete-action-request", request, status]))
         sys.exit(10)
-    case {"outcome": "limited"}:
-        sys.exit(20)
-    case {"outcome": "blocked"}:
-        sys.exit(1)
     case _:
-        sys.exit("Invalid check_process result")
+        sys.exit("Invalid Depmesh processing result")
 ```
 
 ## Resolve a Finding
@@ -95,27 +99,9 @@ kind = "donna.lib.request_action"
 {{ donna.lib.task_variable("output") | quote("md_fence", "text") }}
 {{ donna.lib.task_variable("diagnostics") | quote("md_fence", "text") }}
 
-Use the reported cache directory and context. Read the finding for `record_ids[0]` in the `check_process` result.
-
-```bash
-mise run depmesh:cli -- -p llm --cache-dir '<cache>' checks query --context '<context>' --record '<id>'
-```
-
-Follow AGENTS.md. Query dependencies for the source and target and inspect the available artifacts in full.
-Verify every claim against the source specification.
-In incremental mode, use difft to compare the working tree directly with `main` and verify that a change to the target introduced the contradiction.
-Include both paths for renames.
-In strict mode, pre-existing contradictions count.
-
-- If any claim is valid, fix and verify the issue. Leave the record for the next scan.
-- If all claims are invalid or outside scope, journal the reason and dismiss the entire finding with the command below.
-
-```bash
-mise run depmesh:cli -- -p llm --cache-dir '<cache>' checks mark consistent --context '<context>' --record '<id>' --report '<explanation>'
-```
-
-After a fix or dismissal, choose {{ donna.lib.goto("cycle") }}.
-If the report is missing or you cannot resolve the finding, choose {{ donna.lib.goto("blocked") }}.
+Follow the Depmesh request above. Its ID belongs to Depmesh.
+After a fix, dismissal or requeue, choose {{ donna.lib.goto("cycle") }} to rescan.
+If you cannot resolve the finding, choose {{ donna.lib.goto("blocked") }}.
 
 ## Handle Checker Failure
 
@@ -128,7 +114,7 @@ kind = "donna.lib.request_action"
 {{ donna.lib.task_variable("diagnostics") | quote("md_fence", "text") }}
 
 Diagnose the failure under AGENTS.md. Invalid workflow inputs block this run. Report how to correct them.
-When an error gives a `record_id` or a `blocked` result lists `record_ids`, inspect the saved records before retrying.
+When an error gives a `record_id`, inspect the saved record before retrying.
 Use `mise run depmesh:cli -- -p llm --cache-dir '<cache>' checks query --context '<context>' --check '<check>' --record '<id>'` with the reported values.
 Preserve saved reports so review can resume.
 Only for a current `suspected` record with a missing or blank report, replace `query` with `mark pending --if-current --status suspected` to repeat validation.

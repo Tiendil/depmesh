@@ -1,9 +1,11 @@
 import json
+import shlex
+from pathlib import Path
 
 import pydantic
 import pytest
 from llm_tool_cli.core.entities import ToolName
-from llm_tool_cli.paths import ProjectPathId
+from llm_tool_cli.paths import CacheRootPath, ProjectConfigPath, ProjectPathId
 from llm_tool_cli.protocol import Protocol
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
 from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutputCell, LLMOutputCell
@@ -12,6 +14,7 @@ from llm_tool_cli.protocol.tests.helpers import cell_payloads
 
 from depmesh.checks.entities import (
     PENDING,
+    ActionRequestId,
     CheckContext,
     CheckDescription,
     CheckName,
@@ -35,8 +38,9 @@ from depmesh.domain.entities import (
 )
 from depmesh.filesets import PropertyTemplate
 from depmesh.filesets.entities import DeclaredPropertyName, FilesetName, PropertyValue
-from depmesh.processing.entities import BatchCount, DispatchCount, ProcessingOutcome, ProcessingResult
+from depmesh.processing.entities import ActionRequest, BatchCount, DispatchCount, ProcessingResult
 from depmesh.protocol.cells import (
+    ActionRequestCell,
     CheckProcessCell,
     CheckRecordsCell,
     CheckScanCell,
@@ -45,6 +49,7 @@ from depmesh.protocol.cells import (
     DependenciesCell,
     FilesetMembersCell,
     FilesetMembershipsCell,
+    _bash_argument,
     _display_detail,
     _display_name,
     _display_record_value,
@@ -427,15 +432,24 @@ class TestCheckScanCell:
         assert ["Records", "removed", "0"] in lines
 
 
+@pytest.fixture
+def action_request() -> ActionRequest:
+    return ActionRequest(
+        action_request_id=ActionRequestId.build(RecordId(42)),
+        text="Review @/café.py.\nCompare the two versions.",
+        transitions=(CheckStatus("consistent"), CheckStatus(" needs 'review' "), CheckStatus("-skip"), PENDING),
+    )
+
+
 class TestCheckProcessCell:
     @pytest.fixture
-    def result(self) -> ProcessingResult:
+    def result(self, action_request: ActionRequest) -> ProcessingResult:
         return ProcessingResult(
-            outcome=ProcessingOutcome.stopped,
             records_processed=RecordCount(3),
             dispatches=DispatchCount(5),
             batches=BatchCount(2),
-            record_ids=(RecordId(17), RecordId(4)),
+            frontier_size=RecordCount(4),
+            action_request=action_request,
         )
 
     def test_model_validate__rejects_journal_delivery(self, result: ProcessingResult) -> None:
@@ -443,40 +457,110 @@ class TestCheckProcessCell:
             CheckProcessCell.model_validate({"result": result, "is_journal": True})
 
     @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
-    def test_render__shows_counts_and_ids_in_frontier_order(
-        self, result: ProcessingResult, protocol: Protocol
-    ) -> None:
+    def test_render__shows_work_counts_and_frontier_size(self, result: ProcessingResult, protocol: Protocol) -> None:
         (output,) = CheckProcessCell(result=result).render(protocol)
 
         assert output.kind == "check_process"
         assert output.media_type == "text/markdown"
         assert output.content is not None
         assert [" ".join(line.split()) for line in output.content.splitlines()] == [
-            "Outcome stopped",
             "Records processed 3",
             "Dispatches 5",
             "Batches 2",
-            "Record IDs 17, 4",
+            "Frontier size 4",
         ]
 
-    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
-    def test_render__omits_empty_record_ids_in_text(self, result: ProcessingResult, protocol: Protocol) -> None:
-        cell = CheckProcessCell(result=result.replace(outcome=ProcessingOutcome.completed, record_ids=()))
-        assert "Record IDs" not in render_one(cell, protocol)
-
-    def test_render__automation_has_structured_counts_and_ids(self, result: ProcessingResult) -> None:
+    def test_render__automation_keeps_the_request_separate_from_work_counts(self, result: ProcessingResult) -> None:
         cell = CheckProcessCell(result=result)
         assert cell_payloads([json.loads(render_one(cell, Protocol.automation))]) == [
             {
                 "type": "check_process",
-                "outcome": "stopped",
                 "records_processed": 3,
                 "dispatches": 5,
                 "batches": 2,
-                "record_ids": [17, 4],
+                "frontier_size": 4,
                 "content": None,
             }
         ]
+
+
+class TestActionRequestCell:
+    @pytest.fixture
+    def cell(self, action_request: ActionRequest, tmp_path: Path) -> ActionRequestCell:
+        return ActionRequestCell(
+            request=action_request,
+            config_path=ProjectConfigPath(tmp_path / "custom config.toml"),
+            cache_dir=CacheRootPath(tmp_path / "project's cache"),
+        )
+
+    def test_model_validate__rejects_journal_delivery(self, cell: ActionRequestCell) -> None:
+        assert not cell.is_journal
+        with pytest.raises(pydantic.ValidationError, match="is_journal"):
+            ActionRequestCell.model_validate({**cell.model_dump(), "is_journal": True})
+
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__shows_one_completion_command_per_status_in_order(
+        self, cell: ActionRequestCell, protocol: Protocol
+    ) -> None:
+        (output,) = cell.render(protocol)
+
+        assert output.kind == "action_request"
+        assert output.media_type == "text/markdown"
+        assert output.model_dump()["meta"] == {"type": "action_request", "action_request_id": "AR-42-Q"}
+        assert output.content is not None
+        assert cell.request.text in output.content
+        commands = [shlex.split(line) for line in output.content.splitlines() if "complete-action-request" in line]
+        assert [command[command.index("complete-action-request") :] for command in commands] == [
+            ["complete-action-request", "AR-42-Q", "consistent"],
+            ["complete-action-request", "AR-42-Q", " needs 'review' "],
+            ["complete-action-request", "AR-42-Q", "--", "-skip"],
+            ["complete-action-request", "AR-42-Q", "pending"],
+        ]
+        for command in commands:
+            assert command[0] == "depmesh"
+            assert command[command.index("--config") + 1] == str(cell.config_path)
+            assert command[command.index("--cache-dir") + 1] == str(cell.cache_dir)
+            if protocol == Protocol.llm:
+                assert command[command.index("-p") + 1] == "llm"
+
+    def test_render__escapes_terminal_controls_only_for_text(self, cell: ActionRequestCell) -> None:
+        text = "Review this report.\r\nWarning\x1b[31m\nSee the source."
+        status = CheckStatus("needs\nreview\x1b")
+        cell = cell.replace(request=cell.request.replace(text=text, transitions=(status,)))
+
+        for protocol in (Protocol.human, Protocol.llm):
+            output = render_one(cell, protocol)
+            assert "\x1b" not in output
+            assert "Review this report.\nWarning\\x1b[31m\nSee the source." in output
+            assert r"complete-action-request AR-42-Q $'needs\x0areview\x1b'" in output
+
+        (record,) = cell_payloads([json.loads(render_one(cell, Protocol.automation))])
+        assert record["content"] == text
+        assert record["transitions"] == [status]
+
+    def test_render__automation_preserves_instructions_and_exact_status_names(self, cell: ActionRequestCell) -> None:
+        assert cell_payloads([json.loads(render_one(cell, Protocol.automation))]) == [
+            {
+                "type": "action_request",
+                "action_request_id": "AR-42-Q",
+                "content": "Review @/café.py.\nCompare the two versions.",
+                "transitions": ["consistent", " needs 'review' ", "-skip", "pending"],
+            }
+        ]
+
+
+class TestBashArgument:
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ("approved", "approved"),
+            ("needs review", "'needs review'"),
+            ("a'\\\nb", r"$'a\x27\x5c\x0ab'"),
+            ("a\u2028b", r"$'a\xe2\x80\xa8b'"),
+        ],
+    )
+    def test_quotes_one_argument_without_control_characters(self, value: str, expected: str) -> None:
+        assert _bash_argument(value) == expected
 
 
 class TestCheckMarkCell:

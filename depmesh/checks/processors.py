@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from llm_tool_cli.core.entities import Identifier
 
 if TYPE_CHECKING:
-    from depmesh.checks.entities import ProcessorConfig, ProcessorKind
+    from depmesh.checks.entities import ActionRequestConfig, ProcessorConfig, ProcessorKind
 
 BUILTIN_PROCESSORS = "depmesh.lib.processors"
 
@@ -20,13 +20,13 @@ def processor_module_name(kind: ProcessorKind) -> str:
     return kind if "." in kind else f"{BUILTIN_PROCESSORS}.{kind}"
 
 
-def parse_processor(value: object) -> ProcessorConfig:
+def parse_processor(value: object) -> ProcessorConfig | ActionRequestConfig:
     """Select the concrete settings model before validating a named processor."""
     # CheckDefinition uses this parser as part of its field definition.
-    from depmesh.checks.entities import ProcessorConfig, ProcessorKind
+    from depmesh.checks.entities import ActionRequestConfig, ProcessorConfig, ProcessorKind
 
     kind: object
-    if isinstance(value, ProcessorConfig):
+    if isinstance(value, (ProcessorConfig, ActionRequestConfig)):
         kind = value.kind
     elif isinstance(value, Mapping):
         kind = value.get("kind")
@@ -34,6 +34,9 @@ def parse_processor(value: object) -> ProcessorConfig:
         raise ValueError("expected a processor table")
     if not isinstance(kind, str) or not all(Identifier.is_valid(part) for part in kind.split(".")):
         raise ValueError("processor kind must be a built-in name or an absolute dotted module name")
+
+    if kind == "action_request":
+        return ActionRequestConfig.model_validate(value)
 
     path = processor_module_name(ProcessorKind(kind))
     try:

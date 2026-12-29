@@ -40,12 +40,13 @@ Usage MUST describe:
 - how to [scan all pairs of participating checks](./cli.md#scan-check-pairs), filter checks by name and relation and interpret the per-check counts and totals.
 - when a scan evaluates filesets, queues work and reuses results without running checkers.
 - how to [process current records](./cli.md#process-check-records) from earlier scans or refresh all pairs first with `--scan`.
-- how to override the files and policy for processing independently, limit work and stop on a stored status.
+- how to override the files and policy for processing independently, limit work and resume automatic cycles safely.
 - how `--jobs` limits concurrent batches, when newly eligible records can start and how work bounds apply to active batches.
 - how `--launch-window` limits new batches, when it starts and how to resume work after it expires.
 - how completion order can affect work before a stop, which results are saved and how concurrent failures are reported.
-- how to interpret processing outcomes and counts, distinguish them from the following [record summary](./check_records.md#record-summaries), inspect the reported IDs and resume from committed batches.
-- how to pause before independent Codex review and resume with the stored report.
+- how to interpret work counts and frontier size alongside the [record summary](./check_records.md#record-summaries) and resume from committed batches.
+- when processing pauses for an action request and how to complete it with an allowed status and optional report.
+- how to resume independent Codex review with the stored report.
 - how to distinguish a rejected batch, including a Codex assessment failure, from skipped decisions for stale records and when to scan again.
 - how to distinguish scan scope from invalidation across configured checks.
 - how scans retain, reactivate and clean up obsolete pending records, including how to interpret the removal count.
@@ -85,8 +86,8 @@ It MUST explain the following.
 - How to declare and compose [command and Git filesets](./config.md#fileset-sources), which paths they supply and when Depmesh runs them.
 - Named check definitions and their choice of relation direction.
 - The project-wide [retention period](./config.md#obsolete-pending-retention), its default, duration syntax and effect on late results.
-- How to describe statuses in declaration order, list final statuses and distinguish `pending` from results that need further assessment.
-- How to declare [processors](./config.md#processor-definitions) of each built-in kind, specify batching and validate automatic transitions without dispatching a batch.
+- How to describe statuses in declaration order, identify statuses with no accepting processor and distinguish `pending` from results that need further assessment.
+- How to declare [processors](./config.md#processor-definitions) of each built-in kind, specify batching for automatic processors and configure action request templates and allowed transitions.
 - How to select a [Python processor module](./processing.md#python-processor-modules) by name, make it importable and supply its settings and batch operation.
   Explain when Python initialization runs and why the module must be trusted.
 - How a `constant` processor changes stored results and reports without assessing files.

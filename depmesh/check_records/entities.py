@@ -1,5 +1,4 @@
 from collections.abc import Collection, Mapping
-from enum import StrEnum
 from typing import NewType
 
 from llm_tool_cli.core.entities import BaseEntity
@@ -9,6 +8,7 @@ from depmesh.checks.entities import (
     CheckContext,
     CheckName,
     CheckStatus,
+    ProcessorDefinition,
     RecordCount,
     RecordDetails,
     RecordFileSelection,
@@ -25,15 +25,7 @@ type ResolvedRecordSelection = tuple[Collection[CheckName], Mapping[CheckName, R
 FileCount = NewType("FileCount", int)
 
 
-class FrontierAction(StrEnum):
-    """The action for one record on the processing frontier."""
-
-    stop = "stop"
-    process = "process"
-    manual = "manual"
-
-
-type FrontierListing = list[tuple[RecordDetails, FrontierAction]]
+type FrontierListing = list[tuple[RecordDetails, ProcessorDefinition]]
 
 
 class ScanResult(BaseEntity):

@@ -143,8 +143,10 @@ def codex_cli_workspace(workspace_scope: None) -> Iterator[None]:
                 "passed": "OK.",
                 "other": "Unused.",
             },
-            "final_statuses": ["passed"],
-            "processors": {NAME: PROCESSOR},
+            "processors": {
+                "prepare": {"kind": "constant", "input": ["pending"], "output": ["review"]},
+                NAME: PROCESSOR,
+            },
         }
     )
     with workspace.scope(active.replace(checks=checks)):

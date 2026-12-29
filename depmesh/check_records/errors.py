@@ -1,10 +1,9 @@
-import json
-from typing import ClassVar
+from typing import Annotated, ClassVar
 
 import pydantic
 from llm_tool_cli.core.entities import ExitCode
 
-from depmesh.checks.entities import CheckName, CheckStatus, RecordId
+from depmesh.checks.entities import ActionRequestId, CheckName, CheckStatus, RecordId
 from depmesh.core import errors as core_errors
 
 
@@ -38,14 +37,31 @@ class StaleRecord(EnvironmentError):
     record_id: RecordId
 
 
+class ActionRequestUnavailable(EnvironmentError):
+    code: str = "action_request_unavailable"
+    message: str = "No current action request matches {error.action_request_id}."
+    ways_to_fix: list[str] = [
+        "Run `depmesh checks process` again in the same project, cache and context to get the current request."
+    ]
+    action_request_id: ActionRequestId
+
+
+_DiagnosticStatus = Annotated[CheckStatus, pydantic.PlainSerializer(core_errors.diagnostic_text, when_used="json")]
+
+
+class ActionRequestStatusNotAllowed(EnvironmentError):
+    code: str = "action_request_status_not_allowed"
+    message: str = "Action request {error.action_request_id} does not allow status {error.status!r}."
+    ways_to_fix: list[str] = ["Choose a status from the current action request's completion commands."]
+    action_request_id: ActionRequestId
+    status: _DiagnosticStatus
+
+
 class StatusNotAllowed(EnvironmentError):
     code: str = "status_not_allowed"
     message: str = "Check `{error.check}` does not allow status {error.status!r}."
-    ways_to_fix: list[str] = ["Choose a status allowed by every matching check or narrow the selection."]
+    ways_to_fix: list[str] = [
+        "Choose a configured status. For a removed status, restore it or use `checks mark` to update the record."
+    ]
     check: CheckName
-    status: CheckStatus
-
-    @pydantic.field_serializer("status", when_used="json")
-    def serialize_status(self, status: CheckStatus) -> str:
-        """Keep the diagnostic metadata on one line even for a status with control characters."""
-        return status if status.isprintable() else json.dumps(status)
+    status: _DiagnosticStatus

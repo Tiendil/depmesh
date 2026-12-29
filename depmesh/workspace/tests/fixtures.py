@@ -31,19 +31,28 @@ rules = ["code => readme"]
 [checks.documentation]
 relation = "docs"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
-final_statuses = ["passed", "failed"]
+processors.review.kind = "action_request"
+processors.review.input = ["pending"]
+processors.review.output = ["passed", "failed"]
+processors.review.text = "Check {source} against {target}."
 
 [checks.review]
 relation = "docs_for"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
-final_statuses = ["passed", "failed"]
+processors.review.kind = "action_request"
+processors.review.input = ["pending"]
+processors.review.output = ["passed", "failed"]
+processors.review.text = "Check {source} against {target}."
 files = "changes"
 policy = "target"
 
 [checks.coverage]
 relation = "tests"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
-final_statuses = ["passed", "failed"]
+processors.review.kind = "action_request"
+processors.review.input = ["pending"]
+processors.review.output = ["passed", "failed"]
+processors.review.text = "Check {source} against {target}."
 files = "changes"
 policy = "source"
 

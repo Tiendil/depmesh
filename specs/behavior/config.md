@@ -52,12 +52,17 @@ rules = [
 [checks.conformance]
 relation = "governed_by"
 description = "Check that each Python file follows its specification."
-final_statuses = ["needs_changes", "approved"]
 
 [checks.conformance.statuses]
 needs_changes = "The file contradicts the specification."
 pending = "The pair has no result yet."
 approved = "The file follows the specification."
+
+[checks.conformance.processors.assess]
+kind = "action_request"
+input = ["pending"]
+output = ["approved", "needs_changes"]
+text = "Check {target} against {source}."
 ```
 
 ## Obsolete pending retention
@@ -200,18 +205,28 @@ Status references MUST match names exactly.
 Each table MUST include `pending` in any position and at least one other status.
 Only `pending` denotes the absence of a [check result](./check_records.md#visibility-and-currency).
 
-Every check MUST declare `final_statuses` as a nonempty array of distinct status names from its own table, even when it has no processors.
-The array MUST exclude `pending`.
-Exactly these statuses count as final for the check.
-The order of `final_statuses` MUST NOT affect [processing order](./check_records.md#processing-order).
-
 ### Processor definitions
 
-A check MAY declare a `processors` table keyed by names local to that check.
+Each check MUST declare a `processors` table keyed by names local to that check.
 Processor names MUST follow the case-sensitive [identifier syntax](#identifier-syntax).
-An absent or empty table declares no processors.
-Each processor MUST declare `input` and `output` as nonempty arrays of distinct status names from the check's `statuses` table.
-Each processor MUST declare a case-sensitive `kind` that names a [Python processor module](./processing.md#python-processor-modules).
+Each processor MUST declare a case-sensitive `kind`.
+It MUST declare `input` and `output` as nonempty arrays of distinct status names from the check's `statuses` table.
+
+The reserved kind `action_request` asks the caller to choose an output for one record.
+It MUST accept only the shared fields and a required `text` template containing at least one non-whitespace character.
+Depmesh MUST validate the template during configuration loading.
+The following placeholders refer to the current record.
+
+- `{record_id}` — the numeric record ID.
+- `{check}` and `{status}` — check name and stored status.
+- `{source}` and `{target}` — canonical root-anchored paths.
+- `{source_state}` and `{target_state}` — file states at scan time.
+- `{report}` — the stored report or an empty string when absent.
+
+Depmesh MUST substitute the values once as literal text.
+It MUST treat `{{` and `}}` as literal braces and reject all other uses of braces, including expressions, conversions and format specifications.
+
+Every other kind MUST name a [Python processor module](./processing.md#python-processor-modules) for automatic processing.
 The value MUST consist of one or more [identifiers](#identifier-syntax) separated by single dots.
 Depmesh MUST resolve a single identifier only under `depmesh.lib.processors` and use a dotted name as an absolute module name.
 It MUST use the Python import path of the running Depmesh environment without adding the project directory or trying alternative names.
@@ -224,7 +239,7 @@ An invalid kind, import failure, missing or incompatible interface, or invalid s
 Importing a module runs its Python initialization code, including for commands that only query dependencies.
 Projects SHOULD use only trusted modules.
 
-The built-in kinds accept the following settings in addition to the shared fields.
+The built-in automatic processors accept the following settings in addition to the shared fields.
 
 - `constant` requires exactly one status in `output` and accepts no additional settings.
 - `command` requires `command`, an argument array following the [command constraints](#command-arguments).
@@ -239,7 +254,7 @@ For these two processors, configuration loading MUST reject a `timeout` longer t
 The configured timeout MUST apply separately to each batch.
 Omitting `timeout` MUST allow unlimited execution time.
 
-The optional `batch_by` policy MUST be one of the following values.
+For automatic processors the optional `batch_by` policy MUST be one of the following values.
 Grouping refers to records of the same check and processor on one frontier.
 
 - `pair` — one record, the default.
@@ -252,20 +267,20 @@ Omission imposes no additional limit.
 Neither setting changes [record identity](#check-record-identity).
 Depmesh MUST validate declarations without looking up executables, calling a batch operation or accessing check records.
 
-### Automatic transitions
+### Processor transitions
 
 Within a check, a status MUST occur in the input of at most one processor.
-Final statuses MUST NOT occur in any input.
+Exactly one processor MUST accept `pending`.
+A declared status with no accepting processor ends processing for that record.
 Different processors MAY declare the same output status.
-A status MAY have no processor that accepts it or no processor that produces it.
+A status MAY have no processor that produces it.
+Diagnostics MUST identify the check and the offending declaration, including both processors and the status in an input conflict.
 
-Each processor defines an automatic transition from every input status to every output status.
-Depmesh MUST reject every cycle of automatic transitions within a check, including self-transitions and cycles unreachable from `pending`.
-This restriction MUST NOT apply to prerequisites between checks or to [manual result updates](./check_records.md#recording-results).
-Diagnostics MUST identify the check and the offending declaration, including the processors and statuses involved in a conflict or cycle.
+A processor MAY transition from any of its input statuses to any of its output statuses.
+Depmesh MUST accept cycles, including self-transitions.
 
-**Example:** A processor can declare `retry_requested` as input and `pending` as output if no automatic path leads from `pending` back to `retry_requested`.
-Adding a processor with `pending` as input and `retry_requested` among its outputs creates a cycle.
+**Example:** An automatic review can send a record to an action request.
+The caller can return it to `pending` to repeat the review.
 
 ### Filtering checks by name and relation
 
@@ -580,7 +595,7 @@ Configuration loading MUST enforce the declaration constraints in the following 
 - [Identifier syntax](#identifier-syntax).
 - [Relations](#relations), including distinct IDs in both directions.
 - [Fileset sources](#fileset-sources), including command arrays and Git settings.
-- [Check definitions](#check-definitions), including [status definitions](#status-definitions), [processor definitions](#processor-definitions) and [automatic transitions](#automatic-transitions).
+- [Check definitions](#check-definitions), including [status definitions](#status-definitions), [processor definitions](#processor-definitions) and [processor transitions](#processor-transitions).
 - [Check file selection](#check-file-selection) and check references to relations, prerequisite checks and filesets.
 - [Filesets](#filesets), including declared names and acyclic references.
 - [Selection and rule expressions](./expressions.md), including context restrictions and binding availability.

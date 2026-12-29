@@ -34,6 +34,7 @@ from depmesh.checks.entities import (
     RecordSelection,
 )
 from depmesh.cli.entities import (
+    ActionRequestIdArgument,
     AllRecordsOption,
     ArtifactsArgument,
     AtMostOption,
@@ -65,7 +66,6 @@ from depmesh.cli.entities import (
     SourceOption,
     StatusArgument,
     StatusOption,
-    StopOnOption,
     TargetOption,
     UnconfiguredOption,
 )
@@ -253,10 +253,9 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
     launch_window: LaunchWindowOption = None,
     frontier: ProcessFrontierOption = False,
     process_all: ProcessAllOption = False,
-    stop_on: StopOnOption = None,
     jobs: JobsOption = 1,
 ) -> None:
-    """Advance current records using built-in or custom Python processors.
+    """Advance current records until an action request, a work bound or an empty frontier.
 
     Use --scan to refresh all pairs first or omit it to resume from stored records.
     Each check uses its configured fileset and matching policy by default.
@@ -269,16 +268,16 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
     Set an optional timeout per batch for command or codex_cli processors in depmesh.toml.
     See depmesh skill configuration for examples of a Python module and a two-stage review.
 
-    Depmesh verifies both files before saving decisions from every processor except the built-in constant.
+    Depmesh verifies both files before saving decisions from every automatic processor except the built-in constant.
     If files no longer match the scan, Depmesh skips affected decisions, saves the rest and stops with an error.
     Rescan in the same context before resuming.
 
     Combine --at-most, --max-dispatches, --launch-window and --frontier, or use --all alone for the work bound.
     Use --jobs N to run up to N batches at once. Each completion can unlock new work on the frontier.
-    On a stopping status or error, Depmesh starts no more batches and saves valid results from active batches.
-    Repeat the command to resume limited work.
-    Inspect stopped or blocked records with depmesh checks query --context TEXT --record ID.
-    To resume automatic review after a stop, omit the matching --stop-on option.
+    Use --max-dispatches or --launch-window to bound automatic cycles.
+    On an action request or error, Depmesh starts no more batches and saves valid results from active batches.
+    Follow the first request with depmesh complete-action-request ID STATUS, then repeat this command.
+    With no request, resume if the frontier size is positive.
     """
     with _check_command_context(context, check_context) as cwd:
         bounded = at_most is not None or max_dispatches is not None or launch_window is not None or frontier
@@ -311,7 +310,26 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
             selection=selection,
             check_names=check or (),
             relation_filters=relation or (),
-            stop_on=frozenset(CheckStatus(value) for value in stop_on or ()),
+        ).unwrap()
+
+
+@app.command("complete-action-request")
+def complete_action_request(
+    context: typer.Context,
+    action_request_id: ActionRequestIdArgument,
+    status: StatusArgument,
+    report: ReportOption = None,
+) -> None:
+    """Apply one allowed status to the current request without scanning or starting more work.
+
+    Use the project and cache from checks process. The ID selects the record's context.
+    Choose a status listed in the request, then rerun checks process to resume.
+    """
+    with _workspace_command_context(context):
+        if status == PENDING and report:
+            Err([cli_errors.InvalidArguments(reason="A pending record cannot have a report. Omit --report.")]).unwrap()
+        commands.complete_action_request(
+            action_request_id, CheckStatus(status), report=_report_value(report).unwrap()
         ).unwrap()
 
 
@@ -477,7 +495,7 @@ def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
 
     Supply a filter or --all. Preview current matches with checks query in the same context and with the same filters.
     Every matching check must allow the new STATUS. --status filters by the previous status.
-    Use pending to withdraw a result and its report, even when the status is final.
+    Use pending to withdraw a result and its report.
     Only current records can be requeued. Use --record ID to give an obsolete pending record a late result.
     Preview these records with checks query --outdated --status pending. They stay obsolete after marking.
     Add --if-current --status pending to update only the IDs that are still current and pending.
@@ -504,15 +522,10 @@ def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
         if not any((selection is not None, check, relation, status, source, target, record, older_than, all_records)):
             Err([cli_errors.InvalidArguments(reason="checks mark requires a record filter or --all.")]).unwrap()
 
-        result_report = None
-        if report:
-            # Keep the last value after checking every occurrence for competing stdin requests.
-            value = report[-1]
-            result_report = _read_report().unwrap() if value == "-" else CheckReport(value)
         commands.mark_checks(
             CheckStatus(new_status),
             cwd=cwd,
-            report=result_report,
+            report=_report_value(report).unwrap(),
             if_current=if_current,
             selection=selection,
             check_names=check or (),
@@ -642,6 +655,14 @@ def _read_file_list() -> Result[frozenset[ProjectPathId]]:
         return Err([FileListReadFailed(reason=str(error)).with_cause(error)])
     with error_scope("--files-from -", environment=True):
         return parse_selected_paths(data)
+
+
+def _report_value(report: list[str] | None) -> Result[CheckReport | None]:
+    """Use the last occurrence after checking for conflicting input sources."""
+    if not report:
+        return Ok(None)
+    value = report[-1]
+    return _read_report() if value == "-" else Ok(CheckReport(value))
 
 
 def _read_report() -> Result[CheckReport]:

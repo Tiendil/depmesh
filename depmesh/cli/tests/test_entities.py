@@ -8,14 +8,34 @@ import typer
 from click.testing import CliRunner
 from llm_tool_cli.core.entities import Identifier
 
-from depmesh.checks.entities import CheckName
-from depmesh.cli.entities import _parse_artifact, _parse_duration, _parse_identifier, _parse_status, fileset_name
+from depmesh.checks.entities import ActionRequestId, CheckName
+from depmesh.cli.entities import (
+    _parse_action_request_id,
+    _parse_artifact,
+    _parse_duration,
+    _parse_identifier,
+    _parse_status,
+    fileset_name,
+)
 from depmesh.domain.entities import ArtifactId, FilesetName, RelationId
 
 
 class TestParseArtifact:
     def test_success(self) -> None:
         assert _parse_artifact("./src/a.py") == ArtifactId("./src/a.py")
+
+
+class TestParseActionRequestId:
+    def test_returns_a_checked_record_id(self) -> None:
+        value = _parse_action_request_id("AR-42-Q")
+
+        assert isinstance(value, ActionRequestId)
+        assert value.number == 42
+
+    @pytest.mark.parametrize("value", ["", "42", "AR-42", "AR-42-A", "XX-42-Q"])
+    def test_rejects_malformed_or_mistyped_ids(self, value: str) -> None:
+        with pytest.raises(typer.BadParameter):
+            _parse_action_request_id(value)
 
 
 class TestParseStatus:

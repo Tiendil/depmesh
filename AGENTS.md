@@ -280,7 +280,7 @@ This index lists the available specifications and their goals.
 - `specs/behavior/cli.md` — Depmesh's command-line interface.
 - `specs/behavior/config.md` — Depmesh configuration and the rules that establish relations between members of named filesets.
 - `specs/behavior/expressions.md` — how Depmesh expressions select files, bind values, and define rule endpoints.
-- `specs/behavior/processing.md` — how Depmesh selects and advances check records through automatic transitions.
+- `specs/behavior/processing.md` — how Depmesh selects and advances check records through configured processors.
 - `specs/behavior/skill_fixtures.md` — packaged Markdown documentation printed by `depmesh skill`.
 - `specs/dictionary.md` — project-specific terminology shared by multiple specifications.
 - `specs/documentation/changelog.md` — requirements for changelog documentation.
@@ -594,9 +594,9 @@ The following topics are out of scope:
 - `record identity` — the combination of check name, ordered paths, and file digests used to match a check record within a check context.
 - `record ID` — the integer a database assigns to a stored check record.
 - `check result` — a status other than `pending` and an optional report for a check record.
-- `final status` — a status that the active check definition designates as completing the assessment of the recorded file versions.
 - `processor` — a named part of a check definition that accepts specified input statuses and declares the possible output statuses for each record.
-- `automatic transition` — a change from an input status of a processor to one of its output statuses.
+- `action request` — a processor's instructions for the caller to choose an allowed output status for one record.
+- `automatic transition` — a change of status made by a processor without a caller decision.
 - `batch` — the check records supplied together to one processor in a single invocation.
 - `dispatch` — one record supplied to a processor as part of a batch.
 - `current record` — a record matched by a scan and still valid according to the observations made so far.
@@ -950,8 +950,9 @@ The following modules are its direct children.
   Each check definition owns its [status definitions](../behavior/config.md#status-definitions) and named processors.
   It owns the shared processor configuration model and [processor kind resolution](../behavior/config.md#processor-definitions).
   It MUST resolve each configured module and use its model to validate the settings without invoking the processor.
-  It MUST validate [automatic transitions](../behavior/config.md#automatic-transitions) using only the definition.
-  For a given status it MUST report whether the status is final and return the processor accepting it, or no processor.
+  It MUST validate [processor transitions](../behavior/config.md#processor-transitions) and action request templates using only the definition.
+  It owns the checked action request ID derived from a record ID.
+  For a given status it MUST return the processor accepting it, or no processor.
   The module defines the type for the [check context](../behavior/check_records.md#check-contexts).
   It MUST represent the immutable record identity and the integer record ID as distinct types.
   It owns the shared types for record query scope, stored record details, per-record updates and filters on stored values.
@@ -996,7 +997,7 @@ The following modules are its direct children.
   Frontier queries and the [processing frontier](../behavior/processing.md#processing-frontier) MUST share current record selection, [precedence](../behavior/check_records.md#frontier) and default ordering.
   The module MUST derive precedence from the active check definitions and the endpoints of all visible current records.
   It MUST restrict the unresolved records to the frontier before determining processing order.
-  For processing, it MUST use each check's definition and the requested stopping statuses to determine which records are unresolved and which action accompanies each returned record.
+  For processing, it MUST use each check's definition to select unresolved records and return each with its accepting processor.
   It MUST load reports only for records with results on the processing frontier.
   For record queries, the caller's filters alone determine which records are unresolved.
   If ordering uses `report`, the module MUST request reports for matches with results after any frontier restriction and before ordering, even when output omits `report`.
@@ -1008,7 +1009,8 @@ The following modules are its direct children.
   For manual updates, the module MUST validate allowed statuses and return the changed record count only after success.
   For automatic updates, it MUST accept validated decisions for the current batch under the invocation's exclusive cache lock.
   It MUST [verify processor decisions](../behavior/processing.md#verifying-processor-decisions) using file digests from `depmesh.filesets` and stored identities from `depmesh.storage`.
-  Both update paths MUST share report handling and submit only changed results together.
+  For [action request completion](../behavior/processing.md#action-requests), it MUST select the record's context and validate the current processor and the requested transition.
+  All update paths MUST share report handling and submit only changed results together.
   [Filtered deletion](../behavior/check_records.md#deleting-records) MUST share record selection with queries and request the same current or obsolete records.
   For deletion limited to hidden records, the module MUST supply the complete set of configured check names to preserve.
   It MUST [list and delete contexts](../behavior/check_records.md#managing-contexts) independently of the active workspace.
@@ -1017,16 +1019,16 @@ The following modules are its direct children.
   Each built-in processor MUST define its configuration model and batch operation in its own Python module.
   These modules own the [command exchange](../behavior/processing.md#command-processors) and the [Codex prompt, batch schema and final message](../behavior/processing.md#codex-processors).
   The external processors MUST share subprocess execution and timeout handling.
-- `depmesh.processing` owns [scheduling](../behavior/processing.md#scheduling), work bounds, batch selection, processor execution and processing outcomes.
+- `depmesh.processing` owns [scheduling](../behavior/processing.md#scheduling), work bounds, batch selection, processor execution and selection of the first action request.
   It MUST use the active check definitions from `depmesh.workspace` and the processor definitions from `depmesh.checks`.
-  It MUST dispatch all kinds through a single entry point in `depmesh.processing.processors` using the same module resolution as configuration loading.
+  It MUST dispatch all automatic processors through a single entry point in `depmesh.processing.processors` using the same module resolution as configuration loading.
   It owns the shared decision model and MUST validate each complete response against the dispatched records and allowed outputs.
   It MUST remain independent of storage, CLI invocation and output projection.
   A single coordinator MUST enforce the concurrency limit and work bounds across all selected checks.
   It MUST obtain the processing frontier and commit each batch through `depmesh.check_records`.
   Concurrent processor calls MUST return decisions or failures to the coordinator without accessing the record database.
 - `depmesh.storage` owns the [check record database](./storage.md), including cache access and transactions.
-  It counts records by context across the project and MUST restrict all other record operations to the active check context.
+  It counts records by context across the project, resolves the context of a current record by ID for action request completion and MUST restrict all other record operations to the active check context.
   It reads stored pairs and records and applies the record changes requested by its caller.
   It MUST apply different statuses and reports by record ID in a single transaction.
   It cleans up obsolete pending records after applying the scan changes in the same transaction and returns the removal count.
@@ -1041,7 +1043,7 @@ The following modules are its direct children.
   It coordinates fileset listing, member discovery and inspection.
   It invokes `depmesh.check_records` and orders statuses for both scan statistics and record summaries.
   It MUST reuse one resolved selection for the optional scan, processing and the resulting record summary.
-  It invokes `depmesh.processing` and supplies the processing result and summary to `depmesh.protocol`.
+  It invokes `depmesh.processing` and supplies the processing result, summary and any action request to `depmesh.protocol`.
   For record queries it passes the requested ordering and field selection to `depmesh.check_records`.
   It supplies the returned records, their active check and canonical relation descriptions and any field selection to `depmesh.protocol`.
   It normalizes the shared record filters, including explicit artifact and directory arguments, and submits acknowledgements for result updates and deletions.
@@ -1182,7 +1184,7 @@ The workspace MUST use shared strict version validation.
 It MUST compile the validated configuration loaded from the active project.
 Compiled workspaces MUST contain relations with their compiled rules, independent of the input file shape and without copies of the active project path or root.
 Compiled workspaces MUST retain each check definition by name, including the relation ID as declared.
-They MUST preserve the order of the status table, the final statuses and each named processor.
+They MUST preserve the order of the status table and each named processor.
 Each configuration-dependent command MUST bind one compiled workspace through a shared context value.
 The workspace binding MUST remain active through command execution and output finalization.
 Runtime access to the compiled workspace and its catalog definitions MUST go through the active binding.

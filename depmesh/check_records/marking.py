@@ -6,10 +6,18 @@ from llm_tool_cli.core.errors import EnvironmentErrors
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
 from depmesh import storage
-from depmesh.check_records.errors import RecordNotCurrent, StaleRecord, StatusNotAllowed
+from depmesh.check_records.errors import (
+    ActionRequestStatusNotAllowed,
+    ActionRequestUnavailable,
+    RecordNotCurrent,
+    StaleRecord,
+    StatusNotAllowed,
+)
 from depmesh.check_records.listing import query_records
 from depmesh.checks.entities import (
     PENDING,
+    ActionRequestConfig,
+    ActionRequestId,
     CheckName,
     CheckReport,
     CheckStatus,
@@ -49,6 +57,41 @@ def mark_records(  # noqa: CFQ002 - Keep the handling of late results separate f
     changes = _calculate_result_changes((record, (status, report)) for record in records)
     storage.update_results(changes).unwrap()
     return Ok(RecordCount(len(changes)))
+
+
+@unwrap_to_error
+def complete_action_request(
+    action_request_id: ActionRequestId, status: CheckStatus, *, report: CheckReport | None
+) -> Result[RecordCount]:
+    """Apply one allowed transition under the same cache lock as the lookup."""
+    record_id = RecordId(action_request_id.number)
+    context = storage.find_record_context(record_id).unwrap()
+    if context is None:
+        return Err([ActionRequestUnavailable(action_request_id=action_request_id)])
+
+    with storage.record_context.scope(context):
+        records = query_records(
+            selection=None,
+            check_names=(),
+            relation_filters=(),
+            filters=RecordFilters(record_ids=frozenset({record_id})),
+            scope=RecordQueryScope.current,
+            fields=None,
+            order_by=None,
+            limit=None,
+        ).unwrap()
+        if not records:
+            return Err([ActionRequestUnavailable(action_request_id=action_request_id)])
+        (record,) = records
+        processor = workspace.get().checks[record.check].processor_for(record.status)
+        if not isinstance(processor, ActionRequestConfig):
+            return Err([ActionRequestUnavailable(action_request_id=action_request_id)])
+        if status not in processor.output:
+            return Err([ActionRequestStatusNotAllowed(action_request_id=action_request_id, status=status)])
+
+        changes = _calculate_result_changes([(record, (status, report))])
+        storage.update_results(changes).unwrap()
+        return Ok(RecordCount(len(changes)))
 
 
 @unwrap_to_error

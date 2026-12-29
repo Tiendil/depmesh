@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess  # noqa: S404
 import sys
 import time
@@ -37,6 +38,7 @@ from pytest_mock import MockerFixture
 
 from depmesh.check_records.errors import RecordNotCurrent, StatusNotAllowed
 from depmesh.checks.entities import (
+    ActionRequestId,
     CheckContext,
     CheckName,
     CheckStatus,
@@ -54,6 +56,7 @@ from depmesh.cli.application import (
     _read_report,
     _record_fields,
     _record_selection,
+    _report_value,
     _validate_config,
     initialize_settings,
     main,
@@ -75,8 +78,13 @@ from depmesh.skills.entities import SkillDocument
 from depmesh.storage import Storage, known_pairs, record_context, storage
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
-CHECK_STATUSES = """statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
-final_statuses = ["passed", "failed"]"""
+STATUS_TABLE = 'statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }'
+CHECK_STATUSES = STATUS_TABLE + """
+processors.assess.kind = "action_request"
+processors.assess.input = ["pending"]
+processors.assess.output = ["passed", "failed"]
+processors.assess.text = "Review {check} {record_id} for {source} and {target}."
+"""
 
 
 def normalize_cell_ids(text: str) -> str:
@@ -1535,19 +1543,23 @@ target = 'glob("~/tests/*.py")'
             ),
             (
                 'version = 3\n[relations.governs]\nreverse_id = "governed_by"\n'
-                '[checks.audit]\nrelation = "governs"\nstatuses = { passed = "OK", failed = "Error" }\n'
-                'final_statuses = ["passed", "failed"]\n',
+                '[checks.audit]\nrelation = "governs"\nstatuses = { passed = "OK", failed = "Error" }\n',
                 "checks.audit.statuses",
             ),
             (
+                f'version = 3\n[checks.audit]\nrelation = "governs"\n{CHECK_STATUSES}\n'
+                'final_statuses = ["passed", "failed"]\n',
+                "checks.audit.final_statuses",
+            ),
+            (
                 'version = 3\n[relations.governs]\nreverse_id = "governed_by"\n'
-                f'[checks.audit]\nrelation = "governs"\n{CHECK_STATUSES}\n'
+                f'[checks.audit]\nrelation = "governs"\n{STATUS_TABLE}\n'
                 '[checks.audit.processors.review]\nkind = "codex_cli"\ninput = ["pending"]\noutput = ["passed"]\n',
                 "checks.audit.processors.review.prompt",
             ),
             (
                 'version = 3\n[relations.governs]\nreverse_id = "governed_by"\n'
-                f'[checks.audit]\nrelation = "governs"\n{CHECK_STATUSES}\n'
+                f'[checks.audit]\nrelation = "governs"\n{STATUS_TABLE}\n'
                 '[checks.audit.processors.finish]\nkind = "constant"\ninput = ["pending"]\n'
                 'output = ["passed", "failed"]\n',
                 "checks.audit.processors.finish.output",
@@ -2434,7 +2446,7 @@ properties = { package = "{package}" }
 
 
 class TestScanChecks:
-    def test_invalid_transitions_prevent_fileset_and_cache_access(self, cli: click.Command, tmp_path: Path) -> None:
+    def test_undeclared_output_prevents_fileset_and_cache_access(self, cli: click.Command, tmp_path: Path) -> None:
         write_project(tmp_path)
         path = tmp_path / "depmesh.toml"
         marker = tmp_path / "command-ran"
@@ -2445,14 +2457,14 @@ class TestScanChecks:
 command = {json.dumps(command)}
 [checks.audit]
 relation = "tests"
-{CHECK_STATUSES}
+{STATUS_TABLE}
 files = "probe"
 policy = "source"
 [checks.audit.processors.retry]
 kind = "command"
 command = ["./unused"]
 input = ["pending"]
-output = ["passed", "pending"]
+output = ["passed", "unknown"]
 """)
         cache = tmp_path / "cache"
         options = ["--config", str(path), "--cache-dir", str(cache), "-p", "automation"]
@@ -2464,7 +2476,7 @@ output = ["passed", "pending"]
         assert error["code"] == "config_validation_failed"
         reason = error["reason"]
         assert isinstance(reason, str)
-        assert all(fragment in reason for fragment in ("checks.audit", "cycle", "retry", "pending"))
+        assert all(fragment in reason for fragment in ("checks.audit", "retry", "unknown"))
         assert not marker.exists()
         assert not cache.exists()
 
@@ -3028,12 +3040,27 @@ class TestRecordSelection:
         stdin.buffer.read.assert_not_called()
 
 
+@pytest.fixture
+def action_checks(tmp_path: Path, scanned: list[str]) -> list[str]:
+    path = tmp_path / "depmesh.toml"
+    custom = """statuses = { pending = "No result.", suspected = "Review needed.", passed = "OK.", failed = "Error." }
+processors.start.kind = "constant"
+processors.start.input = ["pending"]
+processors.start.output = ["suspected"]
+processors.review.kind = "action_request"
+processors.review.input = ["suspected"]
+processors.review.output = ["passed", "pending"]
+processors.review.text = "Review {status} for {source} and {target}. Evidence [{report}]"
+"""
+    path.write_text(path.read_text().replace(CHECK_STATUSES, custom, 1))
+    return scanned
+
+
 class TestProcessChecks:
     @pytest.fixture
     def automatic(self, tmp_path: Path, scanned: list[str]) -> list[str]:
         path = tmp_path / "depmesh.toml"
         custom = """statuses = { pending = "No result.", suspected = "Review needed.", passed = "OK." }
-final_statuses = ["passed"]
 processors.start = { kind = "constant", input = ["pending"], output = ["suspected"], batch_by = "frontier" }
 processors.finish = { kind = "constant", input = ["suspected"], output = ["passed"], batch_by = "frontier" }"""
         path.write_text(path.read_text().replace(CHECK_STATUSES, custom, 1))
@@ -3056,7 +3083,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             ["--launch-window", "-1s"],
             ["--launch-window", "1"],
             ["--launch-window", "1ns"],
-            ["--stop-on", ""],
+            ["--stop-on", "passed"],
             ["--jobs", "0"],
             ["--jobs", "-1"],
             ["--jobs", "1.5"],
@@ -3077,7 +3104,6 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         "arguments",
         [
             [],
-            ["--stop-on", "passed"],
             ["--jobs", "2"],
             ["--all", "--frontier"],
             ["--all", "--at-most", "1"],
@@ -3112,11 +3138,10 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         assert limited == [
             {
                 "type": "check_process",
-                "outcome": "limited",
+                "frontier_size": 1,
                 "records_processed": 2,
                 "dispatches": 3,
                 "batches": 2,
-                "record_ids": [],
                 "content": None,
             },
             {
@@ -3132,7 +3157,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             {**second, "status": "suspected"},
         ]
         resumed, summary = check_payloads(cli, automatic, "process", *args, "--all")
-        assert resumed["outcome"] == "completed"
+        assert resumed["frontier_size"] == 0
         assert (resumed["records_processed"], resumed["dispatches"], resumed["batches"]) == (1, 1, 1)
         assert summary["statuses"] == {"passed": 2}
         assert check_payloads(cli, automatic, "query", *args) == [
@@ -3146,7 +3171,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         before = check_payloads(cli, automatic, "query")
         result, summary = check_payloads(cli, automatic, "process", "--all", context="other")
 
-        assert result["outcome"] == "completed"
+        assert result["frontier_size"] == 0
         assert (result["records_processed"], result["dispatches"], result["batches"]) == (0, 0, 0)
         assert summary["type"] == "check_summary"
         assert summary["checks"] == [
@@ -3181,7 +3206,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         args = ["process", "--all", "--check", "audit", *selection]
         result, summary = check_payloads(cli, automatic, *args, stdin=b"src/a.py\n")
 
-        assert result["outcome"] == "completed"
+        assert result["frontier_size"] == 0
         assert result["records_processed"] == len(indices)
         assert summary["pairs"] == len(indices)
         assert summary["statuses"] == ({"passed": len(indices)} if indices else {})
@@ -3209,7 +3234,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
 
         result, summary = check_payloads(cli, automatic, *args, stdin=b"src/b.py\n", context="other")
 
-        assert (result["type"], result["outcome"], result["records_processed"]) == ("check_process", "completed", 1)
+        assert (result["type"], result["frontier_size"], result["records_processed"]) == ("check_process", 0, 1)
         assert summary["type"] == "check_summary"
         assert summary["checks"] == [{"check": "audit", "pairs": 1, "statuses": {"passed": 1}}]
         rows = check_payloads(cli, automatic, "query", "--order-by", "source", context="other")
@@ -3226,7 +3251,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             cli, automatic, "process", "--scan", "--all", "--files-from", "-", stdin=b"", context="other"
         )
 
-        assert (result["outcome"], result["records_processed"]) == ("completed", 0)
+        assert (result["frontier_size"], result["records_processed"]) == (0, 0)
         assert summary["checks"] == [
             {"check": "audit", "pairs": 0, "statuses": {}},
             {"check": "review", "pairs": 0, "statuses": {}},
@@ -3244,11 +3269,11 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
     ) -> None:
         result, summary = check_payloads(cli, automatic, "process", "--all", "--match", "both", "--check", "audit")
 
-        assert (result["outcome"], result["records_processed"]) == ("completed", 2)
+        assert (result["frontier_size"], result["records_processed"]) == (0, 2)
         assert summary["checks"] == [{"check": "audit", "pairs": 2, "statuses": {"passed": 2}}]
 
     @pytest.mark.parametrize("protocol", ["human", "llm"])
-    def test_text_follows_the_outcome_with_a_summary_of_selected_records(
+    def test_text_follows_the_counts_with_a_summary_of_selected_records(
         self, cli: click.Command, automatic: list[str], protocol: str
     ) -> None:
         args = [*automatic, "-p", protocol, "checks", "process", "--context", "test", "--check", "audit", "--all"]
@@ -3257,7 +3282,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
 
         assert result.exit_code == 0, result.stdout
         assert not result.stderr
-        assert result.stdout.index("completed") < result.stdout.index("passed=1")
+        assert result.stdout.index("Frontier size") < result.stdout.index("passed=1")
         assert ["Total", "1", "passed=1"] in [line.split() for line in result.stdout.splitlines()]
         assert "Files examined" not in result.stdout
         if protocol == "llm":
@@ -3275,7 +3300,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
 
         assert process.call_args is not None
         assert process.call_args.kwargs["limits"].launch_window == timedelta(seconds=60.5)
-        assert result["outcome"] == "completed"
+        assert result["frontier_size"] == 0
         assert (result["records_processed"], result["dispatches"], result["batches"]) == (2, 4, 2)
 
     def test_at_most_limits_distinct_records_across_both_stages(
@@ -3283,9 +3308,9 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
     ) -> None:
         first, second = check_payloads(cli, automatic, "query", "--check", "audit")
 
-        result, _ = check_payloads(cli, automatic, "process", "--at-most", "1")
+        result, _ = check_payloads(cli, automatic, "process", "--check", "audit", "--at-most", "1")
 
-        assert result["outcome"] == "limited"
+        assert result["frontier_size"] == 1
         assert (result["records_processed"], result["dispatches"]) == (1, 2)
         assert check_payloads(cli, automatic, "query", "--check", "audit", "--order-by", "record_id") == [
             {**first, "status": "passed"},
@@ -3297,12 +3322,12 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
     ) -> None:
         path = tmp_path / "depmesh.toml"
         finish = 'processors.finish = {kind = "constant", input = ["pending"], output = ["passed"]}'
-        path.write_text(path.read_text().replace(CHECK_STATUSES, f"{CHECK_STATUSES}\n{finish}"))
+        path.write_text(path.read_text().replace(CHECK_STATUSES, f"{STATUS_TABLE}\n{finish}"))
         audit_a, audit_b, review_a, review_b = check_payloads(cli, dependent_checks, "query")
 
         result, summary = check_payloads(cli, dependent_checks, "process", "--frontier", "--jobs", "2")
 
-        assert result["outcome"] == "limited"
+        assert result["frontier_size"] == 2
         assert summary["checks"] == [
             {"check": "audit", "pairs": 2, "statuses": {"pending": 2}},
             {"check": "review", "pairs": 2, "statuses": {"passed": 2}},
@@ -3314,12 +3339,46 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             {**review_b, "status": "passed"},
         ]
 
-    def test_repeatable_stops_take_priority_over_combined_limits(
-        self, cli: click.Command, automatic: list[str]
+    def test_dispatch_bound_allows_automatic_cycles_to_resume(
+        self, cli: click.Command, automatic: list[str], tmp_path: Path
     ) -> None:
-        first, second = check_payloads(cli, automatic, "query", "--check", "audit")
+        path = tmp_path / "depmesh.toml"
+        path.write_text(path.read_text().replace('output = ["passed"]', 'output = ["pending"]'))
+        args = ["process", "--check", "audit", "@/src/a.py", "--max-dispatches", "3"]
+
+        for status in ("suspected", "pending"):
+            result, summary = check_payloads(cli, automatic, *args)
+
+            assert result["frontier_size"] == 1
+            assert (result["records_processed"], result["dispatches"], result["batches"]) == (1, 3, 3)
+            assert summary["statuses"] == {status: 1}
+
+    def test_removed_status_fails_processing_but_remains_queryable(
+        self, cli: click.Command, scanned: list[str], tmp_path: Path
+    ) -> None:
+        check_payloads(cli, scanned, "mark", "failed", "--check", "audit", "@/src/a.py")
+        before = check_payloads(cli, scanned, "query", "--order-by", "record_id")
+        path = tmp_path / "depmesh.toml"
+        path.write_text(path.read_text().replace(', failed = "Failed."', "").replace(', "failed"', ""))
+        options = [*scanned, "-p", "automation", "checks", "process", "--context", "test", "--all"]
+
+        result = CliRunner().invoke(cli, options)
+
+        assert result.exit_code == 1
+        assert not result.stderr
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert (error["type"], error["code"]) == ("error", "status_not_allowed")
+        assert (error["check"], error["status"]) == ("audit", "failed")
+        assert check_payloads(cli, scanned, "query", "--order-by", "record_id") == before
+
+    def test_action_request_takes_priority_over_combined_limits(
+        self, cli: click.Command, action_checks: list[str]
+    ) -> None:
+        first, second = check_payloads(cli, action_checks, "query", "--check", "audit")
         args = [
             "process",
+            "--check",
+            "audit",
             "--frontier",
             "--at-most",
             "1",
@@ -3330,25 +3389,43 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             "--jobs",
             "2",
         ]
-        result, summary = check_payloads(cli, automatic, *args, "--stop-on", "suspected", "--stop-on", "passed")
+        result, summary, request = check_payloads(cli, action_checks, *args)
 
-        assert result["outcome"] == "stopped"
-        assert result["record_ids"] == [first["record_id"]]
+        assert result["frontier_size"] == 2
         assert result["dispatches"] == 1
-        assert summary["statuses"] == {"pending": 3, "suspected": 1}
-        assert check_payloads(cli, automatic, "query", "--check", "audit", "--order-by", "record_id") == [
+        assert summary["statuses"] == {"pending": 1, "suspected": 1}
+        assert request["type"] == "action_request"
+        assert request["content"] == "Review suspected for @/src/a.py and @/tests/test_a.py. Evidence []"
+        assert request["transitions"] == ["passed", "pending"]
+        assert check_payloads(cli, action_checks, "query", "--check", "audit", "--order-by", "record_id") == [
             {**first, "status": "suspected"},
             second,
         ]
 
-    def test_manual_work_is_a_successful_blocked_outcome(self, cli: click.Command, scanned: list[str]) -> None:
+    def test_returns_only_the_first_pending_request_and_preserves_it_on_retry(
+        self, cli: click.Command, scanned: list[str]
+    ) -> None:
         before = check_payloads(cli, scanned, "query")
-        result, summary = check_payloads(cli, scanned, "process", "--frontier")
+        first_id = before[0]["record_id"]
+        cells = check_payloads(cli, scanned, "process", "--frontier")
 
-        assert result["outcome"] == "blocked"
-        assert result["record_ids"] == [row["record_id"] for row in before]
-        assert result["dispatches"] == 0
+        result, summary, request = cells
+        assert result == {
+            "type": "check_process",
+            "frontier_size": 4,
+            "records_processed": 0,
+            "dispatches": 0,
+            "batches": 0,
+            "content": None,
+        }
+        assert summary["type"] == "check_summary"
         assert summary["statuses"] == {"pending": 4}
+        assert request["type"] == "action_request"
+        assert isinstance(first_id, int)
+        assert request["action_request_id"] == ActionRequestId.build(first_id)
+        assert request["content"] == f"Review audit {first_id} for @/src/a.py and @/tests/test_a.py."
+        assert request["transitions"] == ["passed", "failed"]
+        assert check_payloads(cli, scanned, "process", "--all") == cells
         assert check_payloads(cli, scanned, "query") == before
 
     @pytest.fixture
@@ -3357,7 +3434,6 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         start = [sys.executable, "assess.py", "check $HOME", ""]
         finish = [sys.executable, "review.py"]
         custom = f"""statuses = {{ pending = "No result.", suspected = "Review needed.", passed = "OK." }}
-final_statuses = ["passed"]
 processors.start.kind = "command"
 processors.start.command = {json.dumps(start)}
 processors.start.input = ["pending"]
@@ -3373,12 +3449,16 @@ processors.finish.batch_by = "frontier"
         return scanned
 
     @pytest.mark.parametrize(("options", "jobs"), [([], 1), (["--jobs", "2"], 2)])
-    def test_runs_one_command_by_default_and_drains_overlapping_commands_after_a_stop(
-        self, cli: click.Command, tmp_path: Path, command_processors: list[str], options: list[str], jobs: int
+    def test_runs_one_command_by_default_and_drains_overlapping_commands_before_the_request(
+        self, cli: click.Command, tmp_path: Path, action_checks: list[str], options: list[str], jobs: int
     ) -> None:
         path = tmp_path / "depmesh.toml"
-        settings = 'processors.start.batch_by = "pair"\nprocessors.start.timeout = "5s"'
-        path.write_text(path.read_text().replace('processors.start.batch_by = "frontier"', settings))
+        settings = f"""processors.start.kind = "command"
+processors.start.command = {json.dumps([sys.executable, "assess.py"])}
+processors.start.batch_by = "pair"
+processors.start.timeout = "5s"
+"""
+        path.write_text(path.read_text().replace('processors.start.kind = "constant"', settings))
         (tmp_path / "assess.py").write_text(
             f"""import json
 import sys
@@ -3395,15 +3475,14 @@ print(json.dumps(dict(record_id=record["record_id"], status="suspected")))
         )
         args = ["--check", "audit"]
 
-        result, _ = check_payloads(
-            cli, command_processors, "process", *args, "--all", "--stop-on", "suspected", *options
-        )
+        result, _, request = check_payloads(cli, action_checks, "process", *args, "--all", *options)
 
-        assert result["outcome"] == "stopped"
+        assert result["frontier_size"] == 2
         assert (result["records_processed"], result["dispatches"], result["batches"]) == (jobs, jobs, jobs)
-        stopped = check_payloads(cli, command_processors, "query", *args, "--status", "suspected")
+        stopped = check_payloads(cli, action_checks, "query", *args, "--status", "suspected")
         assert len(stopped) == jobs
-        assert result["record_ids"] == [row["record_id"] for row in stopped]
+        assert request["type"] == "action_request"
+        assert str(request["action_request_id"]).startswith(f"AR-{stopped[0]['record_id']}-")
 
     def test_mixed_command_batch_stops_and_resumes_with_each_records_report(
         self, cli: click.Command, tmp_path: Path, command_processors: list[str]
@@ -3429,11 +3508,10 @@ for line in reversed(list(sys.stdin.buffer)):
             encoding="utf-8",
         )
 
-        stopped, _ = check_payloads(cli, command_processors, "process", *args, "--all", "--stop-on", "suspected")
+        limited, _ = check_payloads(cli, command_processors, "process", *args, "--max-dispatches", "5")
 
-        assert stopped["outcome"] == "stopped"
-        assert (stopped["records_processed"], stopped["dispatches"], stopped["batches"]) == (5, 5, 1)
-        assert stopped["record_ids"] == [before[1]["record_id"], before[4]["record_id"]]
+        assert limited["frontier_size"] == 2
+        assert (limited["records_processed"], limited["dispatches"], limited["batches"]) == (5, 5, 1)
         assert check_payloads(cli, command_processors, "query", *args, "--status", "passed") == [
             {**before[i], "status": "passed"} for i in (0, 2, 3)
         ]
@@ -3453,7 +3531,7 @@ print(json.dumps({"record_id": first["record_id"], "status": "passed"}), end="")
 
         resumed, _ = check_payloads(cli, command_processors, "process", *args, "--all")
 
-        assert resumed["outcome"] == "completed"
+        assert resumed["frontier_size"] == 0
         assert (resumed["records_processed"], resumed["dispatches"], resumed["batches"]) == (2, 2, 1)
         review = json_lines((tmp_path / "review.jsonl").read_text(encoding="utf-8"))
         assert [(row["record_id"], row["status"], row["report"]) for row in review] == [
@@ -3475,7 +3553,7 @@ print(json.dumps({"record_id": first["record_id"], "status": "passed"}), end="")
         before = check_payloads(cli, command_processors, "query")
         options = [*command_processors, "-p", "automation", "checks", "process", "--context", "test", "--all"]
 
-        result = CliRunner().invoke(cli, options)
+        result = CliRunner().invoke(cli, [*options, "--check", "audit"])
 
         assert result.exit_code == 3
         assert not result.stderr
@@ -3514,7 +3592,7 @@ Path("tests/test_b.py").write_text("changed")
             stale,
         ]
         resumed, summary = check_payloads(cli, command_processors, "process", *args, "--scan", "--all")
-        assert (resumed["outcome"], resumed["records_processed"]) == ("completed", 1)
+        assert (resumed["frontier_size"], resumed["records_processed"]) == (0, 1)
         assert summary["statuses"] == {"passed": 2}
         assert check_payloads(cli, command_processors, "query", *args, "--outdated") == [stale]
         (replacement,) = check_payloads(cli, command_processors, "query", *args, "--source", "@/src/b.py")
@@ -3533,7 +3611,6 @@ Path("tests/test_b.py").write_text("changed")
     def codex_cli_processors(self, tmp_path: Path, scanned: list[str]) -> list[str]:
         path = tmp_path / "depmesh.toml"
         custom = """statuses = { pending = "No result.", suspected = "Review needed.", passed = "OK." }
-final_statuses = ["passed"]
 processors.validate.kind = "codex_cli"
 processors.validate.input = ["pending"]
 processors.validate.output = ["passed", "suspected"]
@@ -3578,17 +3655,16 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None)))
         args = ["--check", "audit"]
         first, second = check_payloads(cli, codex_cli_processors, "query", *args)
 
-        stopped, _ = check_payloads(cli, codex_cli_processors, "process", *args, "--all", "--stop-on", "suspected")
+        limited, _ = check_payloads(cli, codex_cli_processors, "process", *args, "--max-dispatches", "2")
 
-        assert stopped["outcome"] == "stopped"
-        assert stopped["record_ids"] == [second["record_id"]]
-        assert (stopped["dispatches"], stopped["batches"]) == (2, 1)
+        assert limited["frontier_size"] == 1
+        assert (limited["dispatches"], limited["batches"]) == (2, 1)
         candidate = {**second, "status": "suspected", "report": "Résumé\nCheck b.py."}
         assert check_payloads(cli, codex_cli_processors, "query", *args, "--status", "suspected") == [candidate]
 
         resumed, _ = check_payloads(cli, codex_cli_processors, "process", *args, "--all")
 
-        assert resumed["outcome"] == "completed"
+        assert resumed["frontier_size"] == 0
         assert (resumed["records_processed"], resumed["dispatches"], resumed["batches"]) == (1, 1, 1)
         assert check_payloads(cli, codex_cli_processors, "query", *args, "--order-by", "record_id") == [
             {**first, "status": "passed"},
@@ -3602,7 +3678,7 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None)))
         before = check_payloads(cli, codex_cli_processors, "query", "--check", "audit")
         args = [*codex_cli_processors, "-p", "automation", "checks", "process", "--context", "test", "--all"]
 
-        result = CliRunner().invoke(cli, args)
+        result = CliRunner().invoke(cli, [*args, "--check", "audit"])
 
         assert result.exit_code == 3
         assert not result.stderr
@@ -3611,6 +3687,158 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None)))
         assert (error["check"], error["processor"], error["reason"]) == ("audit", "validate", "Missing evidence.")
         assert error["record_id"] == before[0]["record_id"]
         assert check_payloads(cli, codex_cli_processors, "query", "--check", "audit") == before
+
+
+class TestCompleteActionRequest:
+    @pytest.mark.parametrize("protocol", ["human", "llm"])
+    def test_printed_completion_commands_work_with_custom_paths_and_statuses(
+        self, cli: click.Command, scanned: list[str], tmp_path: Path, protocol: str
+    ) -> None:
+        path = tmp_path / "custom rules.toml"
+        status = "-needs review"
+        config = Path(scanned[1]).read_text()
+        path.write_text(config.replace("failed =", f'"{status}" =').replace('"failed"', f'"{status}"'))
+        options = ["--config", str(path), "--cache-dir", str(tmp_path / "reviewer's cache")]
+        args = [*options, "-p", protocol, "checks", "process", "--context", "review", "--scan", "--all"]
+
+        result = CliRunner().invoke(cli, args)
+
+        assert result.exit_code == 0, (result.exception, result.stdout)
+        assert not result.stderr
+        assert result.stdout.index("Frontier size") < result.stdout.index("pending=2")
+        assert result.stdout.index("pending=2") < result.stdout.index("Review audit")
+        if protocol == "llm":
+            assert [line for line in result.stdout.splitlines() if line.startswith("type=")] == [
+                "type=check_process",
+                "type=check_summary",
+                "type=action_request",
+            ]
+        commands = [shlex.split(line) for line in result.stdout.splitlines() if " complete-action-request " in line]
+        assert len(commands) == 2
+        for command, destination in zip(commands, ["passed", status], strict=True):
+            assert command[0] == "depmesh"
+            assert command[-1] == destination
+            if protocol == "llm":
+                assert "-p" in command and command[command.index("-p") + 1] == "llm"
+
+        first, *others = check_payloads(cli, options, "query", context="review")
+        completed = CliRunner().invoke(cli, commands[1][1:])
+        assert completed.exit_code == 0, (completed.exception, completed.stdout, completed.stderr)
+        assert not completed.stderr
+        assert check_payloads(cli, options, "query", "--order-by", "record_id", context="review") == [
+            {**first, "status": status},
+            *others,
+        ]
+
+    @pytest.mark.parametrize(
+        ("arguments", "expected_status", "expected_report"),
+        [
+            (["passed"], "passed", "Evidence for {target}\nRésumé"),
+            (["passed", "--report", ""], "passed", ""),
+            (["passed", "--report", "-"], "passed", " Revised résumé\r\n"),
+            (["pending"], "pending", None),
+        ],
+    )
+    def test_updates_only_the_requested_record_in_its_own_context(
+        self,
+        cli: click.Command,
+        action_checks: list[str],
+        arguments: list[str],
+        expected_status: str,
+        expected_report: str | None,
+    ) -> None:
+        context = " Another context "
+        args = ["--check", "audit"]
+        original = check_payloads(cli, action_checks, "query")
+        check_payloads(cli, action_checks, "scan", *args, context=context)
+        report = "Evidence for {target}\nRésumé"
+        check_payloads(cli, action_checks, "mark", "suspected", "@/src/a.py", "--report", report, context=context)
+        in_order = ["query", "--order-by", "record_id"]
+        first, second = check_payloads(cli, action_checks, *in_order, context=context)
+        counts, _, request = check_payloads(cli, action_checks, "process", "--all", context=context)
+        assert counts["dispatches"] == 0
+        assert request["type"] == "action_request"
+        assert request["content"] == f"Review suspected for @/src/a.py and @/tests/test_a.py. Evidence [{report}]"
+        request_id = str(request["action_request_id"])
+        assert request_id.startswith(f"AR-{first['record_id']}-")
+        options = [*action_checks, "-p", "automation", "complete-action-request", request_id]
+
+        result = CliRunner().invoke(cli, [*options, *arguments], input=" Revised résumé\r\n".encode())
+
+        assert result.exit_code == 0, (result.exception, result.stdout)
+        assert not result.stderr
+        assert cell_payloads(json_lines(result.stdout)) == [
+            {"type": "check_mark", "content": None, "records_changed": 1}
+        ]
+        assert check_payloads(cli, action_checks, *in_order, context=context) == [
+            {**first, "status": expected_status, "report": expected_report},
+            second,
+        ]
+        assert check_payloads(cli, action_checks, "query") == original
+
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            [],
+            ["AR-42-Q"],
+            ["AR-42-Q", ""],
+            ["AR-42-Q", "passed", "--context", "test"],
+            ["42", "passed"],
+            ["AR-42-A", "passed"],
+        ],
+    )
+    def test_rejects_malformed_arguments_before_accessing_the_project(
+        self, cli: click.Command, tmp_path: Path, arguments: list[str]
+    ) -> None:
+        options = ["--config", str(tmp_path / "absent.toml"), "-p", "automation", "complete-action-request"]
+
+        result = CliRunner().invoke(cli, [*options, *arguments])
+
+        assert result.exit_code == 2
+        assert not result.stdout
+        assert result.stderr
+
+    @pytest.mark.parametrize(
+        ("arguments", "exit_code", "code"),
+        [
+            (["failed"], 1, "action_request_status_not_allowed"),
+            (["pending", "--report", "-"], 1, "invalid_arguments"),
+            (["passed", "--report", "-"], 3, "report_read_failed"),
+        ],
+    )
+    def test_rejects_invalid_transitions_and_reports_without_changing_records(
+        self, cli: click.Command, action_checks: list[str], arguments: list[str], exit_code: int, code: str
+    ) -> None:
+        _, _, request = check_payloads(cli, action_checks, "process", "--check", "audit", "--all")
+        before = check_payloads(cli, action_checks, "query")
+        options = [*action_checks, "-p", "automation", "complete-action-request", str(request["action_request_id"])]
+
+        result = CliRunner().invoke(cli, [*options, *arguments], input=b"\xff")
+
+        assert result.exit_code == exit_code
+        assert not result.stderr
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert (error["type"], error["code"]) == ("error", code)
+        assert check_payloads(cli, action_checks, "query") == before
+
+    def test_rejects_a_request_after_scan_replaces_its_pending_record(
+        self, cli: click.Command, tmp_path: Path, scanned: list[str]
+    ) -> None:
+        _, _, request = check_payloads(cli, scanned, "process", "--all")
+        (tmp_path / "src/a.py").write_text("changed")
+        check_payloads(cli, scanned, "scan")
+        before = check_payloads(cli, scanned, "query")
+        outdated = check_payloads(cli, scanned, "query", "--outdated")
+        options = [*scanned, "-p", "automation", "complete-action-request", str(request["action_request_id"])]
+
+        result = CliRunner().invoke(cli, [*options, "passed"])
+
+        assert result.exit_code == 1
+        assert not result.stderr
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert (error["type"], error["code"]) == ("error", "action_request_unavailable")
+        assert check_payloads(cli, scanned, "query") == before
+        assert check_payloads(cli, scanned, "query", "--outdated") == outdated
 
 
 class TestSummarizeChecks:
@@ -4216,7 +4444,8 @@ class TestQueryChecks:
         status = " needs REVIEW "
         report = "Check the first line.\nSee the second line."
         custom = (
-            f'statuses = {{ pending = "No result.", "{status}" = "Needs review." }}\n' f'final_statuses = ["{status}"]'
+            f'statuses = {{ pending = "No result.", "{status}" = "Needs review." }}\n'
+            f'processors.start = {{ kind = "constant", input = ["pending"], output = ["{status}"] }}'
         )
         path.write_text(original.replace(CHECK_STATUSES, custom, 1))
         (first,) = check_payloads(cli, scanned, "query", "--check", "audit", "--limit", "1")
@@ -4322,6 +4551,25 @@ class TestQueryChecks:
         assert selected == [rows[i] for i in indices]
 
 
+class TestReportValue:
+    def test_omission_preserves_the_existing_report(self) -> None:
+        assert _report_value(None).unwrap() is None
+
+    @pytest.mark.parametrize("text", ["", " Last \n"])
+    def test_last_text_option_wins(self, text: str) -> None:
+        assert _report_value(["-", text]).unwrap() == text
+
+    def test_hyphen_reads_stdin(self, mocker: MockerFixture) -> None:
+        with TextIOWrapper(BytesIO(b"stdin\r\n")) as stream:
+            mocker.patch.object(sys, "stdin", stream)
+            assert _report_value(["text", "-"]).unwrap() == "stdin\r\n"
+
+    def test_propagates_read_failure(self, mocker: MockerFixture) -> None:
+        mocker.patch.object(sys, "stdin", None)
+
+        assert _report_value(["-"]).is_err(ReportReadFailed)
+
+
 class TestReadReport:
     @pytest.mark.parametrize("text", ["", " résumé\r\nline two\n"])
     def test_reads_utf8_without_newline_translation_or_trimming(self, text: str, mocker: MockerFixture) -> None:
@@ -4357,12 +4605,12 @@ class TestReadReport:
 
 
 class TestMarkChecks:
-    def test_nonfinal_result_survives_rescan_until_manual_requeue(
+    def test_result_awaiting_review_survives_rescan_until_manual_requeue(
         self, cli: click.Command, tmp_path: Path, scanned: list[str], mocker: MockerFixture
     ) -> None:
         path = tmp_path / "depmesh.toml"
         custom = """statuses = { pending = "No result.", suspected = "Review needed.", passed = "OK." }
-final_statuses = ["passed"]
+processors.start = { kind = "constant", input = ["pending"], output = ["suspected"] }
 processors.review = { kind = "command", command = ["./unused"], input = ["suspected"], output = ["passed"] }"""
         path.write_text(path.read_text().replace(CHECK_STATUSES, custom, 1))
         (original,) = check_payloads(cli, scanned, "query", "--check", "audit", "@/src/b.py")

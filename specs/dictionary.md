@@ -36,9 +36,9 @@ The following topics are out of scope:
 - `record identity` — the combination of check name, ordered paths, and file digests used to match a check record within a check context.
 - `record ID` — the integer a database assigns to a stored check record.
 - `check result` — a status other than `pending` and an optional report for a check record.
-- `final status` — a status that the active check definition designates as completing the assessment of the recorded file versions.
 - `processor` — a named part of a check definition that accepts specified input statuses and declares the possible output statuses for each record.
-- `automatic transition` — a change from an input status of a processor to one of its output statuses.
+- `action request` — a processor's instructions for the caller to choose an allowed output status for one record.
+- `automatic transition` — a change of status made by a processor without a caller decision.
 - `batch` — the check records supplied together to one processor in a single invocation.
 - `dispatch` — one record supplied to a processor as part of a batch.
 - `current record` — a record matched by a scan and still valid according to the observations made so far.

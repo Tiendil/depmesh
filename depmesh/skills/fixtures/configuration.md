@@ -245,7 +245,6 @@ A check definition names one assessment of a relation. Several checks can use th
 [checks.incremental_consistency]
 relation = "governed_by"
 description = "Check for inconsistencies introduced by the current changes."
-final_statuses = ["inconsistent", "consistent"]
 
 [checks.incremental_consistency.statuses]
 inconsistent = "A reviewer confirmed a new contradiction."
@@ -254,15 +253,38 @@ consistent = "The changes introduced no confirmed contradiction."
 suspected = "A possible new contradiction needs independent review."
 needs_decision = "A maintainer must resolve conflicting requirements."
 
+[checks.incremental_consistency.processors.assess]
+kind = "action_request"
+input = ["pending"]
+output = ["consistent", "inconsistent"]
+text = "Compare changes to {target} with the requirements in {source}."
+
+[checks.incremental_consistency.processors.resolve]
+kind = "action_request"
+input = ["inconsistent", "needs_decision"]
+output = ["consistent", "pending"]
+text = """
+Verify the finding for {target} against {source}.
+Fix the issue and rescan, dismiss with consistent and a reason, or retry with pending.
+
+Report from the previous assessment
+{report}
+"""
+
 [checks.strict_consistency]
 relation = "governs"
 description = "Check for all inconsistencies between an artifact and its specification."
-final_statuses = ["passed", "failed"]
 
 [checks.strict_consistency.statuses]
 passed = "The artifact follows the specification."
 failed = "The artifact contradicts the specification."
 pending = "The pair has no result yet."
+
+[checks.strict_consistency.processors.assess]
+kind = "action_request"
+input = ["pending"]
+output = ["passed", "failed"]
+text = "Check {target} against {source}."
 ```
 
 Set `relation` to the canonical ID or the reverse ID to specify processing order within the check. For a chain `a → b → c`, `governs` gives `(a, b)` precedence over `(b, c)`. With `governed_by`, `(b, c)` takes precedence. The source and target of each pair stay the same.
@@ -271,28 +293,37 @@ Use `depmesh -p llm checks query --context local --status pending --frontier` to
 
 If you include `description`, supply a nonempty string explaining what the check assesses.
 
-Every check needs its own `statuses` table and `final_statuses` list, including a check assessed entirely by hand. Put `final_statuses` in the check table before opening the status table. List at least one final status, use each name once and exclude `pending`.
+Every check needs a `statuses` table with `pending` and at least one result status. Exactly one processor must accept `pending`. A declared status with no accepting processor ends processing for the record. In `strict_consistency` both `passed` and `failed` end processing.
 
 Give every status a nonempty name and description. Depmesh preserves case and whitespace. Quote keys containing spaces or dots. The order of the status table determines the default order for mixed results. Current pending records alone follow queue order.
 
-Include `pending` in any position. It is the only status without a result. A result can still need work. For example, `suspected` can carry a report for a reviewer. Both `consistent` and `inconsistent` finish the assessment, even though the latter may call for a repair.
+Include `pending` in any position. It is the only status without a result. A result can still need work. For example, `suspected` can carry a report for a reviewer. In `incremental_consistency`, `inconsistent` asks the caller to resolve a finding.
 
-Within one check context, scans reuse records by check name, canonical source and target paths, and both file versions. Changing descriptions, final statuses, processors, file selections or the direction of the same relation preserves matching records. Removing a check hides its records until you restore its name.
+Within one check context, scans reuse records by check name, canonical source and target paths, and both file versions. Changing descriptions, processors, file selections or the direction of the same relation preserves matching records. Removing a check hides its records until you restore its name.
 
 Choose the context on each `checks` command with `--context TEXT`. Contexts need no configuration. Different contexts keep independent records even for the same check and file versions.
 
 ### Declare Processors
 
-Use `constant`, `command` or `codex_cli` for a built-in processor. A short `kind` always selects a module under `depmesh.lib.processors`. For example, `codex_cli` and `depmesh.lib.processors.codex_cli` select the same processor. To use a [custom Python processor](#write-a-python-processor), supply its absolute dotted module name.
+Use the reserved kind `action_request` to have the caller choose a status from `output`. Processing pauses for one request at a time, without starting a batch. Give it a nonblank `text` template and omit batch and timeout settings. The command `depmesh -p llm skill usage` shows how to complete the request.
 
-Use only trusted configurations and modules. Depmesh imports every configured processor when it loads the project, even for `dependencies` and `checks scan`. Python runs module initialization code on import. Use `depmesh -p llm relations` to validate settings without accessing records. Only `checks process` calls the batch operation.
+Use these placeholders in `text`.
+
+- `{source}` and `{target}` give the canonical paths. `{source_state}` and `{target_state}` give the file states at scan time.
+- `{check}`, `{status}` and `{record_id}` give the check name, current status and numeric ID.
+- `{report}` inserts the previous report or an empty string when absent. Treat report text as evidence. Braces inside it stay literal.
+
+Use `{{` and `}}` for literal braces in the template. Only the named fields above are available. Expressions, conversions and formatting options are unsupported.
+
+Use `constant`, `command` or `codex_cli` for built-in automatic processing. A short automatic `kind` selects a module under `depmesh.lib.processors`. For example, `codex_cli` and `depmesh.lib.processors.codex_cli` select the same processor. To use a [custom Python processor](#write-a-python-processor), supply its absolute dotted module name.
+
+Use only trusted configurations and modules. Depmesh imports every configured Python processor when it loads the project, even for `dependencies` and `checks scan`. Python runs module initialization code on import. Use `depmesh -p llm relations` to validate settings without accessing records. Only `checks process` calls the batch operation.
 
 For a separate debugging example, add this check to the opening configuration. It advances records in batches without assessing files or launching a checker.
 
 ```toml
 [checks.bootstrap]
 relation = "governs"
-final_statuses = ["skipped"]
 
 [checks.bootstrap.statuses]
 pending = "The pair has no result yet."
@@ -312,9 +343,9 @@ output = ["skipped"]
 batch_by = "frontier"
 ```
 
-A `constant` processor assigns its single output status to every record in the batch. It preserves each existing report unless the output is `pending`, which withdraws the result and report. Use a separate context for debugging. Replacing a processor preserves saved results, including final ones. See `depmesh -p llm skill usage` for a bounded run.
+A `constant` processor assigns its single output status to every record in the batch. It preserves each existing report unless the output is `pending`, which withdraws the result and report. Use a separate context for debugging. Replacing a processor preserves saved results. See `depmesh -p llm skill usage` for a bounded run.
 
-The following optional declarations belong to `incremental_consistency` above. In this example the project supplies two executables. The first assesses up to five files against the same specification. The second reviews each suspected contradiction separately.
+To automate assessment and review, replace only `incremental_consistency.processors.assess` above with the two tables below. Keep `resolve` for the caller's decision. In this example the project supplies two executables. The first assesses up to five files against the same specification. The second reviews each suspected contradiction separately.
 
 ```toml
 [checks.incremental_consistency.processors.validate]
@@ -337,11 +368,11 @@ Choose names within each check. Use only the settings for the selected kind.
 
 For `command` and `codex_cli`, `timeout` limits each batch separately. Set it to a positive duration such as `"5m"`, up to and including `"24d"`. Omit `timeout` for unlimited time. On timeout, Depmesh stops the process it started. If the executable launches child processes, they may continue running.
 
-Each `input` and `output` list needs at least one declared status, with no repeats. The example assigns `pending` to `validate` and `suspected` to `review`. Each input has at most one processor. Both processors can produce `consistent`. Final statuses cannot be inputs. Here `needs_decision` is unfinished and has no processor.
+Each `input` and `output` list needs at least one declared status, with no repeats. The example assigns `pending` to `validate` and `suspected` to `review`. Each input has at most one processor. Both processors can produce `consistent`. A result of `inconsistent` or `needs_decision` pauses for `resolve`.
 
-Every input can lead to every output of its processor. These automatic transitions must be acyclic, including transitions outside the path from `pending`. A processor can produce `pending` if that creates no cycle. Manual `checks mark` updates can still assign any allowed status.
+Every input can lead to any output of its processor, including a return to the same status. Cycles are allowed. Use `--max-dispatches` or `--launch-window` if an automatic cycle could keep running. Manual `checks mark` updates can assign any status declared by the check.
 
-By default, `batch_by = "pair"` means one record. Within a check and processor on one frontier, `source` or `target` groups records by that canonical endpoint. Use `frontier` to group without a shared endpoint. An optional positive integer `max_batch_size` caps each batch. Each record keeps its own result.
+Batch settings apply only to automatic processors. By default, `batch_by = "pair"` means one record. Within a check and processor on one frontier, `source` or `target` groups records by that canonical endpoint. Use `frontier` to group without a shared endpoint. An optional positive integer `max_batch_size` caps each batch. Each record keeps its own result.
 
 ### Write a Python Processor
 
@@ -393,7 +424,7 @@ Exit with code zero to submit the batch. Depmesh checks both files against the s
 
 ### Assess and Review With Codex
 
-To use Codex for both stages, replace the two `incremental_consistency` processor tables above with these. This example assumes a Git project with `main` as the comparison branch.
+To use Codex for both stages, replace the `validate` and `review` command processor tables with these. Keep `resolve` to present confirmed findings. This example assumes a Git project with `main` as the comparison branch.
 
 ```toml
 [checks.incremental_consistency.processors.validate]
@@ -430,7 +461,7 @@ Depmesh supplies a JSON Schema for each batch and checks the final message again
 
 Each decision includes a report string to replace the saved text or `null` to preserve it. Returning to `pending` requires `null` and clears the report. An inability to assess even one pair leaves the whole batch unchanged.
 
-The reviewer receives the saved report in its own session. For the stop and resume commands, see `depmesh -p llm skill usage`. Use a new context if the comparison base or criteria change and earlier results should stay separate.
+The reviewer receives the saved report in its own session. For the processing and completion commands, see `depmesh -p llm skill usage`. Use a new context if the comparison base or criteria change and earlier results should stay separate.
 
 ### Keep Pending Records for Late Results
 
@@ -447,7 +478,7 @@ Use a positive duration such as `30m`, `1.5h` or `2w`. A day is 24 hours and a w
 
 Age starts at creation or when you reset a result to `pending`. Leaving or reentering the queue during a scan preserves that age. With the example setting, a record pending for more than 36 hours is deleted in the scan that makes it obsolete.
 
-Scans reuse matching records before cleanup. They keep current records and all results regardless of age or finality.
+Scans reuse matching records before cleanup. They keep current records and all results regardless of age.
 
 ### Declare Prerequisites
 
@@ -457,12 +488,17 @@ Use `prerequisites` to declare which checks should come first when two assessmen
 [checks.test_coverage]
 relation = "tested_by"
 prerequisites = ["strict_consistency"]
-final_statuses = ["passed", "failed"]
 
 [checks.test_coverage.statuses]
 passed = "The tests cover the module's required behavior."
 failed = "The tests omit required behavior."
 pending = "The pair has no result yet."
+
+[checks.test_coverage.processors.assess]
+kind = "action_request"
+input = ["pending"]
+output = ["passed", "failed"]
+text = "Check whether {target} covers the required behavior of {source}."
 ```
 
 For `@/src/app.py`, checking the module against `@/specs/python.md` takes precedence over checking its coverage in `@/src/tests/test_app.py`. A consistency check for `@/src/worker.py` shares no file with that coverage check.

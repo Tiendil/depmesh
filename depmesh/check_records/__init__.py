@@ -10,11 +10,12 @@ from depmesh.check_records.listing import (
     resolve_record_selection,
     summarize_records,
 )
-from depmesh.check_records.marking import apply_decisions, mark_records
+from depmesh.check_records.marking import apply_decisions, complete_action_request, mark_records
 from depmesh.check_records.scan import scan
 
 __all__ = [
     "apply_decisions",
+    "complete_action_request",
     "delete_context",
     "delete_records",
     "delete_unconfigured_records",

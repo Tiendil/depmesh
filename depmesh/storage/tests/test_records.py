@@ -54,6 +54,7 @@ from depmesh.storage.records import (
     delete_records_except,
     differing_current_records,
     find,
+    find_record_context,
     get_catalog,
     known_pairs,
     record_details,
@@ -405,6 +406,47 @@ class TestContextRecordCounts:
 
     def test_reports_read_failure(self, unreadable_database: None) -> None:
         (error,) = context_record_counts().unwrap_err()
+
+        assert isinstance(error, CheckDatabaseError)
+        assert error.path == database_path()
+        assert isinstance(error.cause, sqlite3.DatabaseError)
+
+
+class TestFindRecordContext:
+    def test_selects_current_ids_across_contexts_without_changing_the_active_context(self) -> None:
+        queue(FIRST)
+        (original,) = read_records()
+        context = CheckContext(" Review:ci/α ")
+        with record_context.scope(context):
+            queue(FIRST)
+            (other,) = current_records([REVIEW], paths=None).unwrap().values()
+            seed_completed_result(other.id, "failed", "details")
+        before = read_records()
+
+        with forbid_report_reads():
+            assert find_record_context(RecordId(original.id)).unwrap() == "test"
+            assert find_record_context(other.id).unwrap() == context
+
+        assert record_context.get() == "test"
+        assert read_records() == before
+
+    def test_excludes_obsolete_ids_even_when_the_same_pair_is_current(self) -> None:
+        queue(FIRST)
+        (original,) = read_records()
+        deactivate_records(original.id)
+        queue(FIRST.replace(target_digest=None))
+        before = read_records()
+
+        assert find_record_context(RecordId(original.id)).unwrap() is None
+        assert read_records() == before
+
+    @pytest.mark.parametrize("record_id", [1, 2**63, 10**30])
+    def test_absent_id_does_not_create_catalog_entries(self, record_id: int) -> None:
+        assert find_record_context(RecordId(record_id)).unwrap() is None
+        assert get_catalog().ids == {}
+
+    def test_reports_read_failure(self, unreadable_database: None) -> None:
+        (error,) = find_record_context(RecordId(read_records()[0].id)).unwrap_err()
 
         assert isinstance(error, CheckDatabaseError)
         assert error.path == database_path()

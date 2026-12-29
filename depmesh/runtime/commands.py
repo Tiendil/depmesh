@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping, Sequence, Set
+from collections.abc import Mapping, Sequence
 from datetime import timedelta
 
 from llm_tool_cli.cli import errors as cli_errors
 from llm_tool_cli.config.project import project_config
+from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.output import output
@@ -13,6 +14,7 @@ from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, normal
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
 
+from depmesh.check_records import complete_action_request as complete_request
 from depmesh.check_records import (
     delete_context,
     delete_records,
@@ -25,6 +27,7 @@ from depmesh.check_records import (
 from depmesh.check_records import scan as scan_records
 from depmesh.check_records import summarize_records
 from depmesh.checks.entities import (
+    ActionRequestId,
     CheckName,
     CheckReport,
     CheckStatus,
@@ -48,6 +51,7 @@ from depmesh.filesets.errors import UnknownFilesetArgument
 from depmesh.processing import process
 from depmesh.processing.entities import ProcessingLimits
 from depmesh.protocol.cells import (
+    ActionRequestCell,
     CheckProcessCell,
     CheckRecordsCell,
     CheckScanCell,
@@ -116,7 +120,6 @@ def process_checks(
     selection: RecordSelection | None,
     check_names: Sequence[CheckName],
     relation_filters: Sequence[RelationId],
-    stop_on: Set[CheckStatus],
 ) -> Result[None]:
     resolved = resolve_record_selection(
         selection=selection or RecordSelection(files=None, policy=None),
@@ -125,11 +128,29 @@ def process_checks(
     ).unwrap()
     if scan:
         scan_records(selection=resolved).unwrap()
-    result = process(limits=limits, selection=resolved, stop_on=stop_on).unwrap()
+    result = process(limits=limits, selection=resolved).unwrap()
     counts = summarize_records(selection=resolved, filters=RecordFilters()).unwrap()
-    return output.get().emit(
-        [CheckProcessCell(result=result), CheckSummaryCell(statuses_by_check=_ordered_status_counts(counts))]
-    )
+    cells: list[LogicCell] = [
+        CheckProcessCell(result=result),
+        CheckSummaryCell(statuses_by_check=_ordered_status_counts(counts)),
+    ]
+    if result.action_request is not None:
+        cells.append(
+            ActionRequestCell(
+                request=result.action_request,
+                config_path=project_config.get().config_path,
+                cache_dir=runtime_config.get().cache_dir,
+            )
+        )
+    return output.get().emit(cells)
+
+
+@unwrap_to_error
+def complete_action_request(
+    action_request_id: ActionRequestId, status: CheckStatus, *, report: CheckReport | None
+) -> Result[None]:
+    changed = complete_request(action_request_id, status, report=report).unwrap()
+    return output.get().emit([check_mark_cell(changed)])
 
 
 @unwrap_to_error

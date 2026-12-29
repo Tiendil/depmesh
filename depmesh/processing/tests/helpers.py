@@ -23,7 +23,6 @@ def processors(**definitions: object) -> Iterator[None]:
                     "manual": "Needs a decision.",
                     "passed": "OK.",
                 },
-                "final_statuses": ["passed"],
                 "processors": definitions,
             }
         )

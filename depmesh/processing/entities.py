@@ -1,4 +1,3 @@
-from enum import StrEnum
 from typing import Annotated, ClassVar, NewType, Self
 
 import pydantic
@@ -6,6 +5,7 @@ from llm_tool_cli.core.entities import BaseEntity
 
 from depmesh.checks.entities import (
     PENDING,
+    ActionRequestId,
     CheckReport,
     CheckStatus,
     PositiveDuration,
@@ -31,21 +31,22 @@ class ProcessingLimits(BaseEntity):
     jobs: Annotated[JobCount, pydantic.Field(strict=True, gt=0)]
 
 
-class ProcessingOutcome(StrEnum):
-    completed = "completed"
-    stopped = "stopped"
-    limited = "limited"
-    blocked = "blocked"
+class ActionRequest(BaseEntity):
+    """A caller decision derived from a record and its current processor."""
+
+    action_request_id: ActionRequestId
+    text: str
+    transitions: tuple[CheckStatus, ...]
 
 
 class ProcessingResult(BaseEntity):
-    """Committed work and any frontier IDs needing the caller's attention."""
+    """Committed work and the first request on the remaining frontier."""
 
-    outcome: ProcessingOutcome
     records_processed: RecordCount
     dispatches: DispatchCount
     batches: BatchCount
-    record_ids: tuple[RecordId, ...]
+    frontier_size: RecordCount
+    action_request: ActionRequest | None
 
 
 class ProcessorDecision(BaseEntity):

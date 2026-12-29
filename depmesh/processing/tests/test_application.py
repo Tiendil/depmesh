@@ -13,11 +13,18 @@ from llm_tool_cli.paths import PathInput, ProjectPathId
 from pytest_mock import MockerFixture
 
 from depmesh import storage
-from depmesh.check_records import apply_decisions, processing_frontier, resolve_record_selection, scan
+from depmesh.check_records import (
+    apply_decisions,
+    complete_action_request,
+    processing_frontier,
+    resolve_record_selection,
+    scan,
+)
 from depmesh.check_records.entities import FrontierListing
 from depmesh.check_records.errors import StaleRecord
 from depmesh.check_records.tests.helpers import queue, resolve_checks, unrestricted_selection
 from depmesh.checks.entities import (
+    ActionRequestId,
     BatchPolicy,
     CheckName,
     CheckReport,
@@ -42,18 +49,17 @@ from depmesh.processing.application import (
     _same_group,
 )
 from depmesh.processing.entities import (
+    ActionRequest,
     BatchDecisions,
     DispatchCount,
     JobCount,
     ProcessingLimits,
-    ProcessingOutcome,
     ProcessorDecision,
 )
 from depmesh.processing.errors import InvalidProcessorResponse, ProcessorFailed
 from depmesh.processing.tests.helpers import fake_codex, processors
 from depmesh.storage.errors import CheckDatabaseError
 from depmesh.storage.tests.helpers import read_records, seed_completed_result, storage_scope
-from depmesh.workspace import workspace
 from depmesh.workspace.tests.fixtures import project, workspace_scope
 
 __all__ = ["custom_processor", "project", "runtime_settings", "storage_scope", "workspace_scope"]
@@ -65,6 +71,13 @@ COMMAND = {**FINISH, "kind": "command", "command": ["./assess"], "batch_by": "pa
 CUSTOM = {**FINISH, "kind": "depmesh_test_processors.review", "reason": "Evidence"}
 REVIEW = {**FINISH, "output": ["review"]}
 DECIDE = {**FINISH, "input": ["review"]}
+REQUEST = {
+    "kind": "action_request",
+    "input": ["manual"],
+    "output": ["passed", "pending"],
+    "text": "Assess {check} #{record_id} ({status}) {source} -> {target} {{evidence}} [{report}]",
+}
+ASSESS = {**REQUEST, "input": ["pending"], "output": ["passed"]}
 
 
 def statuses() -> dict[int, str]:
@@ -77,11 +90,11 @@ class TestProcess:
         (project / "changes.py").touch()
         selection = resolve_checks(CheckName("review"))
 
-        result = process(limits=ALL, selection=selection, stop_on=frozenset()).unwrap()
+        result = process(limits=ALL, selection=selection).unwrap()
 
-        assert result.outcome == ProcessingOutcome.completed
+        assert result.frontier_size == 0
         assert (result.records_processed, result.dispatches, result.batches) == (0, 0, 0)
-        assert not result.record_ids
+        assert result.action_request is None
         assert not runtime_config.get().cache_dir.exists()
 
     def test_keeps_the_initial_fileset_until_the_next_invocation(self, project: PathInput) -> None:
@@ -106,10 +119,9 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
                     selection=resolve_record_selection(
                         selection=selection, check_names=(), relation_filters=()
                     ).unwrap(),
-                    stop_on=frozenset(),
                 ).unwrap()
 
-            assert first.outcome == ProcessingOutcome.completed
+            assert first.frontier_size == 0
             assert first.records_processed == 1
             assert restored.is_file()
             assert {row.source: row.status for row in read_records()} == {
@@ -123,10 +135,9 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
                     selection=resolve_record_selection(
                         selection=selection, check_names=(), relation_filters=()
                     ).unwrap(),
-                    stop_on=frozenset(),
                 ).unwrap()
 
-        assert second.outcome == ProcessingOutcome.completed
+        assert second.frontier_size == 0
         assert second.records_processed == 1
         assert {row.source: row.status for row in read_records()} == {"@/src/a.py": "passed", "@/src/b.py": "passed"}
 
@@ -137,20 +148,19 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
             result = process(
                 limits=PARALLEL.replace(at_most=RecordLimit(1)),
                 selection=unrestricted_selection(),
-                stop_on=frozenset(),
             ).unwrap()
 
-        assert result.outcome == ProcessingOutcome.limited
+        assert result.frontier_size == 1
         assert (result.records_processed, result.dispatches, result.batches) == (1, 2, 2)
-        assert not result.record_ids
+        assert result.action_request is None
         assert statuses() == {first.id: "passed", second.id: "pending"}
 
     @pytest.mark.parametrize(
-        ("elapsed", "outcome", "dispatches", "status"),
-        [(0.25, ProcessingOutcome.completed, 2, "passed"), (0.5, ProcessingOutcome.limited, 1, "review")],
+        ("elapsed", "frontier_size", "dispatches", "status"),
+        [(0.25, 0, 2, "passed"), (0.5, 1, 1, "review")],
     )
     def test_launch_window_starts_at_first_dispatch_and_excludes_review_at_the_deadline(
-        self, mocker: MockerFixture, elapsed: float, outcome: ProcessingOutcome, dispatches: int, status: str
+        self, mocker: MockerFixture, elapsed: float, frontier_size: int, dispatches: int, status: str
     ) -> None:
         (record,) = queue(("documentation", "@/a", "@/b"))
         clock = mocker.patch("depmesh.processing.application.monotonic", return_value=0.0)
@@ -159,7 +169,7 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
             clock.return_value = 10.0  # Initial selection takes longer than the launch window.
             selection = unrestricted_selection()
             while True:
-                yield processing_frontier(selection=selection, stop_on=frozenset())
+                yield processing_frontier(selection=selection)
 
         def assess(
             name: ProcessorName, processor: ProcessorConfig, batch: Sequence[RecordDetails]
@@ -177,25 +187,17 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
         mocker.patch("depmesh.lib.processors.command.run", side_effect=assess)
         limits = ALL.replace(launch_window=timedelta(milliseconds=500))
         with processors(assess={**COMMAND, "output": ["review"]}, decide=DECIDE):
-            result = process(limits=limits, selection=unrestricted_selection(), stop_on=frozenset()).unwrap()
+            result = process(limits=limits, selection=unrestricted_selection()).unwrap()
 
-        assert result.outcome == outcome
+        assert result.frontier_size == frontier_size
         assert (result.records_processed, result.dispatches, result.batches) == (1, dispatches, dispatches)
-        assert not result.record_ids
+        assert result.action_request is None
         (stored,) = read_records()
         assert (stored.id, stored.status, stored.report) == (record.id, status, "Evidence.")
 
-    @pytest.mark.parametrize(
-        ("status", "stop_on", "outcome"),
-        [
-            ("review", frozenset(), ProcessingOutcome.limited),
-            ("review", frozenset({CheckStatus("review")}), ProcessingOutcome.stopped),
-            ("manual", frozenset(), ProcessingOutcome.blocked),
-            ("passed", frozenset(), ProcessingOutcome.completed),
-        ],
-    )
-    def test_expired_launch_window_drains_active_batches_before_determining_the_outcome(
-        self, mocker: MockerFixture, status: str, stop_on: frozenset[CheckStatus], outcome: ProcessingOutcome
+    @pytest.mark.parametrize(("status", "frontier_size"), [("review", 2), ("manual", 2), ("passed", 0)])
+    def test_expired_launch_window_drains_active_batches_before_reporting_the_frontier(
+        self, mocker: MockerFixture, status: str, frontier_size: int
     ) -> None:
         records = queue(("documentation", "@/a", "@/b"), ("documentation", "@/x", "@/y"))
         clock = mocker.patch("depmesh.processing.application.monotonic", return_value=10.0)
@@ -210,27 +212,24 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
 
         mocker.patch("depmesh.lib.processors.command.run", side_effect=assess)
         limits = PARALLEL.replace(launch_window=timedelta(seconds=1))
-        with processors(assess={**COMMAND, "output": [status]}, decide=DECIDE):
-            result = process(limits=limits, selection=unrestricted_selection(), stop_on=stop_on).unwrap()
-            assert result.outcome == outcome
+        with processors(assess={**COMMAND, "output": [status]}, decide=DECIDE, resolve=REQUEST):
+            result = process(limits=limits, selection=unrestricted_selection()).unwrap()
+            assert result.frontier_size == frontier_size
             assert (result.records_processed, result.dispatches, result.batches) == (2, 2, 2)
             assert statuses() == {record.id: status for record in records}
-            attention = outcome in (ProcessingOutcome.stopped, ProcessingOutcome.blocked)
-            assert set(result.record_ids) == ({record.id for record in records} if attention else set())
-            if outcome == ProcessingOutcome.limited:
-                resumed = process(limits=limits, selection=unrestricted_selection(), stop_on=frozenset()).unwrap()
-                assert (resumed.outcome, resumed.dispatches) == (ProcessingOutcome.completed, 2)
+            assert (result.action_request is not None) == (status == "manual")
+            if status == "review":
+                resumed = process(limits=limits, selection=unrestricted_selection()).unwrap()
+                assert (resumed.frontier_size, resumed.dispatches) == (0, 2)
                 assert statuses() == {record.id: "passed" for record in records}
 
     def test_frontier_bound_allows_several_steps_but_excludes_newly_unblocked_records(self) -> None:
         downstream, upstream = queue(("documentation", "@/b", "@/c"), ("documentation", "@/a", "@/b"))
 
         with processors(review=REVIEW, decide=DECIDE):
-            result = process(
-                limits=ALL.replace(frontier=True), selection=unrestricted_selection(), stop_on=frozenset()
-            ).unwrap()
+            result = process(limits=ALL.replace(frontier=True), selection=unrestricted_selection()).unwrap()
 
-        assert result.outcome == ProcessingOutcome.limited
+        assert result.frontier_size == 1
         assert (result.records_processed, result.dispatches, result.batches) == (1, 2, 2)
         assert statuses() == {upstream.id: "passed", downstream.id: "pending"}
 
@@ -238,11 +237,11 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
         downstream, upstream = queue(("documentation", "@/b", "@/c"), ("documentation", "@/a", "@/b"))
 
         with processors(finish=FINISH):
-            result = process(limits=ALL, selection=unrestricted_selection(), stop_on=frozenset()).unwrap()
+            result = process(limits=ALL, selection=unrestricted_selection()).unwrap()
 
-        assert result.outcome == ProcessingOutcome.completed
+        assert result.frontier_size == 0
         assert (result.records_processed, result.dispatches, result.batches) == (2, 2, 2)
-        assert not result.record_ids
+        assert result.action_request is None
         assert statuses() == {upstream.id: "passed", downstream.id: "passed"}
 
     def test_refills_a_free_job_while_an_active_record_still_blocks_its_dependent(self, mocker: MockerFixture) -> None:
@@ -271,9 +270,9 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
 
         mocker.patch("depmesh.lib.processors.command.run", side_effect=finish)
         with processors(finish=COMMAND):
-            result = process(limits=PARALLEL, selection=unrestricted_selection(), stop_on=frozenset()).unwrap()
+            result = process(limits=PARALLEL, selection=unrestricted_selection()).unwrap()
 
-        assert result.outcome == ProcessingOutcome.completed
+        assert result.frontier_size == 0
         assert (result.records_processed, result.dispatches, result.batches) == (4, 4, 4)
         assert statuses() == {row.id: "passed" for row in (slow, fast, blocked, ready)}
 
@@ -304,9 +303,9 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
         assess_batch = {**COMMAND, "batch_by": "frontier", "max_batch_size": 5, "output": ["passed", "review"]}
         limits = PARALLEL.replace(at_most=RecordLimit(10), max_dispatches=DispatchCount(12))
         with processors(assess=assess_batch, decide={**DECIDE, "batch_by": "pair"}):
-            result = process(limits=limits, selection=unrestricted_selection(), stop_on=frozenset()).unwrap()
+            result = process(limits=limits, selection=unrestricted_selection()).unwrap()
 
-        assert result.outcome == ProcessingOutcome.limited
+        assert result.frontier_size == 2
         assert (result.records_processed, result.dispatches, result.batches) == (10, 12, 4)
         stored = read_records()
         assert rows[-1] in stored
@@ -315,7 +314,7 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
         assert remaining.id in reviews
         assert remaining.report == remaining.source
 
-    @pytest.mark.parametrize("stale", [False, True], ids=["stop", "stale"])
+    @pytest.mark.parametrize("stale", [False, True], ids=["action-request", "stale"])
     def test_drains_in_reverse_completion_order_and_reports_errors_in_dispatch_order(
         self, project: PathInput, mocker: MockerFixture, stale: bool
     ) -> None:
@@ -328,6 +327,7 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
             stderr="failed",
         )
         stale_ids = [rows[3].id, rows[5].id] if stale else []
+        status = CheckStatus("passed" if stale else "manual")
         if stale:
             (project / "src3").touch()
             (project / "doc5").touch()
@@ -340,12 +340,7 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
                 assert second_applied.wait(5)
                 return Err([first_error])
             assert [row.record_id for row in batch] == [row.id for row in rows[3:6]]
-            return Ok(
-                [
-                    ProcessorDecision(record_id=row.record_id, status=CheckStatus("passed"), report=None)
-                    for row in batch
-                ]
-            )
+            return Ok([ProcessorDecision(record_id=row.record_id, status=status, report=None) for row in batch])
 
         def commit(
             batch: Sequence[RecordDetails], decisions: Mapping[RecordId, RecordUpdate], *, verify_files: bool
@@ -356,11 +351,13 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
 
         mocker.patch("depmesh.lib.processors.command.run", side_effect=finish)
         mocker.patch("depmesh.processing.application.apply_decisions", side_effect=commit)
-        with processors(finish={**COMMAND, "batch_by": "frontier", "max_batch_size": 3}):
+        with processors(
+            finish={**COMMAND, "batch_by": "frontier", "max_batch_size": 3, "output": ["passed", "manual"]},
+            resolve=REQUEST,
+        ):
             result = process(
                 limits=PARALLEL,
                 selection=unrestricted_selection(),
-                stop_on=set() if stale else {CheckStatus("passed")},
             )
 
         assert result.unwrap_err() == [first_error, *(StaleRecord(record_id=RecordId(i)) for i in stale_ids)]
@@ -368,7 +365,7 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
         assert [row for row in stored if row.status == "pending"] == [
             row for row in rows if row not in rows[3:6] or row.id in stale_ids
         ]
-        assert {row.id for row in stored if row.status == "passed"} == {row.id for row in rows[3:6]} - set(stale_ids)
+        assert {row.id for row in stored if row.status == status} == {row.id for row in rows[3:6]} - set(stale_ids)
 
     def test_processor_failures_stop_refilling_and_return_both_errors(self, mocker: MockerFixture) -> None:
         before = queue(
@@ -387,7 +384,7 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
 
         mocker.patch("depmesh.lib.processors.command.run", side_effect=fail)
         with processors(finish=COMMAND):
-            errors = process(limits=PARALLEL, selection=unrestricted_selection(), stop_on=frozenset()).unwrap_err()
+            errors = process(limits=PARALLEL, selection=unrestricted_selection()).unwrap_err()
 
         assert [error.record_id for error in errors if isinstance(error, ProcessorFailed)] == [
             row.id for row in before[:2]
@@ -405,7 +402,7 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
         refreshed = Event()
 
         def frontiers() -> Iterator[Result[FrontierListing]]:
-            yield processing_frontier(selection=unrestricted_selection(), stop_on=frozenset())
+            yield processing_frontier(selection=unrestricted_selection())
             refreshed.set()
             yield Err([failure])
 
@@ -420,74 +417,135 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
         mocker.patch("depmesh.processing.application.processing_frontier", side_effect=frontiers())
         mocker.patch("depmesh.lib.processors.command.run", side_effect=finish)
         with processors(finish=COMMAND):
-            errors = process(limits=PARALLEL, selection=unrestricted_selection(), stop_on=frozenset()).unwrap_err()
+            errors = process(limits=PARALLEL, selection=unrestricted_selection()).unwrap_err()
 
         assert errors == [failure]
         assert statuses() == {active.id: "passed", finished.id: "passed", waiting.id: "pending"}
 
-    def test_all_stops_preempt_ready_work_and_manual_records_in_frontier_order(self) -> None:
-        removed, _, final, manual = queue(
+    def test_cached_requests_preempt_earlier_automatic_work_and_repeat_without_a_dispatch(self) -> None:
+        _, later, first = queue(
             ("documentation", "@/a", "@/b"),
             ("documentation", "@/c", "@/d"),
             ("documentation", "@/e", "@/f"),
-            ("documentation", "@/g", "@/h"),
         )
-        seed_completed_result(removed.id, "old", "Historical.")
-        seed_completed_result(final.id, "passed", None)
-        seed_completed_result(manual.id, "manual", None)
+        seed_completed_result(later.id, "manual", "Other.")
+        seed_completed_result(first.id, "review", " {target}\nEvidence. ")
         before = read_records()
-        with processors(finish=FINISH):
-            result = process(
-                limits=ALL, selection=unrestricted_selection(), stop_on={CheckStatus("passed"), CheckStatus("old")}
-            ).unwrap()
+        with processors(finish=FINISH, resolve={**REQUEST, "input": ["review", "manual"]}):
+            for _ in range(2):
+                result = process(limits=PARALLEL, selection=unrestricted_selection()).unwrap()
 
-        assert result.outcome == ProcessingOutcome.stopped
-        assert (result.records_processed, result.dispatches, result.batches) == (0, 0, 0)
-        assert result.record_ids == (final.id, removed.id)
-        assert read_records() == before
+                assert (result.records_processed, result.dispatches, result.batches) == (0, 0, 0)
+                assert result.frontier_size == 3
+                assert result.action_request == ActionRequest(
+                    action_request_id=ActionRequestId.build(first.id),
+                    text=(
+                        f"Assess documentation #{first.id} (review) @/e -> @/f " "{evidence} [ {target}\nEvidence. ]"
+                    ),
+                    transitions=(CheckStatus("passed"), CheckStatus("pending")),
+                )
+                assert read_records() == before
 
-    def test_new_stop_outside_initial_frontier_preempts_exhausted_limits(self) -> None:
+    def test_completing_one_request_reveals_the_next_for_the_same_frontier(self) -> None:
+        first, next_record = queue(("documentation", "@/a", "@/b"), ("documentation", "@/c", "@/d"))
+        with processors(assess=ASSESS):
+            for expected, size in [(first.id, 2), (next_record.id, 1)]:
+                result = process(limits=ALL, selection=unrestricted_selection()).unwrap()
+
+                assert result.frontier_size == size
+                assert result.dispatches == 0
+                assert result.action_request is not None
+                request_id = result.action_request.action_request_id
+                assert request_id == ActionRequestId.build(expected)
+                assert complete_action_request(request_id, CheckStatus("passed"), report=None).unwrap() == 1
+
+            done = process(limits=ALL, selection=unrestricted_selection()).unwrap()
+            assert done.frontier_size == 0
+            assert done.action_request is None
+            assert statuses() == {first.id: "passed", next_record.id: "passed"}
+
+    def test_request_outside_initial_frontier_preempts_exhausted_limits(self) -> None:
         first, blocked = queue(("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"))
-        seed_completed_result(blocked.id, "review", "Stop here.")
-        limits = ProcessingLimits(
-            at_most=RecordLimit(1),
-            max_dispatches=DispatchCount(1),
-            frontier=True,
-            jobs=JobCount(1),
-            launch_window=None,
-        )
+        seed_completed_result(blocked.id, "manual", "Decide.")
+        limits = ALL.replace(at_most=RecordLimit(1), max_dispatches=DispatchCount(1), frontier=True)
 
-        with processors(finish=FINISH, decide=DECIDE):
-            result = process(
-                limits=limits, selection=unrestricted_selection(), stop_on={CheckStatus("review")}
-            ).unwrap()
+        with processors(finish=FINISH, resolve=REQUEST):
+            result = process(limits=limits, selection=unrestricted_selection()).unwrap()
 
-        assert result.outcome == ProcessingOutcome.stopped
+        assert result.frontier_size == 1
         assert (result.records_processed, result.dispatches, result.batches) == (1, 1, 1)
-        assert result.record_ids == (blocked.id,)
-        assert statuses() == {first.id: "passed", blocked.id: "review"}
+        assert result.action_request is not None
+        assert result.action_request.action_request_id == ActionRequestId.build(blocked.id)
+        assert statuses() == {first.id: "passed", blocked.id: "manual"}
 
-    def test_manual_predecessors_block_dependents_after_independent_work_exhausts_budget(self) -> None:
-        manual, blocked, other, ready = queue(
+    def test_first_request_prevents_refill_and_the_last_commit_can_change_which_request_is_first(
+        self, mocker: MockerFixture
+    ) -> None:
+        slow, fast, waiting = queue(
             ("documentation", "@/a", "@/b"),
-            ("documentation", "@/b", "@/c"),
-            ("documentation", "@/d", "@/e"),
-            ("documentation", "@/x", "@/y"),
+            ("documentation", "@/c", "@/d"),
+            ("documentation", "@/e", "@/f"),
         )
-        seed_completed_result(manual.id, "manual", "Review this.")
-        seed_completed_result(other.id, "removed", None)
+        fast_committed = Event()
 
-        with processors(finish=FINISH):
-            result = process(
-                limits=ALL.replace(max_dispatches=DispatchCount(1)),
-                selection=unrestricted_selection(),
-                stop_on=frozenset(),
-            ).unwrap()
+        def assess(
+            name: ProcessorName, processor: ProcessorConfig, batch: Sequence[RecordDetails]
+        ) -> Result[Sequence[ProcessorDecision]]:
+            (row,) = batch
+            if row.record_id == slow.id:
+                assert fast_committed.wait(5)
+                status = CheckStatus("review")
+            else:
+                assert row.record_id == fast.id
+                status = CheckStatus("manual")
+            return Ok([ProcessorDecision(record_id=row.record_id, status=status, report=CheckReport(row.source))])
 
-        assert result.outcome == ProcessingOutcome.blocked
-        assert result.record_ids == (manual.id, other.id)
-        assert (result.records_processed, result.dispatches, result.batches) == (1, 1, 1)
-        assert statuses() == {manual.id: "manual", blocked.id: "pending", other.id: "removed", ready.id: "passed"}
+        def commit(
+            batch: Sequence[RecordDetails], decisions: Mapping[RecordId, RecordUpdate], *, verify_files: bool
+        ) -> Result[None]:
+            saved = apply_decisions(batch, decisions, verify_files=verify_files)
+            fast_committed.set()
+            return saved
+
+        mocker.patch("depmesh.lib.processors.command.run", side_effect=assess)
+        mocker.patch("depmesh.processing.application.apply_decisions", side_effect=commit)
+        with processors(
+            assess={**COMMAND, "output": ["manual", "review"]},
+            resolve={**REQUEST, "input": ["manual", "review"]},
+        ):
+            result = process(limits=PARALLEL, selection=unrestricted_selection()).unwrap()
+
+        assert (result.records_processed, result.dispatches, result.batches) == (2, 2, 2)
+        assert result.frontier_size == 3
+        assert result.action_request is not None
+        assert result.action_request.action_request_id == ActionRequestId.build(slow.id)
+        assert result.action_request.text.endswith("[@/a]")
+        assert {row.id: (row.status, row.report) for row in read_records()} == {
+            slow.id: ("review", "@/a"),
+            fast.id: ("manual", "@/c"),
+            waiting.id: ("pending", None),
+        }
+
+    @pytest.mark.parametrize(
+        ("processors_for_cycle", "status"),
+        [
+            ({"retry": {**FINISH, "output": ["pending"]}}, "pending"),
+            ({"review": REVIEW, "retry": {**DECIDE, "output": ["pending"]}}, "review"),
+        ],
+    )
+    def test_dispatch_budget_counts_every_step_of_an_automatic_cycle(
+        self, processors_for_cycle: dict[str, object], status: str
+    ) -> None:
+        (record,) = queue(("documentation", "@/a", "@/b"))
+        limits = ALL.replace(at_most=RecordLimit(1), frontier=True, max_dispatches=DispatchCount(3))
+
+        with processors(**processors_for_cycle):
+            result = process(limits=limits, selection=unrestricted_selection()).unwrap()
+
+        assert (result.records_processed, result.dispatches, result.batches) == (1, 3, 3)
+        assert result.frontier_size == 1
+        assert result.action_request is None
+        assert statuses() == {record.id: status}
 
     def test_one_processor_accepts_multiple_input_statuses_in_a_batch(self) -> None:
         first, second, third = queue(
@@ -498,9 +556,9 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
         seed_completed_result(first.id, "review", " Evidence.\n")
         seed_completed_result(second.id, "review", "")
         with processors(finish={**FINISH, "input": ["pending", "review"]}):
-            result = process(limits=ALL, selection=unrestricted_selection(), stop_on=frozenset()).unwrap()
+            result = process(limits=ALL, selection=unrestricted_selection()).unwrap()
 
-        assert result.outcome == ProcessingOutcome.completed
+        assert result.frontier_size == 0
         assert (result.records_processed, result.dispatches, result.batches) == (3, 3, 1)
         assert {row.id: (row.status, row.report, row.queued_at) for row in read_records()} == {
             first.id: ("passed", " Evidence.\n", None),
@@ -511,11 +569,15 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
     def test_constant_pending_withdraws_result_and_requeues_for_manual_work(self) -> None:
         (record,) = queue(("documentation", "@/a", "@/b"))
         seed_completed_result(record.id, "review", "Withdraw.")
-        with processors(retry={**DECIDE, "output": ["pending"]}):
-            result = process(limits=ALL, selection=unrestricted_selection(), stop_on=frozenset()).unwrap()
+        with processors(retry={**DECIDE, "output": ["pending"]}, assess=ASSESS):
+            result = process(limits=ALL, selection=unrestricted_selection()).unwrap()
 
-        assert result.outcome == ProcessingOutcome.blocked
-        assert result.record_ids == (record.id,)
+        assert result.frontier_size == 1
+        assert result.action_request == ActionRequest(
+            action_request_id=ActionRequestId.build(record.id),
+            text=f"Assess documentation #{record.id} (pending) @/a -> @/b {{evidence}} []",
+            transitions=(CheckStatus("passed"),),
+        )
         assert result.dispatches == 1
         (stored,) = read_records()
         assert (stored.id, stored.status, stored.report) == (record.id, "pending", None)
@@ -526,9 +588,9 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
         first, second = queue(("documentation", "@/a", "@/b"), ("documentation", "@/x", "@/y"))
 
         with processors(assess={**CUSTOM, "output": ["review"]}, decide=DECIDE):
-            result = process(limits=ALL, selection=unrestricted_selection(), stop_on=frozenset()).unwrap()
+            result = process(limits=ALL, selection=unrestricted_selection()).unwrap()
 
-        assert result.outcome == ProcessingOutcome.completed
+        assert result.frontier_size == 0
         assert (result.records_processed, result.dispatches, result.batches) == (2, 4, 2)
         assert {row.id: (row.status, row.report) for row in read_records()} == {
             first.id: ("passed", "assess Evidence @/a"),
@@ -541,7 +603,7 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
         (project / "b").touch()
 
         with processors(assess=CUSTOM):
-            result = process(limits=ALL, selection=unrestricted_selection(), stop_on=frozenset())
+            result = process(limits=ALL, selection=unrestricted_selection())
 
         assert result.unwrap_err() == [StaleRecord(record_id=RecordId(stale.id))]
         assert stale in read_records()
@@ -553,9 +615,9 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
         (project / "b").touch()
 
         with processors(finish={**FINISH, "kind": kind}):
-            result = process(limits=ALL, selection=unrestricted_selection(), stop_on=frozenset()).unwrap()
+            result = process(limits=ALL, selection=unrestricted_selection()).unwrap()
 
-        assert result.outcome == ProcessingOutcome.completed
+        assert result.frontier_size == 0
         assert statuses() == {record.id: "passed"}
 
     def test_one_custom_decision_outside_output_rejects_the_whole_batch(self, custom_processor: Path) -> None:
@@ -569,7 +631,7 @@ def run(name, processor, batch):
 """)
 
         with processors(assess=CUSTOM):
-            (error,) = process(limits=ALL, selection=unrestricted_selection(), stop_on=frozenset()).unwrap_err()
+            (error,) = process(limits=ALL, selection=unrestricted_selection()).unwrap_err()
 
         assert isinstance(error, InvalidProcessorResponse)
         assert "decision 2" in error.reason
@@ -593,15 +655,14 @@ write_text(response, json.dumps(dict(decisions=[decision], error=None)))
             result = process(
                 limits=ALL.replace(max_dispatches=DispatchCount(2)),
                 selection=unrestricted_selection(),
-                stop_on=frozenset(),
             ).unwrap()
-            assert result.outcome == ProcessingOutcome.limited
+            assert result.frontier_size == 2
             assert statuses() == {first.id: "review", second.id: "review"}
             seed_completed_result(first.id, "review", "Original.")
             seed_completed_result(second.id, "review", "Second.")
             before = read_records()
 
-            failure = process(limits=ALL, selection=unrestricted_selection(), stop_on=frozenset())
+            failure = process(limits=ALL, selection=unrestricted_selection())
 
         assert failure.is_err(InvalidProcessorResponse)
         assert read_records() == before
@@ -621,7 +682,7 @@ write_text("b", "")
 """,
         )
         with processors(assess={**FINISH, "kind": "codex_cli", "prompt": "Assess."}):
-            result = process(limits=ALL, selection=unrestricted_selection(), stop_on=frozenset())
+            result = process(limits=ALL, selection=unrestricted_selection())
 
         assert result.unwrap_err() == [StaleRecord(record_id=RecordId(stale.id))]
         assert stale in read_records()
@@ -645,11 +706,12 @@ for line in sys.stdin:
             "output": ["passed", "pending"],
         }
 
-        with processors(decide=decide):
-            result = process(limits=ALL, selection=unrestricted_selection(), stop_on=frozenset()).unwrap()
+        with processors(decide=decide, assess=ASSESS):
+            result = process(limits=ALL, selection=unrestricted_selection()).unwrap()
 
-        assert result.outcome == ProcessingOutcome.blocked
-        assert result.record_ids == (retry.id,)
+        assert result.frontier_size == 1
+        assert result.action_request is not None
+        assert result.action_request.action_request_id == ActionRequestId.build(retry.id)
         assert (result.batches, result.dispatches) == (1, 2)
         assert {row.id: (row.status, row.report, row.queued_at is not None) for row in read_records()} == {
             retry.id: ("pending", None, True),
@@ -675,7 +737,7 @@ for line in sys.stdin:
         decide = {**DECIDE, "kind": "command", "command": [sys.executable, "-c", script + failure]}
 
         with processors(review=REVIEW, decide=decide):
-            result = process(limits=ALL, selection=unrestricted_selection(), stop_on=frozenset())
+            result = process(limits=ALL, selection=unrestricted_selection())
 
         assert result.is_err(error)
         assert statuses() == {first.id: "review", second.id: "review"}
@@ -689,9 +751,7 @@ for line in sys.stdin:
         mocker.patch.object(storage, operation, return_value=Err([failure]))
 
         with processors(finish=FINISH):
-            assert process(limits=ALL, selection=unrestricted_selection(), stop_on=frozenset()).unwrap_err() == [
-                failure
-            ]
+            assert process(limits=ALL, selection=unrestricted_selection()).unwrap_err() == [failure]
         assert read_records() == before
 
 
@@ -701,10 +761,8 @@ class TestFinishBatches:
         queue(("documentation", "@/a", "@/b"), ("documentation", "@/c", "@/d"))
         with processors(finish=COMMAND):
             selection = unrestricted_selection()
-            first, second = [
-                record for record, _ in processing_frontier(selection=selection, stop_on=frozenset()).unwrap()
-            ]
-            processor = workspace.get().checks[first.check].processors[ProcessorName("finish")]
+            (first, processor), (second, _) = processing_frontier(selection=selection).unwrap()
+            assert isinstance(processor, ProcessorConfig)
             one: Future[Result[BatchDecisions]] = Future()
             two: Future[Result[BatchDecisions]] = Future()
             finished = {one, two}
@@ -725,10 +783,8 @@ class TestFinishBatches:
         failed, saved = queue(("documentation", "@/a", "@/b"), ("documentation", "@/c", "@/d"))
         with processors(finish=COMMAND):
             selection = unrestricted_selection()
-            first, second = [
-                record for record, _ in processing_frontier(selection=selection, stop_on=frozenset()).unwrap()
-            ]
-            processor = workspace.get().checks[first.check].processors[ProcessorName("finish")]
+            (first, processor), (second, _) = processing_frontier(selection=selection).unwrap()
+            assert isinstance(processor, ProcessorConfig)
             error = ProcessorFailed(
                 check=first.check,
                 processor=ProcessorName("finish"),
@@ -773,7 +829,7 @@ class TestNextBatch:
         )
         with processors(finish={**FINISH, "batch_by": policy, "max_batch_size": size}):
             selection = unrestricted_selection()
-            ready = [record for record, _ in processing_frontier(selection=selection, stop_on=frozenset()).unwrap()]
+            ready = processing_frontier(selection=selection).unwrap()
             selected = _next_batch(ready, None, set(), 0, ALL)
 
         assert selected is not None
@@ -792,7 +848,7 @@ class TestNextBatch:
         seed_completed_result(review.id, "review", "Keep.")
         with processors(start=REVIEW, finish=DECIDE):
             selection = unrestricted_selection()
-            ready = [record for record, _ in processing_frontier(selection=selection, stop_on=frozenset()).unwrap()]
+            ready = processing_frontier(selection=selection).unwrap()
             selected = _next_batch(ready, None, set(), 0, ALL)
 
         assert selected is not None

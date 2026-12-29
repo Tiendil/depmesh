@@ -12,7 +12,7 @@ from pytest_mock import MockerFixture
 
 from depmesh import storage
 from depmesh.check_records import processing_frontier, resolve_record_selection
-from depmesh.check_records.entities import FrontierAction
+from depmesh.check_records.errors import StatusNotAllowed
 from depmesh.check_records.listing import (
     _order_records,
     _restrict_to_frontier,
@@ -28,6 +28,7 @@ from depmesh.check_records.listing import (
 from depmesh.check_records.tests.helpers import ALL_CHECKS, FULL_OUTPUT, queue, unrestricted_selection
 from depmesh.checks.entities import (
     PENDING,
+    ActionRequestConfig,
     CheckContext,
     CheckDefinition,
     CheckDescription,
@@ -70,7 +71,7 @@ def status_order(workspace_scope: None) -> Iterator[None]:
                 "audit": {
                     "relation": "docs",
                     "statuses": {"pending": "No result.", "failed": "Error.", "passed": "OK.", "waived": "Skipped."},
-                    "final_statuses": ["failed", "passed", "waived"],
+                    "processors": STATUS_FIELDS["processors"],
                 },
             },
         }
@@ -900,78 +901,86 @@ class TestProcessingFrontier:
                     "decision": "Needs a decision.",
                     "passed": "OK.",
                 },
-                "final_statuses": ["passed"],
                 "processors": {
                     "review": {
                         "kind": "command",
                         "input": ["pending", "failed"],
                         "output": ["passed", "decision"],
                         "command": [sys.executable, "-c", f"from pathlib import Path\nPath({str(marker)!r}).touch()"],
-                    }
+                    },
+                    "decide": {
+                        "kind": "action_request",
+                        "input": ["decision"],
+                        "output": ["passed", "pending"],
+                        "text": "Assess {report}",
+                    },
                 },
             }
         )
         with workspace.scope(active.replace(checks=checks)):
             yield marker
 
-    def test_manual_record_blocks_successors_but_keeps_independent_work_and_stops(
+    def test_action_request_blocks_successors_but_keeps_independent_work_on_the_frontier(
         self, processor_marker: Path, mocker: MockerFixture
     ) -> None:
-        manual, _, blocked, pending, review, final, stop = queue(
+        request, _, blocked, pending, review, done = queue(
             ("documentation", "@/a", "@/b"),
             ("documentation", "@/b", "@/c"),
             ("documentation", "@/b", "@/d"),
             ("documentation", "@/e", "@/f"),
             ("documentation", "@/g", "@/h"),
             ("review", "@/g", "@/h"),
-            ("documentation", "@/i", "@/j"),
         )
-        seed_completed_result(manual.id, "decision", "")
-        seed_completed_result(blocked.id, "passed", "Blocked stop.")
+        seed_completed_result(request.id, "decision", "")
+        seed_completed_result(blocked.id, "decision", "Wait.")
         seed_completed_result(review.id, "failed", " Review.\nDetails. ")
-        seed_completed_result(final.id, "failed", "Final for this check.")
-        seed_completed_result(stop.id, "passed", "Ready stop.")
+        seed_completed_result(done.id, "failed", "No processor for this check.")
         before = read_records()
         fetched = mocker.spy(storage, "record_reports")
 
-        rows = processing_frontier(selection=unrestricted_selection(), stop_on={CheckStatus("passed")}).unwrap()
+        rows = processing_frontier(selection=unrestricted_selection()).unwrap()
 
-        assert [(row.record_id, row.status, row.report, action) for row, action in rows] == [
-            (review.id, "failed", " Review.\nDetails. ", FrontierAction.process),
-            (pending.id, "pending", None, FrontierAction.process),
-            (manual.id, "decision", "", FrontierAction.manual),
-            (stop.id, "passed", "Ready stop.", FrontierAction.stop),
+        assert [(row.record_id, row.status, row.report, processor.kind) for row, processor in rows] == [
+            (review.id, "failed", " Review.\nDetails. ", "command"),
+            (pending.id, "pending", None, "command"),
+            (request.id, "decision", "", "action_request"),
         ]
         fetched.assert_called_once()
-        assert set(fetched.call_args.args[0]) == {review.id, manual.id, stop.id}
+        assert set(fetched.call_args.args[0]) == {review.id, request.id}
         assert not processor_marker.exists()
         assert read_records() == before
 
-    @pytest.mark.parametrize(
-        ("stops", "expected"),
-        [
-            ({"Failed", "pending ", "Old"}, [FrontierAction.process, FrontierAction.process, FrontierAction.manual]),
-            ({"failed", "pending", " Old "}, [FrontierAction.stop, FrontierAction.stop, FrontierAction.stop]),
-        ],
-    )
-    def test_stops_match_exact_stored_statuses_including_removed_values(
-        self, stops: set[str], expected: list[FrontierAction]
-    ) -> None:
-        removed, pending, failed = queue(
-            ("documentation", "@/a", "@/b"),
-            ("documentation", "@/c", "@/d"),
-            ("documentation", "@/e", "@/f"),
-        )
+    def test_removed_status_blocks_processing_even_off_the_frontier_but_remains_queryable(self) -> None:
+        first, removed = queue(("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"))
         seed_completed_result(removed.id, " Old ", "Retained.")
-        seed_completed_result(failed.id, "failed", None)
+        before = read_records()
 
-        rows = processing_frontier(selection=unrestricted_selection(), stop_on=set(map(CheckStatus, stops))).unwrap()
+        errors = processing_frontier(selection=unrestricted_selection()).unwrap_err()
 
-        assert [row.record_id for row, _ in rows] == [failed.id, pending.id, removed.id]
-        assert [action for _, action in rows] == expected
-        assert rows[-1][0].report == "Retained."
+        assert errors == [StatusNotAllowed(check=CheckName("documentation"), status=CheckStatus(" Old "))]
+        rows = query_records(
+            **ALL_CHECKS, filters=RecordFilters(), scope=RecordQueryScope.current, **FULL_OUTPUT
+        ).unwrap()
+        assert [(row.record_id, row.status, row.report) for row in rows] == [
+            (first.id, "pending", None),
+            (removed.id, " Old ", "Retained."),
+        ]
+        assert read_records() == before
 
-    def test_final_predecessor_blocks_an_unfiltered_query_but_only_stops_processing_on_request(self) -> None:
+    def test_removed_status_outside_the_selection_does_not_prevent_processing(self) -> None:
+        first, removed = queue(("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"))
+        seed_completed_result(removed.id, "old", "Historical.")
+        selection = resolve_record_selection(
+            selection=RecordSelection(files=frozenset({ProjectPathId("@/a")}), policy=PairSelectionPolicy.source),
+            check_names=(),
+            relation_filters=(),
+        ).unwrap()
+
+        rows = processing_frontier(selection=selection).unwrap()
+
+        assert [row.record_id for row, _ in rows] == [first.id]
+
+    def test_predecessor_without_a_processor_blocks_an_unfiltered_query_but_allows_processing(self) -> None:
         first, next_record = queue(("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"))
         seed_completed_result(first.id, "passed", "Done.")
 
@@ -979,12 +988,8 @@ class TestProcessingFrontier:
             **ALL_CHECKS, filters=RecordFilters(), scope=RecordQueryScope.frontier, **FULL_OUTPUT
         ).unwrap()
         assert [row.record_id for row in ordinary] == [first.id]
-        selection = unrestricted_selection()
-        assert processing_frontier(selection=selection, stop_on={CheckStatus("passed")}).unwrap() == [
-            (ordinary[0], FrontierAction.stop)
-        ]
-        ((ready, action),) = processing_frontier(selection=selection, stop_on=frozenset()).unwrap()
-        assert (ready.record_id, action) == (next_record.id, FrontierAction.process)
+        ((ready, processor),) = processing_frontier(selection=unrestricted_selection()).unwrap()
+        assert (ready.record_id, processor.kind) == (next_record.id, "command")
 
     def test_pending_only_frontier_keeps_queue_order_after_removing_a_blocked_result(self) -> None:
         oldest, newer, blocked = queue(
@@ -992,14 +997,14 @@ class TestProcessingFrontier:
         )
         seed_completed_result(blocked.id, "failed", "Blocked.")
 
-        rows = processing_frontier(selection=unrestricted_selection(), stop_on=frozenset()).unwrap()
+        rows = processing_frontier(selection=unrestricted_selection()).unwrap()
 
-        assert [(row.record_id, action) for row, action in rows] == [
-            (oldest.id, FrontierAction.manual),
-            (newer.id, FrontierAction.process),
+        assert [(row.record_id, processor.kind) for row, processor in rows] == [
+            (oldest.id, "action_request"),
+            (newer.id, "command"),
         ]
 
-    def test_direct_selection_retains_precedence_through_final_and_excluded_records(self) -> None:
+    def test_direct_selection_retains_precedence_through_completed_and_excluded_records(self) -> None:
         _, selected, final, _, _ = queue(
             ("documentation", "@/x", "@/a"),
             ("documentation", "@/a", "@/b"),
@@ -1015,7 +1020,6 @@ class TestProcessingFrontier:
 
         rows = processing_frontier(
             selection=resolve_record_selection(selection=selection, check_names=(), relation_filters=()).unwrap(),
-            stop_on=frozenset(),
         ).unwrap()
 
         assert [row.record_id for row, _ in rows] == [selected.id]
@@ -1037,13 +1041,14 @@ class TestProcessingFrontier:
             relation_filters=[RelationId("docs")],
         ).unwrap()
 
-        rows = processing_frontier(selection=selection, stop_on=frozenset()).unwrap()
+        rows = processing_frontier(selection=selection).unwrap()
 
-        ((record, action),) = rows
-        assert (record.record_id, action) == (selected.id, FrontierAction.manual)
+        ((record, processor),) = rows
+        assert record.record_id == selected.id
+        assert isinstance(processor, ActionRequestConfig)
         assert (record.source, record.target, record.target_state) == ("@/a", "@/doc", FileState.missing)
 
-    def test_ignores_hidden_obsolete_and_foreign_work_when_all_visible_records_are_final(self) -> None:
+    def test_ignores_hidden_obsolete_and_foreign_work_when_no_selected_status_has_a_processor(self) -> None:
         final, obsolete, _ = queue(
             ("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"), ("hidden", "@/a", "@/b")
         )
@@ -1053,7 +1058,7 @@ class TestProcessingFrontier:
             queue(("documentation", "@/b", "@/c"))
         before = read_records()
 
-        assert processing_frontier(selection=unrestricted_selection(), stop_on={PENDING}).unwrap() == []
+        assert processing_frontier(selection=unrestricted_selection()).unwrap() == []
         assert read_records() == before
 
     def test_empty_selection_leaves_the_cache_untouched(self) -> None:
@@ -1062,7 +1067,6 @@ class TestProcessingFrontier:
         assert (
             processing_frontier(
                 selection=resolve_record_selection(selection=selection, check_names=(), relation_filters=()).unwrap(),
-                stop_on=frozenset(),
             ).unwrap()
             == []
         )
@@ -1078,7 +1082,7 @@ class TestProcessingFrontier:
         failure = CheckDatabaseError(path=project / "db.sqlite3", reason="unreadable")
         mocker.patch.object(storage, operation, return_value=Err([failure]))
 
-        assert processing_frontier(selection=unrestricted_selection(), stop_on=frozenset()).unwrap_err() == [failure]
+        assert processing_frontier(selection=unrestricted_selection()).unwrap_err() == [failure]
         assert read_records() == before
 
 

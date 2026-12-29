@@ -10,26 +10,27 @@ from llm_tool_cli.core.errors import EnvironmentErrors
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
 from depmesh.check_records import apply_decisions, processing_frontier
-from depmesh.check_records.entities import FrontierAction, ResolvedRecordSelection
+from depmesh.check_records.entities import ResolvedRecordSelection
 from depmesh.checks import BUILTIN_PROCESSORS, processor_module_name
 from depmesh.checks.entities import (
+    ActionRequestConfig,
+    ActionRequestId,
     BatchPolicy,
-    CheckStatus,
     ProcessorConfig,
+    ProcessorDefinition,
     RecordCount,
     RecordDetails,
     RecordId,
 )
 from depmesh.processing.entities import (
+    ActionRequest,
     BatchCount,
     BatchDecisions,
     DispatchCount,
     ProcessingLimits,
-    ProcessingOutcome,
     ProcessingResult,
 )
 from depmesh.processing.processors import dispatch
-from depmesh.workspace import workspace
 
 type _ActiveBatches = dict[Future[Result[BatchDecisions]], tuple[ProcessorConfig, list[RecordDetails]]]
 
@@ -39,7 +40,6 @@ def process(
     *,
     limits: ProcessingLimits,
     selection: ResolvedRecordSelection,
-    stop_on: Set[CheckStatus],
 ) -> Result[ProcessingResult]:
     """Keep record selection, work limits and commits on the coordinating thread."""
     admitted: set[RecordId] = set()
@@ -49,26 +49,20 @@ def process(
     active: _ActiveBatches = {}
     with ThreadPoolExecutor(max_workers=limits.jobs) as pool:
         while True:
-            listing = processing_frontier(selection=selection, stop_on=stop_on)
+            listing = processing_frontier(selection=selection)
             if listing.is_err():
                 drained = _finish_batches(active, drain=True)
                 return Err([*(drained.err() or []), *listing.unwrap_err()])
 
             frontier = listing.unwrap()
-            attention = tuple(record.record_id for record, action in frontier if action == FrontierAction.stop)
-            if not frontier:
-                outcome = ProcessingOutcome.completed
-                break
-            if attention:
+            request = next(
+                ((record, processor) for record, processor in frontier if isinstance(processor, ActionRequestConfig)),
+                None,
+            )
+            if request is not None:
                 if active:
                     _finish_batches(active, drain=True).unwrap()
-                    continue  # Report every stop on the frontier after the last commit.
-                outcome = ProcessingOutcome.stopped
-                break
-            ready = [record for record, action in frontier if action == FrontierAction.process]
-            if not ready:
-                outcome = ProcessingOutcome.blocked
-                attention = tuple(record.record_id for record, _ in frontier)
+                    continue  # Choose the first request in frontier order after the last commit.
                 break
 
             if limits.frontier and initial_ids is None:
@@ -76,7 +70,7 @@ def process(
             # Active records still block their dependents. Exclude them only when forming batches.
             busy = {record.record_id for _, batch in active.values() for record in batch}
             while len(active) < limits.jobs:
-                available = (record for record in ready if record.record_id not in busy)
+                available = (entry for entry in frontier if entry[0].record_id not in busy)
                 selected = _next_batch(available, initial_ids, admitted, dispatches, limits)
                 if selected is None or any(future.done() for future in active):
                     break
@@ -94,17 +88,24 @@ def process(
                 batches += 1
 
             if not active:
-                outcome = ProcessingOutcome.limited
                 break
             _finish_batches(active, drain=False).unwrap()
 
+    action_request = None
+    if request is not None:
+        record, config = request
+        action_request = ActionRequest(
+            action_request_id=ActionRequestId.build(record.record_id),
+            text=config.render(record),
+            transitions=config.output,
+        )
     return Ok(
         ProcessingResult(
-            outcome=outcome,
             records_processed=RecordCount(len(admitted)),
             dispatches=DispatchCount(dispatches),
             batches=BatchCount(batches),
-            record_ids=attention,
+            frontier_size=RecordCount(len(frontier)),
+            action_request=action_request,
         )
     )
 
@@ -139,7 +140,7 @@ def _finish_batches(active: _ActiveBatches, *, drain: bool) -> Result[None]:
 
 
 def _next_batch(
-    ready: Iterable[RecordDetails],
+    ready: Iterable[tuple[RecordDetails, ProcessorDefinition]],
     initial_ids: Set[RecordId] | None,
     admitted: Set[RecordId],
     dispatches: int,
@@ -149,7 +150,7 @@ def _next_batch(
     processor = None
     batch: list[RecordDetails] = []
     distinct = len(admitted)
-    for record in ready:
+    for record, candidate in ready:
         if limits.max_dispatches is not None and dispatches + len(batch) >= limits.max_dispatches:
             break
         if initial_ids is not None and record.record_id not in initial_ids:
@@ -158,8 +159,8 @@ def _next_batch(
         if is_new and limits.at_most is not None and distinct >= limits.at_most:
             continue
         if processor is None:
-            processor = workspace.get().checks[record.check].processor_for(record.status)
-            assert processor is not None  # The frontier classified this record as processable.
+            assert isinstance(candidate, ProcessorConfig)  # Requests pause scheduling before batch selection.
+            processor = candidate
         elif record.check != batch[0].check or record.status not in processor.input:
             continue
         elif not _same_group(processor.batch_by, batch[0], record):

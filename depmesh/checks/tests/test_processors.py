@@ -4,7 +4,7 @@ from pathlib import Path
 import pydantic
 import pytest
 
-from depmesh.checks.entities import CheckDefinition, ProcessorKind, ProcessorName
+from depmesh.checks.entities import ActionRequestConfig, CheckDefinition, ProcessorKind, ProcessorName
 from depmesh.checks.processors import parse_processor, processor_module_name
 from depmesh.checks.tests.fixtures import custom_processor
 from depmesh.checks.tests.make import STATUS_FIELDS
@@ -29,6 +29,32 @@ class TestProcessorModuleName:
 
 
 class TestParseProcessor:
+    def test_loads_an_action_request_and_keeps_its_ordered_outputs(self) -> None:
+        processor = parse_processor(
+            {
+                "kind": "action_request",
+                "input": ["pending"],
+                "output": ["passed", "failed"],
+                "text": "Check {source}.",
+            }
+        )
+
+        assert isinstance(processor, ActionRequestConfig)
+        assert processor.input == ("pending",)
+        assert processor.output == ("passed", "failed")
+        assert processor.text == "Check {source}."
+        assert parse_processor(processor) == processor
+
+    @pytest.mark.parametrize(("field", "value"), [("text", "{unknown}"), ("batch_by", "pair")])
+    def test_locates_invalid_action_request_fields(self, field: str, value: str) -> None:
+        definition = {**CONSTANT, "kind": "action_request", "text": "Review.", field: value}
+
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({**CHECK, "processors": {"review": definition}})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("processors", "review", field)
+
     @pytest.mark.parametrize("kind", ["constant", "depmesh.lib.processors.constant"])
     def test_keeps_the_declared_kind_when_loading_built_ins(self, kind: str) -> None:
         processor = parse_processor({**CONSTANT, "kind": kind})

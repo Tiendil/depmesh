@@ -155,7 +155,7 @@ depmesh -p llm checks summary --context local --check strict_consistency --statu
 
 Suppose a scan queues 500 records and the `branch_changes` fileset includes the targets of 20 of them. The first summary counts all 500, even if processing is configured to cover only changed targets. The second evaluates the fileset and counts 20.
 
-Each check counts its own pairs. Only statuses with positive counts appear. Without a status filter, a positive total with no `pending` records means every match has a result. Some results may still need review. The active check defines which statuses are final.
+Each check counts its own pairs. Only statuses with positive counts appear. Without a status filter, a positive total with no `pending` records means every match has a result. A result can still need review when a processor accepts its status.
 
 A check with zero pairs participated but had no matching records. A total with no check rows means no checks participated.
 
@@ -263,7 +263,7 @@ depmesh -p llm checks query --context local --check strict_consistency --status 
 
 ### Find Records That Can Run First
 
-Add `--frontier` to return the matches that can run first. Your filters decide which records count as unresolved, regardless of finality or processor declarations. Without `--status`, even final results can block dependent work. The first query considers only pending work. The second also counts failed checks.
+Add `--frontier` to return the matches that can run first. Your filters decide which records count as unresolved, regardless of processor declarations. Without `--status`, even results with no further processor can block dependent work in a query. The first query considers only pending work. The second also counts failed checks.
 
 ```bash
 depmesh -p llm checks query --context local --status pending --frontier --limit 10
@@ -310,18 +310,20 @@ depmesh -p llm checks process --context debug --check bootstrap --scan --at-most
 Suppose the scan queued two independent pairs. Both advance to `ready` in one batch. Only one can advance to `skipped` in the next batch. The `-p automation` result shows three dispatches across two batches.
 
 ```jsonl
-{"batches":2,"content":null,"dispatches":3,"id":"<id-1>","outcome":"limited","record_ids":[],"records_processed":2,"type":"check_process"}
+{"batches":2,"content":null,"dispatches":3,"frontier_size":1,"id":"<id-1>","records_processed":2,"type":"check_process"}
 {"checks":[{"check":"bootstrap","pairs":2,"statuses":{"ready":1,"skipped":1}}],"content":null,"id":"<id-2>","pairs":2,"statuses":{"ready":1,"skipped":1},"type":"check_summary"}
 ```
 
-Every successful run returns `check_process` followed by `check_summary`, even when no records were processed. The first reports this invocation's outcome and work counts. The second counts **all current records in the same selection** after processing, including final records and work left for later. Even with `--scan`, there is no `check_scan` cell.
+Every successful run returns `check_process` followed by `check_summary`, even when no records were processed. The first reports work counts and the size of the remaining processing frontier. The second counts **all current records in the same selection** after processing, including those outside the frontier. A single `action_request` cell follows when a decision is needed. Even with `--scan`, there is no `check_scan` cell.
 
-Choose at least one bound, or use `--all` for unlimited work within the selection. To process every file even if a check has a default fileset, use `--directory @/`. Neither `--scan` nor `--stop-on` counts as a bound.
+Choose at least one bound, or use `--all` for unlimited work within the selection. To process every file even if a check has a default fileset, use `--directory @/`. `--scan` alone does not count as a bound.
 
 - `--at-most N` counts distinct record IDs. An admitted record can advance several times.
 - `--max-dispatches N` counts each record once per batch. A second transition costs another dispatch.
 - `--launch-window DURATION` limits when new batches can start. For example, `--launch-window 5m` starts the clock at the first dispatch. After five minutes Depmesh waits for active batches to finish and saves their valid results. A review that has yet to start waits for the next invocation.
 - `--frontier` admits only IDs on the initial processing frontier, including through later transitions.
+
+Automatic transitions can form cycles. Use `--max-dispatches` or `--launch-window` to bound repeated transitions. With only `--all`, `--frontier` or `--at-most`, an automatic cycle can run indefinitely.
 
 Use `--jobs N` with those bounds or `--all` to run up to N batches at once across all selected checks. The default is one. Work counts against the bounds as soon as a batch starts.
 
@@ -331,50 +333,59 @@ Choose checks with `--check` and `--relation`. By default, each check processes 
 
 With `--scan`, file paths from the processing selection help discover missing files. A directory filter supplies no paths. The scan still refreshes every pair, even if the processing selection is empty. In the [summary example](#summarize-check-records), `--scan --fileset branch_changes --match target --all` refreshes all 500 pairs. Processing and its summary cover the 20 matches.
 
-Processing always respects precedence. It treats unfinished records and exact `--stop-on` matches as unresolved. Repeat `--stop-on` to watch several statuses, including final or removed ones. A stop takes priority over all bounds.
+Processing respects precedence among selected records with an accepting processor. A declared status with no processor ends processing for that record. A removed status remains queryable but prevents processing if selected.
 
-All four outcomes succeed. Each batch is one processor invocation.
+- If you receive an action request, handle it first. It takes priority over all bounds, even if a previous invocation saved the finding.
+- If there is no request and `frontier_size` is positive, repeat processing to continue work left by a bound.
+- If `frontier_size` is zero, the selection has no more work. Check the summary to see which statuses the records reached.
 
-- `completed` means every selected record is final or none matched. A final result can still report a problem.
-- `stopped` lists the IDs matching a stopping status on the current frontier. Keeping the same stop condition can stop again immediately.
-- `limited` means a bound prevented further processing. Resume with another invocation.
-- `blocked` lists the frontier IDs that need manual action. Review their reports and use `checks mark` to record decisions.
+### Complete an Action Request
 
-For example, stop on the saved `ready` record, inspect it and resume without that stop condition. Replace `17` with the ID from `Record IDs` or the automation field `record_ids`.
+When a request reaches the frontier, Depmesh starts no more batches. It waits for active batches to finish and saves their valid results. Completion order can affect how much work starts before the pause. Depmesh then prints the first request in processing order. Other requests remain available on the next run. Presenting a request costs no dispatch.
+
+For example, the `incremental_consistency` check in the configuration skill can ask you to verify a report. Human and LLM output include commands for the allowed statuses. Automation supplies the instructions and allowed transitions in a separate record.
+
+```jsonl
+{"action_request_id":"AR-42-Q","content":"Verify the finding for @/src/app.py against @/specs/python.md.\nFix the issue and rescan, dismiss with consistent and a reason, or retry with pending.\n\nReport from the previous assessment\nMissing input validation.\n","id":"<id-3>","transitions":["consistent","pending"],"type":"action_request"}
+```
+
+For a dismissal, copy the full `action_request_id` from the request and supply a reason. Keep the same configuration and cache. The ID selects the context automatically.
 
 ```bash
-depmesh -p llm checks process --context debug --check bootstrap --all --stop-on ready
-depmesh -p llm checks query --context debug --record 17
-depmesh -p llm checks process --context debug --check bootstrap --all
+depmesh -p llm complete-action-request AR-42-Q consistent --report "The caller validates this input."
 ```
+
+Completion accepts only a status offered by the current request. It returns a `check_mark` cell with `records_changed`. Omit `--report` to preserve a report or use `--report -` to replace it from UTF-8 standard input. Choosing `pending` clears the report and takes no `--report`.
+
+The ID refers to the current request for the record. A later request on that record uses the same ID. Completion checks the stored record without scanning or starting another batch. Repeat `checks process` to resume. After fixing files, rerun with `--scan` so Depmesh retires the old record and checks the new versions.
 
 ### Pause Before Independent Review and Resume
 
-Before running these commands, follow “Assess and Review With Codex” and “Select Files for Processing” in `depmesh -p llm skill configuration`. Check that `incremental_consistency` uses the `branch_changes` fileset and the `target` policy. Without a default fileset, `--all` can send every pending pair in the check to Codex.
+Configure `incremental_consistency` as shown in “Assess and Review With Codex” in `depmesh -p llm skill configuration`. These commands select one target explicitly, replacing the default fileset. To cover all changed targets, configure `branch_changes` and the `target` policy as shown in “Select Files for Processing” before omitting the path. Without either file restriction, `--all` can send every pending pair in the check to Codex.
 
-Stop before a second session reviews suspected contradictions. In the query, replace `17` with an ID from the stop result. Repeat `--record` for additional IDs.
+For one newly queued target, limit the first invocation to one dispatch. Inspect the validator's report, then resume processing the target.
 
 ```bash
-depmesh -p llm checks process --context local --check incremental_consistency --scan --all --jobs 4 --stop-on suspected
-depmesh -p llm checks query --context local --check incremental_consistency --record 17 --status suspected
-depmesh -p llm checks process --context local --check incremental_consistency --all
+depmesh -p llm checks process --context local --check incremental_consistency --scan --max-dispatches 1 --match target @/src/app.py
+depmesh -p llm checks query --context local --check incremental_consistency --target @/src/app.py
+depmesh -p llm checks process --context local --check incremental_consistency --all --match target @/src/app.py
 ```
 
-Suppose 20 pending records share the same specification. Four batches of five can run at once. If the first batch to finish reports `suspected`, Depmesh starts no more batches. It waits for the other three and saves their valid results. If 18 records are now final and two are `suspected`, the last command reviews only those two, using their saved reports.
+A `suspected` result sends the saved report to an independent reviewer in a fresh session. A new report replaces the saved text. A null Codex report or an omitted command report preserves it unless the record returns to `pending`.
 
-Resuming without `--stop-on suspected` lets the reviewer run. Each review starts in a new session. A new report replaces the saved text. A null Codex report or an omitted command report preserves it unless the record returns to `pending`. With more work waiting, completion order can change how many batches start before the stop.
+### Resume After a Failure
 
 If either external processor cannot start, times out, exits unsuccessfully or returns an invalid response, its entire batch stays unchanged. An `assessment_failed` error means Codex could not assess the batch. Check the reason and retry in the same context. A failed review leaves the suspected result and its report available for retry.
 
 A custom Python processor runs inside Depmesh. An exception in its batch operation produces `processor_execution_failed`. An invalid batch result produces `invalid_processor_response`. Both leave the batch unchanged.
 
-On any failure, Depmesh dispatches no further batches and still saves valid results from active batches. It reports all failures in batch dispatch order, even if another batch reached a stopping status. Query the same context to inspect saved results.
+On any failure, Depmesh dispatches no further batches and still saves valid results from active batches. It reports all failures in batch dispatch order, even if another batch reached an action request. Query the same context to inspect saved results.
 
 On `stale_record`, one or both files differed from the scan when Depmesh checked the response. Depmesh skipped each reported ID, saved the other decisions and stopped. Repeat the processing command with `--scan` in the same context.
 
 ## Record a Result or Requeue Work
 
-Use `checks mark` to record a result, including one that needs further review. You can assign any status allowed by the check, independently of its automatic transitions. Supply the new status after `mark`. Use `--status` to restrict the update to records with a particular previous status.
+Use `checks mark` to record a result, including one that needs further review. You can assign any status allowed by the check, independently of its processor transitions. Supply the new status after `mark`. Use `--status` to restrict the update to records with a particular previous status.
 
 For example, suppose the checker found missing validation for record 1 above and the check allows `failed`. Preview the selection, then record the finding in the same project, cache and context.
 

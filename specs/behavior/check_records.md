@@ -17,7 +17,8 @@ Depmesh MUST compare context values as exact text, including case and surroundin
 An unused context MUST behave as an empty set of records without prior registration.
 
 All operations in this specification except [listing contexts](#managing-contexts) MUST apply only to the selected context.
-This includes discovery of previously stored pairs, invalidation across checks and cleanup of obsolete pending records.
+[Action request completion](./processing.md#action-requests) selects the context by record ID before applying the update.
+The context restriction includes discovery of previously stored pairs, invalidation across checks and cleanup of obsolete pending records.
 Only records in that context MAY contribute to the frontier, including connections through nonmatching records.
 An ID belonging to another context MUST behave like an absent ID, including during validation of late results.
 Deleting records of unconfigured checks MUST leave every other context unchanged.
@@ -55,12 +56,11 @@ The queue MUST contain exactly the visible current pending records.
 Removing a status from a check definition MUST preserve results with that status.
 
 Every status other than `pending` represents a result, including a result that needs further assessment.
-Depmesh MUST derive finality from the active check's [status definitions](./config.md#status-definitions).
-Changing final statuses, descriptions or processors MUST leave record identities, stored results and queue positions unchanged.
+Changing status declarations, descriptions or processors MUST leave record identities, stored results and queue positions unchanged.
 
 **Example:** A record marked `suspected` can carry a report and await review outside the queue.
 A scan of the same file versions reuses the result and report.
-A final `inconsistent` result can still require a repair.
+An `inconsistent` result can prompt an action request for a repair.
 
 ## Scan scope
 
@@ -239,7 +239,7 @@ A query that includes both `pending` and `skipped` still returns only `(a, b)` o
 
 A query MUST return the [selected records](#record-selection), restricted to the [frontier](#frontier) only when requested.
 Only a query of current records MAY request the frontier.
-The query filters determine which records count as unresolved for this query, independently of finality and processor availability.
+The query filters determine which records count as unresolved for this query, independently of processor availability.
 Requesting the frontier MUST NOT imply a status filter.
 The query MUST apply [ordering and the limit](#processing-order) after any frontier restriction and before [field selection](#record-contents).
 It MUST leave the records, reports and queue order unchanged.
@@ -289,12 +289,13 @@ In that case, the update MUST select exactly the records a query of current reco
 An absent, hidden or obsolete ID MUST match nothing without preventing other matches.
 The update MUST succeed with zero changes if no IDs match.
 
-Manual updates MUST remain independent of finality and [automatic transitions](./config.md#automatic-transitions).
+Manual updates through `checks mark` MUST remain independent of [processor transitions](./config.md#processor-transitions).
+[Action request completion](./processing.md#action-requests) MUST restrict the new status to the accepting processor's outputs.
 An [automatic update](./processing.md#execution-and-resumption) MUST apply each decision to its own dispatched current record, excluding [stale records](./processing.md#verifying-processor-decisions).
 Decisions in one batch MAY assign different statuses and reports.
 Each batch is a separate update.
 
-For either kind of update, each requested status MUST belong to the [configured statuses](./config.md#status-definitions) of the record's check.
+For every update, each requested status MUST belong to the [configured statuses](./config.md#status-definitions) of the record's check.
 A disallowed status MUST fail the entire update.
 When assigning a result, a supplied report MUST replace that record's report, including when the supplied text is empty.
 Omitting the report MUST preserve each record's own report, even when the status changes.

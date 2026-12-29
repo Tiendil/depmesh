@@ -39,6 +39,7 @@ _pairs = pydantic.TypeAdapter(frozenset[RelationPair])
 _current_pair = pydantic.TypeAdapter(tuple[CheckName, RecordId, RelationPair])
 _count_group = pydantic.TypeAdapter(tuple[CheckName, CheckStatus])
 _reports = pydantic.TypeAdapter(dict[RecordId, CheckReport])
+_check_context = pydantic.TypeAdapter(CheckContext)
 _context_counts = pydantic.TypeAdapter(dict[CheckContext, RecordCount])
 
 
@@ -50,6 +51,20 @@ def context_record_counts() -> Result[dict[CheckContext, RecordCount]]:
         words = get_catalog().words
         rows = db.execute("SELECT context_id, count(*) FROM check_records GROUP BY context_id")
         return Ok(_context_counts.validate_python({words.get(context_id): count for context_id, count in rows}))
+    except (sqlite3.DatabaseError, pydantic.ValidationError) as error:
+        return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
+
+
+@unwrap_to_error
+def find_record_context(record_id: RecordId) -> Result[CheckContext | None]:
+    """Resolve the context of a current record by its project-wide ID."""
+    db = get_database().unwrap()
+    try:
+        # Bind decimal text so a checked ID outside SQLite's integer range simply matches nothing.
+        row = db.execute("SELECT context_id FROM current_records WHERE record_id = ?", (str(record_id),)).fetchone()
+        if row is None:
+            return Ok(None)
+        return Ok(_check_context.validate_python(get_catalog().words.get(row[0])))
     except (sqlite3.DatabaseError, pydantic.ValidationError) as error:
         return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
 

@@ -1,3 +1,5 @@
+from collections.abc import Iterator
+
 import pytest
 from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.config.tests.fixtures import runtime_settings
@@ -7,12 +9,21 @@ from llm_tool_cli.paths import PathInput, ProjectPathId
 from pytest_mock import MockerFixture
 
 from depmesh import storage
-from depmesh.check_records import apply_decisions, query_records
-from depmesh.check_records.errors import RecordNotCurrent, StaleRecord, StatusNotAllowed
+from depmesh.check_records import apply_decisions, complete_action_request, query_records
+from depmesh.check_records.errors import (
+    ActionRequestStatusNotAllowed,
+    ActionRequestUnavailable,
+    RecordNotCurrent,
+    StaleRecord,
+    StatusNotAllowed,
+)
 from depmesh.check_records.marking import _calculate_result_changes, _resolve_mark_targets, mark_records
 from depmesh.check_records.tests.helpers import ALL_CHECKS, FULL_OUTPUT, queue
 from depmesh.checks.entities import (
     PENDING,
+    ActionRequestId,
+    CheckContext,
+    CheckDefinition,
     CheckName,
     CheckReport,
     CheckStatus,
@@ -22,7 +33,6 @@ from depmesh.checks.entities import (
     RecordId,
     RecordQueryScope,
     RecordSelection,
-    StatusDescription,
 )
 from depmesh.domain.entities import FilesetName, FileState, RelationId
 from depmesh.filesets.errors import FilesetCommandFailed, UnknownFilesetArgument
@@ -303,9 +313,12 @@ class TestMarkRecords:
         filters = RecordFilters(record_ids=frozenset(RecordId(row.id) for row in before))
         check = CheckName("coverage")
         active = workspace.get()
-        restricted = active.checks[check].replace(
-            statuses={PENDING: StatusDescription("No result."), CheckStatus("Passed"): StatusDescription("OK.")},
-            final_statuses=(CheckStatus("Passed"),),
+        restricted = CheckDefinition.model_validate(
+            {
+                "relation": active.checks[check].relation,
+                "statuses": {"pending": "No result.", "Passed": "OK."},
+                "processors": {"accept": {"kind": "constant", "input": ["pending"], "output": ["Passed"]}},
+            }
         )
         with workspace.scope(active.replace(checks={**active.checks, check: restricted})):
             result = mark_records(
@@ -462,6 +475,171 @@ class TestMarkRecords:
         )
 
         assert result.unwrap_err() == [error]
+        assert read_records() == before
+
+
+@pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
+class TestCompleteActionRequest:
+    @pytest.fixture(autouse=True)
+    def action_requests(self, workspace_scope: None) -> Iterator[None]:
+        active = workspace.get()
+        check = CheckName("review")
+        definition = CheckDefinition.model_validate(
+            {
+                "relation": active.checks[check].relation,
+                "files": "changes",
+                "statuses": {
+                    "pending": "No result.",
+                    "suspected": "Awaiting review.",
+                    "failed": "Needs a decision.",
+                    "passed": "OK.",
+                },
+                "processors": {
+                    "assess": {"kind": "constant", "input": ["pending"], "output": ["failed"]},
+                    "resolve": {
+                        "kind": "action_request",
+                        "input": ["failed"],
+                        "output": ["passed", "pending", "failed"],
+                        "text": "Assess {report}",
+                    },
+                },
+            }
+        )
+        with workspace.scope(active.replace(checks={**active.checks, check: definition})):
+            yield
+
+    @pytest.mark.parametrize(
+        ("report", "expected"), [(None, "Evidence."), (CheckReport(""), ""), (CheckReport(" New.\n"), " New.\n")]
+    )
+    def test_updates_only_the_identified_record_in_its_own_context_and_restores_the_original_context(
+        self, report: CheckReport | None, expected: str
+    ) -> None:
+        (other,) = queue(REVIEW)
+        with storage.record_context.scope(CheckContext(" Test ")):
+            _, target = queue(REVIEW)
+            seed_completed_result(target.id, "failed", "Evidence.")
+
+        changed = complete_action_request(
+            ActionRequestId.build(target.id), CheckStatus("passed"), report=report
+        ).unwrap()
+
+        assert changed == 1
+        assert storage.record_context.get() == "test"
+        stored = read_records()
+        assert other in stored
+        assert {row.id: (row.status, row.report) for row in stored} == {
+            other.id: ("pending", None),
+            target.id: ("passed", expected),
+        }
+
+    def test_requeues_after_existing_work_and_clears_the_report_without_starting_processing(self) -> None:
+        record, pending = queue(REVIEW, DOCUMENTATION)
+        seed_completed_result(record.id, "failed", "Withdraw.")
+        request_id = ActionRequestId.build(record.id)
+
+        assert complete_action_request(request_id, PENDING, report=None).unwrap() == 1
+
+        queued = query_records(
+            **ALL_CHECKS, filters=RecordFilters(), scope=RecordQueryScope.current, **FULL_OUTPUT
+        ).unwrap()
+        assert [(row.record_id, row.status, row.report) for row in queued] == [
+            (pending.id, PENDING, None),
+            (record.id, PENDING, None),
+        ]
+
+    def test_accepts_a_pending_request_outside_the_frontier_without_a_processing_invocation(self) -> None:
+        predecessor, record = queue(("documentation", "@/rules", "@/src/a.py"), DOCUMENTATION)
+
+        count = complete_action_request(
+            ActionRequestId.build(record.id), CheckStatus("failed"), report=CheckReport("Findings.")
+        ).unwrap()
+
+        assert count == 1
+        stored = {row.id: row for row in read_records()}
+        assert stored[predecessor.id] == predecessor
+        updated = stored[record.id]
+        assert (updated.status, updated.report, updated.queued_at) == ("failed", "Findings.", None)
+
+    def test_checks_mark_can_override_a_processor_and_invalidates_the_request(self) -> None:
+        (record,) = queue(REVIEW)
+        seed_completed_result(record.id, "failed", "Retained.")
+        request_id = ActionRequestId.build(record.id)
+        filters = RecordFilters(record_ids=frozenset({RecordId(record.id)}))
+
+        assert (
+            mark_records(
+                CheckStatus("suspected"), report=None, if_current=False, **ALL_CHECKS, filters=filters
+            ).unwrap()
+            == 1
+        )
+        before = read_records()
+        assert [(row.id, row.status, row.report) for row in before] == [(record.id, "suspected", "Retained.")]
+
+        result = complete_action_request(request_id, CheckStatus("passed"), report=None)
+
+        assert result.unwrap_err() == [ActionRequestUnavailable(action_request_id=request_id)]
+        assert read_records() == before
+
+    def test_self_transition_without_a_new_report_keeps_the_request_and_its_age(self) -> None:
+        (record,) = queue(REVIEW)
+        seed_completed_result(record.id, "failed", "Retained.")
+        before = read_records()
+
+        count = complete_action_request(ActionRequestId.build(record.id), CheckStatus("failed"), report=None).unwrap()
+
+        assert count == 0
+        assert read_records() == before
+
+    @pytest.mark.parametrize("status", ["suspected", "Passed", "unknown", " passed "])
+    def test_rejects_status_outside_the_allowed_outputs_even_if_the_check_declares_it(self, status: str) -> None:
+        (record,) = queue(REVIEW)
+        seed_completed_result(record.id, "failed", "Retain.")
+        before = read_records()
+
+        result = complete_action_request(
+            ActionRequestId.build(record.id), CheckStatus(status), report=CheckReport("Replace.")
+        )
+
+        assert result.unwrap_err() == [
+            ActionRequestStatusNotAllowed(
+                action_request_id=ActionRequestId.build(record.id), status=CheckStatus(status)
+            )
+        ]
+        assert read_records() == before
+
+    @pytest.mark.parametrize(
+        "case", ["missing", "hidden", "obsolete", "obsolete_pending", "automatic", "passed", "removed"]
+    )
+    def test_rejects_unavailable_requests_without_changing_records(self, case: str) -> None:
+        check = {"hidden": HIDDEN, "obsolete_pending": DOCUMENTATION}.get(case, REVIEW)
+        (record,) = queue(check)
+        if case in {"obsolete", "passed", "removed"}:
+            seed_completed_result(record.id, "failed" if case == "obsolete" else case, "Retained.")
+        if case in {"obsolete", "obsolete_pending"}:
+            deactivate_records(record.id)
+        request_id = ActionRequestId.build(record.id + 1 if case == "missing" else record.id)
+        before = read_records()
+
+        result = complete_action_request(request_id, CheckStatus("passed"), report=None)
+
+        assert result.unwrap_err() == [ActionRequestUnavailable(action_request_id=request_id)]
+        assert read_records() == before
+
+    @pytest.mark.parametrize(
+        "operation", ["find_record_context", "record_details", "record_reports", "update_results"]
+    )
+    def test_propagates_storage_failure_without_changing_the_request(
+        self, operation: str, mocker: MockerFixture
+    ) -> None:
+        (record,) = queue(REVIEW)
+        seed_completed_result(record.id, "failed", "Retained.")
+        before = read_records()
+        failure = CheckDatabaseError(path=database_path(), reason="storage unavailable")
+        mocker.patch.object(storage, operation, return_value=Err([failure]))
+
+        result = complete_action_request(ActionRequestId.build(record.id), CheckStatus("passed"), report=None)
+
+        assert result.unwrap_err() == [failure]
         assert read_records() == before
 
 

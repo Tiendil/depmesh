@@ -8,6 +8,7 @@ import typer
 from llm_tool_cli.core.entities import Identifier
 
 from depmesh.checks.entities import (
+    ActionRequestId,
     CheckName,
     PairSelectionPolicy,
     PositiveDuration,
@@ -21,6 +22,15 @@ _DURATION_HINT = "Use a positive duration such as 1d12h or 2w. The suffix m mean
 
 def _parse_artifact(value: str) -> ArtifactId:
     return ArtifactId(value)
+
+
+def _parse_action_request_id(value: str) -> ActionRequestId:
+    try:
+        return ActionRequestId(value)
+    except ValueError as error:
+        raise typer.BadParameter(
+            "Copy the full action request ID from checks process, including its suffix."
+        ) from error
 
 
 def _parse_status(value: str) -> str:
@@ -164,9 +174,14 @@ MatchOption = Annotated[
     ),
 ]
 
+ActionRequestIdArgument = Annotated[
+    ActionRequestId,
+    typer.Argument(metavar="ID", parser=_parse_action_request_id, help="Checked request ID from checks process."),
+]
+
 StatusArgument = Annotated[
     str,
-    typer.Argument(metavar="STATUS", parser=_parse_status),
+    typer.Argument(metavar="STATUS", callback=_parse_status, help="New status for the record."),
 ]
 
 ReportOption = Annotated[
@@ -175,7 +190,7 @@ ReportOption = Annotated[
         "--report",
         metavar="TEXT",
         help=(
-            "Supply text or use - for UTF-8 stdin unless --files-from - reads it. "
+            "Supply text or use - for UTF-8 stdin. "
             "Omit to keep existing reports when recording a result. "
             "Marking pending clears reports and disallows this option."
         ),
@@ -308,19 +323,7 @@ ProcessFrontierOption = Annotated[
 
 ProcessAllOption = Annotated[
     bool,
-    typer.Option(
-        "--all", help="Allow unlimited work within the selection. Filters and stopping statuses still apply."
-    ),
-]
-
-StopOnOption = Annotated[
-    list[str] | None,
-    typer.Option(
-        "--stop-on",
-        metavar="STATUS",
-        parser=_parse_status,
-        help="Stop when an exact status reaches the frontier, even if final. Repeat for alternatives.",
-    ),
+    typer.Option("--all", help="Allow unlimited work within the selection. Action requests still pause processing."),
 ]
 
 FieldsOption = Annotated[

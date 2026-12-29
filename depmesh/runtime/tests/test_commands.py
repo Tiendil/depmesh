@@ -17,9 +17,11 @@ from pytest_mock import MockerFixture
 
 from depmesh.check_records import mark_records, scan
 from depmesh.check_records.entities import FileCount, ScanResult
+from depmesh.check_records.errors import ActionRequestStatusNotAllowed
 from depmesh.check_records.tests.helpers import queue, resolve_checks
 from depmesh.checks.entities import (
     PENDING,
+    ActionRequestId,
     CheckName,
     CheckReport,
     CheckStatus,
@@ -43,9 +45,10 @@ from depmesh.filesets import (
     fileset_cache,
 )
 from depmesh.filesets.errors import FilesetCommandFailed, UnknownFilesetArgument
-from depmesh.processing.entities import JobCount, ProcessingLimits, ProcessingOutcome
+from depmesh.processing.entities import JobCount, ProcessingLimits
 from depmesh.processing.tests.helpers import processors
 from depmesh.protocol.cells import (
+    ActionRequestCell,
     CheckProcessCell,
     CheckRecordsCell,
     CheckScanCell,
@@ -259,8 +262,8 @@ class TestScanChecks:
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestProcessChecks:
-    def test_submits_the_process_result_then_the_summary_for_the_same_checks_relations_and_files(
-        self, collected_output: CollectingEmitter
+    def test_submits_counts_then_the_summary_and_request_for_the_same_selection(
+        self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:
         before = queue(
             ("review", "@/a", "@/doc"),
@@ -278,15 +281,20 @@ class TestProcessChecks:
             scan=False,
             check_names=[CheckName("review"), CheckName("coverage")],
             relation_filters=[RelationId("docs")],
-            stop_on={PENDING},
         ).unwrap()
 
-        cell, summary = collected_output.cells
+        cell, summary, request = collected_output.cells
         assert isinstance(cell, CheckProcessCell)
-        assert cell.result.outcome == ProcessingOutcome.stopped
-        assert cell.result.record_ids == (before[0].id,)
+        assert cell.result.frontier_size == 1
+        assert (cell.result.records_processed, cell.result.dispatches, cell.result.batches) == (0, 0, 0)
         assert isinstance(summary, CheckSummaryCell)
         assert summary.statuses_by_check == {"review": {PENDING: 1}}
+        assert isinstance(request, ActionRequestCell)
+        assert request.request.action_request_id == ActionRequestId.build(RecordId(before[0].id))
+        assert request.request.text == "Check @/a against @/doc."
+        assert request.request.transitions == ("passed", "failed")
+        assert request.config_path == Path(project) / "depmesh.toml"
+        assert request.cache_dir == runtime_config.get().cache_dir
         assert read_records() == before
 
     def test_scan_discovers_all_pairs_and_only_processes_and_counts_the_configured_files(
@@ -307,7 +315,6 @@ class TestProcessChecks:
             scan=True,
             check_names=[check],
             relation_filters=(),
-            stop_on=frozenset(),
         ).unwrap()
 
         rows = read_records()
@@ -316,12 +323,13 @@ class TestProcessChecks:
             (check, "@/src/a.py", "@/tests/shared.py"),
             (check, "@/src/missing.py", "@/tests/shared.py"),
         ]
-        cell, summary = collected_output.cells
+        cell, summary, request = collected_output.cells
         assert isinstance(cell, CheckProcessCell)
-        assert cell.result.outcome == ProcessingOutcome.blocked
-        assert cell.result.record_ids == (rows[2].id,)
+        assert cell.result.frontier_size == 1
         assert isinstance(summary, CheckSummaryCell)
         assert summary.statuses_by_check == {check: {PENDING: 1}}
+        assert isinstance(request, ActionRequestCell)
+        assert request.request.action_request_id == ActionRequestId.build(RecordId(rows[2].id))
 
     def test_summary_includes_completed_and_pending_matches_beyond_the_initial_frontier(
         self, collected_output: CollectingEmitter
@@ -344,12 +352,12 @@ class TestProcessChecks:
                 scan=False,
                 check_names=[CheckName("documentation")],
                 relation_filters=(),
-                stop_on=frozenset(),
             ).unwrap()
 
         cell, summary = collected_output.cells
         assert isinstance(cell, CheckProcessCell)
-        assert cell.result.outcome == ProcessingOutcome.limited
+        assert cell.result.frontier_size == 1
+        assert cell.result.action_request is None
         assert cell.result.records_processed == 1
         assert isinstance(summary, CheckSummaryCell)
         assert list(summary.statuses_by_check[CheckName("documentation")].items()) == [(PENDING, 1), ("passed", 1)]
@@ -369,7 +377,6 @@ class TestProcessChecks:
             scan=True,
             check_names=[CheckName("review")],
             relation_filters=(),
-            stop_on=frozenset(),
         )
 
         assert result.unwrap_err() == [UnknownFilesetArgument(fileset=missing)]
@@ -391,7 +398,6 @@ class TestProcessChecks:
                 scan=True,
                 check_names=[CheckName("documentation")],
                 relation_filters=(),
-                stop_on=frozenset(),
             )
 
         assert result.is_err(InvalidProjectPath)
@@ -399,9 +405,10 @@ class TestProcessChecks:
         assert read_records() == before
 
     @pytest.mark.parametrize("operation", ["process", "summarize_records"])
-    def test_processing_or_summary_failure_suppresses_both_cells(
+    def test_processing_or_summary_failure_suppresses_all_cells(
         self, operation: str, project: PathInput, collected_output: CollectingEmitter, mocker: MockerFixture
     ) -> None:
+        queue(("documentation", "@/a", "@/doc"))
         failure = CheckDatabaseError(path=project / "db.sqlite3", reason="unreadable")
         mocker.patch.object(commands, operation, return_value=Err([failure]))
 
@@ -413,11 +420,38 @@ class TestProcessChecks:
             scan=False,
             check_names=[CheckName("documentation")],
             relation_filters=(),
-            stop_on=frozenset(),
         )
 
         assert result.unwrap_err() == [failure]
         assert not collected_output.cells
+
+
+@pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
+class TestCompleteActionRequest:
+    def test_applies_the_status_and_report_and_emits_the_committed_count(
+        self, collected_output: CollectingEmitter
+    ) -> None:
+        selected, other = queue(("review", "@/a", "@/doc"), ("review", "@/b", "@/doc"))
+        request_id = ActionRequestId.build(RecordId(selected.id))
+
+        commands.complete_action_request(request_id, CheckStatus("failed"), report=CheckReport("details")).unwrap()
+
+        (cell,) = collected_output.cells
+        assert cell.model_dump()["meta"] == {"type": "check_mark", "records_changed": 1}
+        assert {row.id: (row.status, row.report) for row in read_records()} == {
+            selected.id: ("failed", "details"),
+            other.id: (PENDING, None),
+        }
+
+    def test_rejected_status_suppresses_the_acknowledgement(self, collected_output: CollectingEmitter) -> None:
+        before = queue(("review", "@/a", "@/doc"))
+        request_id = ActionRequestId.build(RecordId(before[0].id))
+
+        result = commands.complete_action_request(request_id, PENDING, report=None)
+
+        assert result.unwrap_err() == [ActionRequestStatusNotAllowed(action_request_id=request_id, status=PENDING)]
+        assert collected_output.cells == []
+        assert read_records() == before
 
 
 @pytest.mark.usefixtures("workspace_scope")

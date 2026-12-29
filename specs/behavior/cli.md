@@ -48,6 +48,7 @@ Each command MUST have a single accepted name.
 - `checks query --context TEXT [OPTIONS] [ARTIFACT]...` — Read current or obsolete records of configured checks across scans.
 - `checks mark STATUS --context TEXT [OPTIONS] [ARTIFACT]...` — Record a result or return selected records to the queue.
 - `checks delete --context TEXT [OPTIONS] [ARTIFACT]...` — Remove selected records or all records of unconfigured checks.
+- `complete-action-request ID STATUS [--report TEXT]` — Apply an allowed status to the record identified by the request.
 - `context list` — List stored check contexts and their record counts.
 - `context delete TEXT` — Remove all records in one check context.
 - `cache clean [--global | --all]` — Clear the current project's cache by default.
@@ -388,9 +389,6 @@ The command MUST omit the `check_scan` cell.
 Without `--scan`, the command MUST use stored records without a scan.
 `--scan` MUST NOT count as a work bound.
 It MUST reject other record filters and query options except for the processing bound `--frontier`.
-The command MUST accept repeatable `--stop-on STATUS` options and match any supplied nonempty status by exact text, including final or removed statuses.
-A stopping status alone MUST NOT count as a work bound.
-
 The command MUST accept `--jobs N` to run up to N batches concurrently across the selection.
 It MUST default to one and reject nonpositive or noninteger values as argument errors before reading standard input, evaluating filesets or accessing records.
 `--jobs` MUST work with any valid choice of bounds, including `--all`.
@@ -407,23 +405,30 @@ The caller MUST supply one or more of the following [work bounds](./processing.m
 `--launch-window` MUST accept positive durations using the [retention duration rules](./config.md#obsolete-pending-retention).
 
 `--all` MUST allow unbounded work within the requested selection.
-It MUST preserve stopping statuses.
+It MUST still pause for an action request.
 The command MUST reject missing, conflicting or invalid bounds as argument errors before reading standard input, evaluating filesets or accessing records.
 
 On success every protocol MUST emit one `check_process` cell followed by one [`check_summary` cell](#summarize-check-records), even when no work ran.
-The summary MUST count all current records in the processing selection after processing ends, regardless of work bounds and stopping statuses.
-Human and LLM output MUST show the outcome, work counts and any returned record IDs in a Markdown cell.
+The summary MUST count all current records in the processing selection after processing ends, regardless of work bounds.
+Human and LLM output MUST show the work counts and frontier size in a Markdown cell.
 Automation output MUST include the generated `id`, null `content` and the following fields.
 
-- `outcome` — the [processing outcome](./processing.md#scheduling).
 - `records_processed` — number of distinct record IDs processed.
-- `dispatches` — number of records supplied to processors across all batches.
-- `batches` — number of processor invocations.
-- `record_ids` — array of numeric IDs for stopping matches or manual blockers, empty for other outcomes.
+- `dispatches` — number of records supplied to automatic processors across all batches.
+- `batches` — number of automatic processor invocations.
+- `frontier_size` — number of records on the processing frontier after active batches finish.
+
+If an [action request](./processing.md#action-requests) is ready, Depmesh MUST emit one `action_request` cell after the summary.
+All protocols MUST include `action_request_id` and the rendered instructions.
+Human and LLM output MUST show one completion command per allowed status in declaration order, preserving the selected configuration and cache.
+Automation MUST carry the instructions in `content` and the ordered list of status names in `transitions`.
+Without a request, a positive `frontier_size` means a bound prevented further processing.
+A zero size means the selection has no remaining work.
 
 ```jsonl
-{"batches":2,"content":null,"dispatches":3,"id":"<id-1>","outcome":"limited","record_ids":[],"records_processed":2,"type":"check_process"}
-{"checks":[{"check":"review","pairs":3,"statuses":{"approved":2,"pending":1}}],"content":null,"id":"<id-2>","pairs":3,"statuses":{"approved":2,"pending":1},"type":"check_summary"}
+{"batches":2,"content":null,"dispatches":3,"frontier_size":1,"id":"<id-1>","records_processed":2,"type":"check_process"}
+{"checks":[{"check":"review","pairs":2,"statuses":{"approved":1,"inconsistent":1}}],"content":null,"id":"<id-2>","pairs":2,"statuses":{"approved":1,"inconsistent":1},"type":"check_summary"}
+{"action_request_id":"AR-42-Q","content":"Review @/app.py against @/rules.md.","id":"<id-3>","transitions":["approved","pending"],"type":"action_request"}
 ```
 
 The [command and Codex exchanges](./processing.md#external-processors) MUST remain separate from CLI input and output, including when `--files-from -` supplies the selection.
@@ -441,7 +446,7 @@ For [stale decisions](./processing.md#verifying-processor-decisions), the comman
 The diagnostic MUST explain that decisions for matching records were saved and advise rescanning in the same context.
 The command MUST wait for active batches to finish before reporting a stop or failure.
 It MUST report all batch failures in [dispatch order](./processing.md#execution-and-resumption).
-Processing failures MUST suppress both ordinary cells even when another batch reached a stopping status.
+Processing failures MUST suppress all ordinary cells even when another batch reached an action request.
 
 ### Summarize check records
 
@@ -465,7 +470,7 @@ When no checks participate, the summary MUST contain no check entries, zero pair
 
 `checks query` MUST return [matching records](./check_records.md#record-queries) for the supplied [filters](#check-record-filters).
 For queries, `--frontier` MUST restrict matches to the [frontier](./check_records.md#frontier) before ordering and limiting them.
-It MUST apply the caller's filters independently of final statuses and processor inputs.
+It MUST apply the caller's filters independently of processor inputs.
 The command MUST reject `--frontier` with `--outdated` as an argument error.
 Without `--frontier`, precedence MUST NOT restrict the results.
 The check's declared relation ID MUST determine precedence within the check regardless of which ID the caller uses to filter records.
@@ -590,6 +595,17 @@ Its `records_removed` field MUST count the records deleted, including zero when 
 {"content":null,"id":"<id-1>","records_removed":1,"type":"check_delete"}
 ```
 
+## Complete an action request
+
+`complete-action-request ID STATUS` MUST [complete the current request](./processing.md#action-requests) for the checked ID in the selected project and cache.
+It MUST accept no `--context` or record filters.
+Invalid IDs, unavailable requests and disallowed statuses MUST be argument errors.
+The optional `--report TEXT` and `--report -` MUST follow the [mark command](#mark-check-records) rules, including rejection of reports for `pending`.
+On success, the command MUST emit a `check_mark` acknowledgement with the number of records changed.
+
+**Example:** `depmesh complete-action-request AR-42-Q approved` preserves an existing report.
+If the record now has no processor, repeating the command fails.
+
 ## Context Command
 
 Both commands MUST use [project discovery](./config.md#configuration-file-discovery) and the [selected cache](#--cache-dir-directory) for [context management](./check_records.md#managing-contexts).
@@ -645,7 +661,7 @@ The generated TOML MUST contain the following.
 
 - The [required configuration version](./config.md#toml-structure).
 - A single relation declaration with canonical ID `governs` and reverse ID `governed_by`.
-- Commented examples of filesets, rules, and a [check definition](./config.md#check-definitions) with explicit statuses and final statuses.
+- Commented examples of filesets, rules, and a [check definition](./config.md#check-definitions) with explicit statuses and an action request processor.
 
 Success MUST emit the shared creation acknowledgement with the created configuration path to stdout under the selected protocol.
 The command MUST accept no positional arguments or command-specific options.
@@ -660,7 +676,7 @@ The command MUST report the installed version of distribution `depmesh` under th
 
 Commands MUST follow the Command error handling and Exit statuses contracts in `specs/behavior/cli.md` in `llm-tool-cli`.
 Configuration diagnostics MUST propagate unchanged.
-For invalid [processor definitions](./config.md#processor-definitions) or [automatic transitions](./config.md#automatic-transitions), the command MUST report the configuration failure before evaluating filesets or accessing records.
+For invalid [processor definitions](./config.md#processor-definitions) or [processor transitions](./config.md#processor-transitions), the command MUST report the configuration failure before evaluating filesets or accessing records.
 After schema validation, each distinct kind of declaration error MUST have its own code.
 The CLI MUST emit one error cell per reported declaration error in validation order, preserving its context, scope and corrective guidance.
 Protocol-option parsing MUST retain the distinct diagnostics and fallback protocol required by the shared contract.

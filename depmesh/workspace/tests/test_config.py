@@ -11,6 +11,8 @@ from llm_tool_cli.core.errors import EnvironmentError
 
 from depmesh.checks import errors as check_errors
 from depmesh.checks.entities import (
+    PENDING,
+    ActionRequestConfig,
     CheckDescription,
     CheckName,
     CheckStatus,
@@ -292,14 +294,20 @@ reverse_id = "governed_by"
 [checks.incremental]
 relation = "governs"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
-final_statuses = ["passed", "failed"]
+processors.review.kind = "action_request"
+processors.review.input = ["pending"]
+processors.review.output = ["passed", "failed"]
+processors.review.text = "Check {source} against {target}."
 files = "changed"
 policy = "target"
 
 [checks.strict]
 relation = "governed_by"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
-final_statuses = ["passed", "failed"]
+processors.review.kind = "action_request"
+processors.review.input = ["pending"]
+processors.review.output = ["passed", "failed"]
+processors.review.text = "Check {source} against {target}."
 policy = "both"
 
 [filesets.changed]
@@ -326,18 +334,27 @@ command = ["./missing"]
 [checks.Review_docs2]
 relation = "Docs_links"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
-final_statuses = ["passed", "failed"]
+processors.review.kind = "action_request"
+processors.review.input = ["pending"]
+processors.review.output = ["passed", "failed"]
+processors.review.text = "Check {source} against {target}."
 description = "Check changed lines."
 
 [checks.strict]
 relation = "Docs_links"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
-final_statuses = ["passed", "failed"]
+processors.review.kind = "action_request"
+processors.review.input = ["pending"]
+processors.review.output = ["passed", "failed"]
+processors.review.text = "Check {source} against {target}."
 
 [checks.review_docs2]
 relation = "docs_links"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
-final_statuses = ["passed", "failed"]
+processors.review.kind = "action_request"
+processors.review.input = ["pending"]
+processors.review.output = ["passed", "failed"]
+processors.review.text = "Check {source} against {target}."
 
 [relations.docs_links]
 reverse_id = "Docs_links"
@@ -366,12 +383,18 @@ reverse_id = "governed_by"
 [checks.incremental]
 relation = "governed_by"
 statuses = { inconsistent = "Conflict.", pending = "No result.", consistent = "No conflict." }
-final_statuses = ["inconsistent", "consistent"]
+processors.review.kind = "action_request"
+processors.review.input = ["pending"]
+processors.review.output = ["inconsistent", "consistent"]
+processors.review.text = "Check {source} against {target}."
 
 [checks.strict]
 relation = "governed_by"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
-final_statuses = ["passed", "failed"]
+processors.review.kind = "action_request"
+processors.review.input = ["pending"]
+processors.review.output = ["passed", "failed"]
+processors.review.text = "Check {source} against {target}."
 """,
             encoding="utf-8",
         )
@@ -392,7 +415,6 @@ reverse_id = "governed_by"
 
 [checks.review]
 relation = "governs"
-final_statuses = ["consistent", "inconsistent"]
 
 [checks.review.statuses]
 inconsistent = "Confirmed conflict."
@@ -413,6 +435,12 @@ kind = "codex_cli"
 prompt = "Verify the evidence."
 input = ["suspected"]
 output = ["consistent", "inconsistent"]
+
+[checks.review.processors.resolve]
+kind = "action_request"
+text = "Review {report} against {target}."
+input = ["inconsistent"]
+output = ["pending", "consistent"]
 """,
             encoding="utf-8",
         )
@@ -423,8 +451,8 @@ output = ["consistent", "inconsistent"]
 
         assert check.processor_for(CheckStatus("pending")) == check.processors[ProcessorName("validate")]
         assert check.processor_for(CheckStatus("suspected")) == check.processors[ProcessorName("review")]
-        assert not check.is_final(CheckStatus("suspected"))
-        assert check.is_final(CheckStatus("inconsistent"))
+        assert check.processor_for(CheckStatus("inconsistent")) == check.processors[ProcessorName("resolve")]
+        assert check.processor_for(CheckStatus("consistent")) is None
 
     @pytest.mark.usefixtures("project_settings")
     @pytest.mark.parametrize(
@@ -525,18 +553,27 @@ reverse_id = "tested_by"
 [checks.coverage]
 relation = "tested_by"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
-final_statuses = ["passed", "failed"]
+processors.review.kind = "action_request"
+processors.review.input = ["pending"]
+processors.review.output = ["passed", "failed"]
+processors.review.text = "Check {source} against {target}."
 prerequisites = ["Review_docs2", "review_docs2"]
 
 [checks.review_docs2]
 relation = "governs"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
-final_statuses = ["passed", "failed"]
+processors.review.kind = "action_request"
+processors.review.input = ["pending"]
+processors.review.output = ["passed", "failed"]
+processors.review.text = "Check {source} against {target}."
 
 [checks.Review_docs2]
 relation = "governed_by"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
-final_statuses = ["passed", "failed"]
+processors.review.kind = "action_request"
+processors.review.input = ["pending"]
+processors.review.output = ["passed", "failed"]
+processors.review.text = "Check {source} against {target}."
 """,
             encoding="utf-8",
         )
@@ -577,7 +614,11 @@ class TestBaseConfigFixture:
 
         (relation,) = compiled_workspace.relations
         assert relation.id == "governs"
-        assert compiled_workspace.checks[CheckName("conformance")].relation == relation.reverse_id
+        check = compiled_workspace.checks[CheckName("conformance")]
+        assert check.relation == relation.reverse_id
+        processor = check.processor_for(PENDING)
+        assert isinstance(processor, ActionRequestConfig)
+        assert processor.output == ("passed", "failed")
         assert relation.rules == (
             Rule(
                 expression=RuleExpressionText("readme_spec => readme"),

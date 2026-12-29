@@ -1,14 +1,14 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from datetime import timedelta
 from enum import StrEnum
-from graphlib import CycleError, TopologicalSorter
-from typing import Annotated, NewType, Self, assert_never
+from typing import Annotated, Literal, NewType, Self, assert_never
 
 import durationpy
 import pydantic
-from llm_tool_cli.core.entities import BaseEntity, Identifier
+from llm_tool_cli.core.entities import BaseEntity, CheckedId, Identifier
 from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.checks.processors import parse_processor
@@ -95,6 +95,11 @@ type RecordFileSelection = CheckFileSelection | DirectorySelection
 
 class CheckName(Identifier):
     __slots__ = ()
+
+
+class ActionRequestId(CheckedId):
+    __slots__ = ()
+    prefix = "AR"
 
 
 RecordId = NewType("RecordId", int)
@@ -281,7 +286,35 @@ class ProcessorConfig(BaseEntity):
     max_batch_size: BatchSize | None = None
 
 
-ProcessorDefinition = Annotated[pydantic.SerializeAsAny[ProcessorConfig], pydantic.BeforeValidator(parse_processor)]
+class ActionRequestConfig(BaseEntity):
+    """Ask the caller to choose an output for one record."""
+
+    kind: Literal["action_request"]
+    input: StatusList
+    output: StatusList
+    text: pydantic.StrictStr
+
+    @pydantic.field_validator("text")
+    @classmethod
+    def validate_text(cls, text: str) -> str:
+        if not text.strip():
+            raise ValueError("action request text must contain non-whitespace characters")
+        # Accept only named fields and escaped braces. Python's full format syntax allows attribute access.
+        for token in re.finditer(r"{{|}}|{(\w+)}|[{}]", text):
+            if token[0] not in ("{{", "}}") and token[1] not in RecordDetails.model_fields:
+                raise ValueError(f"invalid action request placeholder at offset {token.start()}")
+        return text
+
+    def render(self, record: RecordDetails) -> str:
+        """Insert record values once, including any literal braces in a report."""
+        values = record.model_dump()
+        values["report"] = record.report or ""
+        return self.text.format_map(values)
+
+
+ProcessorDefinition = Annotated[
+    ActionRequestConfig | pydantic.SerializeAsAny[ProcessorConfig], pydantic.BeforeValidator(parse_processor)
+]
 
 
 class CheckDefinition(BaseEntity):
@@ -290,8 +323,7 @@ class CheckDefinition(BaseEntity):
     relation: RelationId
     description: CheckDescription | None = None
     statuses: Mapping[CheckStatus, StatusDescription]
-    final_statuses: StatusList
-    processors: Mapping[ProcessorName, ProcessorDefinition] = pydantic.Field(default_factory=dict)
+    processors: Mapping[ProcessorName, ProcessorDefinition]
     prerequisites: Annotated[
         tuple[CheckName, ...], pydantic.BeforeValidator(_validate_array), pydantic.AfterValidator(_validate_unique)
     ] = ()
@@ -308,50 +340,21 @@ class CheckDefinition(BaseEntity):
         return statuses
 
     @pydantic.model_validator(mode="after")
-    def validate_final_statuses(self) -> Self:
-        for status in self.final_statuses:
-            if status == PENDING:
-                raise ValueError(f"{PENDING!r} cannot be a final status")
-            if status not in self.statuses:
-                raise ValueError(f"unknown status {status!r} in final_statuses")
-        return self
-
-    @pydantic.model_validator(mode="after")
     def validate_processor_statuses(self) -> Self:
+        owners: dict[CheckStatus, ProcessorName] = {}
         for name, processor in self.processors.items():
             for status in processor.input:
                 if status not in self.statuses:
                     raise ValueError(f"processor {name!r} has unknown input status {status!r}")
-                if self.is_final(status):
-                    raise ValueError(f"processor {name!r} cannot accept final status {status!r}")
-            for status in processor.output:
-                if status not in self.statuses:
-                    raise ValueError(f"processor {name!r} has unknown output status {status!r}")
-        return self
-
-    @pydantic.model_validator(mode="after")
-    def validate_transitions(self) -> Self:
-        owners: dict[CheckStatus, ProcessorName] = {}
-        transitions: TopologicalSorter[CheckStatus] = TopologicalSorter()
-        for name, processor in self.processors.items():
-            for status in processor.input:
                 if status in owners:
                     raise ValueError(f"processors {owners[status]!r} and {name!r} both accept status {status!r}")
                 owners[status] = name
             for status in processor.output:
-                transitions.add(status, *processor.input)
-
-        try:
-            transitions.prepare()
-        except CycleError as error:
-            cycle = error.args[1]
-            path = " ".join(f"{status!r} --{owners[status]}-->" for status in cycle[:-1])
-            raise ValueError(f"automatic transition cycle {path} {cycle[-1]!r}") from error
+                if status not in self.statuses:
+                    raise ValueError(f"processor {name!r} has unknown output status {status!r}")
+        if PENDING not in owners:
+            raise ValueError(f"a processor must accept status {PENDING!r}")
         return self
-
-    def is_final(self, status: CheckStatus) -> bool:
-        """Return whether this definition considers the assessment complete."""
-        return status in self.final_statuses
 
     def processor_for(self, status: CheckStatus) -> ProcessorDefinition | None:
         """Return the sole processor accepting this status, if any."""
