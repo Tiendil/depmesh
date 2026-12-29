@@ -20,18 +20,17 @@ from depmesh.check_records import (
     list_contexts,
     mark_records,
     query_records,
-    scan,
-    summarize_records,
+    resolve_record_selection,
 )
+from depmesh.check_records import scan as scan_records
+from depmesh.check_records import summarize_records
 from depmesh.checks.entities import (
-    CheckFileSelection,
     CheckName,
     CheckReport,
     CheckStatus,
-    DirectorySelection,
-    ModeName,
     PairSelectionPolicy,
     RecordCutoff,
+    RecordDirectory,
     RecordField,
     RecordFilters,
     RecordId,
@@ -91,13 +90,15 @@ def dependencies(
 
 @unwrap_to_error
 def scan_checks(
-    mode: ModeName,
     *,
     check_names: Sequence[CheckName],
     relation_filters: Sequence[RelationId],
 ) -> Result[None]:
     """Present the committed scan statistics in configured status order."""
-    result = scan(mode, check_names=check_names, relation_filters=relation_filters).unwrap()
+    selection = resolve_record_selection(
+        selection=RecordSelection(files=None, policy=None), check_names=check_names, relation_filters=relation_filters
+    ).unwrap()
+    result = scan_records(selection=selection).unwrap()
     summary = CheckScanCell(
         statuses_by_check=_ordered_status_counts(result.statuses_by_check),
         files_examined=result.files_examined,
@@ -110,16 +111,25 @@ def scan_checks(
 @unwrap_to_error
 def process_checks(
     *,
+    scan: bool,
     limits: ProcessingLimits,
     selection: RecordSelection | None,
     check_names: Sequence[CheckName],
     relation_filters: Sequence[RelationId],
     stop_on: Set[CheckStatus],
 ) -> Result[None]:
-    result = process(
-        limits=limits, selection=selection, check_names=check_names, relation_filters=relation_filters, stop_on=stop_on
+    resolved = resolve_record_selection(
+        selection=selection or RecordSelection(files=None, policy=None),
+        check_names=check_names,
+        relation_filters=relation_filters,
     ).unwrap()
-    return output.get().emit([CheckProcessCell(result=result)])
+    if scan:
+        scan_records(selection=resolved).unwrap()
+    result = process(limits=limits, selection=resolved, stop_on=stop_on).unwrap()
+    counts = summarize_records(selection=resolved, filters=RecordFilters()).unwrap()
+    return output.get().emit(
+        [CheckProcessCell(result=result), CheckSummaryCell(statuses_by_check=_ordered_status_counts(counts))]
+    )
 
 
 @unwrap_to_error
@@ -146,9 +156,10 @@ def summarize_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint
         record_ids=record_ids,
         older_than=older_than,
     ).unwrap()
-    counts = summarize_records(
-        selection=selection, check_names=check_names, relation_filters=relation_filters, filters=filters
+    resolved = resolve_record_selection(
+        selection=selection, check_names=check_names, relation_filters=relation_filters
     ).unwrap()
+    counts = summarize_records(selection=resolved, filters=filters).unwrap()
     return output.get().emit([CheckSummaryCell(statuses_by_check=_ordered_status_counts(counts))])
 
 
@@ -302,22 +313,22 @@ def delete_check_context() -> Result[None]:
 
 @unwrap_to_error
 def normalize_record_artifacts(
-    artifacts: Sequence[ArtifactId], *, policy: PairSelectionPolicy, cwd: PathInput
-) -> Result[CheckFileSelection]:
+    artifacts: Sequence[ArtifactId], *, policy: PairSelectionPolicy | None, cwd: PathInput
+) -> Result[RecordSelection]:
     """Resolve explicit file arguments relative to the invocation directory."""
     _, root = _artifact_query_context().unwrap()
     paths = normalize_input_artifacts(artifacts, root, cwd=cwd, allow_trailing_separator=False).unwrap()
-    return Ok(CheckFileSelection(paths=frozenset(paths), policy=policy))
+    return Ok(RecordSelection(files=frozenset(paths), policy=policy))
 
 
 @unwrap_to_error
 def normalize_record_directory(
-    directory: ArtifactId, *, policy: PairSelectionPolicy, cwd: PathInput
-) -> Result[DirectorySelection]:
+    directory: ArtifactId, *, policy: PairSelectionPolicy | None, cwd: PathInput
+) -> Result[RecordSelection]:
     """Allow a trailing directory separator without requiring the directory to exist."""
     _, root = _artifact_query_context().unwrap()
     (path,) = normalize_input_artifacts([directory], root, cwd=cwd, allow_trailing_separator=True).unwrap()
-    return Ok(DirectorySelection(directory=path, policy=policy))
+    return Ok(RecordSelection(files=RecordDirectory(directory=path), policy=policy))
 
 
 @unwrap_to_error

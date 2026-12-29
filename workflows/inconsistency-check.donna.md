@@ -16,7 +16,7 @@ contract.inputs = ["mode", "jobs"]
 Check artifacts against their specifications and repeat after each fix or dismissal.
 The default incremental mode compares tracked targets in the working tree directly with the local `main` branch, including staged and unstaged edits.
 The `incremental` context reuses results for unchanged file pairs even when `main` moves.
-Deleted targets are included when the scan can still discover the pair through an exact path or a stored record.
+The scan also checks deleted paths supplied by Git against the relation rules.
 Pass `--var mode=strict` to check every pair independently of Git.
 Use `--var jobs=2` to limit concurrency for the run. The default is 20 Codex sessions at once.
 
@@ -53,13 +53,8 @@ checks = ["mise", "run", "depmesh:cli", "--", "-p", "automation", "--cache-dir",
 scope = ["--context", mode, "--check", check]
 print(f"check: {check}\ncontext: {mode}\ncache directory: {cache}", flush=True)
 
-# Scan the full check so unchanged pairs can carry precedence between changed targets.
-if subprocess.run([*checks, "scan", *scope]).returncode:
-    sys.exit(1)
-
-selection = ["--fileset", "changed_targets", "--match", "target"] if mode == "incremental" else []
 result = subprocess.run(
-    [*checks, "process", *scope, *selection, "--jobs", jobs, "--launch-window", "5m", "--stop-on", "inconsistent"],
+    [*checks, "process", *scope, "--scan", "--jobs", jobs, "--launch-window", "5m", "--stop-on", "inconsistent"],
     stdout=subprocess.PIPE, encoding="utf-8",
 )
 print(result.stdout, end="")
@@ -74,17 +69,20 @@ if result.returncode:
         sys.exit(20)
     sys.exit(1)
 
-match messages:
-    case [{"type": "check_process", "outcome": "completed"}]:
+if len(messages) != 2 or messages[0]["type"] != "check_process" or messages[1]["type"] != "check_summary":
+    sys.exit("Expected check_process followed by check_summary")
+
+match messages[0]:
+    case {"outcome": "completed"}:
         sys.exit(0)
-    case [{"type": "check_process", "outcome": "stopped", "record_ids": [_, *_]}]:
+    case {"outcome": "stopped", "record_ids": [_, *_]}:
         sys.exit(10)
-    case [{"type": "check_process", "outcome": "limited"}]:
+    case {"outcome": "limited"}:
         sys.exit(20)
-    case [{"type": "check_process", "outcome": "blocked"}]:
+    case {"outcome": "blocked"}:
         sys.exit(1)
     case _:
-        sys.exit("Expected one valid check_process result")
+        sys.exit("Invalid check_process result")
 ```
 
 ## Resolve a Finding

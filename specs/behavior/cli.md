@@ -42,8 +42,8 @@ Each command MUST have a single accepted name.
 - `filesets list` — List fileset names and their property definitions.
 - `filesets members NAME` — List one fileset's members, states and resolved properties.
 - `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
-- `checks scan --context TEXT [--mode NAME] [--check NAME]... [--relation ID]...` — Reconcile selected pairs with cached check records.
-- `checks process --context TEXT [OPTIONS] [ARTIFACT]...` — Advance current records through configured processors within explicit work bounds.
+- `checks scan --context TEXT [--check NAME]... [--relation ID]...` — Reconcile selected pairs with cached check records.
+- `checks process --context TEXT [--scan] [OPTIONS] [ARTIFACT]...` — Advance current records through configured processors within explicit work bounds.
 - `checks summary --context TEXT [OPTIONS] [ARTIFACT]...` — Count current records across scans by check and status.
 - `checks query --context TEXT [OPTIONS] [ARTIFACT]...` — Read current or obsolete records of configured checks across scans.
 - `checks mark STATUS --context TEXT [OPTIONS] [ARTIFACT]...` — Record a result or return selected records to the queue.
@@ -290,12 +290,11 @@ It MUST also be supplied with `delete --unconfigured`.
 
 ### Scan check pairs
 
-`checks scan` MUST use the selected project and default to `--mode default`.
+`checks scan` MUST refresh all pairs of the participating checks in the selected project.
 It MUST accept repeatable `--check NAME` and `--relation ID` filters, with `-r` as an alias for `--relation`.
 It MUST reject positional arguments, direct file selections, `--all`, and pair policy overrides.
 
-The command MUST [resolve file selections](./config.md#resolving-file-selections) for the requested mode and filters.
-Each explicitly named check MUST support the mode even if the relation filter excludes it.
+The command MUST use each participating check's configured fileset for [additional discovery paths](./check_records.md#scan-scope).
 Either ID of a relation MUST select the same checks.
 The command MUST apply the [check record lifecycle](./check_records.md) to the selected cache without running checkers.
 
@@ -339,8 +338,7 @@ Each command MUST accept the following repeatable filters.
 - `--status STATUS` matches a nonempty stored status.
 - `--record RECORD_ID` matches a positive integer record ID.
 
-The optional `--mode NAME` MUST apply the named mode to stored endpoints.
-Omitting it MUST leave the selection unrestricted by mode, including for checks without a default mode.
+These commands MUST ignore configured file restrictions and apply only the requested filters.
 
 Each command MUST accept `--older-than DURATION` to filter by [result age](./check_records.md#result-age).
 The duration MUST use the same syntax, units and precision as [obsolete pending retention](./config.md#obsolete-pending-retention).
@@ -355,8 +353,9 @@ The other filters MUST apply to the selected records in either case.
 
 #### Direct file selection
 
-Each command that accepts record filters MUST allow an optional [direct file selection](./check_records.md#direct-file-selection) with exactly one `--match POLICY`.
-The policy MUST be one of the [pair selection policies](./config.md#check-modes).
+Each command that accepts record filters MUST allow an optional [direct file selection](./check_records.md#direct-file-selection) with an optional `--match POLICY`.
+The policy MUST be one of the [pair selection policies](./config.md#check-file-selection).
+Omitting `--match` MUST use each check's policy.
 The caller MUST supply the selection in one of the following forms.
 
 - `ARTIFACT...` supplies one or more paths under the [artifact argument rules](#argument-artifact).
@@ -367,19 +366,27 @@ The caller MUST supply the selection in one of the following forms.
 - `--files-from -` reads standard input once in the [command output format](./config.md#command-output), including its rules for relative paths and diagnostics.
   An input read failure or invalid stream MUST be an environment error.
 
-A direct selection with its policy MUST satisfy the filter requirement for marking or deleting records.
-The command MUST reject a direct selection together with `--mode`.
+A direct selection MUST satisfy the filter requirement for marking or deleting records.
 Marking and deletion MUST also reject a direct selection with `--all`.
-It MUST reject repeated or conflicting direct selection options, a missing or repeated policy, and `--match` without a direct selection.
+The command MUST reject repeated or conflicting direct selection options and repeated policies.
+Only `checks process` MAY accept `--match` without a direct selection.
 The command MUST report these invalid combinations as argument errors.
 Unknown policies, undeclared filesets, and values other than `-` for `--files-from` MUST also be argument errors.
 The command MUST reject conflicting input sources before reading standard input or evaluating a fileset.
 
 ### Process check records
 
-`checks process` MUST apply the [scheduling rules](./processing.md#scheduling) without running a scan.
-It MUST accept repeatable `--check NAME` and `-r ID` or `--relation ID` filters, and an optional mode or [direct file selection](#direct-file-selection) as for current record queries.
-Omitting both mode and direct file selection MUST leave the selection unrestricted by file.
+`checks process` MUST apply the [scheduling rules](./processing.md#scheduling) to current records.
+It MUST accept repeatable `--check NAME` and `-r ID` or `--relation ID` filters.
+By default, it MUST use each check's [configured files and policy](./config.md#check-file-selection).
+A [direct file selection](#direct-file-selection) MUST replace the configured files.
+`--match POLICY` MUST override the policy independently, including when using the configured files.
+A policy alone leaves a check without configured files unrestricted.
+
+The optional flag `--scan` MUST [scan all pairs of the participating checks](./check_records.md#scan-scope) before processing, using the same context and resolved file selections.
+The command MUST omit the `check_scan` cell.
+Without `--scan`, the command MUST use stored records without a scan.
+`--scan` MUST NOT count as a work bound.
 It MUST reject other record filters and query options except for the processing bound `--frontier`.
 The command MUST accept repeatable `--stop-on STATUS` options and match any supplied nonempty status by exact text, including final or removed statuses.
 A stopping status alone MUST NOT count as a work bound.
@@ -399,11 +406,12 @@ The caller MUST supply one or more of the following [work bounds](./processing.m
 `--at-most` and `--max-dispatches` MUST accept only positive integers.
 `--launch-window` MUST accept positive durations using the [retention duration rules](./config.md#obsolete-pending-retention).
 
-`--all` MUST allow unbounded work within the requested selection, including with `--mode` or a direct selection.
+`--all` MUST allow unbounded work within the requested selection.
 It MUST preserve stopping statuses.
 The command MUST reject missing, conflicting or invalid bounds as argument errors before reading standard input, evaluating filesets or accessing records.
 
-On success every protocol MUST emit one cell of kind and type `check_process`, even when no work ran.
+On success every protocol MUST emit one `check_process` cell followed by one [`check_summary` cell](#summarize-check-records), even when no work ran.
+The summary MUST count all current records in the processing selection after processing ends, regardless of work bounds and stopping statuses.
 Human and LLM output MUST show the outcome, work counts and any returned record IDs in a Markdown cell.
 Automation output MUST include the generated `id`, null `content` and the following fields.
 
@@ -415,6 +423,7 @@ Automation output MUST include the generated `id`, null `content` and the follow
 
 ```jsonl
 {"batches":2,"content":null,"dispatches":3,"id":"<id-1>","outcome":"limited","record_ids":[],"records_processed":2,"type":"check_process"}
+{"checks":[{"check":"review","pairs":3,"statuses":{"approved":2,"pending":1}}],"content":null,"id":"<id-2>","pairs":3,"statuses":{"approved":2,"pending":1},"type":"check_summary"}
 ```
 
 The [command and Codex exchanges](./processing.md#external-processors) MUST remain separate from CLI input and output, including when `--files-from -` supplies the selection.
@@ -432,7 +441,7 @@ For [stale decisions](./processing.md#verifying-processor-decisions), the comman
 The diagnostic MUST explain that decisions for matching records were saved and advise rescanning in the same context.
 The command MUST wait for active batches to finish before reporting a stop or failure.
 It MUST report all batch failures in [dispatch order](./processing.md#execution-and-resumption).
-Processing failures MUST suppress the `check_process` cell even when another batch reached a stopping status.
+Processing failures MUST suppress both ordinary cells even when another batch reached a stopping status.
 
 ### Summarize check records
 
@@ -540,10 +549,9 @@ The flag MUST NOT imply a status filter or trigger a scan.
 The positional `STATUS` MUST be a nonempty new status.
 The `--status` filter MUST match the stored status before the update.
 The command MUST require at least one [record filter](#check-record-filters) or `--all`.
-An explicit mode alone MUST count as a filter.
 `--all` alone MUST select all visible current records.
 When combined with filters, `--all` MUST leave their selection unchanged and respect `--if-current`.
-The command MUST reject `--all` with `--mode` and MUST NOT accept `--limit`.
+The command MUST NOT accept `--limit`.
 
 `--report TEXT` MUST supply the same text to every matching record.
 `--report -` MUST read standard input once as UTF-8 and preserve the text, including line endings.
@@ -567,10 +575,9 @@ Adding `--if-current` to the original command also returns zero if a scan made r
 
 `checks delete` MUST [delete records](./check_records.md#deleting-records) from the selected project's cache without confirmation.
 For visible records, the command MUST require at least one [record filter](#check-record-filters) or `--all`.
-Either `--mode NAME` or `--outdated` alone MUST count as a filter.
+`--outdated` alone MUST count as a filter.
 `--all` MUST select all visible current records by default or all visible obsolete records with `--outdated`, subject to any other filters.
-The command MUST reject `--all` with `--mode`.
-It MUST reject query-only or mark-only options.
+The command MUST reject query-only or mark-only options.
 
 `checks delete --context TEXT --unconfigured` MUST delete all records in that context whose checks are absent from the loaded configuration.
 The command MUST reject `--unconfigured` with any record filter or `--all`.

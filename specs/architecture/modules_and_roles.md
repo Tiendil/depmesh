@@ -30,7 +30,7 @@ The following modules are its direct children.
   It also checks whether two explicitly supplied endpoints still match a rule.
   These operations MUST remain independent of checks and their pair selection policies.
   These operations MUST share the invocation's fileset cache.
-- `depmesh.checks` owns check definitions and check mode resolution.
+- `depmesh.checks` owns check definitions, including the default fileset and pair selection policy.
   Each check definition owns its [status definitions](../behavior/config.md#status-definitions) and named processors.
   It owns the shared processor configuration model and [processor kind resolution](../behavior/config.md#processor-definitions).
   It MUST resolve each configured module and use its model to validate the settings without invoking the processor.
@@ -43,8 +43,6 @@ The following modules are its direct children.
   The CLI MUST use the same type for [`--older-than`](../behavior/cli.md#check-record-filters) and [`--launch-window`](../behavior/cli.md#process-check-records).
   It defines the [query fields](../behavior/cli.md#query-fields) and their values for both ordering and projection.
   It validates each check's references to relations, other checks, and filesets.
-  It resolves a requested mode across the supplied checks.
-  Mode resolution MUST remain independent of the active workspace and fileset evaluation.
   It applies the pair selection policy to the canonical source and target paths.
   Pair matching MUST depend only on the resolved file selection and the two supplied paths.
 - `depmesh.expressions` owns the syntax of selection and rule expressions and parses them into typed selections from `depmesh.filesets`.
@@ -61,16 +59,15 @@ The following modules are its direct children.
   The compiled workspace MUST resolve either configured ID to the canonical relation without exposing its lookup table.
   It MUST supply each requested check's description and canonical relation direction for record queries.
   It MUST expose both directions and their optional descriptions as a read-only mapping keyed by relation ID.
-  It combines mode resolution from `depmesh.checks` with relation filtering.
 - `depmesh.check_records` owns the check record lifecycle in the active workspace.
-  It combines check and mode selection from `depmesh.workspace` with member discovery from `depmesh.filesets` independently of pair discovery.
+  It combines check selection from `depmesh.workspace` with member discovery from `depmesh.filesets` independently of pair discovery.
   It MUST share the immutable path set across checks using the same fileset.
   Unrestricted selection MUST work without an active fileset cache.
-  For [direct file selection](../behavior/check_records.md#direct-file-selection), it validates requested fileset names and supplies one selection and policy across the participating checks.
+  For [direct file selection](../behavior/check_records.md#direct-file-selection), it validates requested fileset names and applies any file and policy overrides independently to each participating check.
   It MUST resolve selections before requesting records from `depmesh.storage`.
   Only the [incremental scan](../behavior/check_records.md) discovers pairs and reconciles stored file versions.
   The scan determines which stored pairs and additional paths to examine.
-  For each participating check, it combines relation discovery from `depmesh.discovery` with pair matching from `depmesh.checks` using the check's resolved file selection.
+  For each participating check, it uses `depmesh.discovery` to discover the entire relation and any pairs found from additional selected paths.
   It MUST reuse the invocation's fileset cache across file selection and pair discovery for all participating checks.
   It coordinates file digest reads across checks and constructs record identities from canonical pairs.
   Pair discovery and file observation MUST remain independent of persistence.
@@ -127,7 +124,8 @@ The following modules are its direct children.
 - `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.
   It coordinates fileset listing, member discovery and inspection.
   It invokes `depmesh.check_records` and orders statuses for both scan statistics and record summaries.
-  It invokes `depmesh.processing` and supplies the processing result to `depmesh.protocol`.
+  It MUST reuse one resolved selection for the optional scan, processing and the resulting record summary.
+  It invokes `depmesh.processing` and supplies the processing result and summary to `depmesh.protocol`.
   For record queries it passes the requested ordering and field selection to `depmesh.check_records`.
   It supplies the returned records, their active check and canonical relation descriptions and any field selection to `depmesh.protocol`.
   It normalizes the shared record filters, including explicit artifact and directory arguments, and submits acknowledgements for result updates and deletions.
@@ -269,7 +267,6 @@ It MUST compile the validated configuration loaded from the active project.
 Compiled workspaces MUST contain relations with their compiled rules, independent of the input file shape and without copies of the active project path or root.
 Compiled workspaces MUST retain each check definition by name, including the relation ID as declared.
 They MUST preserve the order of the status table, the final statuses and each named processor.
-Each check definition MUST store only its explicitly declared modes.
 Each configuration-dependent command MUST bind one compiled workspace through a shared context value.
 The workspace binding MUST remain active through command execution and output finalization.
 Runtime access to the compiled workspace and its catalog definitions MUST go through the active binding.

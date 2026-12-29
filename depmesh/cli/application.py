@@ -22,14 +22,10 @@ from llm_tool_cli.core.result import Err, Ok, Result
 from llm_tool_cli.paths import PathInput, ProjectPathId
 
 from depmesh.checks.entities import (
-    DEFAULT_MODE_NAME,
     PENDING,
     CheckContext,
-    CheckFileSelection,
-    CheckMode,
     CheckReport,
     CheckStatus,
-    ModeName,
     PairSelectionPolicy,
     RecordField,
     RecordId,
@@ -56,17 +52,16 @@ from depmesh.cli.entities import (
     LimitOption,
     MatchOption,
     MaxDispatchesOption,
-    ModeOption,
     OlderThanOption,
     OrderByOption,
     OutdatedOption,
     ProcessAllOption,
     ProcessFrontierOption,
     RecordArtifactsArgument,
-    RecordModeOption,
     RecordOption,
     RelationOption,
     ReportOption,
+    ScanOption,
     SourceOption,
     StatusArgument,
     StatusOption,
@@ -224,21 +219,21 @@ def delete_context(context: typer.Context, name: CheckContextArgument) -> None:
 def scan_checks(
     context: typer.Context,
     check_context: CheckContextOption,
-    mode: ModeOption = DEFAULT_MODE_NAME,
     check: CheckOption = None,
     relation: RelationOption = None,
 ) -> None:
-    """Update cached records for selected pairs without running checkers.
+    """Update all pairs of the selected checks without running checkers.
 
     Scan evaluates the required filesets and queues new file versions as pending.
     Invalidated pending records leave the queue and can receive late results until deletion.
     After matching, the scan cleans up obsolete pending records across all configured checks.
     By default, it deletes records last updated more than one day ago, even if they just left the queue.
     Each context has its own queue. Scans only invalidate and clean up records in the selected context.
-    By default, include all checks that support the requested mode. Either relation ID selects the same checks.
+    Include every check by default. Either relation ID selects the same checks.
+    Configured filesets can add missing paths to discovery. They do not limit which pairs are refreshed.
     """
     with _check_command_context(context, check_context):
-        commands.scan_checks(mode, check_names=check or (), relation_filters=relation or ()).unwrap()
+        commands.scan_checks(check_names=check or (), relation_filters=relation or ()).unwrap()
 
 
 @checks_app.command("process")
@@ -250,7 +245,7 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
     fileset: FilesetOption = None,
     files_from: FilesFromOption = None,
     match: MatchOption = None,
-    mode: RecordModeOption = None,
+    scan: ScanOption = False,
     check: CheckOption = None,
     relation: RelationOption = None,
     at_most: AtMostOption = None,
@@ -261,9 +256,14 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
     stop_on: StopOnOption = None,
     jobs: JobsOption = 1,
 ) -> None:
-    """Advance current records from earlier scans using built-in or custom Python processors.
+    """Advance current records using built-in or custom Python processors.
 
-    Run checks scan first to pick up changed files. Constant processors assign a status without assessment.
+    Use --scan to refresh all pairs first or omit it to resume from stored records.
+    Each check uses its configured fileset and matching policy by default.
+    Supply paths, --directory, --fileset or --files-from - to replace the files, or --match to override the policy.
+    After processing, the summary counts all matching current records, including those outside the work bounds.
+
+    Constant processors assign a status without assessment.
     Command processors receive one batch as JSON Lines.
     The codex_cli processor starts a fresh ephemeral session per batch and needs an authenticated codex on PATH.
     Set an optional timeout per batch for command or codex_cli processors in depmesh.toml.
@@ -297,7 +297,7 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
         )
         selection = _record_selection(
             cwd=cwd,
-            mode=mode,
+            processing=True,
             artifacts=artifacts,
             directory=directory,
             fileset=fileset,
@@ -306,6 +306,7 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
             all_records=False,
         ).unwrap()
         commands.process_checks(
+            scan=scan,
             limits=limits,
             selection=selection,
             check_names=check or (),
@@ -323,7 +324,6 @@ def summarize_checks(  # noqa: CFQ002 - Typer needs a separate parameter for eac
     fileset: FilesetOption = None,
     files_from: FilesFromOption = None,
     match: MatchOption = None,
-    mode: RecordModeOption = None,
     check: CheckOption = None,
     relation: RelationOption = None,
     status: StatusOption = None,
@@ -341,7 +341,6 @@ def summarize_checks(  # noqa: CFQ002 - Typer needs a separate parameter for eac
     with _check_command_context(context, check_context) as cwd:
         selection = _record_selection(
             cwd=cwd,
-            mode=mode,
             artifacts=artifacts,
             directory=directory,
             fileset=fileset,
@@ -371,7 +370,6 @@ def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
     fileset: FilesetOption = None,
     files_from: FilesFromOption = None,
     match: MatchOption = None,
-    mode: RecordModeOption = None,
     check: CheckOption = None,
     relation: RelationOption = None,
     status: StatusOption = None,
@@ -407,7 +405,6 @@ def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
             scope = RecordQueryScope.frontier
         selection = _record_selection(
             cwd=cwd,
-            mode=mode,
             artifacts=artifacts,
             directory=directory,
             fileset=fileset,
@@ -465,7 +462,6 @@ def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
     fileset: FilesetOption = None,
     files_from: FilesFromOption = None,
     match: MatchOption = None,
-    mode: RecordModeOption = None,
     check: CheckOption = None,
     relation: RelationOption = None,
     status: StatusOption = None,
@@ -498,7 +494,6 @@ def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
 
         selection = _record_selection(
             cwd=cwd,
-            mode=mode,
             artifacts=artifacts,
             directory=directory,
             fileset=fileset,
@@ -539,7 +534,6 @@ def delete_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
     fileset: FilesetOption = None,
     files_from: FilesFromOption = None,
     match: MatchOption = None,
-    mode: RecordModeOption = None,
     check: CheckOption = None,
     relation: RelationOption = None,
     status: StatusOption = None,
@@ -564,7 +558,7 @@ def delete_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
     with _check_command_context(context, check_context) as cwd:
         selected = any((check, relation, status, source, target, record, older_than, all_records, outdated))
         if unconfigured:
-            if selected or any((mode, artifacts, directory, fileset, files_from, match)):
+            if selected or any((artifacts, directory, fileset, files_from, match)):
                 reason = "Use --unconfigured alone, without record filters or --all."
                 Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
             commands.delete_unconfigured_checks().unwrap()
@@ -572,7 +566,6 @@ def delete_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
 
         selection = _record_selection(
             cwd=cwd,
-            mode=mode,
             artifacts=artifacts,
             directory=directory,
             fileset=fileset,
@@ -600,44 +593,43 @@ def delete_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
 def _record_selection(  # noqa: CFQ002 - Check mutually exclusive Typer arguments before reading any input.
     *,
     cwd: PathInput,
-    mode: ModeName | None,
     artifacts: list[ArtifactId] | None,
     directory: list[ArtifactId] | None,
     fileset: list[FilesetName] | None,
     files_from: list[str] | None,
     match: list[PairSelectionPolicy] | None,
     all_records: bool,
+    processing: bool = False,
 ) -> Result[RecordSelection | None]:
     """Choose one file selection, rejecting conflicting options before reading standard input."""
-    if all_records and mode is not None:
-        return Err([cli_errors.InvalidArguments(reason="--all and --mode cannot be used together.")])
     sources = bool(artifacts) + len(directory or ()) + len(fileset or ()) + len(files_from or ())
     if all_records and (sources or match):
         return Err([cli_errors.InvalidArguments(reason="Use --all without a direct file selection or --match.")])
+    if sources > 1:
+        reason = "Use only one of artifact paths, --directory, --fileset or --files-from -."
+        return Err([cli_errors.InvalidArguments(reason=reason)])
+    if match and len(match) > 1:
+        return Err([cli_errors.InvalidArguments(reason="Supply --match at most once.")])
+    policy = match[0] if match else None
     if not sources:
-        if match:
+        if policy is None:
+            return Ok(None)
+        if not processing:
             reason = "--match requires artifact paths, --directory, --fileset or --files-from -."
             return Err([cli_errors.InvalidArguments(reason=reason)])
-        return Ok(mode)
-    if sources > 1 or mode is not None:
-        reason = "Use only one of artifact paths, --directory, --fileset, --files-from - or --mode."
-        return Err([cli_errors.InvalidArguments(reason=reason)])
-    if not match or len(match) != 1:
-        reason = "A direct file selection requires exactly one --match policy (source, target, both or either)."
-        return Err([cli_errors.InvalidArguments(reason=reason)])
-    policy = match[0]
+        return Ok(RecordSelection(files=None, policy=policy))
     if artifacts:
         return commands.normalize_record_artifacts(artifacts, policy=policy, cwd=cwd)
     if directory:
         return commands.normalize_record_directory(directory[0], policy=policy, cwd=cwd)
     if fileset:
-        return Ok(CheckMode(files=fileset[0], policy=policy))
+        return Ok(RecordSelection(files=fileset[0], policy=policy))
     if files_from != ["-"]:
         return Err([cli_errors.InvalidArguments(reason="Use --files-from - to read paths from standard input.")])
     paths = _read_file_list()
     if paths.is_err():
         return Err(paths.unwrap_err())
-    return Ok(CheckFileSelection(paths=paths.unwrap(), policy=policy))
+    return Ok(RecordSelection(files=paths.unwrap(), policy=policy))
 
 
 def _read_file_list() -> Result[frozenset[ProjectPathId]]:

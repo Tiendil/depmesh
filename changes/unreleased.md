@@ -11,14 +11,15 @@
 - Added optional named checks for either direction of a relation, with validation during configuration loading.
 - Required each check to describe its statuses in declaration order and list at least one final status. Reserved `pending` for records without a result.
 - Added optional named `constant`, `command` and `codex_cli` processor definitions. Configuration loading validated batching and automatic transitions without running processors.
-- Added `checks process` to advance current records through `constant` processors without assessing files. Supported work limits, stopping statuses and resumption from saved batches.
+- Added `checks process` to advance current records through configured processors. Supported work limits, stopping statuses and resumption from saved batches.
+- Added `checks process --scan` to refresh all pairs of participating checks before processing selected records. Every successful run reported the outcome and work counts, then summarized all selected current records.
 - Added `command` processors with per-record JSON Lines decisions. Depmesh checked file versions on receipt, saved matching decisions and reported stale record IDs for rescanning.
 - Added `checks process --jobs N` to run up to N batches concurrently. Depmesh started newly eligible work as batches finished and saved valid results from active batches after a stop or failure.
 - Added `codex_cli` execution with a fresh ephemeral session and a required JSON Schema per batch. Supported optional model and reasoning effort settings. Independent reviews resumed from saved reports.
 - Allowed per-batch timeouts of up to 24 days for `command` and `codex_cli` processors. Omitting `timeout` allowed unlimited execution time.
 - Added `checks process --launch-window DURATION` to limit when new batches could start while allowing active batches to finish.
 - Moved the repository's incremental and strict consistency checks to `checks process` and saved suspected inconsistencies for independent review across runs.
-- Replaced `consistency.toml` with Donna inputs for the check mode and concurrency. The workflow used the record IDs returned by `checks process` to review findings.
+- Replaced `consistency.toml` with Donna inputs to choose the incremental or strict check and set concurrency. The workflow used the record IDs returned by `checks process` to review findings.
 - Removed the repository coordinator's preview and dismissal commands. The consistency processors assessed missing and non-text artifacts.
 - Moved changed-target selection into `depmesh.toml`. Incremental checks used a fixed `incremental` context and compared the working tree directly with local `main` for selection, validation and review.
 - Allowed consistency cycles to start newly eligible pairs within the same launch window.
@@ -26,18 +27,15 @@
 - Added optional `prerequisites` to check definitions and validated references to other checks during configuration loading.
 - Added filesets backed by commands, Git diffs and untracked files. These filesets supported the same set operations, properties and relation rules as other filesets.
 - Added `filesets members NAME` to list a fileset's paths, file states and resolved properties.
-- Added `--fileset NAME` with `--match` to filter stored check records by either or both endpoints.
-- Added per-check modes with a fileset or unrestricted selection and a pair selection policy. Only checks without declared modes received an implicit `default`.
+- Added optional `files` and `policy` settings to each check. Processing used all files by default and matched either endpoint when a file selection had no explicit policy.
+- Allowed direct file selections by path, directory, fileset or standard input on record commands. Optional `--match` overrode the policy for all selected checks.
 - Ran command and Git sources on first use and reused each named fileset's paths or failure for the rest of the invocation.
-- Added mode resolution across checks and reported unknown checks and missing modes before evaluating filesets.
 - Added filtering of check definitions by name, either ID of a relation, or both, while preserving each check's declared direction.
-- Combined mode resolution with relation filtering so a known mode can select no checks.
 - Added file selection for participating checks and preserved each check's pair selection policy when sharing a fileset.
-- Added file selection by mode, check name and relation ID without discovering pairs.
 - Added matching of canonical relation pairs against each check's resolved file selection.
 - Added discovery of canonical relation pairs from supplied paths, returning each pair once even when both endpoints were supplied or several rules matched.
 - Added discovery of all paths selected by a relation's rules, including paths without a matching counterpart.
-- Combined relation discovery with a check's pair selection policy for both unrestricted and selected paths.
+- Scanned all pairs of participating checks even when the file selection for processing was empty. Selected paths helped discover missing files that globs alone could miss.
 - Added pair discovery across checks, keeping separate results for each check even when several checks assess the same relation.
 - Added SHA-256 digests for regular files and kept missing paths distinct from empty files. Digest requests rejected symbolic links below the project root and skipped other nonregular entries.
 - Defined check record identity by the check name, canonical source and target paths, and their file digests. Kept the integer record ID separate.

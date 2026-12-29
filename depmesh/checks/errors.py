@@ -4,7 +4,7 @@ from typing import ClassVar
 
 from llm_tool_cli.core.entities import ExitCode
 
-from depmesh.checks.entities import CheckName, ModeName
+from depmesh.checks.entities import CheckName
 from depmesh.core import errors as core_errors
 from depmesh.domain.entities import FilesetName, RelationId
 
@@ -55,20 +55,3 @@ class UnknownRelationFilter(EnvironmentError):
     message: str = "unknown relation `{error.relation}` in check filter"
     ways_to_fix: list[str] = ["Choose either ID of a relation listed by `depmesh relations`."]
     relation: RelationId
-
-
-class UnknownMode(EnvironmentError):
-    cli_exit_code: ClassVar[ExitCode] = ExitCode.invalid_arguments
-    code: str = "unknown_mode"
-    message: str = "no check defines mode `{error.mode}`"
-    ways_to_fix: list[str] = ["Use a supported mode or declare this mode on at least one check."]
-    mode: ModeName
-
-
-class MissingCheckMode(EnvironmentError):
-    cli_exit_code: ClassVar[ExitCode] = ExitCode.invalid_arguments
-    code: str = "missing_check_mode"
-    message: str = "check `{error.check}` has no mode `{error.mode}`"
-    ways_to_fix: list[str] = ["Choose a mode shared by all requested checks or request them separately."]
-    check: CheckName
-    mode: ModeName

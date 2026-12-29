@@ -46,7 +46,7 @@ Neither operation depends on the active check definitions.
 Only records whose check name appears in the active configuration are visible.
 A scan MUST leave hidden records unchanged, including their queue positions.
 Restoring a check definition MUST make its retained records visible again.
-Filtering out a configured check or selecting a mode it lacks MUST NOT hide its records.
+Filtering out a configured check MUST NOT hide its records.
 
 For each check name and ordered pair of paths, at most one record MAY be current.
 A current record represents the versions last matched by a scan until another scan invalidates it.
@@ -65,13 +65,15 @@ A final `inconsistent` result can still require a repair.
 ## Scan scope
 
 A scan MUST [resolve the file selections](./config.md#resolving-file-selections) before accessing records.
-With no participating checks or only empty file selections, the scan MUST leave the cache untouched.
-Each participating check's scope includes exactly the canonical pairs that [match its original file selection](./config.md#matching-a-pair-against-a-file-selection).
-An unrestricted selection covers every stored pair of that check.
+With no participating checks, the scan MUST leave the cache untouched.
+The scan MUST cover every pair of each participating check, even when its file selection is empty.
+A standalone scan MUST use each check's configured fileset for additional discovery paths.
+A scan requested with processing MUST use the effective processing selection for those paths.
 
 The scan MUST [discover pairs](./config.md#discovering-pairs-for-a-check) including previously stored pairs in scope and [observe their versions](./config.md#observing-check-pairs).
 It MUST examine both endpoints of each previously current pair in scope, even if the pair no longer matches a rule.
-For each restricted selection it MUST also examine selected paths referenced by any visible current record, even when the policy matches no pair.
+For explicit file lists and filesets, the scan MUST also examine selected paths referenced by any visible current record, even when the policy matches no pair.
+A directory filter MUST supply no additional paths for discovery or invalidation.
 It MUST NOT examine an out-of-scope counterpart solely to invalidate a record.
 
 ## Invalidation
@@ -88,9 +90,8 @@ It MUST remove invalidated pending records from the queue.
 It MUST retain every existing result.
 It MUST NOT replace a record outside the scan scope.
 
-**Example:** A specification governs two implementations with pending records.
-If the specification changes and a fileset contains only that specification with policy `target`, the scan examines one file, makes both pending records obsolete and queues no replacements.
-If the fileset instead contains one implementation, the scan also examines the specification and queues a replacement only for that implementation.
+**Example:** A specification governs two implementations.
+When the specification changes, a scan refreshes both pairs even if the check selects only one implementation as a target for processing.
 
 ## Matching and reuse
 
@@ -143,11 +144,11 @@ Queries and filtered deletions MUST select current records by default and only o
 An obsolete selection MAY match several records for the same check and canonical pair, each with a different record identity.
 Selection MUST NOT discover relation pairs, observe file versions or run checkers.
 
-Without a mode, Depmesh MUST [filter configured checks by name and relation](./config.md#filtering-checks-by-name-and-relation) without resolving modes.
-It MUST NOT inherit a scan's file selection.
-Only an explicit mode or a [directly requested fileset](#direct-file-selection) MAY trigger fileset evaluation during record selection.
-With an explicit mode, Depmesh MUST [resolve file selections](./config.md#resolving-file-selections) before accessing records.
-It MUST match the stored endpoints against [each check's own selection](./config.md#matching-a-pair-against-a-file-selection).
+Depmesh MUST [filter configured checks by name and relation](./config.md#filtering-checks-by-name-and-relation) and resolve any file selections before accessing records.
+Automatic processing MUST use the [check's file selection](./config.md#check-file-selection) unless the caller overrides it.
+Other record operations MUST leave files unrestricted unless the caller supplies a [direct file selection](#direct-file-selection).
+They MUST NOT evaluate a check's default fileset or inherit a previous scan's file selection.
+Depmesh MUST match stored endpoints against [each check's resolved selection](./config.md#matching-a-pair-against-a-file-selection).
 If selection or a database read fails, Depmesh MUST propagate the failure without returning partial results.
 
 Each supplied filter MUST match.
@@ -158,14 +159,15 @@ The status filter MUST compare the exact stored status, including case and surro
 Results with statuses removed from the check definition MUST remain visible and filterable.
 A valid filter that matches no records MUST select no records.
 
-**Example:** A scan queues 500 records in an empty cache and a later scan in `feature` mode matches 20 of them without observing any changes.
-The second scan reports 20 pending records.
+**Example:** A scan queues 500 records in an empty cache.
+A check's fileset includes the targets of 20 records.
+With policy `target`, processing selects those 20 records.
 An unfiltered summary counts all 500 and an unfiltered query returns all 500.
-Adding the `feature` mode to either command selects 20 if the fileset still supplies the same paths.
 
 ### Direct file selection
 
-A direct selection MUST apply the same file selection and [pair selection policy](./config.md#check-modes) to every participating check, regardless of its declared modes.
+A direct selection MUST supply the same files to every participating check.
+Depmesh MUST use each check's [pair selection policy](./config.md#check-file-selection) unless the caller supplies a policy for all checks.
 The selection MUST match the stored endpoints in canonical order and combine with all other record filters.
 It MUST take effect before [frontier selection](#frontier), ordering and limits.
 Both matching endpoints or duplicate paths MUST NOT cause the same record to match more than once.
@@ -197,7 +199,7 @@ The passage of time MUST NOT change records or queue order.
 ## Record summaries
 
 A summary MUST count the [selected records](#record-selection) by check and stored status, including statuses removed from the check definition.
-It MUST include every check selected by name, relation and mode, even when its file selection is empty or no records match the other filters.
+It MUST include every check selected by name and relation, even when its file selection is empty or no records match the other filters.
 It MUST report the total number of matches and totals by status across checks.
 When several checks assess the same pair, each matching record MUST contribute separately to the totals.
 The summary MUST leave records, reports and queue order unchanged.

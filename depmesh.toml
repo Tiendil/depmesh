@@ -171,6 +171,8 @@ rules = [
 
 [checks.incremental_consistency]
 relation = "governs"
+files = "changed_targets"
+policy = "target"
 description = """
 Check whether a specific change to the target introduced a contradiction with its governing specification (source).
 Compare the working tree, including staged and unstaged changes, directly with the local main branch.

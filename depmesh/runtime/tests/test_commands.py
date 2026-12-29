@@ -6,6 +6,7 @@ from typing import TypedDict
 
 import pytest
 from llm_tool_cli.cli.errors import InvalidArguments
+from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.core.result import Err, Ok
 from llm_tool_cli.output.tests.helpers import CollectingEmitter
@@ -16,17 +17,15 @@ from pytest_mock import MockerFixture
 
 from depmesh.check_records import mark_records, scan
 from depmesh.check_records.entities import FileCount, ScanResult
-from depmesh.check_records.tests.helpers import queue
+from depmesh.check_records.tests.helpers import queue, resolve_checks
 from depmesh.checks.entities import (
     PENDING,
-    CheckFileSelection,
     CheckName,
     CheckReport,
     CheckStatus,
-    DirectorySelection,
-    ModeName,
     PairSelectionPolicy,
     RecordCutoff,
+    RecordDirectory,
     RecordField,
     RecordFilters,
     RecordId,
@@ -34,7 +33,7 @@ from depmesh.checks.entities import (
     RecordQueryScope,
     RecordSelection,
 )
-from depmesh.checks.errors import MissingCheckMode
+from depmesh.checks.errors import UnknownCheck
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.domain.entities import ArtifactId, Dependency, FilesetName, FileState, RelationId
 from depmesh.filesets import (
@@ -45,6 +44,7 @@ from depmesh.filesets import (
 )
 from depmesh.filesets.errors import FilesetCommandFailed, UnknownFilesetArgument
 from depmesh.processing.entities import JobCount, ProcessingLimits, ProcessingOutcome
+from depmesh.processing.tests.helpers import processors
 from depmesh.protocol.cells import (
     CheckProcessCell,
     CheckRecordsCell,
@@ -173,18 +173,24 @@ class TestScanChecks:
         (project / "src/a.py").touch()
         (project / "changes.py").write_text("print('src/a.py')")
 
-        commands.scan_checks(ModeName("default"), check_names=(), relation_filters=()).unwrap()
+        commands.scan_checks(check_names=(), relation_filters=()).unwrap()
 
         (cell,) = collected_output.cells
         assert isinstance(cell, CheckScanCell)
         assert list(cell.statuses_by_check.items()) == [
             ("documentation", {"pending": 1}),
-            ("review", {}),
+            ("review", {"pending": 1}),
             ("coverage", {"pending": 2}),
         ]
         assert cell.files_examined == 4
-        assert cell.records_created == 3
+        assert cell.records_created == 4
         assert cell.records_removed == 0
+        assert [(row.check, row.target) for row in read_records()] == [
+            ("documentation", "@/README.md"),
+            ("review", "@/README.md"),
+            ("coverage", "@/tests/a.py"),
+            ("coverage", "@/tests/shared.py"),
+        ]
 
     def test_reports_configured_statuses_before_sorted_removed_statuses(
         self, collected_output: CollectingEmitter, mocker: MockerFixture
@@ -204,9 +210,9 @@ class TestScanChecks:
             records_created=1,
             records_removed=2,
         )
-        mocker.patch.object(commands, "scan", return_value=Ok(result))
+        mocker.patch.object(commands, "scan_records", return_value=Ok(result))
 
-        commands.scan_checks(ModeName("default"), check_names=[check], relation_filters=()).unwrap()
+        commands.scan_checks(check_names=[check], relation_filters=()).unwrap()
 
         (cell,) = collected_output.cells
         assert isinstance(cell, CheckScanCell)
@@ -221,12 +227,23 @@ class TestScanChecks:
         assert cell.records_created == 1
         assert cell.records_removed == 2
 
-    def test_mode_failure_suppresses_summary(self, collected_output: CollectingEmitter) -> None:
-        check, mode = CheckName("review"), ModeName("feature")
+    def test_unknown_check_suppresses_summary(self, collected_output: CollectingEmitter) -> None:
+        check = CheckName("unknown")
 
-        result = commands.scan_checks(mode, check_names=[check], relation_filters=())
+        result = commands.scan_checks(check_names=[check], relation_filters=())
 
-        assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
+        assert result.unwrap_err() == [UnknownCheck(check=check)]
+        assert collected_output.cells == []
+
+    def test_fileset_failure_suppresses_summary_before_opening_the_cache(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        (project / "changes.py").write_text("raise SystemExit(7)")
+
+        result = commands.scan_checks(check_names=(), relation_filters=())
+
+        assert result.unwrap_err() == [FilesetCommandFailed(scope=("fileset `changes`",), returncode=7, stderr="")]
+        assert not runtime_config.get().cache_dir.exists()
         assert collected_output.cells == []
 
     def test_discovery_failure_suppresses_summary(
@@ -234,9 +251,7 @@ class TestScanChecks:
     ) -> None:
         (project / "src").symlink_to(project / "tests")
 
-        result = commands.scan_checks(
-            ModeName("default"), check_names=[CheckName("documentation")], relation_filters=()
-        )
+        result = commands.scan_checks(check_names=[CheckName("documentation")], relation_filters=())
 
         assert result.is_err(InvalidProjectPath)
         assert collected_output.cells == []
@@ -244,7 +259,7 @@ class TestScanChecks:
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestProcessChecks:
-    def test_submits_one_result_for_matching_checks_relations_and_files(
+    def test_submits_the_process_result_then_the_summary_for_the_same_checks_relations_and_files(
         self, collected_output: CollectingEmitter
     ) -> None:
         before = queue(
@@ -253,39 +268,155 @@ class TestProcessChecks:
             ("coverage", "@/a", "@/test"),
             ("review", "@/b", "@/doc"),
         )
-        selection = CheckFileSelection(paths=frozenset({ProjectPathId("@/a")}), policy=PairSelectionPolicy.source)
+        selection = RecordSelection(files=frozenset({ProjectPathId("@/a")}), policy=PairSelectionPolicy.source)
 
         commands.process_checks(
             limits=ProcessingLimits(
                 at_most=None, max_dispatches=None, frontier=True, jobs=JobCount(1), launch_window=None
             ),
             selection=selection,
+            scan=False,
             check_names=[CheckName("review"), CheckName("coverage")],
             relation_filters=[RelationId("docs")],
             stop_on={PENDING},
         ).unwrap()
 
-        (cell,) = collected_output.cells
+        cell, summary = collected_output.cells
         assert isinstance(cell, CheckProcessCell)
         assert cell.result.outcome == ProcessingOutcome.stopped
         assert cell.result.record_ids == (before[0].id,)
+        assert isinstance(summary, CheckSummaryCell)
+        assert summary.statuses_by_check == {"review": {PENDING: 1}}
         assert read_records() == before
 
-    def test_selection_failure_suppresses_summary(self, collected_output: CollectingEmitter) -> None:
-        mode, check = ModeName("feature"), CheckName("review")
-        limits = ProcessingLimits(
-            at_most=RecordLimit(1), max_dispatches=None, frontier=False, jobs=JobCount(1), launch_window=None
+    def test_scan_discovers_all_pairs_and_only_processes_and_counts_the_configured_files(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        (project / "src").mkdir()
+        (project / "src/a.py").touch()
+        (project / "changes.py").write_text(
+            "from pathlib import Path\nPath('ran').touch(exist_ok=False)\nprint('src/missing.py')"
+        )
+        check = CheckName("coverage")
+
+        commands.process_checks(
+            limits=ProcessingLimits(
+                at_most=None, max_dispatches=None, frontier=False, jobs=JobCount(1), launch_window=None
+            ),
+            selection=None,
+            scan=True,
+            check_names=[check],
+            relation_filters=(),
+            stop_on=frozenset(),
+        ).unwrap()
+
+        rows = read_records()
+        assert [(row.check, row.source, row.target) for row in rows] == [
+            (check, "@/src/a.py", "@/tests/a.py"),
+            (check, "@/src/a.py", "@/tests/shared.py"),
+            (check, "@/src/missing.py", "@/tests/shared.py"),
+        ]
+        cell, summary = collected_output.cells
+        assert isinstance(cell, CheckProcessCell)
+        assert cell.result.outcome == ProcessingOutcome.blocked
+        assert cell.result.record_ids == (rows[2].id,)
+        assert isinstance(summary, CheckSummaryCell)
+        assert summary.statuses_by_check == {check: {PENDING: 1}}
+
+    def test_summary_includes_completed_and_pending_matches_beyond_the_initial_frontier(
+        self, collected_output: CollectingEmitter
+    ) -> None:
+        first, next_record, other = queue(
+            ("documentation", "@/a", "@/b"),
+            ("documentation", "@/b", "@/c"),
+            ("documentation", "@/x", "@/y"),
+        )
+        selection = RecordSelection(
+            files=frozenset({ProjectPathId("@/a"), ProjectPathId("@/b")}), policy=PairSelectionPolicy.source
         )
 
+        with processors(accept={"kind": "constant", "input": ["pending"], "output": ["passed"]}):
+            commands.process_checks(
+                limits=ProcessingLimits(
+                    at_most=None, max_dispatches=None, frontier=True, jobs=JobCount(1), launch_window=None
+                ),
+                selection=selection,
+                scan=False,
+                check_names=[CheckName("documentation")],
+                relation_filters=(),
+                stop_on=frozenset(),
+            ).unwrap()
+
+        cell, summary = collected_output.cells
+        assert isinstance(cell, CheckProcessCell)
+        assert cell.result.outcome == ProcessingOutcome.limited
+        assert cell.result.records_processed == 1
+        assert isinstance(summary, CheckSummaryCell)
+        assert list(summary.statuses_by_check[CheckName("documentation")].items()) == [(PENDING, 1), ("passed", 1)]
+        assert {row.id: row.status for row in read_records()} == {
+            first.id: "passed",
+            next_record.id: PENDING,
+            other.id: PENDING,
+        }
+
+    def test_selection_failure_suppresses_output(self, collected_output: CollectingEmitter) -> None:
+        missing = FilesetName("unknown")
         result = commands.process_checks(
-            limits=limits,
-            selection=mode,
-            check_names=[check],
+            limits=ProcessingLimits(
+                at_most=RecordLimit(1), max_dispatches=None, frontier=False, jobs=JobCount(1), launch_window=None
+            ),
+            selection=RecordSelection(files=missing, policy=None),
+            scan=True,
+            check_names=[CheckName("review")],
             relation_filters=(),
             stop_on=frozenset(),
         )
 
-        assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
+        assert result.unwrap_err() == [UnknownFilesetArgument(fileset=missing)]
+        assert not runtime_config.get().cache_dir.exists()
+        assert not collected_output.cells
+
+    def test_scan_failure_leaves_the_queue_unchanged_and_suppresses_output(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        before = queue(("documentation", "@/a", "@/doc"))
+        (project / "src").symlink_to(project / "tests")
+
+        with processors(accept={"kind": "constant", "input": ["pending"], "output": ["passed"]}):
+            result = commands.process_checks(
+                limits=ProcessingLimits(
+                    at_most=None, max_dispatches=None, frontier=False, jobs=JobCount(1), launch_window=None
+                ),
+                selection=None,
+                scan=True,
+                check_names=[CheckName("documentation")],
+                relation_filters=(),
+                stop_on=frozenset(),
+            )
+
+        assert result.is_err(InvalidProjectPath)
+        assert not collected_output.cells
+        assert read_records() == before
+
+    @pytest.mark.parametrize("operation", ["process", "summarize_records"])
+    def test_processing_or_summary_failure_suppresses_both_cells(
+        self, operation: str, project: PathInput, collected_output: CollectingEmitter, mocker: MockerFixture
+    ) -> None:
+        failure = CheckDatabaseError(path=project / "db.sqlite3", reason="unreadable")
+        mocker.patch.object(commands, operation, return_value=Err([failure]))
+
+        result = commands.process_checks(
+            limits=ProcessingLimits(
+                at_most=None, max_dispatches=None, frontier=False, jobs=JobCount(1), launch_window=None
+            ),
+            selection=None,
+            scan=False,
+            check_names=[CheckName("documentation")],
+            relation_filters=(),
+            stop_on=frozenset(),
+        )
+
+        assert result.unwrap_err() == [failure]
         assert not collected_output.cells
 
 
@@ -365,13 +496,13 @@ class TestSummarizeChecks:
     def test_selection_failure_suppresses_summary(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
-        mode, check = ModeName("feature"), CheckName("review")
-        command_filters["selection"] = mode
+        missing, check = FilesetName("missing"), CheckName("review")
+        command_filters["selection"] = RecordSelection(files=missing, policy=None)
         command_filters["check_names"] = [check]
 
         result = commands.summarize_checks(cwd=project, **command_filters)
 
-        assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
+        assert result.unwrap_err() == [UnknownFilesetArgument(fileset=missing)]
         assert not collected_output.cells
 
 
@@ -410,7 +541,7 @@ class TestQueryChecks:
         source = project / "src/a.py"
         source.touch()
         checks = [CheckName("documentation")]
-        scan(ModeName("default"), check_names=checks, relation_filters=()).unwrap()
+        scan(selection=resolve_checks(*checks)).unwrap()
         (original,) = read_records()
         mark_records(
             CheckStatus("failed"),
@@ -423,7 +554,7 @@ class TestQueryChecks:
         ).unwrap()
         source.write_text("changed")
         with fileset_cache.scope(FilesetCache()):
-            scan(ModeName("default"), check_names=checks, relation_filters=()).unwrap()
+            scan(selection=resolve_checks(*checks)).unwrap()
 
         commands.query_checks(
             cwd=project,
@@ -471,7 +602,7 @@ class TestQueryChecks:
         (project / "changes.py").write_text("print('src/a.py')")
         check = CheckName("coverage")
         with fileset_cache.scope(FilesetCache()):
-            scan(ModeName("default"), check_names=[check], relation_filters=()).unwrap()
+            scan(selection=resolve_checks(check)).unwrap()
         first, second = read_records()
 
         command_filters["check_names"] = [check]
@@ -507,7 +638,7 @@ class TestQueryChecks:
         (project / "src/a.py").touch()
         (project / "changes.py").write_text("print('src/a.py')\nprint('README.md')")
         with fileset_cache.scope(FilesetCache()):
-            scan(ModeName("default"), check_names=(), relation_filters=()).unwrap()
+            scan(selection=resolve_checks()).unwrap()
 
         commands.query_checks(
             cwd=project,
@@ -552,8 +683,8 @@ class TestQueryChecks:
     def test_propagates_selection_failure_without_emitting_cells(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
-        mode, check = ModeName("feature"), CheckName("review")
-        command_filters["selection"] = mode
+        missing, check = FilesetName("missing"), CheckName("review")
+        command_filters["selection"] = RecordSelection(files=missing, policy=None)
         command_filters["check_names"] = [check]
 
         result = commands.query_checks(
@@ -565,7 +696,7 @@ class TestQueryChecks:
             **command_filters,
         )
 
-        assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
+        assert result.unwrap_err() == [UnknownFilesetArgument(fileset=missing)]
         assert collected_output.cells == []
 
     @pytest.mark.parametrize("endpoint", ["source", "target"])
@@ -591,22 +722,24 @@ class TestQueryChecks:
 
 @pytest.mark.usefixtures("workspace_scope")
 class TestNormalizeRecordArtifacts:
-    def test_normalizes_and_deduplicates_paths_even_when_missing(self, project: PathInput) -> None:
+    @pytest.mark.parametrize("policy", [None, PairSelectionPolicy.both])
+    def test_normalizes_and_deduplicates_paths_even_when_missing(
+        self, project: PathInput, policy: PairSelectionPolicy | None
+    ) -> None:
         paths = [ArtifactId("../src/a.py"), ArtifactId("@/src/./a.py"), ArtifactId(str(project / "tests/a.py"))]
 
         selection = commands.normalize_record_artifacts(
-            paths, policy=PairSelectionPolicy.both, cwd=PathInput(project / "tests")
+            paths, policy=policy, cwd=PathInput(project / "tests")
         ).unwrap()
 
-        assert selection == CheckFileSelection(
-            paths=frozenset({ProjectPathId("@/src/a.py"), ProjectPathId("@/tests/a.py")}),
-            policy=PairSelectionPolicy.both,
+        assert selection == RecordSelection(
+            files=frozenset({ProjectPathId("@/src/a.py"), ProjectPathId("@/tests/a.py")}), policy=policy
         )
 
     def test_empty_input_selects_no_files(self, project: PathInput) -> None:
         selection = commands.normalize_record_artifacts([], policy=PairSelectionPolicy.source, cwd=project).unwrap()
 
-        assert selection.paths == frozenset()
+        assert selection.files == frozenset()
 
     def test_invalid_path_rejects_the_whole_selection(self, project: PathInput) -> None:
         invalid = ArtifactId("@/../outside")
@@ -624,14 +757,15 @@ class TestNormalizeRecordDirectory:
         ("directory", "expected"),
         [(".", "@/tests"), ("../src/", "@/src"), ("@/src//", "@/src"), ("@/tests/../src/", "@/src"), ("@/", "@/")],
     )
+    @pytest.mark.parametrize("policy", [None, PairSelectionPolicy.target])
     def test_normalizes_existing_and_missing_directories(
-        self, project: PathInput, directory: str, expected: str
+        self, project: PathInput, directory: str, expected: str, policy: PairSelectionPolicy | None
     ) -> None:
         selection = commands.normalize_record_directory(
-            ArtifactId(directory), policy=PairSelectionPolicy.target, cwd=PathInput(project / "tests")
+            ArtifactId(directory), policy=policy, cwd=PathInput(project / "tests")
         ).unwrap()
 
-        assert selection == DirectorySelection(directory=ProjectPathId(expected), policy=PairSelectionPolicy.target)
+        assert selection == RecordSelection(files=RecordDirectory(directory=ProjectPathId(expected)), policy=policy)
 
     @pytest.mark.parametrize("invalid", ["", "@/../outside", "../outside", "/"])
     def test_rejects_empty_or_outside_paths(self, project: PathInput, invalid: str) -> None:
@@ -717,7 +851,7 @@ class TestMarkChecks:
         (source / "a.py").touch()
         (source / "b.py").touch()
         check = CheckName("documentation")
-        scan(ModeName("default"), check_names=[check], relation_filters=()).unwrap()
+        scan(selection=resolve_checks(check)).unwrap()
 
         command_filters["check_names"] = [check]
         command_filters["relation_filters"] = [RelationId("docs_for")]
@@ -769,13 +903,13 @@ class TestMarkChecks:
     def test_selection_failure_suppresses_summary(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
-        mode, check = ModeName("feature"), CheckName("review")
-        command_filters["selection"] = mode
+        missing, check = FilesetName("missing"), CheckName("review")
+        command_filters["selection"] = RecordSelection(files=missing, policy=None)
         command_filters["check_names"] = [check]
 
         result = commands.mark_checks(PENDING, cwd=project, report=None, if_current=False, **command_filters)
 
-        assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
+        assert result.unwrap_err() == [UnknownFilesetArgument(fileset=missing)]
         assert not collected_output.cells
 
 
@@ -812,15 +946,15 @@ class TestDeleteChecks:
     def test_selection_error_suppresses_count(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
-        mode, check = ModeName("feature"), CheckName("review")
+        missing, check = FilesetName("missing"), CheckName("review")
         before = queue((check, "@/a", "@/doc"))
 
-        command_filters["selection"] = mode
+        command_filters["selection"] = RecordSelection(files=missing, policy=None)
         command_filters["check_names"] = [check]
 
         result = commands.delete_checks(cwd=project, obsolete=False, **command_filters)
 
-        assert result.unwrap_err() == [MissingCheckMode(check=check, mode=mode)]
+        assert result.unwrap_err() == [UnknownFilesetArgument(fileset=missing)]
         assert not collected_output.cells
         assert read_records() == before
 

@@ -1,63 +1,61 @@
 import time
 from collections import Counter
-from collections.abc import Collection, Mapping, Sequence, Set
+from collections.abc import Collection, Mapping
 from datetime import timedelta
 
 from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
 
 from depmesh import storage
-from depmesh.check_records.entities import FileCount, ScanObservations, ScanResult
-from depmesh.check_records.query import discover_pairs_by_checks, observe_check_pairs, resolve_check_selections
-from depmesh.checks.entities import PENDING, CheckName, CheckStatus, ModeName, RecordCutoff, RecordId, RecordIdentity
-from depmesh.domain.entities import RelationId
+from depmesh.check_records.entities import FileCount, ResolvedRecordSelection, ScanObservations, ScanResult
+from depmesh.check_records.query import discover_pairs_by_checks, observe_check_pairs
+from depmesh.checks.entities import (
+    PENDING,
+    CheckFileSelection,
+    CheckName,
+    CheckStatus,
+    RecordCutoff,
+    RecordId,
+    RecordIdentity,
+)
 from depmesh.storage.entities import StoredRecord
 from depmesh.workspace import workspace
 
 
 @unwrap_to_error
-def scan(
-    mode: ModeName,
-    *,
-    check_names: Sequence[CheckName],
-    relation_filters: Sequence[RelationId],
-) -> Result[ScanResult]:
-    """Resolve filesets before taking exclusive access to the records for this scan."""
-    selections = resolve_check_selections(mode, check_names=check_names, relation_filters=relation_filters).unwrap()
-    unrestricted = {name for name, selection in selections.items() if selection.paths is None}
-    selected = {path for selection in selections.values() if selection.paths for path in selection.paths}
-    if not unrestricted and not selected:
+def scan(*, selection: ResolvedRecordSelection) -> Result[ScanResult]:
+    """Refresh all pairs of participating checks, including checks with no files to process."""
+    _, selections = selection
+    if not selections:
         return Ok(
             ScanResult(
-                statuses_by_check={name: {} for name in selections},
+                statuses_by_check={},
                 files_examined=FileCount(0),
                 records_created=0,
                 records_removed=0,
             )
         )
 
-    # Every current pair in scope either belongs to an unrestricted check or
-    # touches a selected path. Selected paths can also invalidate filtered checks.
     project = workspace.get()
-    remaining = project.checks.keys() - unrestricted
-    current = storage.current_records(unrestricted, paths=None).unwrap() if unrestricted else {}
+    remaining = project.checks.keys() - selections.keys()
+    current = storage.current_records(selections.keys(), paths=None).unwrap()
+    selected = {
+        path
+        for files in selections.values()
+        if isinstance(files, CheckFileSelection) and files.paths
+        for path in files.paths
+    }
     if selected and remaining:
         current.update(storage.current_records(remaining, paths=selected).unwrap())
 
-    known = {name: storage.known_pairs(name, paths=selection.paths).unwrap() for name, selection in selections.items()}
+    known = {name: storage.known_pairs(name, paths=None).unwrap() for name in selections}
     pairs = discover_pairs_by_checks(selections, known_pairs=known).unwrap()
 
-    # A current pair can disappear during discovery. Both of its endpoints still matter in scope.
-    in_scope = {
-        identity
-        for identity in current
-        if identity.check in selections
-        and selections[identity.check].matches_pair(source=identity.source, target=identity.target)
-    }
+    # Examine both endpoints of disappearing pairs and only selected paths of other checks.
     referenced = frozenset(
         path
         for identity in current
         for path in (identity.source, identity.target)
-        if identity in in_scope or path in selected
+        if identity.check in selections or path in selected
     )
     observations = observe_check_pairs(pairs, referenced_paths=referenced).unwrap()
 
@@ -72,13 +70,12 @@ def scan(
             )
     retention_us = project.obsolete_pending_retention // timedelta(microseconds=1)
     cutoff = RecordCutoff(time.time_ns() // 1000 - retention_us)
-    return _reconcile(current, in_scope, observations, checks=project.checks.keys(), cutoff=cutoff)
+    return _reconcile(current, observations, checks=project.checks.keys(), cutoff=cutoff)
 
 
 @unwrap_to_error
 def _reconcile(
     current: Mapping[RecordIdentity, StoredRecord],
-    in_scope: Set[RecordIdentity],
     observations: ScanObservations,
     *,
     checks: Collection[CheckName],
@@ -88,7 +85,7 @@ def _reconcile(
     identities = observations.identities_by_check
     deactivate: list[RecordId] = []
     for identity, record in current.items():
-        lost = identity in in_scope and identity not in identities[identity.check]
+        lost = identity.check in identities and identity not in identities[identity.check]
         if lost or observations.has_changed(identity):
             deactivate.append(record.id)
 

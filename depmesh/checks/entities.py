@@ -36,13 +36,6 @@ BatchSize = Annotated[_BatchSize, pydantic.Field(strict=True, gt=0)]
 PENDING = CheckStatus("pending")
 
 
-class ModeName(Identifier):
-    __slots__ = ()
-
-
-DEFAULT_MODE_NAME = ModeName("default")
-
-
 class PairSelectionPolicy(StrEnum):
     """Which canonical endpoints must belong to the selected files."""
 
@@ -65,9 +58,17 @@ class PairSelectionPolicy(StrEnum):
         assert_never(self)
 
 
-class CheckMode(BaseEntity):
-    files: FilesetName | None = None
-    policy: PairSelectionPolicy
+class RecordDirectory(BaseEntity):
+    """A directory supplied instead of a named fileset or an explicit set of paths."""
+
+    directory: ProjectPathId
+
+
+class RecordSelection(BaseEntity):
+    """File and policy overrides. Each omitted value comes from the check."""
+
+    files: FilesetName | frozenset[ProjectPathId] | RecordDirectory | None
+    policy: PairSelectionPolicy | None
 
 
 class CheckFileSelection(BaseEntity):
@@ -83,16 +84,13 @@ class CheckFileSelection(BaseEntity):
         return self.policy.matches(source_selected=source in self.paths, target_selected=target in self.paths)
 
 
-class DirectorySelection(BaseEntity):
+class DirectorySelection(RecordDirectory):
     """Match stored endpoints below a normalized project directory."""
 
-    directory: ProjectPathId
     policy: PairSelectionPolicy
 
 
 type RecordFileSelection = CheckFileSelection | DirectorySelection
-# A named mode belongs to each check. A directly supplied fileset and policy apply to every selected check.
-type RecordSelection = ModeName | CheckMode | RecordFileSelection
 
 
 class CheckName(Identifier):
@@ -297,7 +295,8 @@ class CheckDefinition(BaseEntity):
     prerequisites: Annotated[
         tuple[CheckName, ...], pydantic.BeforeValidator(_validate_array), pydantic.AfterValidator(_validate_unique)
     ] = ()
-    modes: Mapping[ModeName, CheckMode] = pydantic.Field(default_factory=dict)
+    files: FilesetName | None = None
+    policy: PairSelectionPolicy = PairSelectionPolicy.either
 
     @pydantic.field_validator("statuses")
     @classmethod
@@ -357,12 +356,6 @@ class CheckDefinition(BaseEntity):
     def processor_for(self, status: CheckStatus) -> ProcessorDefinition | None:
         """Return the sole processor accepting this status, if any."""
         return next((processor for processor in self.processors.values() if status in processor.input), None)
-
-    def resolve_mode(self, name: ModeName) -> CheckMode | None:
-        """Only checks without declared modes have an implicit default."""
-        if not self.modes and name == DEFAULT_MODE_NAME:
-            return CheckMode(files=None, policy=PairSelectionPolicy.either)
-        return self.modes.get(name)
 
 
 CheckDefinitions = Mapping[CheckName, CheckDefinition]

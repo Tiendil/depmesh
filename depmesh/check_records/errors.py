@@ -33,8 +33,7 @@ class StaleRecord(EnvironmentError):
         "and saved decisions for matching records."
     )
     ways_to_fix: list[str] = [
-        "Run `depmesh checks scan` in the same `--context` with a `--mode` that covers the affected pairs. "
-        "Then resume `checks process`."
+        "Run `depmesh checks process` again with `--scan` in the same `--context` to refresh the affected pairs."
     ]
     record_id: RecordId
 

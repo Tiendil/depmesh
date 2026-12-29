@@ -3,7 +3,7 @@ from __future__ import annotations
 from llm_tool_cli.core.entities import ExitCode
 
 from depmesh.checks import errors
-from depmesh.checks.entities import CheckName, ModeName
+from depmesh.checks.entities import CheckName
 from depmesh.domain.entities import FilesetName, RelationId
 
 
@@ -45,15 +45,13 @@ class TestSelfPrerequisite:
 
 
 class TestUnknownCheckFileset:
-    def test_as_record__identifies_check_mode_and_undeclared_fileset(self) -> None:
-        error = errors.UnknownCheckFileset(
-            scope=("check `coverage`", "mode `feature`"), fileset=FilesetName("feature.Changed-2")
-        )
+    def test_as_record__identifies_check_and_undeclared_fileset(self) -> None:
+        error = errors.UnknownCheckFileset(scope=("check `coverage`",), fileset=FilesetName("feature.Changed-2"))
 
         assert error.cli_exit_code == ExitCode.configuration_error
         record = error.as_record()
         assert record["code"] == "unknown_check_fileset"
-        assert record["scope"] == ["check `coverage`", "mode `feature`"]
+        assert record["scope"] == ["check `coverage`"]
         assert record["fileset"] == "feature.Changed-2"
         assert "`feature.Changed-2`" in error.format_message()
 
@@ -80,29 +78,3 @@ class TestUnknownRelationFilter:
         assert record["relation"] == "missing"
         assert "`missing`" in error.format_message()
         assert any("depmesh relations" in hint for hint in error.ways_to_fix)
-
-
-class TestUnknownMode:
-    def test_as_record__identifies_the_requested_mode(self) -> None:
-        error = errors.UnknownMode(mode=ModeName("feature"))
-
-        assert error.cli_exit_code == ExitCode.invalid_arguments
-        record = error.as_record()
-        assert record["code"] == "unknown_mode"
-        assert record["mode"] == "feature"
-        assert "`feature`" in error.format_message()
-        assert error.ways_to_fix
-
-
-class TestMissingCheckMode:
-    def test_as_record__identifies_the_check_and_missing_mode(self) -> None:
-        error = errors.MissingCheckMode(check=CheckName("audit"), mode=ModeName("feature"))
-
-        assert error.cli_exit_code == ExitCode.invalid_arguments
-        record = error.as_record()
-        assert record["code"] == "missing_check_mode"
-        assert record["check"] == "audit"
-        assert record["mode"] == "feature"
-        assert "`audit`" in error.format_message()
-        assert "`feature`" in error.format_message()
-        assert error.ways_to_fix

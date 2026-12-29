@@ -283,23 +283,18 @@ Depmesh MUST validate each filter against the full configuration, independently 
 Depmesh MUST report unknown check names first, followed by unknown relation IDs.
 Within each filter, Depmesh MUST report each distinct unknown value once in order of first occurrence.
 Any unknown value MUST fail the entire selection as an argument error without returning partial results.
-Filtering checks MUST NOT resolve modes or evaluate filesets.
+Filtering checks MUST NOT evaluate filesets.
 
-### Check modes
+### Check file selection
 
-A mode specifies a file selection and a policy for selecting pairs connected by the check's relation.
-Each check MAY declare a `modes` table keyed by mode name.
-Mode names MUST follow the same case-sensitive [identifier syntax](#identifier-syntax) as check names.
-Each mode belongs to one check.
-Different checks MAY define the same mode name independently.
+A check MAY specify `files` and `policy` independently.
+When present, `files` MUST name a declared [fileset](#filesets), which MAY appear later in the configuration.
+For each unknown fileset, the diagnostic MUST identify the check and supplied fileset name.
+[Processing](./processing.md#processing-frontier) MUST use this fileset by default.
+Omitting `files` MUST leave processing unrestricted by file unless the caller supplies a selection.
 
-Each declared mode MUST specify `policy`.
-When present, `files` MUST be the exact name of a declared [fileset](#filesets), which MAY appear later in the configuration.
-Omitting `files` MUST select all files without restricting the check to a fileset.
-For each unknown fileset, the diagnostic MUST identify the check, mode and supplied fileset name.
-
-The `policy` value MUST be one of the following strings.
-Depmesh MUST evaluate the policy against the mode's original file selection.
+The `policy` value MUST default to `either` and accept the following strings.
+Depmesh MUST evaluate it against the original file selection.
 Discovering a related file MUST NOT add it to that selection.
 
 | Policy | Endpoints required in the file selection |
@@ -309,47 +304,16 @@ Discovering a related file MUST NOT add it to that selection.
 | `both` | Both endpoints |
 | `either` | At least one endpoint |
 
-A check with no declared modes MUST support only an implicit `default` with unrestricted files and `policy = "either"`.
-This applies whether the `modes` table is absent or empty.
-A check that declares one or more modes MUST support only those modes.
-Such a check participates in `default` only if it declares `default` explicitly.
-Mode lookup MUST return no mode for any unsupported name.
-
-### Resolving a mode across checks
-
-When no check names are requested, Depmesh MUST include every check that resolves the requested mode.
-If this selects no checks, Depmesh MUST return an empty selection for `default` and report any other mode as unknown by name.
-
-When the request names checks explicitly, Depmesh MUST consider only those checks and require each one to resolve the requested mode.
-Depmesh MUST report each unknown check by name.
-For each known check that lacks the requested mode, Depmesh MUST identify both the check and the mode.
-Repeated check names MUST count once.
-Diagnostics MUST follow the order of first occurrence.
-
-On success, Depmesh MUST return each participating check's name and its resolved mode.
-Any selection error MUST fail the entire request as an argument error without returning a partial selection.
-Mode resolution MUST NOT evaluate filesets.
-
-### Selecting check modes with filters
-
-Depmesh MUST [resolve the mode](#resolving-a-mode-across-checks) across the full configuration using any explicitly requested check names before applying the [relation filter](#filtering-checks-by-name-and-relation).
-An explicitly requested check MUST support the mode even if the relation filter excludes that check.
-Depmesh MUST report unknown relation IDs after any check and mode diagnostics.
-Any error MUST fail the entire selection without returning partial results.
-
-On success, Depmesh MUST return the matching check names and their resolved modes in check declaration order.
-If the relation filter excludes every check that supports a known mode, Depmesh MUST return an empty selection.
-
 ### Resolving file selections
 
-Given a mode name and optional check and relation filters, Depmesh MUST [select the participating check modes](#selecting-check-modes-with-filters) before resolving their file selections.
-If mode selection fails, Depmesh MUST return its diagnostics unchanged without evaluating filesets.
-
-Given the selected check modes, Depmesh MUST return one file selection per participating check in the supplied order.
-Each selection MUST retain the mode's pair selection policy, even when several checks use the same fileset.
+Depmesh MUST [filter checks by name and relation](#filtering-checks-by-name-and-relation) before resolving their file selections.
+If filtering fails, Depmesh MUST return its diagnostics unchanged without evaluating filesets.
+Depmesh MUST resolve one file selection per participating check in declaration order.
+A file selection and a policy supplied by the caller MUST override the corresponding check settings independently.
+Checks using the same fileset MUST retain their own policies unless the caller overrides the policy.
 With no participating checks, Depmesh MUST return an empty result without evaluating filesets.
 
-When `files` is absent, Depmesh MUST return an unrestricted selection without enumerating files.
+When neither the caller nor the check supplies files, Depmesh MUST return an unrestricted selection without enumerating files.
 For a named fileset, Depmesh MUST use the normalized paths [discovered](#file-existence) by its selection, without rendering its own property templates.
 An empty set MUST select no files.
 Resolving file selections MUST leave relation discovery and pair matching to separate operations.
@@ -361,19 +325,19 @@ It MUST return the fileset's diagnostics unchanged without returning partial sel
 
 Depmesh MUST match the supplied source and target paths in [canonical rule order](#rules), even when the check uses the reverse relation ID.
 An unrestricted selection MUST match every supplied pair.
-For a set of selected paths, Depmesh MUST apply the [pair selection policy](#check-modes) to each endpoint's membership in that set.
+For a set of selected paths, Depmesh MUST apply the [pair selection policy](#check-file-selection) to each endpoint's membership in that set.
 An empty set MUST match no pairs.
 When both endpoints have the same path, selecting that path MUST count as selecting both endpoints.
 
 ### Discovering pairs for a check
 
-Given one relation and a check's [resolved file selection](#resolving-file-selections), Depmesh MUST choose the inputs to [pair discovery](#discovering-relation-pairs-from-supplied-paths) as follows.
+Depmesh MUST discover all pairs from the [paths discovered for the relation](#discovering-relation-paths).
+For a [resolved file selection](#resolving-file-selections) with explicit paths, Depmesh MUST also include [pairs discovered from those paths](#discovering-relation-pairs-from-supplied-paths).
+This can recover a deleted path that a glob alone cannot enumerate.
+An empty selection or a pair selection policy MUST NOT restrict discovery.
+A directory filter supplies no additional paths.
 
-- For an unrestricted selection, use all [paths discovered for the relation](#discovering-relation-paths).
-- For a set of selected paths, use exactly that set, even when it is empty.
-
-Depmesh MUST return the set of discovered pairs that [match the original file selection](#matching-a-pair-against-a-file-selection).
-When the caller supplies previously known pairs in scope, Depmesh MUST also test each such pair against the relation with both paths supplied explicitly.
+When the caller supplies previously known pairs, Depmesh MUST also test each such pair against the relation with both paths supplied explicitly.
 It MUST include each pair that still satisfies a rule, even when glob enumeration omits one or both missing paths.
 Matching one rule MUST NOT suppress an error from another rule.
 This additional matching MUST NOT expand the original selection or discover unrelated pairs from the supplied pairs.
@@ -382,7 +346,7 @@ If path or pair discovery fails, Depmesh MUST propagate the failure without retu
 ### Discovering pairs across checks
 
 Given [resolved file selections](#resolving-file-selections) for configured checks, Depmesh MUST [discover pairs for each check](#discovering-pairs-for-a-check) in the supplied order.
-Each check MUST use its own pair selection policy and the canonical endpoints of its declared relation, whichever relation ID it uses.
+Each check MUST use the canonical endpoints of its declared relation, whichever relation ID it uses.
 Depmesh MUST return one set of pairs per supplied check in that order, including empty sets.
 A pair that matches several checks MUST appear once under each matching check.
 With no participating checks, Depmesh MUST return an empty result.
@@ -417,7 +381,7 @@ Each endpoint MUST supply its digest or an explicit `None` for a missing file.
 Two missing values at the same endpoint MUST compare equal.
 A missing value MUST differ from every file digest, including the digest of an empty file.
 
-The record identity MUST depend only on those inputs, regardless of the check's mode or other settings.
+The record identity MUST depend only on those inputs, regardless of the check's file selection or other settings.
 Restoring the same file contents at the same paths MUST restore the previous identity for that check.
 
 The database MUST assign each new check record a unique integer record ID across all [check contexts](./check_records.md#check-contexts).
@@ -617,7 +581,7 @@ Configuration loading MUST enforce the declaration constraints in the following 
 - [Relations](#relations), including distinct IDs in both directions.
 - [Fileset sources](#fileset-sources), including command arrays and Git settings.
 - [Check definitions](#check-definitions), including [status definitions](#status-definitions), [processor definitions](#processor-definitions) and [automatic transitions](#automatic-transitions).
-- [Check modes](#check-modes) and check references to relations, prerequisite checks and filesets.
+- [Check file selection](#check-file-selection) and check references to relations, prerequisite checks and filesets.
 - [Filesets](#filesets), including declared names and acyclic references.
 - [Selection and rule expressions](./expressions.md), including context restrictions and binding availability.
 - [Property definitions and values](#property-definitions-and-values), including template references to available bindings.

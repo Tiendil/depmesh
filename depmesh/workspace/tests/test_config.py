@@ -12,10 +12,8 @@ from llm_tool_cli.core.errors import EnvironmentError
 from depmesh.checks import errors as check_errors
 from depmesh.checks.entities import (
     CheckDescription,
-    CheckMode,
     CheckName,
     CheckStatus,
-    ModeName,
     PairSelectionPolicy,
     ProcessorName,
 )
@@ -197,6 +195,19 @@ reverse_id = "links"
             check_errors.UnknownRelation(scope=("check `audit`",), relation=RelationId("unknown")),
         ]
 
+    def test_rejects_check_referencing_an_undeclared_fileset(self) -> None:
+        config = Config.model_validate(
+            {
+                "version": 3,
+                "relations": {"links": {"reverse_id": "linked_by"}},
+                "checks": {"audit": {"relation": "links", "files": "changes", **STATUS_FIELDS}},
+            }
+        )
+
+        assert validate_declarations(config).unwrap_err() == [
+            check_errors.UnknownCheckFileset(scope=("check `audit`",), fileset=FilesetName("changes")),
+        ]
+
     def test_validates_relations_before_check_references(self) -> None:
         config = Config.model_validate(
             {
@@ -271,7 +282,7 @@ branch_changes2.command = ["./missing"]
         ):
             assert definitions[name].selection == CommandSelection(command=command)
 
-    def test_preserves_check_local_modes_with_a_fileset_declared_later(self, tmp_path: Path) -> None:
+    def test_preserves_each_check_policy_and_a_fileset_declared_later(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 3
@@ -282,13 +293,14 @@ reverse_id = "governed_by"
 relation = "governs"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
 final_statuses = ["passed", "failed"]
-modes.feature = { files = "changed", policy = "target" }
+files = "changed"
+policy = "target"
 
 [checks.strict]
 relation = "governed_by"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
 final_statuses = ["passed", "failed"]
-modes.feature = { policy = "both" }
+policy = "both"
 
 [filesets.changed]
 command = ["./missing"]
@@ -300,12 +312,12 @@ command = ["./missing"]
         validate_declarations(config).unwrap()
         checks = construct_workspace(config).checks
 
-        assert checks[CheckName("incremental")].modes == {
-            ModeName("feature"): CheckMode(files=FilesetName("changed"), policy=PairSelectionPolicy.target)
-        }
-        assert checks[CheckName("strict")].modes == {
-            ModeName("feature"): CheckMode(files=None, policy=PairSelectionPolicy.both)
-        }
+        incremental = checks[CheckName("incremental")]
+        strict = checks[CheckName("strict")]
+        assert incremental.files == FilesetName("changed")
+        assert incremental.policy == PairSelectionPolicy.target
+        assert strict.files is None
+        assert strict.policy == PairSelectionPolicy.both
 
     def test_preserves_named_checks_and_their_relation_directions(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"

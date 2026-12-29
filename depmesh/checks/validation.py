@@ -24,8 +24,6 @@ def validate_checks(
                     problems.append(errors.SelfPrerequisite())
                 elif prerequisite not in checks:
                     problems.append(errors.UnknownPrerequisite(prerequisite=prerequisite))
-            for mode_name, mode in check.modes.items():
-                if mode.files is not None and mode.files not in filesets:
-                    with error_scope(f"mode `{mode_name}`", environment=True):
-                        problems.append(errors.UnknownCheckFileset(fileset=mode.files))
+            if check.files is not None and check.files not in filesets:
+                problems.append(errors.UnknownCheckFileset(fileset=check.files))
     return Err(problems) if problems else Ok(None)

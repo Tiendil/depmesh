@@ -11,7 +11,7 @@ Command syntax and output formatting are out of scope.
 
 ## Processing frontier
 
-The caller MAY select checks by name and relation and supply either a mode or a direct file selection.
+The caller MAY select checks by name and relation and override each check's default files or pair selection policy independently.
 Depmesh MUST apply the [record selection](./check_records.md#record-selection) rules to visible current records in the selected [check context](./check_records.md#check-contexts).
 The caller MAY supply a set of stopping statuses.
 Omitting the set MUST be equivalent to supplying an empty set.
@@ -46,8 +46,11 @@ If `failed` is a stopping status, `(a, b)` instead appears with `stop` and still
 
 ## Scheduling
 
-A processing invocation MUST use the caller's selection and stopping statuses throughout.
-It MUST use current records from earlier scans without discovering pairs or changing the stored file versions.
+A processing invocation MUST use the same resolved selection and stopping statuses throughout.
+By default it MUST use current records from earlier scans.
+If requested, it MUST complete one [scan](./check_records.md#scan-scope) in the same context before computing the first frontier.
+A scan failure MUST prevent dispatch.
+After the scan, scheduling MUST leave the stored file versions unchanged.
 The caller MAY set a positive integer limit on the number of active batches across all selected checks.
 The default MUST be one batch at a time.
 A batch is active from dispatch until Depmesh has handled its decisions or failure.
@@ -85,6 +88,8 @@ When no batches remain active and no operation failed, Depmesh MUST apply the fo
 All four outcomes MUST be successful.
 The result MUST include the counts of distinct record IDs processed, dispatches and batches in this invocation.
 It MUST list IDs in frontier order for `stopped` and `blocked` and return no IDs for other outcomes.
+Each successful invocation MUST also return a [summary](./check_records.md#record-summaries) of all current records matching the resolved selection after the last commit.
+The summary MUST include final records and records that did not reach the frontier or were excluded from dispatch by a work bound.
 
 **Example:** Two active reviews confirm inconsistencies before processing returns `stopped`.
 The caller can use the returned IDs to read both reports in the same check context.

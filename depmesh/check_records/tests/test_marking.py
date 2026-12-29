@@ -13,21 +13,19 @@ from depmesh.check_records.marking import _calculate_result_changes, _resolve_ma
 from depmesh.check_records.tests.helpers import ALL_CHECKS, FULL_OUTPUT, queue
 from depmesh.checks.entities import (
     PENDING,
-    CheckFileSelection,
     CheckName,
     CheckReport,
     CheckStatus,
-    ModeName,
     PairSelectionPolicy,
     RecordDetails,
     RecordFilters,
     RecordId,
     RecordQueryScope,
+    RecordSelection,
     StatusDescription,
 )
-from depmesh.checks.errors import MissingCheckMode
-from depmesh.domain.entities import FileState, RelationId
-from depmesh.filesets.errors import FilesetCommandFailed
+from depmesh.domain.entities import FilesetName, FileState, RelationId
+from depmesh.filesets.errors import FilesetCommandFailed, UnknownFilesetArgument
 from depmesh.storage.errors import CheckDatabaseError
 from depmesh.storage.tests.helpers import (
     database_path,
@@ -52,13 +50,13 @@ class TestMarkRecords:
     @pytest.mark.parametrize(
         "selection",
         [
-            ModeName("feature"),
-            CheckFileSelection(paths=frozenset({ProjectPathId("@/tests/a.py")}), policy=PairSelectionPolicy.target),
+            RecordSelection(files=FilesetName("changes"), policy=None),
+            RecordSelection(files=frozenset({ProjectPathId("@/tests/a.py")}), policy=PairSelectionPolicy.target),
         ],
     )
     @pytest.mark.parametrize("obsolete", [False, True])
     def test_only_a_current_completed_id_can_be_excluded_by_file_selection_without_failing_the_batch(
-        self, project: PathInput, obsolete: bool, selection: ModeName | CheckFileSelection
+        self, project: PathInput, obsolete: bool, selection: RecordSelection
     ) -> None:
         match, excluded = queue(COVERAGE, ("coverage", "@/src/b.py", "@/tests/b.py"))
         seed_completed_result(excluded.id, "failed", "keep")
@@ -196,7 +194,7 @@ class TestMarkRecords:
         assert result.unwrap_err() == [RecordNotCurrent(record_id=record)]
         assert read_records() == before
 
-    def test_combines_mode_policy_with_canonical_endpoints_and_current_status(self, project: PathInput) -> None:
+    def test_combines_check_policy_with_canonical_endpoints_and_current_status(self, project: PathInput) -> None:
         review, docs, coverage, other = queue(REVIEW, DOCUMENTATION, COVERAGE, ("review", "@/b", "@/README.md"))
         seed_completed_result(docs.id, "failed", "existing")
         (project / "changes.py").write_text("print('README.md')")
@@ -206,7 +204,7 @@ class TestMarkRecords:
             CheckStatus("passed"),
             report=None,
             if_current=False,
-            selection=ModeName("default"),
+            selection=RecordSelection(files=FilesetName("changes"), policy=None),
             check_names=(),
             relation_filters=[RelationId("docs")],
             filters=filters,
@@ -220,7 +218,7 @@ class TestMarkRecords:
             other.id: PENDING,
         }
 
-    def test_explicit_mode_alone_matches_each_checks_own_pair_policy(self, project: PathInput) -> None:
+    def test_direct_fileset_inherits_each_checks_own_pair_policy(self, project: PathInput) -> None:
         review, docs, coverage = queue(REVIEW, DOCUMENTATION, COVERAGE)
         (project / "changes.py").write_text("print('src/a.py')")
 
@@ -228,7 +226,7 @@ class TestMarkRecords:
             CheckStatus("passed"),
             report=None,
             if_current=False,
-            selection=ModeName("default"),
+            selection=RecordSelection(files=FilesetName("changes"), policy=None),
             check_names=(),
             relation_filters=(),
             filters=RecordFilters(),
@@ -280,7 +278,7 @@ class TestMarkRecords:
         assert result.unwrap() == 0
         assert read_records() == before
 
-    def test_enforces_id_eligibility_even_with_an_empty_mode_selection(self, project: PathInput) -> None:
+    def test_enforces_id_eligibility_even_with_an_empty_fileset(self, project: PathInput) -> None:
         before = queue(COVERAGE)
         (project / "changes.py").touch()
         missing = RecordId(before[0].id + 1)
@@ -290,7 +288,7 @@ class TestMarkRecords:
             CheckStatus("passed"),
             report=None,
             if_current=False,
-            selection=ModeName("feature"),
+            selection=RecordSelection(files=FilesetName("changes"), policy=None),
             check_names=(),
             relation_filters=(),
             filters=filters,
@@ -412,19 +410,19 @@ class TestMarkRecords:
         )
         assert read_records() == after
 
-    def test_mode_errors_precede_relation_exclusion(self) -> None:
-        review, mode = CheckName("review"), ModeName("feature")
+    def test_rejects_an_unknown_fileset_even_when_the_relation_filter_excludes_every_check(self) -> None:
+        missing = FilesetName("missing")
         result = mark_records(
             PENDING,
             report=None,
             if_current=False,
-            selection=mode,
-            check_names=[review],
+            selection=RecordSelection(files=missing, policy=None),
+            check_names=[CheckName("review")],
             relation_filters=[RelationId("tests")],
             filters=RecordFilters(),
         )
 
-        assert result.unwrap_err() == [MissingCheckMode(check=review, mode=mode)]
+        assert result.unwrap_err() == [UnknownFilesetArgument(fileset=missing)]
         assert not runtime_config.get().cache_dir.exists()
 
     def test_propagates_fileset_failure_before_opening_storage(self, project: PathInput) -> None:
@@ -433,7 +431,7 @@ class TestMarkRecords:
             PENDING,
             report=None,
             if_current=False,
-            selection=ModeName("feature"),
+            selection=RecordSelection(files=FilesetName("changes"), policy=None),
             check_names=(),
             relation_filters=(),
             filters=RecordFilters(),
@@ -474,9 +472,7 @@ class TestResolveMarkTargets:
         seed_completed_result(current.id, "failed", "details")
         deactivate_records(old.id, excluded.id)
         before = read_records()
-        selection = CheckFileSelection(
-            paths=frozenset({ProjectPathId("@/README.md")}), policy=PairSelectionPolicy.target
-        )
+        selection = RecordSelection(files=frozenset({ProjectPathId("@/README.md")}), policy=PairSelectionPolicy.target)
         filters = RecordFilters(record_ids=frozenset(RecordId(row.id) for row in before))
 
         targets = _resolve_mark_targets(

@@ -9,7 +9,6 @@ from llm_tool_cli.core.entities import Identifier
 
 from depmesh.checks.entities import (
     CheckName,
-    ModeName,
     PairSelectionPolicy,
     PositiveDuration,
     RecordField,
@@ -91,27 +90,15 @@ CheckOption = Annotated[
         "--check",
         metavar="NAME",
         parser=lambda value: _parse_identifier(CheckName, value),
-        help="Include a named check. Repeat to include multiple checks. Each must support any requested mode.",
+        help="Include a named check. Repeat to include multiple checks.",
     ),
 ]
 
-ModeOption = Annotated[
-    ModeName,
+ScanOption = Annotated[
+    bool,
     typer.Option(
-        "--mode",
-        metavar="NAME",
-        parser=lambda value: _parse_identifier(ModeName, value),
-        help="Use each participating check's file selection and pair policy for this mode.",
-    ),
-]
-
-RecordModeOption = Annotated[
-    ModeName | None,
-    typer.Option(
-        "--mode",
-        metavar="NAME",
-        parser=lambda value: _parse_identifier(ModeName, value),
-        help="Use each check's mode and policy. Omit to include records across modes. Cannot be used with --match.",
+        "--scan",
+        help="Refresh all pairs of the selected checks before processing matching records.",
     ),
 ]
 
@@ -120,7 +107,7 @@ RecordArtifactsArgument = Annotated[
     typer.Argument(
         metavar="[ARTIFACT]...",
         parser=_parse_artifact,
-        help="Select paths relative to the current directory or starting with @/. Requires --match.",
+        help="Select paths relative to the current directory or starting with @/.",
     ),
 ]
 
@@ -130,10 +117,7 @@ DirectoryOption = Annotated[
         "--directory",
         metavar="PATH",
         parser=_parse_artifact,
-        help=(
-            "Select stored paths below PATH, including missing files. "
-            "Use @/ or the current directory. Requires --match."
-        ),
+        help="Select stored paths below PATH, including missing files. Use @/ or the current directory.",
     ),
 ]
 
@@ -152,7 +136,10 @@ FilesetOption = Annotated[
         "--fileset",
         metavar="NAME",
         parser=fileset_name,
-        help="Select members of one fileset for all checks. See filesets list. Requires --match.",
+        help=(
+            "Select members of one fileset for all checks. See filesets list. "
+            "Only checks process limits records to each check's configured fileset by default."
+        ),
     ),
 ]
 
@@ -161,7 +148,7 @@ FilesFromOption = Annotated[
     typer.Option(
         "--files-from",
         metavar="-",
-        help="Read one UTF-8 path per line from stdin, relative to the configuration root. Requires --match.",
+        help="Read one UTF-8 path per line from stdin, relative to the configuration root.",
     ),
 ]
 
@@ -171,8 +158,8 @@ MatchOption = Annotated[
         "--match",
         metavar="POLICY",
         help=(
-            "Match the canonical source, target, both or either. "
-            "Choose one input from ARTIFACT paths, --directory, --fileset or --files-from -."
+            "Match selected files against the canonical source, target, both or either. "
+            "Defaults to each check's policy (either if omitted)."
         ),
     ),
 ]
@@ -210,7 +197,7 @@ AllRecordsOption = Annotated[
     bool,
     typer.Option(
         "--all",
-        help="Select all visible records in this scope. Other filters apply. Cannot be used with --mode or --match.",
+        help="Select all visible records in this scope. Other filters apply. Omit direct file selections.",
     ),
 ]
 

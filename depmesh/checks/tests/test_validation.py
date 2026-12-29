@@ -1,12 +1,7 @@
 from __future__ import annotations
 
 from depmesh.checks import errors
-from depmesh.checks.entities import (
-    CheckMode,
-    CheckName,
-    ModeName,
-    PairSelectionPolicy,
-)
+from depmesh.checks.entities import CheckName
 from depmesh.checks.tests.make import make_check
 from depmesh.checks.validation import validate_checks
 from depmesh.domain.entities import FilesetName, RelationId
@@ -37,15 +32,10 @@ class TestValidateChecks:
             errors.UnknownRelation(scope=("check `a`",), relation=RelationId("absent")),
         ]
 
-    def test_accepts_unrestricted_modes_and_declared_filesets(self) -> None:
+    def test_accepts_a_declared_fileset(self) -> None:
         relation = RelationId("governs")
         fileset = FilesetName("changes")
-        check = make_check(relation=relation).replace(
-            modes={
-                ModeName("default"): CheckMode(files=None, policy=PairSelectionPolicy.target),
-                ModeName("feature"): CheckMode(files=fileset, policy=PairSelectionPolicy.both),
-            }
-        )
+        check = make_check(relation=relation).replace(files=fileset)
 
         assert validate_checks({CheckName("audit"): check}, {relation}, {fileset}).unwrap() is None
 
@@ -72,13 +62,12 @@ class TestValidateChecks:
         relation = RelationId("governs")
         review = CheckName("review")
         fileset = FilesetName("Changes")
-        mode = CheckMode(files=fileset, policy=PairSelectionPolicy.either)
         checks = {
             CheckName("coverage"): make_check(relation=RelationId("missing")).replace(
                 prerequisites=(CheckName("Review"), review, CheckName("absent")),
-                modes={ModeName("feature"): mode, ModeName("default"): mode},
+                files=fileset,
             ),
-            review: make_check(relation=relation),
+            review: make_check(relation=relation).replace(files=fileset),
         }
 
         result = validate_checks(checks, {relation}, {FilesetName("changes")})
@@ -87,6 +76,6 @@ class TestValidateChecks:
             errors.UnknownRelation(scope=("check `coverage`",), relation=RelationId("missing")),
             errors.UnknownPrerequisite(scope=("check `coverage`",), prerequisite=CheckName("Review")),
             errors.UnknownPrerequisite(scope=("check `coverage`",), prerequisite=CheckName("absent")),
-            errors.UnknownCheckFileset(scope=("check `coverage`", "mode `feature`"), fileset=fileset),
-            errors.UnknownCheckFileset(scope=("check `coverage`", "mode `default`"), fileset=fileset),
+            errors.UnknownCheckFileset(scope=("check `coverage`",), fileset=fileset),
+            errors.UnknownCheckFileset(scope=("check `review`",), fileset=fileset),
         ]

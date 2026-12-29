@@ -1,24 +1,23 @@
 """Select or delete stored check records without discovering pairs or reading digests."""
 
-from collections.abc import Mapping, Sequence, Set
+from collections.abc import Sequence, Set
 
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
 from depmesh import storage
 from depmesh.check_records.entities import ContextListing, FrontierAction, FrontierListing, ResolvedRecordSelection
 from depmesh.check_records.frontier import frontier_ids
-from depmesh.check_records.query import resolve_check_selections, resolve_file_selections
 from depmesh.checks.entities import (
     PENDING,
     CheckDefinitions,
-    CheckMode,
+    CheckFileSelection,
     CheckName,
     CheckStatus,
     DirectorySelection,
-    ModeName,
     RecordCount,
     RecordCounts,
     RecordDetails,
+    RecordDirectory,
     RecordField,
     RecordFieldValue,
     RecordFileSelection,
@@ -27,7 +26,8 @@ from depmesh.checks.entities import (
     RecordQueryScope,
     RecordSelection,
 )
-from depmesh.domain.entities import RelationId
+from depmesh.domain.entities import FilesetName, RelationId
+from depmesh.filesets import fileset_cache
 from depmesh.filesets.errors import UnknownFilesetArgument
 from depmesh.workspace import workspace
 
@@ -39,23 +39,30 @@ def resolve_record_selection(
     check_names: Sequence[CheckName],
     relation_filters: Sequence[RelationId],
 ) -> Result[ResolvedRecordSelection]:
-    """Resolve one stable selection, retaining checks with no matching files for summaries."""
-    selections: Mapping[CheckName, RecordFileSelection]
-    if isinstance(selection, ModeName):
-        selections = resolve_check_selections(
-            selection, check_names=check_names, relation_filters=relation_filters
-        ).unwrap()
-    else:
-        project = workspace.get()
-        checks = project.select_checks(check_names=check_names, relation_filters=relation_filters).unwrap()
-        if selection is None:
-            return Ok((checks.keys(), None))
-        if isinstance(selection, CheckMode):
-            if selection.files is not None and selection.files not in project.catalog.fileset_names:
-                return Err([UnknownFilesetArgument(fileset=selection.files)])
-            selections = resolve_file_selections(dict.fromkeys(checks, selection)).unwrap()
-        else:
-            selections = dict.fromkeys(checks, selection)
+    """Resolve overrides once per invocation. No selection leaves stored records unrestricted."""
+    project = workspace.get()
+    checks = project.select_checks(check_names=check_names, relation_filters=relation_filters).unwrap()
+    if selection is not None and isinstance(selection.files, FilesetName):
+        if selection.files not in project.catalog.fileset_names:
+            return Err([UnknownFilesetArgument(fileset=selection.files)])
+
+    selections: dict[CheckName, RecordFileSelection] = {}
+    for name, check in checks.items():
+        files = None
+        policy = check.policy
+        if selection is not None:
+            files = check.files if selection.files is None else selection.files
+            policy = selection.policy or policy
+        if isinstance(files, RecordDirectory):
+            selections[name] = DirectorySelection(directory=files.directory, policy=policy)
+            continue
+        paths = (
+            fileset_cache.get().discover_fileset_matches(files).unwrap().paths
+            if isinstance(files, FilesetName)
+            else files
+        )
+        # Share the cache's immutable set of validated paths across checks.
+        selections[name] = CheckFileSelection.model_construct(paths=paths, policy=policy)
 
     candidates = [
         name
@@ -68,20 +75,15 @@ def resolve_record_selection(
 @unwrap_to_error
 def summarize_records(
     *,
-    selection: RecordSelection | None,
-    check_names: Sequence[CheckName],
-    relation_filters: Sequence[RelationId],
+    selection: ResolvedRecordSelection,
     filters: RecordFilters,
 ) -> Result[RecordCounts]:
     """Count current matches in check declaration order, including checks with no matches."""
-    checks, selections = resolve_record_selection(
-        selection=selection, check_names=check_names, relation_filters=relation_filters
-    ).unwrap()
+    checks, selections = selection
     counts: RecordCounts = {}
     if checks:
         counts = storage.current_record_counts(checks, filters=filters, selections=selections).unwrap()
-    participating = checks if selections is None else selections.keys()
-    return Ok({name: counts.get(name, {}) for name in participating})
+    return Ok({name: counts.get(name, {}) for name in selections})
 
 
 @unwrap_to_error
@@ -211,9 +213,8 @@ def _select_records(
         return Ok([])
 
     # Limit an unrestricted pending query in storage because its order is already final.
-    if filters.statuses != {PENDING} or (
-        selections is not None
-        and any(isinstance(files, DirectorySelection) or files.paths for files in selections.values())
+    if filters.statuses != {PENDING} or any(
+        isinstance(files, DirectorySelection) or files.paths for files in selections.values()
     ):
         storage_limit = None
     return storage.record_details(
@@ -240,7 +241,7 @@ def delete_records(
 
 
 def delete_unconfigured_records() -> Result[RecordCount]:
-    """Preserve every check in the active configuration, independent of modes and filters."""
+    """Preserve every check in the active configuration, independent of filters."""
     return storage.delete_records_except(workspace.get().checks.keys())
 
 

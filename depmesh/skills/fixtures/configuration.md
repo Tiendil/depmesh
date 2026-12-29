@@ -36,7 +36,7 @@ The `production` fileset selects Python files under `src/` outside `tests/` dire
 
 ### Identifiers
 
-Relation IDs and the names of checks, processors, modes, properties, variables, and glob captures follow the same rule. Start with an ASCII letter or underscore. Use only ASCII letters, digits, and underscores after that. Names are case-sensitive, so `docs_Links` and `docs_links` are distinct IDs. Use the same spelling in declarations, references, and CLI filters.
+Relation IDs and the names of checks, processors, properties, variables, and glob captures follow the same rule. Start with an ASCII letter or underscore. Use only ASCII letters, digits, and underscores after that. Names are case-sensitive, so `docs_Links` and `docs_links` are distinct IDs. Use the same spelling in declarations, references, and CLI filters.
 
 Fileset names follow the same rule and also allow dots and hyphens after the first character. Quote dotted fileset keys in TOML, as in `[filesets."docs.user-guides"]`. In a selector, write `docs.user-guides[doc_kind=$K]` to bind the `doc_kind` property to `K`. Quoted names in expressions follow the same naming rule.
 
@@ -123,7 +123,7 @@ changed_modules = "all_changes & production"
 
 Git filesets stay within the configuration root, even in a subdirectory of a repository. A diff supplies deleted paths and both paths of a rename within that root. If Git reports a deleted `src/app.py`, its path still matches the glob in `production`, so `changed_modules` includes it as missing.
 
-Keep the rule `python_spec => production` to retain dependencies for every module. To assess only changes, select a fileset in a [check mode](#define-check-modes) or filter processing by fileset. With the rule `python_spec => changed_modules`, a tracked module would lose its dependency when it no longer differs from `main`.
+Keep the rule `python_spec => production` to retain dependencies for every module. To assess only changes, set the check's [default fileset](#select-files-for-processing) or supply a fileset to `checks process`. With the rule `python_spec => changed_modules`, a tracked module would lose its dependency when it no longer differs from `main`.
 
 ### Select Files With a Command
 
@@ -277,7 +277,7 @@ Give every status a nonempty name and description. Depmesh preserves case and wh
 
 Include `pending` in any position. It is the only status without a result. A result can still need work. For example, `suspected` can carry a report for a reviewer. Both `consistent` and `inconsistent` finish the assessment, even though the latter may call for a repair.
 
-Within one check context, scans reuse records by check name, canonical source and target paths, and both file versions. Changing descriptions, final statuses, processors, modes or the direction of the same relation preserves matching records. Removing a check hides its records until you restore its name.
+Within one check context, scans reuse records by check name, canonical source and target paths, and both file versions. Changing descriptions, final statuses, processors, file selections or the direction of the same relation preserves matching records. Removing a check hides its records until you restore its name.
 
 Choose the context on each `checks` command with `--context TEXT`. Contexts need no configuration. Different contexts keep independent records even for the same check and file versions.
 
@@ -473,71 +473,49 @@ List each prerequisite once by its case-sensitive check name. Omitting `prerequi
 
 Use `depmesh -p llm checks scan --context local --relation governs` to scan both consistency checks in the example above. Filtering checks by `governed_by` selects the same checks. For `dependencies`, each ID selects a single query direction.
 
-Omit `--check` or `--relation` to leave that filter unrestricted. With neither filter, the scan includes every check that supports the requested mode.
+Omit `--check` or `--relation` to leave that filter unrestricted. With neither filter, the scan includes every configured check.
 
 Values within one filter are alternatives. When you supply both check names and relation IDs, each check must match both filters. For example, requesting `strict_consistency` and `test_coverage` with `governed_by` selects only `strict_consistency`.
 
 Requesting only `test_coverage` with `governed_by` selects no checks because `test_coverage` assesses `tested_by`. An unknown check name or relation ID fails the whole request.
 
-### Define Check Modes
+### Select Files for Processing
 
-A mode describes which files and pairs to select for one check. These modes use the [`branch_changes` fileset](#select-files-with-git) declared above.
+To process only changed targets by default, add these settings to the `[checks.incremental_consistency]` table above. This example uses the [`branch_changes` fileset](#select-files-with-git).
 
 ```toml
-[checks.incremental_consistency.modes.feature]
 files = "branch_changes"
 policy = "target"
-
-[checks.incremental_consistency.modes.grooming]
-files = "branch_changes"
-policy = "either"
 ```
 
-Set `files` to any declared fileset name. Omit `files` for unrestricted selection. The name `"all"` refers to a fileset only if you declare one with that name. Every declared mode needs a `policy` specifying which endpoints must be selected.
+Set `files` to a declared fileset name. Omit it to process records without a file restriction by default. An empty fileset selects no records for processing.
 
+Set `policy` independently to choose which endpoints must belong to the file selection.
+
+- `either` (default) requires at least one endpoint.
 - `source` requires the source.
 - `target` requires the target.
 - `both` requires both endpoints.
-- `either` requires at least one endpoint.
 
-The rule `python_spec => production` makes the specification the source and the Python module the target, even though `incremental_consistency` uses `governed_by`. If `branch_changes` lists only the specification, the pair qualifies for `grooming` but not `feature`.
+The rule `python_spec => production` makes the specification the source and the Python module the target, even though `incremental_consistency` uses `governed_by`. A change to the specification alone matches the source of each pair.
 
-In a repository with a local `main` branch, compare the pair counts for the two modes. Both scans use context `local`, so they update the same queue. See `depmesh -p llm skill usage` for context selection and scan statistics.
+A scan refreshes **all pairs** for the selected checks. It follows the relation's rules, rechecks stored pairs and uses paths from the check's fileset for additional discovery. For example, a Git diff can supply the path of a deleted module that a glob alone would miss. The scan refreshes unchanged modules too, even when the diff is empty.
+
+To compare the full scan with the selection for processing without running processors, use the same fileset with `checks summary`.
 
 ```bash
-depmesh -p llm checks scan --context local --check incremental_consistency --mode feature
-depmesh -p llm checks scan --context local --check incremental_consistency --mode grooming
+depmesh -p llm checks scan --context local --check incremental_consistency
+depmesh -p llm checks summary --context local --check incremental_consistency --fileset branch_changes
+depmesh -p llm checks summary --context local --check incremental_consistency --fileset branch_changes --match either
 ```
 
-Depmesh looks for pairs in both directions from each path discovered in the fileset. If `branch_changes` lists only `@/src/app.py`, finding `@/specs/python.md` does not bring in other modules governed by that specification. If the fileset contains both paths, the pair `(@/specs/python.md, @/src/app.py)` appears only once.
+Suppose one specification governs ten modules and only the specification changed. The scan reports ten pairs. The first summary uses the check's `target` policy and counts zero. The second overrides the policy and counts ten.
 
-If only the specification changes, `feature` selects zero pairs. The scan still examines the specification when a current record of a configured check refers to it. Records for the old version become obsolete and the scan queues no replacements.
+Only `checks process` uses the configured fileset to restrict records by default. A direct file selection replaces it. With `--scan`, the same selection supplies any additional discovery paths before processing. Use `--match` to override the policy with or without changing the files. See `depmesh -p llm skill usage` for processing examples.
 
-If a check omits `modes` or leaves it empty, its only mode is an implicit `default` with unrestricted selection and `policy = "either"`. Once you declare any modes, the check supports only the names you declare.
+For `checks summary`, `query`, `mark` and `delete`, a file restriction applies only when you supply one. Checks that share a fileset keep their own policies unless you pass `--match`.
 
-Here, `default` selects `strict_consistency` and, if you added it, `test_coverage`. It skips `incremental_consistency` because that check declares only `feature` and `grooming`. With no checks named, a request for `default` can succeed with no matches. Any other mode must be declared by at least one check.
-
-Depmesh resolves the mode before applying a relation filter. Only `incremental_consistency` defines `feature`, and it uses `governed_by`. If you added the `tested_by` relation above, requesting `feature` with its reverse ID `tests` succeeds with no matches.
-
-If you name checks explicitly, each must exist and support the requested mode. Requesting `default` for `incremental_consistency` fails, even if the `tests` filter would exclude it.
-
-Only participating checks request file selections. Checks that use the same fileset share its paths and keep their own pair selection policies. If `branch_changes` is empty, neither `feature` nor `grooming` matches any pair.
-
-When you omit `files`, pair discovery starts from all paths discovered on either side of the relation's rules. Depmesh also checks whether each stored pair for that check still matches the rules. Either or both paths of a stored pair can still match a glob when missing. Every pair found matches, even under `both`.
-
-To include `incremental_consistency` in `default` while limiting it to changed modules, add this mode.
-
-```toml
-[checks.incremental_consistency.modes.default]
-files = "branch_changes"
-policy = "target"
-```
-
-If `@/src/app.py` exists and `branch_changes` lists it, `default` now includes `(@/specs/python.md, @/src/app.py)` once under each consistency check. Both checks keep the specification as the source even though they use opposite relation IDs.
-
-Depmesh resolves the filesets in check declaration order. The first failure stops the request and Depmesh returns no partial selections.
-
-Depmesh validates these definitions when it loads the configuration. Loading does not run fileset commands, apply mode policies, or run checks. Dependency queries return the same results with or without check definitions.
+Depmesh validates check definitions when it loads the configuration. Loading does not run fileset commands or checks. Dependency queries return the same results with or without check definitions.
 
 ## Check the Configuration
 

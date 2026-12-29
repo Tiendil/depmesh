@@ -8,5 +8,5 @@ STATUS_FIELDS = {
 
 
 def make_check(*, relation: RelationId) -> CheckDefinition:
-    """Make a manual check for tests of relation, prerequisite and mode selection."""
+    """Make a manual check for tests of check selection and validation."""
     return CheckDefinition.model_validate({"relation": relation, **STATUS_FIELDS})

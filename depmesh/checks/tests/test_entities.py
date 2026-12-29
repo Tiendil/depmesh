@@ -14,12 +14,10 @@ from depmesh.checks.entities import (
     CheckDefinition,
     CheckDescription,
     CheckFileSelection,
-    CheckMode,
     CheckName,
     CheckRecordContext,
     CheckReport,
     CheckStatus,
-    ModeName,
     PairSelectionPolicy,
     PositiveDuration,
     ProcessorConfig,
@@ -38,16 +36,6 @@ CHECK = {"relation": "governs", **STATUS_FIELDS}
 COMMAND = {"kind": "command", "input": ["pending"], "output": ["passed", "failed"], "command": ["tool"]}
 CODEX_CLI = {"kind": "codex_cli", "input": ["pending"], "output": ["passed", "failed"], "prompt": "Review."}
 CONSTANT = {"kind": "constant", "input": ["pending"], "output": ["passed"]}
-
-
-class TestModeName:
-    @pytest.mark.parametrize("name", ["", "2_feature", "feature ", "a/b", "a.b", "a-b"])
-    def test_model_validate__rejects_invalid_mode_names(self, name: str) -> None:
-        with pytest.raises(pydantic.ValidationError) as caught:
-            CheckDefinition.model_validate({**CHECK, "modes": {name: {"files": "all", "policy": "either"}}})
-
-        (error,) = caught.value.errors()
-        assert error["loc"] == ("modes", name, "[key]")
 
 
 class TestPairSelectionPolicy:
@@ -69,44 +57,6 @@ class TestPairSelectionPolicy:
         matching: tuple[PairSelectionPolicy, ...],
     ) -> None:
         assert policy.matches(source_selected=source_selected, target_selected=target_selected) == (policy in matching)
-
-
-class TestCheckMode:
-    def test_model_validate__omitting_files_keeps_the_policy_without_restricting_paths(self) -> None:
-        mode = CheckMode.model_validate({"policy": "both"})
-
-        assert mode.files is None
-        assert mode.policy == PairSelectionPolicy.both
-
-    @pytest.mark.parametrize("name", ["all", "module-2.changes"])
-    def test_model_validate__accepts_fileset_names(self, name: str) -> None:
-        mode = CheckMode.model_validate({"files": name, "policy": "source"})
-
-        assert mode.files == FilesetName(name)
-
-    @pytest.mark.parametrize("policy", ["source", "target", "both", "either"])
-    def test_model_validate__accepts_supported_policies(self, policy: str) -> None:
-        mode = CheckMode.model_validate({"files": "Branch_changes2", "policy": policy})
-
-        assert mode.files == "Branch_changes2"
-        assert mode.policy.value == policy
-
-    @pytest.mark.parametrize(
-        "data",
-        [
-            {"files": "all"},
-            {"files": "", "policy": "target"},
-            {"files": "2_bad", "policy": "source"},
-            {"files": "@/src", "policy": "source"},
-            {"files": ["changed"], "policy": "source"},
-            {"files": "all", "policy": "Both"},
-            {"files": "all", "policy": "any"},
-            {"files": "all", "policy": "either", "extra": True},
-        ],
-    )
-    def test_model_validate__rejects_invalid_mode_declarations(self, data: object) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            CheckMode.model_validate(data)
 
 
 class TestCheckFileSelection:
@@ -602,34 +552,44 @@ class TestCheckDefinition:
         (error,) = caught.value.errors()
         assert error["loc"] == ("prerequisites", 1)
 
-    @pytest.mark.parametrize("modes", [[], "feature", {"feature": "changed"}])
-    def test_model_validate__requires_named_mode_tables(self, modes: object) -> None:
-        with pytest.raises(pydantic.ValidationError):
-            CheckDefinition.model_validate({**CHECK, "modes": modes})
-
-    @pytest.mark.parametrize("data", [CHECK, {**CHECK, "modes": {}}])
-    def test_resolve_mode__supplies_default_without_adding_a_declaration(self, data: object) -> None:
-        check = CheckDefinition.model_validate(data)
-
-        assert check.resolve_mode(ModeName("default")) == CheckMode(files=None, policy=PairSelectionPolicy.either)
-        assert check.modes == {}
-
-    def test_resolve_mode__does_not_add_default_to_declared_modes(self) -> None:
-        check = CheckDefinition.model_validate(
-            {**CHECK, "modes": {"feature": {"files": "branch", "policy": "target"}}}
-        )
-
-        assert check.resolve_mode(ModeName("default")) is None
-
-    @pytest.mark.parametrize("name", ["default", "Feature_changed2"])
-    def test_resolve_mode__uses_explicit_definition(self, name: str) -> None:
-        check = CheckDefinition.model_validate({**CHECK, "modes": {name: {"files": "branch", "policy": "target"}}})
-
-        assert check.resolve_mode(ModeName(name)) == CheckMode(
-            files=FilesetName("branch"), policy=PairSelectionPolicy.target
-        )
-
-    def test_resolve_mode__returns_none_for_undeclared_name(self) -> None:
+    def test_model_validate__defaults_to_unrestricted_files_and_either_endpoint(self) -> None:
         check = CheckDefinition.model_validate(CHECK)
 
-        assert check.resolve_mode(ModeName("Default")) is None
+        assert check.files is None
+        assert check.policy == PairSelectionPolicy.either
+
+    def test_model_validate__omitting_files_keeps_the_policy_without_restricting_paths(self) -> None:
+        check = CheckDefinition.model_validate({**CHECK, "policy": "both"})
+
+        assert check.files is None
+        assert check.policy == PairSelectionPolicy.both
+
+    @pytest.mark.parametrize("name", ["all", "module-2.changes"])
+    def test_model_validate__uses_either_for_a_fileset_without_a_policy(self, name: str) -> None:
+        check = CheckDefinition.model_validate({**CHECK, "files": name})
+
+        assert check.files == FilesetName(name)
+        assert check.policy == PairSelectionPolicy.either
+
+    @pytest.mark.parametrize("policy", ["source", "target", "both", "either"])
+    def test_model_validate__accepts_supported_policies(self, policy: str) -> None:
+        check = CheckDefinition.model_validate({**CHECK, "files": "Branch_changes2", "policy": policy})
+
+        assert check.files == FilesetName("Branch_changes2")
+        assert check.policy.value == policy
+
+    @pytest.mark.parametrize("files", ["", "2_bad", "@/src", "changes | code", ["changed"]])
+    def test_model_validate__requires_a_fileset_name(self, files: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({**CHECK, "files": files})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("files",)
+
+    @pytest.mark.parametrize("policy", ["", "Both", "any", False])
+    def test_model_validate__rejects_invalid_policies(self, policy: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            CheckDefinition.model_validate({**CHECK, "policy": policy})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("policy",)

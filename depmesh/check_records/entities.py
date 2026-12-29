@@ -20,7 +20,8 @@ from depmesh.domain.entities import FileDigest, RelationId
 type ContextListing = list[tuple[CheckContext, RecordCount]]
 type PairsByCheck = dict[CheckName, frozenset[RelationPair]]
 type PairsBySelection = dict[tuple[RelationId, frozenset[ProjectPathId] | None], frozenset[RelationPair]]
-type ResolvedRecordSelection = tuple[Collection[CheckName], Mapping[CheckName, RecordFileSelection] | None]
+# Candidate checks for storage reads and the full set of participating checks, including empty selections.
+type ResolvedRecordSelection = tuple[Collection[CheckName], Mapping[CheckName, RecordFileSelection]]
 FileCount = NewType("FileCount", int)
 
 

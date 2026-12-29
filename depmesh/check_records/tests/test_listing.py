@@ -25,29 +25,29 @@ from depmesh.check_records.listing import (
     query_records,
     summarize_records,
 )
-from depmesh.check_records.tests.helpers import ALL_CHECKS, FULL_OUTPUT, queue
+from depmesh.check_records.tests.helpers import ALL_CHECKS, FULL_OUTPUT, queue, unrestricted_selection
 from depmesh.checks.entities import (
     PENDING,
     CheckContext,
     CheckDefinition,
     CheckDescription,
     CheckFileSelection,
-    CheckMode,
     CheckName,
     CheckStatus,
     DirectorySelection,
-    ModeName,
     PairSelectionPolicy,
+    RecordDirectory,
     RecordField,
-    RecordFileSelection,
     RecordFilters,
     RecordId,
     RecordLimit,
     RecordQueryScope,
+    RecordSelection,
 )
-from depmesh.checks.errors import MissingCheckMode, UnknownCheck, UnknownRelationFilter
+from depmesh.checks.errors import UnknownCheck, UnknownRelationFilter
 from depmesh.checks.tests.make import STATUS_FIELDS
 from depmesh.domain.entities import FilesetName, FileState, RelationId
+from depmesh.filesets import FilesetCache, fileset_cache
 from depmesh.filesets.errors import FilesetCommandFailed, UnknownFilesetArgument
 from depmesh.storage.errors import CheckDatabaseError
 from depmesh.storage.tests.helpers import deactivate_records, read_records, seed_completed_result, storage_scope
@@ -81,7 +81,8 @@ def status_order(workspace_scope: None) -> Iterator[None]:
 
 
 class TestResolveRecordSelection:
-    def test_no_mode_intersects_check_and_relation_filters_without_filesets(self) -> None:
+    def test_no_selection_intersects_check_and_relation_filters_without_filesets(self, mocker: MockerFixture) -> None:
+        cache = mocker.patch("depmesh.check_records.listing.fileset_cache")
         checks, selections = resolve_record_selection(
             selection=None,
             check_names=[CheckName("coverage"), CheckName("review")],
@@ -89,27 +90,162 @@ class TestResolveRecordSelection:
         ).unwrap()
 
         assert list(checks) == ["review"]
-        assert selections is None
+        assert selections == {"review": CheckFileSelection(paths=None, policy=PairSelectionPolicy.target)}
+        cache.get.assert_not_called()
 
     def test_empty_selections_participate_but_cannot_match(self, project: PathInput) -> None:
         (project / "changes.py").write_text("")
         checks, selections = resolve_record_selection(
-            selection=ModeName("default"), check_names=(), relation_filters=()
+            selection=RecordSelection(files=None, policy=None), check_names=(), relation_filters=()
         ).unwrap()
 
         assert list(checks) == ["documentation"]
-        assert selections is not None
         assert list(selections.items()) == [
             ("documentation", CheckFileSelection(paths=None, policy=PairSelectionPolicy.either)),
             ("review", CheckFileSelection(paths=frozenset(), policy=PairSelectionPolicy.target)),
             ("coverage", CheckFileSelection(paths=frozenset(), policy=PairSelectionPolicy.source)),
         ]
 
-    def test_direct_fileset_runs_once_for_participants_and_overrides_mode_policies(self, project: PathInput) -> None:
-        (project / "changes.py").write_text("from pathlib import Path\nPath('ran').touch(exist_ok=False)\nprint('a')")
-        mode = CheckMode(files=FilesetName("changes"), policy=PairSelectionPolicy.both)
+    def test_configured_filesets_share_eligible_paths_and_keep_each_checks_policy(self, project: PathInput) -> None:
+        (project / "changes.py").write_text(
+            "from pathlib import Path\nPath('ran').touch(exist_ok=False)\n"
+            "print('tests')\nprint('tests/a.py')\nprint('src/missing.py')"
+        )
+        review, coverage = CheckName("review"), CheckName("coverage")
+        request = RecordSelection(files=None, policy=None)
+
         checks, selections = resolve_record_selection(
-            selection=mode, check_names=(), relation_filters=[RelationId("docs_for")]
+            selection=request, check_names=[coverage, review], relation_filters=()
+        ).unwrap()
+
+        paths = frozenset({ProjectPathId("@/src/missing.py"), ProjectPathId("@/tests/a.py")})
+        assert list(checks) == [review, coverage]
+        assert list(selections.items()) == [
+            (review, CheckFileSelection(paths=paths, policy=PairSelectionPolicy.target)),
+            (coverage, CheckFileSelection(paths=paths, policy=PairSelectionPolicy.source)),
+        ]
+        first, second = selections[review], selections[coverage]
+        assert isinstance(first, CheckFileSelection) and isinstance(second, CheckFileSelection)
+        assert first.paths is second.paths
+
+    def test_policy_override_preserves_configured_and_unrestricted_files(self, project: PathInput) -> None:
+        (project / "changes.py").write_text("print('README.md')")
+        request = RecordSelection(files=None, policy=PairSelectionPolicy.both)
+
+        checks, selections = resolve_record_selection(
+            selection=request, check_names=(), relation_filters=[RelationId("docs")]
+        ).unwrap()
+
+        assert list(checks) == ["documentation", "review"]
+        assert selections == {
+            "documentation": CheckFileSelection(paths=None, policy=PairSelectionPolicy.both),
+            "review": CheckFileSelection(
+                paths=frozenset({ProjectPathId("@/README.md")}), policy=PairSelectionPolicy.both
+            ),
+        }
+
+    @pytest.mark.parametrize("files", [FilesetName("readme"), frozenset({ProjectPathId("@/README.md")})])
+    def test_override_replaces_configured_files_before_evaluation_and_keeps_each_policy(
+        self, files: FilesetName | frozenset[ProjectPathId]
+    ) -> None:
+        request = RecordSelection(files=files, policy=None)
+        _, selections = resolve_record_selection(
+            selection=request, check_names=[CheckName("review"), CheckName("coverage")], relation_filters=()
+        ).unwrap()
+
+        paths = frozenset({ProjectPathId("@/README.md")})
+        assert selections == {
+            "review": CheckFileSelection(paths=paths, policy=PairSelectionPolicy.target),
+            "coverage": CheckFileSelection(paths=paths, policy=PairSelectionPolicy.source),
+        }
+
+    def test_directory_keeps_each_checks_policy_without_evaluating_configured_filesets(self) -> None:
+        directory = ProjectPathId("@/src")
+        request = RecordSelection(files=RecordDirectory(directory=directory), policy=None)
+
+        _, selections = resolve_record_selection(
+            selection=request, check_names=[CheckName("review"), CheckName("coverage")], relation_filters=()
+        ).unwrap()
+
+        assert selections == {
+            "review": DirectorySelection(directory=directory, policy=PairSelectionPolicy.target),
+            "coverage": DirectorySelection(directory=directory, policy=PairSelectionPolicy.source),
+        }
+
+    def test_applies_both_filters_before_resolving_paths_without_discovering_pairs(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        (project / "changes.py").write_text("print('README.md')")
+        (project / "src").symlink_to(project / "tests")
+        review = CheckName("review")
+
+        checks, selections = resolve_record_selection(
+            selection=RecordSelection(files=None, policy=None),
+            check_names=[review, CheckName("coverage")],
+            relation_filters=[RelationId("docs")],
+        ).unwrap()
+
+        assert list(checks) == [review]
+        paths = frozenset({ProjectPathId("@/README.md")})
+        assert selections == {review: CheckFileSelection(paths=paths, policy=PairSelectionPolicy.target)}
+        assert collected_output.cells == []
+
+    def test_uses_discovery_without_rendering_the_filesets_own_properties(self, project: PathInput) -> None:
+        (project / "api.py").touch()
+        config = Config.model_validate(
+            {
+                "version": 3,
+                "filesets": {"all": {"files": "@/{**package}/api.py", "properties": {"package": "{package}"}}},
+                "relations": {"docs": {"reverse_id": "docs_for"}},
+                "checks": {"review": {"relation": "docs", "files": "all", **STATUS_FIELDS}},
+            }
+        )
+        validate_declarations(config).unwrap()
+
+        with workspace.scope(construct_workspace(config)), fileset_cache.scope(FilesetCache()):
+            _, selected = resolve_record_selection(
+                selection=RecordSelection(files=None, policy=None), check_names=(), relation_filters=()
+            ).unwrap()
+
+        assert selected == {
+            "review": CheckFileSelection(
+                paths=frozenset({ProjectPathId("@/api.py")}), policy=PairSelectionPolicy.either
+            )
+        }
+
+    def test_runs_only_requested_filesets_in_order_until_first_failure(self, project: PathInput) -> None:
+        script = (
+            "import sys\n"
+            "with open('runs', 'a') as log:\n    print(sys.argv[1], file=log)\n"
+            "sys.exit(int(sys.argv[2]))"
+        )
+        config = Config.model_validate(
+            {
+                "version": 3,
+                "filesets": {
+                    name: {"command": [sys.executable, "-c", script, name, code]}
+                    for name, code in (("unused", "0"), ("later", "0"), ("failed", "7"), ("first", "0"))
+                },
+                "relations": {"docs": {"reverse_id": "docs_for"}},
+                "checks": {
+                    name: {"relation": "docs", "files": name, **STATUS_FIELDS} for name in ("first", "failed", "later")
+                },
+            }
+        )
+        validate_declarations(config).unwrap()
+        with workspace.scope(construct_workspace(config)), fileset_cache.scope(FilesetCache()):
+            result = resolve_record_selection(
+                selection=RecordSelection(files=None, policy=None), check_names=(), relation_filters=()
+            )
+
+        assert result.unwrap_err() == [FilesetCommandFailed(scope=("fileset `failed`",), returncode=7, stderr="")]
+        assert (project / "runs").read_text().splitlines() == ["first", "failed"]
+
+    def test_direct_fileset_runs_once_for_participants_and_overrides_check_policies(self, project: PathInput) -> None:
+        (project / "changes.py").write_text("from pathlib import Path\nPath('ran').touch(exist_ok=False)\nprint('a')")
+        request = RecordSelection(files=FilesetName("changes"), policy=PairSelectionPolicy.both)
+        checks, selections = resolve_record_selection(
+            selection=request, check_names=(), relation_filters=[RelationId("docs_for")]
         ).unwrap()
 
         assert list(checks) == ["documentation", "review"]
@@ -117,10 +253,10 @@ class TestResolveRecordSelection:
         assert selections == {"documentation": expected, "review": expected}
 
     def test_skips_the_declared_fileset_when_no_checks_participate(self) -> None:
-        mode = CheckMode(files=FilesetName("changes"), policy=PairSelectionPolicy.source)
+        request = RecordSelection(files=FilesetName("changes"), policy=PairSelectionPolicy.source)
 
         checks, selections = resolve_record_selection(
-            selection=mode, check_names=[CheckName("review")], relation_filters=[RelationId("tests")]
+            selection=request, check_names=[CheckName("review")], relation_filters=[RelationId("tests")]
         ).unwrap()
 
         assert not checks
@@ -128,10 +264,10 @@ class TestResolveRecordSelection:
 
     @pytest.mark.parametrize("name", ["unknown", "all"])
     def test_fileset_must_be_declared_even_without_participating_checks(self, name: str) -> None:
-        mode = CheckMode(files=FilesetName(name), policy=PairSelectionPolicy.source)
+        request = RecordSelection(files=FilesetName(name), policy=PairSelectionPolicy.source)
 
         result = resolve_record_selection(
-            selection=mode, check_names=[CheckName("review")], relation_filters=[RelationId("tests")]
+            selection=request, check_names=[CheckName("review")], relation_filters=[RelationId("tests")]
         )
 
         assert result.unwrap_err() == [UnknownFilesetArgument(fileset=FilesetName(name))]
@@ -151,40 +287,30 @@ class TestSummarizeRecords:
         deactivate_records(obsolete.id)
         before = read_records()
 
-        assert list(summarize_records(**ALL_CHECKS, filters=RecordFilters()).unwrap().items()) == [
+        assert list(
+            summarize_records(selection=unrestricted_selection(), filters=RecordFilters()).unwrap().items()
+        ) == [
             ("documentation", {PENDING: 1}),
             ("review", {" old ": 1}),
             ("coverage", {}),
         ]
         filters = RecordFilters(statuses=frozenset({CheckStatus(" old ")}))
-        assert summarize_records(**ALL_CHECKS, filters=filters).unwrap() == {
+        assert summarize_records(selection=unrestricted_selection(), filters=filters).unwrap() == {
             "documentation": {},
             "review": {" old ": 1},
             "coverage": {},
         }
         assert read_records() == before
 
-    def test_empty_mode_selection_retains_participants_without_opening_storage(self, project: PathInput) -> None:
+    def test_empty_fileset_retains_participants_without_opening_storage(self, project: PathInput) -> None:
         (project / "changes.py").write_text("")
-        assert summarize_records(
-            selection=ModeName("feature"), check_names=(), relation_filters=(), filters=RecordFilters()
-        ).unwrap() == {"coverage": {}}
+        selection = resolve_record_selection(
+            selection=RecordSelection(files=None, policy=None),
+            check_names=[CheckName("coverage")],
+            relation_filters=(),
+        ).unwrap()
 
-        assert not runtime_config.get().cache_dir.exists()
-
-    @pytest.mark.parametrize(
-        "selection",
-        [ModeName("default"), CheckMode(files=FilesetName("changes"), policy=PairSelectionPolicy.target)],
-    )
-    def test_fileset_failure_precedes_opening_storage(
-        self, project: PathInput, selection: ModeName | CheckMode
-    ) -> None:
-        (project / "changes.py").write_text("raise SystemExit(7)")
-        (error,) = summarize_records(
-            selection=selection, check_names=(), relation_filters=(), filters=RecordFilters()
-        ).unwrap_err()
-
-        assert isinstance(error, FilesetCommandFailed)
+        assert summarize_records(selection=selection, filters=RecordFilters()).unwrap() == {"coverage": {}}
         assert not runtime_config.get().cache_dir.exists()
 
     def test_propagates_database_failure_without_returning_zero_counts(
@@ -193,7 +319,7 @@ class TestSummarizeRecords:
         failure = CheckDatabaseError(path=project / "db.sqlite3", reason="unreadable")
         mocker.patch.object(storage, "current_record_counts", return_value=Err([failure]))
 
-        assert summarize_records(**ALL_CHECKS, filters=RecordFilters()).unwrap_err() == [failure]
+        assert summarize_records(selection=unrestricted_selection(), filters=RecordFilters()).unwrap_err() == [failure]
 
 
 class TestWithReports:
@@ -515,7 +641,7 @@ class TestQueryRecords:
         assert limited == rows[:1]
         assert read_records() == before
 
-    def test_fetches_mode_matches_before_ranking_across_checks_and_limiting(
+    def test_fetches_fileset_matches_before_ranking_across_checks_and_limiting(
         self, project: PathInput, mocker: MockerFixture
     ) -> None:
         _, docs, review, coverage = queue(
@@ -529,7 +655,7 @@ class TestQueryRecords:
         fetched = mocker.spy(storage, "record_details")
 
         rows = query_records(
-            selection=ModeName("default"),
+            selection=RecordSelection(files=FilesetName("changes"), policy=None),
             check_names=(),
             relation_filters=(),
             filters=RecordFilters(),
@@ -633,7 +759,7 @@ class TestQueryRecords:
         assert limited == rows[:1]
         assert read_records() == before
 
-    def test_frontier_preserves_paths_through_pairs_excluded_by_mode(self, project: PathInput) -> None:
+    def test_frontier_preserves_paths_through_pairs_excluded_by_fileset(self, project: PathInput) -> None:
         _, selected, _, _ = queue(
             ("coverage", "@/x", "@/a"),
             ("coverage", "@/a", "@/b"),
@@ -643,7 +769,7 @@ class TestQueryRecords:
         (project / "changes.py").write_text("print('a')\nprint('c')")
 
         rows = query_records(
-            selection=ModeName("default"),
+            selection=RecordSelection(files=FilesetName("changes"), policy=None),
             check_names=[CheckName("coverage")],
             relation_filters=(),
             filters=RecordFilters(),
@@ -722,24 +848,24 @@ class TestQueryRecords:
         assert errors == [UnknownCheck(check=unknown), UnknownRelationFilter(relation=relation)]
         assert not runtime_config.get().cache_dir.exists()
 
-    def test_requested_mode_must_exist_even_for_check_excluded_by_relation(self) -> None:
-        mode, review = ModeName("feature"), CheckName("review")
+    def test_rejects_an_undeclared_fileset_even_for_a_check_excluded_by_relation(self) -> None:
+        missing = FilesetName("missing")
         result = query_records(
-            selection=mode,
-            check_names=[review],
+            selection=RecordSelection(files=missing, policy=None),
+            check_names=[CheckName("review")],
             relation_filters=[RelationId("tests")],
             filters=RecordFilters(),
             scope=RecordQueryScope.current,
             **FULL_OUTPUT,
         )
 
-        assert result.unwrap_err() == [MissingCheckMode(check=review, mode=mode)]
+        assert result.unwrap_err() == [UnknownFilesetArgument(fileset=missing)]
         assert not runtime_config.get().cache_dir.exists()
 
     def test_fileset_failure_precedes_opening_storage(self, project: PathInput) -> None:
         (project / "changes.py").write_text("raise SystemExit(7)")
         result = query_records(
-            selection=ModeName("default"),
+            selection=RecordSelection(files=FilesetName("changes"), policy=None),
             check_names=(),
             relation_filters=(),
             filters=RecordFilters(),
@@ -808,9 +934,7 @@ class TestProcessingFrontier:
         before = read_records()
         fetched = mocker.spy(storage, "record_reports")
 
-        rows = processing_frontier(
-            selection=resolve_record_selection(**ALL_CHECKS).unwrap(), stop_on={CheckStatus("passed")}
-        ).unwrap()
+        rows = processing_frontier(selection=unrestricted_selection(), stop_on={CheckStatus("passed")}).unwrap()
 
         assert [(row.record_id, row.status, row.report, action) for row, action in rows] == [
             (review.id, "failed", " Review.\nDetails. ", FrontierAction.process),
@@ -841,9 +965,7 @@ class TestProcessingFrontier:
         seed_completed_result(removed.id, " Old ", "Retained.")
         seed_completed_result(failed.id, "failed", None)
 
-        rows = processing_frontier(
-            selection=resolve_record_selection(**ALL_CHECKS).unwrap(), stop_on=set(map(CheckStatus, stops))
-        ).unwrap()
+        rows = processing_frontier(selection=unrestricted_selection(), stop_on=set(map(CheckStatus, stops))).unwrap()
 
         assert [row.record_id for row, _ in rows] == [failed.id, pending.id, removed.id]
         assert [action for _, action in rows] == expected
@@ -857,7 +979,7 @@ class TestProcessingFrontier:
             **ALL_CHECKS, filters=RecordFilters(), scope=RecordQueryScope.frontier, **FULL_OUTPUT
         ).unwrap()
         assert [row.record_id for row in ordinary] == [first.id]
-        selection = resolve_record_selection(**ALL_CHECKS).unwrap()
+        selection = unrestricted_selection()
         assert processing_frontier(selection=selection, stop_on={CheckStatus("passed")}).unwrap() == [
             (ordinary[0], FrontierAction.stop)
         ]
@@ -870,9 +992,7 @@ class TestProcessingFrontier:
         )
         seed_completed_result(blocked.id, "failed", "Blocked.")
 
-        rows = processing_frontier(
-            selection=resolve_record_selection(**ALL_CHECKS).unwrap(), stop_on=frozenset()
-        ).unwrap()
+        rows = processing_frontier(selection=unrestricted_selection(), stop_on=frozenset()).unwrap()
 
         assert [(row.record_id, action) for row, action in rows] == [
             (oldest.id, FrontierAction.manual),
@@ -888,8 +1008,8 @@ class TestProcessingFrontier:
             ("documentation", "@/d", "@/e"),
         )
         seed_completed_result(final.id, "passed", None)
-        selection = CheckFileSelection(
-            paths=frozenset({ProjectPathId("@/a"), ProjectPathId("@/b"), ProjectPathId("@/d")}),
+        selection = RecordSelection(
+            files=frozenset({ProjectPathId("@/a"), ProjectPathId("@/b"), ProjectPathId("@/d")}),
             policy=PairSelectionPolicy.source,
         )
 
@@ -900,7 +1020,9 @@ class TestProcessingFrontier:
 
         assert [row.record_id for row, _ in rows] == [selected.id]
 
-    def test_applies_mode_and_filters_to_stored_endpoints_after_a_file_change(self, project: PathInput) -> None:
+    def test_applies_configured_selection_and_filters_to_stored_endpoints_after_a_file_change(
+        self, project: PathInput
+    ) -> None:
         _, _, selected, _ = queue(
             ("coverage", "@/a", "@/test"),
             ("documentation", "@/a", "@/doc"),
@@ -910,7 +1032,7 @@ class TestProcessingFrontier:
         (project / "doc").touch()
         (project / "changes.py").write_text("print('a')\nprint('doc')")
         selection = resolve_record_selection(
-            selection=ModeName("default"),
+            selection=RecordSelection(files=None, policy=None),
             check_names=[CheckName("coverage"), CheckName("review")],
             relation_filters=[RelationId("docs")],
         ).unwrap()
@@ -931,14 +1053,11 @@ class TestProcessingFrontier:
             queue(("documentation", "@/b", "@/c"))
         before = read_records()
 
-        assert (
-            processing_frontier(selection=resolve_record_selection(**ALL_CHECKS).unwrap(), stop_on={PENDING}).unwrap()
-            == []
-        )
+        assert processing_frontier(selection=unrestricted_selection(), stop_on={PENDING}).unwrap() == []
         assert read_records() == before
 
     def test_empty_selection_leaves_the_cache_untouched(self) -> None:
-        selection = CheckFileSelection(paths=frozenset(), policy=PairSelectionPolicy.either)
+        selection = RecordSelection(files=frozenset(), policy=PairSelectionPolicy.either)
 
         assert (
             processing_frontier(
@@ -959,9 +1078,7 @@ class TestProcessingFrontier:
         failure = CheckDatabaseError(path=project / "db.sqlite3", reason="unreadable")
         mocker.patch.object(storage, operation, return_value=Err([failure]))
 
-        assert processing_frontier(
-            selection=resolve_record_selection(**ALL_CHECKS).unwrap(), stop_on=frozenset()
-        ).unwrap_err() == [failure]
+        assert processing_frontier(selection=unrestricted_selection(), stop_on=frozenset()).unwrap_err() == [failure]
         assert read_records() == before
 
 
@@ -988,7 +1105,7 @@ class TestDeleteRecords:
             assert delete_records(**ALL_CHECKS, filters=filters, obsolete=obsolete).unwrap() == expected
             assert read_records() == [row for row in before if row.id != selected.id]
 
-    def test_intersects_checks_and_each_mode_policy_with_stored_filters(self, project: PathInput) -> None:
+    def test_intersects_checks_and_each_check_policy_with_stored_filters(self, project: PathInput) -> None:
         _, selected, _, _ = queue(
             ("review", "@/a", "@/doc"),
             ("documentation", "@/a", "@/doc"),
@@ -1000,7 +1117,7 @@ class TestDeleteRecords:
         filters = RecordFilters(sources=frozenset({ProjectPathId("@/a")}))
 
         count = delete_records(
-            selection=ModeName("default"),
+            selection=RecordSelection(files=FilesetName("changes"), policy=None),
             check_names=(),
             relation_filters=[RelationId("docs_for")],
             filters=filters,
@@ -1014,7 +1131,7 @@ class TestDeleteRecords:
         (project / "changes.py").touch()
         assert (
             delete_records(
-                selection=ModeName("feature"),
+                selection=RecordSelection(files=FilesetName("changes"), policy=None),
                 check_names=(),
                 relation_filters=(),
                 filters=RecordFilters(),
@@ -1030,7 +1147,11 @@ class TestDeleteRecords:
         (project / "changes.py").write_text("raise SystemExit(7)")
 
         result = delete_records(
-            selection=ModeName("default"), check_names=(), relation_filters=(), filters=RecordFilters(), obsolete=False
+            selection=RecordSelection(files=FilesetName("changes"), policy=None),
+            check_names=(),
+            relation_filters=(),
+            filters=RecordFilters(),
+            obsolete=False,
         )
 
         assert result.is_err(FilesetCommandFailed)
@@ -1100,13 +1221,13 @@ class TestSelectRecords:
     @pytest.mark.parametrize(
         "selection",
         [
-            DirectorySelection(directory=ProjectPathId("@/src"), policy=PairSelectionPolicy.source),
-            CheckFileSelection(paths=frozenset({ProjectPathId("@/src/a.py")}), policy=PairSelectionPolicy.source),
+            RecordSelection(
+                files=RecordDirectory(directory=ProjectPathId("@/src")), policy=PairSelectionPolicy.source
+            ),
+            RecordSelection(files=frozenset({ProjectPathId("@/src/a.py")}), policy=PairSelectionPolicy.source),
         ],
     )
-    def test_direct_selection_does_not_limit_pending_reads_before_filtering(
-        self, selection: RecordFileSelection
-    ) -> None:
+    def test_direct_selection_does_not_limit_pending_reads_before_filtering(self, selection: RecordSelection) -> None:
         before = queue(
             ("review", "@/other/a.py", "@/README.md"),
             ("review", "@/src/a.py", "@/README.md"),
@@ -1130,7 +1251,7 @@ class TestSelectRecords:
         before = read_records()
 
         rows = _select_records(
-            selection=resolve_record_selection(**ALL_CHECKS).unwrap(),
+            selection=unrestricted_selection(),
             filters=RecordFilters(statuses=frozenset({PENDING})),
             storage_limit=RecordLimit(1),
             obsolete=True,
@@ -1140,17 +1261,17 @@ class TestSelectRecords:
         assert read_records() == before
 
     @pytest.mark.parametrize(
-        ("mode", "paths", "expected"),
+        ("policy", "paths", "expected"),
         [
-            ("default", [], ["documentation"]),
-            ("default", ["src/a.py"], ["coverage", "documentation"]),
-            ("default", ["README.md"], ["review", "documentation"]),
-            ("feature", ["src/a.py"], []),
-            ("feature", ["src/a.py", "tests/a.py"], ["coverage"]),
+            (None, [], ["documentation"]),
+            (None, ["src/a.py"], ["coverage", "documentation"]),
+            (None, ["README.md"], ["review", "documentation"]),
+            (PairSelectionPolicy.both, ["src/a.py"], ["documentation"]),
+            (PairSelectionPolicy.both, ["src/a.py", "tests/a.py"], ["coverage", "documentation"]),
         ],
     )
-    def test_explicit_mode_filters_stored_endpoints_with_each_checks_policy(
-        self, project: PathInput, mode: str, paths: list[str], expected: list[str]
+    def test_filters_stored_endpoints_with_configured_or_overridden_policy(
+        self, project: PathInput, policy: PairSelectionPolicy | None, paths: list[str], expected: list[str]
     ) -> None:
         before = queue(
             ("review", "@/src/a.py", "@/README.md"),
@@ -1160,7 +1281,9 @@ class TestSelectRecords:
         (project / "changes.py").write_text("\n".join(f"print({path!r})" for path in paths))
 
         result = _select_records(
-            selection=resolve_record_selection(selection=ModeName(mode), check_names=(), relation_filters=()).unwrap(),
+            selection=resolve_record_selection(
+                selection=RecordSelection(files=None, policy=policy), check_names=(), relation_filters=()
+            ).unwrap(),
             filters=RecordFilters(statuses=frozenset({PENDING})),
             storage_limit=RecordLimit(1),
             obsolete=False,
@@ -1169,16 +1292,16 @@ class TestSelectRecords:
         assert [row.check for row in result] == expected
         assert read_records() == before
 
-    @pytest.mark.parametrize("mode", [None, ModeName("default")])
+    @pytest.mark.parametrize("request_selection", [None, RecordSelection(files=None, policy=None)])
     @pytest.mark.parametrize("pending_only", [True, False])
     def test_limits_unrestricted_reads_only_for_a_pending_filter(
-        self, mode: ModeName | None, pending_only: bool
+        self, request_selection: RecordSelection | None, pending_only: bool
     ) -> None:
         first, second = queue(("documentation", "@/a", "@/doc"), ("documentation", "@/b", "@/doc"))
         filters = RecordFilters(statuses=frozenset({PENDING})) if pending_only else RecordFilters()
 
         selection = resolve_record_selection(
-            selection=mode,
+            selection=request_selection,
             check_names=[CheckName("documentation")],
             relation_filters=[RelationId("docs")],
         ).unwrap()

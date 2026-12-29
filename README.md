@@ -147,6 +147,7 @@ depmesh checks process --context demo --check strict_consistency \
 depmesh checks query --context demo --check strict_consistency --target @/README.md
 ```
 
+On success, `checks process` reports the outcome and work counts, then summarizes all current records in the processing selection, including any it left untouched.
 If the query shows `consistent`, you're done.
 If processing returns `stopped`, the query shows `suspected` and the validator's evidence under `Report`.
 Omit `--stop-on suspected` to let a fresh Codex session review the saved report without repeating validation.
@@ -160,7 +161,8 @@ depmesh checks query --context demo --check strict_consistency --target @/README
 Once processing returns `completed`, check the status in the query output.
 The reviewer returns `inconsistent` if it confirms a contradiction or `consistent` if it rejects every claim.
 Read the report before deciding what to fix.
-After editing either file, scan again before processing.
+After editing either file, add `--scan` to the first `checks process` command to refresh all pairs for `strict_consistency` before processing just the README.
+Use `checks scan` separately if you need scan statistics.
 
 Depmesh reuses results for the same check, paths and file versions in the same context.
 Changing a prompt or model alone leaves saved results in place.
@@ -283,6 +285,10 @@ The configuration supports three tables.
 - `filesets` names groups of project files, defines member properties and supplies files for rules and checks.
 - `relations` defines relations and the rules that connect files. The arrow in `source => target` points in the direction named by the table key.
 - `checks` defines optional assessments of a relation, their statuses and any processors that can advance a record from one status to another.
+
+A check can name a fileset in `files` to limit processing by default. Its `policy` says which end of each pair must match.
+For example, `policy = "target"` selects pairs whose target belongs to that fileset. The default, `either`, accepts a match at either end.
+Scans still refresh all pairs for the selected checks. Without filters, `checks query` and `checks summary` cover all current records of configured checks.
 
 In this example, the README specification governs the README, and `@/specs/python.md` governs every `.py` file. The `@/**/*.py` glob matches files in the project root and its subdirectories.
 

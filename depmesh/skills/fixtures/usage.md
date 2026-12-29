@@ -96,7 +96,7 @@ Suppose `production` contains only `@/src/app.py` with no properties. Then `depm
 
 Supply `--context TEXT` once on every `checks` command. Choose any nonempty text. Case and surrounding spaces matter. The examples below use `local`.
 
-Checks in the same context share a queue. Across scans and modes, each check reuses its own matching results. Choose another context when the same files need independent assessments. For example, a review against a different comparison base can use its own context. A new context starts empty and needs no setup.
+Checks in the same context share a queue. Across scans, each check reuses its own matching results. Choose another context when the same files need independent assessments. For example, a review against a different comparison base can use its own context. A new context starts empty and needs no setup.
 
 Each project root has its own database in the selected cache. Configuration files in the same directory share that database. If you use `--cache-dir DIRECTORY`, put it before `checks` and repeat it for the same database. Keep the directory outside scanned filesets.
 
@@ -106,25 +106,24 @@ Use `depmesh -p llm context list` to find [stored contexts and their record coun
 
 ## Scan Check Pairs
 
-`checks scan` updates the queue in the selected context. It evaluates the filesets needed by the participating modes and relation rules and examines both files of each matching pair. It does not run checkers or decide whether a check passes. To restrict a scan by fileset, choose a configured mode. Direct `--fileset` filters apply to stored records.
+`checks scan` refreshes all pairs for the selected checks in one context. It examines both files of each pair and updates the queue without running processors. Use `--check` and `--relation` to choose which checks to scan. Use [file filters](#select-records-by-file) on record commands after the scan.
 
 ```bash
 depmesh -p llm checks scan --context local
 depmesh -p llm checks scan --context local --check strict_consistency --relation governs
-depmesh -p llm checks scan --context local --mode feature
 ```
 
-Omitting `--mode` selects `default`. To use another mode such as `feature`, the project must define it on at least one check. Without `--check`, the scan considers all checks that support the requested mode. Each explicitly named check must support the requested mode, even if a relation filter excludes it.
+With no filters, the scan includes every configured check. It evaluates the filesets needed by the rules and uses each check's configured fileset for additional discovery paths. A Git diff can supply a deleted file that a glob alone would miss. If that diff is empty, the scan still refreshes every pair.
 
 Repeat `--check` or `--relation` to allow several values. Each check must match both filters when you supply both. Either ID of a relation selects the same checks.
 
 A new combination of check name, ordered paths and file versions enters the queue as `pending`. A matching record keeps its ID. Work already in the queue keeps its position.
 
-When a scan observes a changed file, records for the old version become obsolete across all configured checks, even outside the scan filters. Pending records leave the queue and can receive a result by ID until deletion. Only pairs selected by this scan get replacements. Depmesh applies all record changes together. A fileset failure leaves records and queue order unchanged.
+When a scan observes a changed file, records for the old version become obsolete across all configured checks, even outside the scan filters. Pending records leave the queue and can receive a result by ID until deletion. Only pairs of participating checks that still match the rules get replacements. Depmesh applies all record changes together. A fileset failure leaves records and queue order unchanged.
 
 If a scan matches retained versions again, it reuses the result or returns the pending record to the end of the queue. After matching, the scan deletes obsolete pending records whose age exceeds the configured period (one day by default). Age starts at creation or when you reset a result to `pending`. Scans preserve that age, so a record can be deleted in the scan that makes it obsolete.
 
-Invalidation and cleanup cover all configured checks in the selected context. Scans with no participating checks or only empty file selections leave the cache untouched.
+Invalidation and cleanup cover all configured checks in the selected context. A scan with no participating checks leaves the cache untouched.
 
 ### Read the Scan Summary
 
@@ -150,11 +149,11 @@ Repeat the scan with unchanged inputs in the same cache and context. The pair st
 
 ```bash
 depmesh -p llm checks summary --context local
-depmesh -p llm checks summary --context local --mode feature
+depmesh -p llm checks summary --context local --fileset branch_changes --match target
 depmesh -p llm checks summary --context local --check strict_consistency --status pending
 ```
 
-Suppose a scan queues 500 records and a later `feature` scan matches 20 of them with no changes. The later scan reports 20 pending records. The first summary counts all 500. The second evaluates the mode's filesets again and counts 20 if they return the same paths.
+Suppose a scan queues 500 records and the `branch_changes` fileset includes the targets of 20 of them. The first summary counts all 500, even if processing is configured to cover only changed targets. The second evaluates the fileset and counts 20.
 
 Each check counts its own pairs. Only statuses with positive counts appear. Without a status filter, a positive total with no `pending` records means every match has a result. Some results may still need review. The active check defines which statuses are final.
 
@@ -180,7 +179,7 @@ Combine filters to narrow the results. Repeat `--check`, `--relation`, `--source
 
 Both relation IDs select the same records. The `source` and `target` always follow the canonical rule, even when the check uses the reverse ID.
 
-Omit `--mode` to include work across modes. Supply a single mode such as `--mode feature` to apply each check's current file selection and pair policy to stored endpoints. A query never discovers new pairs.
+A query never discovers new pairs. Use a [file selection](#select-records-by-file) to restrict it to stored pairs involving specific files.
 
 By default, current pending records appear in queue order when all matches are pending. With `--outdated --status pending`, Depmesh orders records by last update, oldest first. When any match has a result, each status takes its position in its check's declaration order. Removed statuses remain searchable and come last in this default order. The limit applies after ordering. With `--older-than`, a later query can return a different batch as more results cross the age threshold.
 
@@ -233,7 +232,7 @@ Automation includes the requested fields plus `type`, `id` and null `content` in
 
 ### Select Records by File
 
-Use the same file filters with `checks summary`, `query`, `process`, `mark` and `delete`. Choose one input and one `--match` policy. This applies the same policy across checks, including checks without a default mode. Omit `--mode`. Only `process` allows `--all` with a file selection.
+To filter by file, choose one input for `checks summary`, `query`, `process`, `mark` or `delete`. It applies to every selected check. Only `process` uses the check's configured fileset by default. Supplying files replaces that default.
 
 - Pass one or more paths to select those files. For `mark`, put the new status first.
 - Use `--directory PATH` for all stored paths below a directory, including missing files. For example, `@/src` includes `@/src/lib/old.py` even after deletion and excludes `@/src2/old.py`.
@@ -242,16 +241,16 @@ Use the same file filters with `checks summary`, `query`, `process`, `mark` and 
 
 Relative file and directory arguments start at the current directory. Paths from a fileset command or standard input start at the configuration root. All forms accept `@/` paths. In a path list, spaces are literal. An empty stream or empty fileset matches no records.
 
-Choose `source` or `target` to require that canonical endpoint, `both` to require both endpoints, or `either` to require at least one. Other filters still apply.
+Each check uses its own policy, which defaults to `either`. Optionally pass `--match` to override the policy for all checks. Choose `source` or `target` to require that canonical endpoint, `both` to require both endpoints, or `either` to require at least one. Other filters still apply.
 
 ```bash
-depmesh -p llm checks query --context local --status pending --match either @/src/app.py
+depmesh -p llm checks query --context local --status pending @/src/app.py
 depmesh -p llm checks summary --context local --directory @/src --match target
 depmesh -p llm checks query --context local --fileset production --match target
 printf 'specs/python.md\nsrc/app.py\n' | depmesh -p llm checks query --context local --files-from - --match both
 ```
 
-For the single pending pair above, each command matches one record when `production` contains `@/src/app.py`. With only `src/app.py` on standard input, the last command matches nothing.
+For the single pending pair above, each command matches one record when `production` contains `@/src/app.py`. The first uses the check's default `either` policy. With only `src/app.py` on standard input, the last command matches nothing.
 
 To keep dependencies through unchanged files, scan all pairs for the check and filter the query by changed targets. With the `branch_changes` fileset and `strict_consistency` check from `depmesh -p llm skill configuration`, these commands show which changed targets are ready for assessment.
 
@@ -260,7 +259,7 @@ depmesh -p llm checks scan --context local --check strict_consistency
 depmesh -p llm checks query --context local --check strict_consistency --status pending --frontier --fileset branch_changes --match target
 ```
 
-`--fileset` filters stored pairs. On the first scan in a context, a glob alone cannot discover a deleted target, even if `filesets members branch_changes` lists it. To include those targets, also scan the same check in a mode with `files = "branch_changes"` and `policy = "target"`. Later scans can use the retained pair.
+`--fileset` on a query only filters stored pairs. On the first scan in a context, a glob alone cannot discover a deleted target. To include such targets, configure the Git fileset on the check or supply it to `checks process --scan`. Later scans can recheck the stored pair.
 
 ### Find Records That Can Run First
 
@@ -298,22 +297,26 @@ The pending frontier now contains `guide.md → app.py`. Adding `--status skippe
 
 ## Process Check Records
 
-`checks process` advances current records from earlier scans. Run `checks scan` first to pick up changed files. A `constant` processor assigns a status without assessing the files. A `command` processor runs an external program. A `codex_cli` processor starts a fresh ephemeral session per batch and needs an authenticated `codex` on `PATH` where Depmesh runs. Both external processors can return a different status and report per record.
+`checks process` advances current records from earlier scans. Add `--scan` to refresh all pairs of participating checks once before processing. A scan failure prevents any processor from starting. Use `checks scan` separately to see scan statistics.
+
+A `constant` processor assigns a status without assessing the files. A `command` processor runs an external program. A `codex_cli` processor starts a fresh ephemeral session per batch and needs an authenticated `codex` on `PATH` where Depmesh runs. Both external processors can return a different status and report per record.
 
 This example uses the two-stage `bootstrap` check from `depmesh -p llm skill configuration` in a separate context.
 
 ```bash
-depmesh -p llm checks scan --context debug --check bootstrap
-depmesh -p llm checks process --context debug --check bootstrap --at-most 2 --max-dispatches 3
+depmesh -p llm checks process --context debug --check bootstrap --scan --at-most 2 --max-dispatches 3
 ```
 
 Suppose the scan queued two independent pairs. Both advance to `ready` in one batch. Only one can advance to `skipped` in the next batch. The `-p automation` result shows three dispatches across two batches.
 
 ```jsonl
-{"batches":2,"content":null,"dispatches":3,"id":"<id>","outcome":"limited","record_ids":[],"records_processed":2,"type":"check_process"}
+{"batches":2,"content":null,"dispatches":3,"id":"<id-1>","outcome":"limited","record_ids":[],"records_processed":2,"type":"check_process"}
+{"checks":[{"check":"bootstrap","pairs":2,"statuses":{"ready":1,"skipped":1}}],"content":null,"id":"<id-2>","pairs":2,"statuses":{"ready":1,"skipped":1},"type":"check_summary"}
 ```
 
-Choose at least one bound, or use `--all` for unlimited work within the selection.
+Every successful run returns `check_process` followed by `check_summary`, even when no records were processed. The first reports this invocation's outcome and work counts. The second counts **all current records in the same selection** after processing, including final records and work left for later. Even with `--scan`, there is no `check_scan` cell.
+
+Choose at least one bound, or use `--all` for unlimited work within the selection. To process every file even if a check has a default fileset, use `--directory @/`. Neither `--scan` nor `--stop-on` counts as a bound.
 
 - `--at-most N` counts distinct record IDs. An admitted record can advance several times.
 - `--max-dispatches N` counts each record once per batch. A second transition costs another dispatch.
@@ -324,9 +327,13 @@ Use `--jobs N` with those bounds or `--all` to run up to N batches at once acros
 
 As batches finish, Depmesh saves their results and recalculates the frontier. Newly eligible records can start while unrelated batches are still running, unless `--frontier` excludes their IDs. Active records still block their dependents.
 
-Narrow the selection with `--check`, `--relation`, and either `--mode` or a [direct file selection](#select-records-by-file). A scan's selection does not carry over. Processing always respects precedence. It treats unfinished records and exact `--stop-on` matches as unresolved. Repeat `--stop-on` to watch several statuses, including final or removed ones. A stop takes priority over all bounds.
+Choose checks with `--check` and `--relation`. By default, each check processes records matching its configured fileset and policy. A [direct file selection](#select-records-by-file) replaces the fileset and `--match` overrides the policy independently. Only `process` accepts `--match` without a file input. In that case a check without a configured fileset still covers all files.
 
-All four outcomes succeed. The counts cover only this invocation. Each batch is one processor invocation.
+With `--scan`, file paths from the processing selection help discover missing files. A directory filter supplies no paths. The scan still refreshes every pair, even if the processing selection is empty. In the [summary example](#summarize-check-records), `--scan --fileset branch_changes --match target --all` refreshes all 500 pairs. Processing and its summary cover the 20 matches.
+
+Processing always respects precedence. It treats unfinished records and exact `--stop-on` matches as unresolved. Repeat `--stop-on` to watch several statuses, including final or removed ones. A stop takes priority over all bounds.
+
+All four outcomes succeed. Each batch is one processor invocation.
 
 - `completed` means every selected record is final or none matched. A final result can still report a problem.
 - `stopped` lists the IDs matching a stopping status on the current frontier. Keeping the same stop condition can stop again immediately.
@@ -343,13 +350,14 @@ depmesh -p llm checks process --context debug --check bootstrap --all
 
 ### Pause Before Independent Review and Resume
 
-With the `incremental_consistency` Codex processors and `feature` mode from `depmesh -p llm skill configuration`, stop before a second session reviews suspected contradictions. In the query, replace `17` with an ID from the stop result. Repeat `--record` for additional IDs.
+Before running these commands, follow “Assess and Review With Codex” and “Select Files for Processing” in `depmesh -p llm skill configuration`. Check that `incremental_consistency` uses the `branch_changes` fileset and the `target` policy. Without a default fileset, `--all` can send every pending pair in the check to Codex.
+
+Stop before a second session reviews suspected contradictions. In the query, replace `17` with an ID from the stop result. Repeat `--record` for additional IDs.
 
 ```bash
-depmesh -p llm checks scan --context local --check incremental_consistency --mode feature
-depmesh -p llm checks process --context local --check incremental_consistency --mode feature --all --jobs 4 --stop-on suspected
+depmesh -p llm checks process --context local --check incremental_consistency --scan --all --jobs 4 --stop-on suspected
 depmesh -p llm checks query --context local --check incremental_consistency --record 17 --status suspected
-depmesh -p llm checks process --context local --check incremental_consistency --mode feature --all
+depmesh -p llm checks process --context local --check incremental_consistency --all
 ```
 
 Suppose 20 pending records share the same specification. Four batches of five can run at once. If the first batch to finish reports `suspected`, Depmesh starts no more batches. It waits for the other three and saves their valid results. If 18 records are now final and two are `suspected`, the last command reviews only those two, using their saved reports.
@@ -362,7 +370,7 @@ A custom Python processor runs inside Depmesh. An exception in its batch operati
 
 On any failure, Depmesh dispatches no further batches and still saves valid results from active batches. It reports all failures in batch dispatch order, even if another batch reached a stopping status. Query the same context to inspect saved results.
 
-On `stale_record`, one or both files differed from the scan when Depmesh checked the response. Depmesh skipped each reported ID, saved the other decisions and stopped. Repeat the scan in the same context with a mode that covers the affected files, then resume processing.
+On `stale_record`, one or both files differed from the scan when Depmesh checked the response. Depmesh skipped each reported ID, saved the other decisions and stopped. Repeat the processing command with `--scan` in the same context.
 
 ## Record a Result or Requeue Work
 
@@ -391,7 +399,7 @@ depmesh -p llm checks mark passed --context local --record 2 --record 3 --status
 
 With `--status pending`, Depmesh skips current records that already have results. By default, every supplied ID must belong to a configured check and identify a current record or an obsolete pending record eligible for a late result. With `--if-current`, Depmesh skips IDs outside the current selection. In both cases, every matching check must allow the new status. A failed update leaves the entire batch unchanged.
 
-Supply at least one filter or use `--all` for all visible current records. Choose at most one of `--all`, `--mode` and a direct file selection with `--match`. Other filters still narrow the selection. Marking uses stored file versions without scanning.
+Supply at least one filter or use `--all` for all visible current records. A direct file selection counts as a filter and cannot be combined with `--all`. Other filters still narrow the selection. Marking uses stored file versions without scanning.
 
 One supplied report applies to every match. Use separate commands for different statuses or different new reports. When assigning a result, omit `--report` to keep each record's report, even when changing its status. Use `--report -` to read a UTF-8 report from standard input.
 
@@ -405,7 +413,7 @@ Requeued records go to the end of the queue in ascending record ID order. Alread
 
 ### Update Only Current Records
 
-If a checker read live files, scan the assessed pairs again in the same context before submitting their original IDs. Choose a mode that covers those pairs. This example assumes the default mode covers them and submits results only if the scan succeeds.
+If a checker read live files, scan the assessed pairs again in the same context before submitting their original IDs. This example submits results only if the scan succeeds.
 
 ```bash
 depmesh -p llm checks scan --context local &&
@@ -462,7 +470,7 @@ depmesh -p automation checks delete --context local --outdated --record 1
 
 To invalidate a checker's results after changing the checker, mark its current records pending and delete its obsolete records. Use the same `--check` filter for both commands.
 
-Supply a filter or `--all`. A mode or a direct file selection with `--match` counts as a filter. Use `--all` alone to remove all visible current records, or `--outdated` alone to remove all visible obsolete records. Deleted IDs cannot receive late results. Omit `--all` when using `--mode` or `--match`. If selection or deletion fails, the entire batch stays unchanged.
+Supply a filter or `--all`. A direct file selection counts as a filter and cannot be combined with `--all`. Use `--all` alone to remove all visible current records, or `--outdated` alone to remove all visible obsolete records. Deleted IDs cannot receive late results. If selection or deletion fails, the entire batch stays unchanged.
 
 **Hidden records** belong to checks absent from the selected configuration. Ordinary queries and deletions skip them. Restoring a check makes its retained records visible again.
 
