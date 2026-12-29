@@ -8,6 +8,7 @@ from depmesh.checks.entities import (
     CheckContext,
     CheckName,
     CheckStatus,
+    ProcessingOptions,
     ProcessorDefinition,
     RecordCount,
     RecordDetails,
@@ -26,6 +27,14 @@ FileCount = NewType("FileCount", int)
 
 
 type FrontierListing = list[tuple[RecordDetails, ProcessorDefinition]]
+
+
+class ActionRequestCompletion(BaseEntity):
+    """The committed update and inputs for continuing in the original context."""
+
+    records_changed: RecordCount
+    context: CheckContext
+    options: ProcessingOptions
 
 
 class ScanResult(BaseEntity):

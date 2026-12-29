@@ -19,6 +19,7 @@ from depmesh.check_records import (
     delete_context,
     delete_records,
     delete_unconfigured_records,
+    issue_action_request,
     list_contexts,
     mark_records,
     query_records,
@@ -26,12 +27,15 @@ from depmesh.check_records import (
 )
 from depmesh.check_records import scan as scan_records
 from depmesh.check_records import summarize_records
+from depmesh.checks import record_context
 from depmesh.checks.entities import (
     ActionRequestId,
     CheckName,
     CheckReport,
     CheckStatus,
     PairSelectionPolicy,
+    ProcessingLimits,
+    ProcessingOptions,
     RecordCutoff,
     RecordDirectory,
     RecordField,
@@ -49,7 +53,7 @@ from depmesh.filesets import fileset_cache
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
 from depmesh.filesets.errors import UnknownFilesetArgument
 from depmesh.processing import process
-from depmesh.processing.entities import ProcessingLimits
+from depmesh.processing.errors import ActionRequestContinuationFailed
 from depmesh.protocol.cells import (
     ActionRequestCell,
     CheckProcessCell,
@@ -121,8 +125,9 @@ def process_checks(
     check_names: Sequence[CheckName],
     relation_filters: Sequence[RelationId],
 ) -> Result[None]:
+    selection = selection or RecordSelection(files=None, policy=None)
     resolved = resolve_record_selection(
-        selection=selection or RecordSelection(files=None, policy=None),
+        selection=selection,
         check_names=check_names,
         relation_filters=relation_filters,
     ).unwrap()
@@ -135,10 +140,20 @@ def process_checks(
         CheckSummaryCell(statuses_by_check=_ordered_status_counts(counts)),
     ]
     if result.action_request is not None:
+        options = ProcessingOptions(
+            config_path=project_config.get().config_path,
+            check_names=tuple(dict.fromkeys(check_names)),
+            relation_filters=tuple(dict.fromkeys(relation_filters)),
+            selection=selection,
+            scan=scan,
+            limits=limits,
+        )
+        request_id = issue_action_request(result.action_request, options).unwrap()
         cells.append(
             ActionRequestCell(
+                action_request_id=request_id,
                 request=result.action_request,
-                config_path=project_config.get().config_path,
+                config_path=options.config_path,
                 cache_dir=runtime_config.get().cache_dir,
             )
         )
@@ -147,10 +162,27 @@ def process_checks(
 
 @unwrap_to_error
 def complete_action_request(
-    action_request_id: ActionRequestId, status: CheckStatus, *, report: CheckReport | None
+    action_request_id: ActionRequestId, status: CheckStatus, *, report: CheckReport | None, no_continue: bool
 ) -> Result[None]:
-    changed = complete_request(action_request_id, status, report=report).unwrap()
-    return output.get().emit([check_mark_cell(changed)])
+    completion = complete_request(
+        action_request_id, status, report=report, config_path=project_config.get().config_path
+    ).unwrap()
+    output.get().emit([check_mark_cell(completion.records_changed)]).unwrap()
+    if no_continue:
+        return Ok(None)
+
+    options = completion.options
+    with record_context.scope(completion.context):
+        result = process_checks(
+            scan=options.scan,
+            limits=options.limits,
+            selection=options.selection,
+            check_names=options.check_names,
+            relation_filters=options.relation_filters,
+        )
+    if result.is_err():
+        return Err([*result.unwrap_err(), ActionRequestContinuationFailed(action_request_id=action_request_id)])
+    return result
 
 
 @unwrap_to_error

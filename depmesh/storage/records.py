@@ -11,13 +11,17 @@ from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectPathId
 from sqlite_utils import Database
 
+from depmesh.checks import record_context
 from depmesh.checks.entities import (
     PENDING,
+    ActionRequest,
+    ActionRequestId,
     CheckContext,
     CheckName,
     CheckReport,
     CheckStatus,
     DirectorySelection,
+    ProcessingOptions,
     RecordCount,
     RecordCounts,
     RecordCutoff,
@@ -31,15 +35,14 @@ from depmesh.checks.entities import (
 )
 from depmesh.discovery.entities import RelationPair
 from depmesh.domain.entities import FileDigest, FileState
-from depmesh.storage.database import get_database, record_context, storage
-from depmesh.storage.entities import Catalog, CurrentRecordPairs, StoredRecord
+from depmesh.storage.database import get_database, storage
+from depmesh.storage.entities import Catalog, CurrentRecordPairs, StoredActionRequest, StoredRecord
 from depmesh.storage.errors import CheckDatabaseError
 
 _pairs = pydantic.TypeAdapter(frozenset[RelationPair])
 _current_pair = pydantic.TypeAdapter(tuple[CheckName, RecordId, RelationPair])
 _count_group = pydantic.TypeAdapter(tuple[CheckName, CheckStatus])
 _reports = pydantic.TypeAdapter(dict[RecordId, CheckReport])
-_check_context = pydantic.TypeAdapter(CheckContext)
 _context_counts = pydantic.TypeAdapter(dict[CheckContext, RecordCount])
 
 
@@ -55,16 +58,65 @@ def context_record_counts() -> Result[dict[CheckContext, RecordCount]]:
         return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
 
 
+def issue_action_request(request: ActionRequest, options: ProcessingOptions) -> Result[ActionRequestId]:
+    """Reuse the outstanding ID for an equivalent decision or replace it atomically."""
+
+    def write(db: Database) -> ActionRequestId:
+        row = db.execute(
+            """
+            SELECT a.id, a.digest, a.processing_options
+            FROM current_records LEFT JOIN action_requests AS a USING (record_id)
+            WHERE context_id = ? AND record_id = ?
+            """,
+            (_context_id(), request.record_id),
+        ).fetchone()
+        assert row is not None  # The scheduler selected a current record under this cache lock.
+        request_id, saved_digest, saved_options = row
+        digest = request.digest
+        if saved_digest == digest and options.is_equivalent_to(ProcessingOptions.model_validate_json(saved_options)):
+            return ActionRequestId.build(request_id)
+
+        (request_id,) = db.execute(
+            """
+            INSERT OR REPLACE INTO action_requests (record_id, digest, processing_options)
+            VALUES (?, ?, ?) RETURNING id
+            """,
+            (request.record_id, digest, options.model_dump_json()),
+        ).fetchone()
+        return ActionRequestId.build(request_id)
+
+    try:
+        return _write(write)
+    except pydantic.ValidationError as error:
+        return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
+
+
 @unwrap_to_error
-def find_record_context(record_id: RecordId) -> Result[CheckContext | None]:
-    """Resolve the context of a current record by its project-wide ID."""
+def find_action_request(action_request_id: ActionRequestId) -> Result[StoredActionRequest | None]:
+    """Resolve the current record, context and processing inputs by project-wide request ID."""
     db = get_database().unwrap()
     try:
         # Bind decimal text so a checked ID outside SQLite's integer range simply matches nothing.
-        row = db.execute("SELECT context_id FROM current_records WHERE record_id = ?", (str(record_id),)).fetchone()
+        row = db.execute(
+            """
+            SELECT context_id, record_id, digest, processing_options
+            FROM action_requests JOIN current_records USING (record_id) WHERE id = ?
+            """,
+            (str(action_request_id.number),),
+        ).fetchone()
         if row is None:
             return Ok(None)
-        return Ok(_check_context.validate_python(get_catalog().words.get(row[0])))
+        context_id, record_id, digest, options = row
+        return Ok(
+            StoredActionRequest.model_validate(
+                {
+                    "context": get_catalog().words.get(context_id),
+                    "record_id": record_id,
+                    "digest": digest,
+                    "options": ProcessingOptions.model_validate_json(options),
+                }
+            )
+        )
     except (sqlite3.DatabaseError, pydantic.ValidationError) as error:
         return Err([CheckDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
 
@@ -556,18 +608,28 @@ def delete_records_except(checks: Collection[CheckName]) -> Result[RecordCount]:
     return _write(write)
 
 
-def update_results(changes: Mapping[RecordId, RecordUpdate]) -> Result[None]:
-    """Apply each changed record's status and final report in one transaction."""
-    if not changes:
+def update_results(
+    changes: Mapping[RecordId, RecordUpdate], *, completed_record: RecordId | None = None
+) -> Result[None]:
+    """Retire requests and save changed results together, including completions with no result change."""
+    if not changes and completed_record is None:
         return Ok(None)
 
     def write(db: Database) -> None:
         # Restrict the entire batch once, including report writes keyed only by database-wide record ID.
+        affected = set(changes)
+        if completed_record is not None:
+            affected.add(completed_record)
         rows = db.execute(
             "SELECT id FROM check_records WHERE context_id = ? AND id IN (SELECT value FROM json_each(?))",
-            (_context_id(), json.dumps(list(changes))),
+            (_context_id(), json.dumps(list(affected))),
         )
-        selected = {key: changes[key] for (key,) in rows}
+        record_ids = [key for (key,) in rows]
+        db.execute(
+            "DELETE FROM action_requests WHERE record_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(record_ids),),
+        )
+        selected = {key: changes[key] for key in record_ids if key in changes}
         if not selected:
             return
         timestamp = time.time_ns() // 1000

@@ -41,7 +41,9 @@ class ActionRequestUnavailable(EnvironmentError):
     code: str = "action_request_unavailable"
     message: str = "No current action request matches {error.action_request_id}."
     ways_to_fix: list[str] = [
-        "Run `depmesh checks process` again in the same project, cache and context to get the current request."
+        "Look for the latest request for this record. Use its configuration file and cache.",
+        "If needed, run `depmesh checks process` with the intended options. "
+        "Review any new request before choosing a status.",
     ]
     action_request_id: ActionRequestId
 

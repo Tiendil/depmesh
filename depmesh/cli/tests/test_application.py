@@ -3422,11 +3422,86 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         assert summary["statuses"] == {"pending": 4}
         assert request["type"] == "action_request"
         assert isinstance(first_id, int)
-        assert request["action_request_id"] == ActionRequestId.build(first_id)
+        assert ActionRequestId(str(request["action_request_id"])).number > 0
         assert request["content"] == f"Review audit {first_id} for @/src/a.py and @/tests/test_a.py."
         assert request["transitions"] == ["passed", "failed"]
-        assert check_payloads(cli, scanned, "process", "--all") == cells
+        assert check_payloads(cli, scanned, "process", "--frontier") == cells
         assert check_payloads(cli, scanned, "query") == before
+
+    def test_equivalent_paths_filters_and_limits_reuse_the_request(
+        self, cli: click.Command, scanned: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path / "src")
+        first = check_payloads(
+            cli,
+            scanned,
+            "process",
+            "--check",
+            "review",
+            "--check",
+            "audit",
+            "-r",
+            "tests",
+            "--launch-window",
+            "1m",
+            "b.py",
+            "./a.py",
+            "a.py",
+        )
+
+        repeated = check_payloads(
+            cli,
+            scanned,
+            "process",
+            "--jobs",
+            "1",
+            "--check",
+            "audit",
+            "--check",
+            "review",
+            "--check",
+            "audit",
+            "--relation",
+            "tests",
+            "--launch-window",
+            "60s",
+            "--files-from",
+            "-",
+            stdin=b"src/./a.py\n@/src/b.py\nsrc/b.py\n",
+        )
+
+        assert first[-1]["type"] == "action_request"
+        assert repeated == first
+
+    @pytest.mark.parametrize(
+        "options",
+        [
+            ["--frontier"],
+            ["--at-most", "1"],
+            ["--max-dispatches", "2"],
+            ["--launch-window", "1m"],
+            ["--all", "--jobs", "2"],
+            ["--all", "--scan"],
+            ["--all", "--check", "audit"],
+            ["--all", "-r", "tests"],
+            ["--all", "--match", "source"],
+            ["--all", "--fileset", "sources"],
+            ["--all", "--directory", "@/src"],
+            ["--all", "@/src/a.py"],
+        ],
+    )
+    def test_changed_arguments_replace_the_request_only_for_the_same_record(
+        self, cli: click.Command, scanned: list[str], options: list[str]
+    ) -> None:
+        _, _, original = check_payloads(cli, scanned, "process", "--all")
+        other = check_payloads(cli, scanned, "process", "--all", "@/src/b.py")
+
+        _, _, replacement = check_payloads(cli, scanned, "process", *options)
+
+        assert replacement["content"] == original["content"]
+        assert replacement["action_request_id"] != original["action_request_id"]
+        assert check_payloads(cli, scanned, "process", *options)[-1] == replacement
+        assert check_payloads(cli, scanned, "process", "--all", "@/src/b.py") == other
 
     @pytest.fixture
     def command_processors(self, tmp_path: Path, scanned: list[str]) -> list[str]:
@@ -3482,7 +3557,7 @@ print(json.dumps(dict(record_id=record["record_id"], status="suspected")))
         stopped = check_payloads(cli, action_checks, "query", *args, "--status", "suspected")
         assert len(stopped) == jobs
         assert request["type"] == "action_request"
-        assert str(request["action_request_id"]).startswith(f"AR-{stopped[0]['record_id']}-")
+        assert str(stopped[0]["source"]) in str(request["content"])
 
     def test_mixed_command_batch_stops_and_resumes_with_each_records_report(
         self, cli: click.Command, tmp_path: Path, command_processors: list[str]
@@ -3722,9 +3797,20 @@ class TestCompleteActionRequest:
                 assert "-p" in command and command[command.index("-p") + 1] == "llm"
 
         first, *others = check_payloads(cli, options, "query", context="review")
+        repeated = check_payloads(cli, options, "process", "--all", "--scan", context="review")
+        assert repeated[-1]["action_request_id"] == commands[0][-2]
         completed = CliRunner().invoke(cli, commands[1][1:])
         assert completed.exit_code == 0, (completed.exception, completed.stdout, completed.stderr)
         assert not completed.stderr
+        assert completed.stdout.index("records_changed") < completed.stdout.index("Frontier size")
+        assert f"Review audit {others[0]['record_id']} for @/src/b.py" in completed.stdout
+        if protocol == "llm":
+            assert [line for line in completed.stdout.splitlines() if line.startswith("type=")] == [
+                "type=check_mark",
+                "type=check_process",
+                "type=check_summary",
+                "type=action_request",
+            ]
         assert check_payloads(cli, options, "query", "--order-by", "record_id", context="review") == [
             {**first, "status": status},
             *others,
@@ -3739,7 +3825,7 @@ class TestCompleteActionRequest:
             (["pending"], "pending", None),
         ],
     )
-    def test_updates_only_the_requested_record_in_its_own_context(
+    def test_no_continue_updates_only_the_requested_record_in_its_own_context(
         self,
         cli: click.Command,
         action_checks: list[str],
@@ -3760,8 +3846,7 @@ class TestCompleteActionRequest:
         assert request["type"] == "action_request"
         assert request["content"] == f"Review suspected for @/src/a.py and @/tests/test_a.py. Evidence [{report}]"
         request_id = str(request["action_request_id"])
-        assert request_id.startswith(f"AR-{first['record_id']}-")
-        options = [*action_checks, "-p", "automation", "complete-action-request", request_id]
+        options = [*action_checks, "-p", "automation", "complete-action-request", request_id, "--no-continue"]
 
         result = CliRunner().invoke(cli, [*options, *arguments], input=" Revised résumé\r\n".encode())
 
@@ -3775,6 +3860,121 @@ class TestCompleteActionRequest:
             second,
         ]
         assert check_payloads(cli, action_checks, "query") == original
+
+    def test_only_the_replacement_can_continue_with_its_own_selection(
+        self, cli: click.Command, scanned: list[str]
+    ) -> None:
+        before = check_payloads(cli, scanned, "query")
+        _, _, original = check_payloads(cli, scanned, "process", "--all")
+        _, _, replacement = check_payloads(cli, scanned, "process", "--all", "--check", "audit", "@/src/a.py")
+        options = [*scanned, "-p", "automation", "complete-action-request"]
+
+        rejected = CliRunner().invoke(cli, [*options, str(original["action_request_id"]), "failed"])
+
+        assert rejected.exit_code == 1
+        (error,) = cell_payloads(json_lines(rejected.stdout))
+        assert error["code"] == "action_request_unavailable"
+        assert check_payloads(cli, scanned, "query") == before
+
+        completed = CliRunner().invoke(cli, [*options, str(replacement["action_request_id"]), "passed"])
+
+        assert completed.exit_code == 0, completed.stdout
+        marked, counts, summary = cell_payloads(json_lines(completed.stdout))
+        assert marked == {"type": "check_mark", "records_changed": 1, "content": None}
+        assert counts["frontier_size"] == 0
+        assert summary["checks"] == [{"check": "audit", "pairs": 1, "statuses": {"passed": 1}}]
+        assert check_payloads(cli, scanned, "query", "--order-by", "record_id") == [
+            {**before[0], "status": "passed"},
+            *before[1:],
+        ]
+
+    def test_continuation_reuses_stdin_paths_with_fresh_processing_limits(
+        self, cli: click.Command, action_checks: list[str]
+    ) -> None:
+        context = " Another context "
+        args = [
+            "process",
+            "--scan",
+            "--check",
+            "audit",
+            "--files-from",
+            "-",
+            "--match",
+            "target",
+            "--frontier",
+            "--at-most",
+            "1",
+            "--max-dispatches",
+            "1",
+            "--launch-window",
+            "1m",
+        ]
+        initial, _, request = check_payloads(
+            cli, action_checks, *args, context=context, stdin=b"tests/test_a.py\ntests/test_b.py\n"
+        )
+        assert initial["dispatches"] == 1
+        options = [*action_checks, "-p", "automation", "complete-action-request"]
+        report = "Check completed.\n"
+
+        completed = CliRunner().invoke(
+            cli, [*options, str(request["action_request_id"]), "passed", "--report", "-"], input=report
+        )
+
+        assert completed.exit_code == 0, completed.stdout
+        marked, counts, summary, following = cell_payloads(json_lines(completed.stdout))
+        assert marked == {"type": "check_mark", "content": None, "records_changed": 1}
+        assert (counts["frontier_size"], counts["records_processed"], counts["dispatches"]) == (1, 1, 1)
+        assert summary["checks"] == [{"check": "audit", "pairs": 2, "statuses": {"passed": 1, "suspected": 1}}]
+        assert following["type"] == "action_request"
+        assert following["action_request_id"] != request["action_request_id"]
+        assert "@/src/b.py" in str(following["content"])
+        rows = check_payloads(cli, action_checks, "query", "--order-by", "record_id", context=context)
+        assert [(row["source"], row["status"], row["report"]) for row in rows] == [
+            ("@/src/a.py", "passed", report),
+            ("@/src/b.py", "suspected", None),
+        ]
+
+    def test_continuation_repeats_scan_and_resolves_named_filesets_again(
+        self, cli: click.Command, scanned: list[str], tmp_path: Path
+    ) -> None:
+        _, _, request = check_payloads(cli, scanned, "process", "--all", "--scan", "--fileset", "changes")
+        assert "@/src/b.py" in str(request["content"])
+        touch(tmp_path / "src/c.py")
+        touch(tmp_path / "tests/test_c.py")
+        config = tmp_path / "depmesh.toml"
+        config.write_text(config.read_text().replace("print('src/b.py')", "print('src/c.py')"))
+        options = [*scanned, "-p", "automation", "complete-action-request", str(request["action_request_id"])]
+
+        result = CliRunner().invoke(cli, [*options, "passed"])
+
+        assert result.exit_code == 0, result.stdout
+        _, counts, summary, following = cell_payloads(json_lines(result.stdout))
+        assert counts["frontier_size"] == 2
+        assert summary["statuses"] == {"pending": 2}
+        assert "@/src/c.py" in str(following["content"])
+
+    def test_continuation_failure_reports_the_saved_decision_and_consumes_the_request(
+        self, cli: click.Command, scanned: list[str], tmp_path: Path
+    ) -> None:
+        _, _, request = check_payloads(cli, scanned, "process", "--all", "--check", "audit", "--fileset", "changes")
+        config = tmp_path / "depmesh.toml"
+        config.write_text(config.read_text().replace("print('src/b.py')", "raise SystemExit(7)"))
+        options = [*scanned, "-p", "automation", "complete-action-request", str(request["action_request_id"])]
+
+        result = CliRunner().invoke(cli, [*options, "passed"])
+
+        assert result.exit_code == 3
+        errors = cell_payloads(json_lines(result.stdout))
+        assert all(cell["type"] == "error" for cell in errors)
+        assert [cell["code"] for cell in errors] == ["fileset_command_failed", "action_request_continuation_failed"]
+        assert errors[1]["action_request_id"] == request["action_request_id"]
+        assert "checks process" in str(errors[1]["content"])
+        (stored,) = check_payloads(cli, scanned, "query", "--status", "passed")
+        assert (stored["check"], stored["source"]) == ("audit", "@/src/b.py")
+        retry = CliRunner().invoke(cli, [*options, "failed", "--no-continue"])
+        assert retry.exit_code == 1
+        (error,) = cell_payloads(json_lines(retry.stdout))
+        assert error["code"] == "action_request_unavailable"
 
     @pytest.mark.parametrize(
         "arguments",
@@ -3820,6 +4020,7 @@ class TestCompleteActionRequest:
         (error,) = cell_payloads(json_lines(result.stdout))
         assert (error["type"], error["code"]) == ("error", code)
         assert check_payloads(cli, action_checks, "query") == before
+        assert check_payloads(cli, action_checks, "process", "--check", "audit", "--all")[-1] == request
 
     def test_rejects_a_request_after_scan_replaces_its_pending_record(
         self, cli: click.Command, tmp_path: Path, scanned: list[str]

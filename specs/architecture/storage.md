@@ -30,7 +30,7 @@ Storage MUST enforce foreign keys.
 The database MUST store all [check contexts](../behavior/check_records.md#check-contexts) for that project together.
 Storage MUST count stored records by context across the project for [context listing](../behavior/check_records.md#managing-contexts).
 It MUST derive these counts from the records without loading individual record details or reports.
-For [action request completion](../behavior/processing.md#action-requests), storage MUST resolve a current record's context by its project-wide record ID.
+For [action request completion](../behavior/processing.md#action-requests), storage MUST resolve the current record and its context by the outstanding request ID.
 All other record reads and writes MUST use the active check context, including deletion of a whole context, operations by record ID and reads of reports.
 Storage MUST NOT add catalog entries merely to look up a context.
 It MUST provide typed access to current and obsolete records, previously stored pairs and individual record identities.
@@ -101,6 +101,14 @@ Deleting a record MUST remove its mapping and any report.
 For [filtered deletion](../behavior/check_records.md#deleting-records), storage MUST distinguish current and obsolete records by the presence or absence of the mapping for that record ID.
 Storage MUST also support deleting all records outside a supplied set of check names regardless of their mappings.
 It MUST count only deleted check records and return the count only after the transaction commits.
+
+## Action requests
+
+The `action_requests` table MUST assign each new request a distinct integer ID that is never reused in the database.
+Its unique `record_id` MUST reference `current_records.record_id` with cascading deletion so that a later reactivation cannot restore an old request.
+Storage MUST retain the [processing inputs](../behavior/processing.md#action-requests) and enough information to check the instructions and choices against the active configuration.
+It MUST reuse an equivalent request or replace the existing request atomically.
+Storage MUST remove the request in the same transaction as a result change or successful completion, including completion without a change.
 
 ## Queue order
 

@@ -169,6 +169,10 @@ Replace the example ID with the full ID from the request and keep any displayed 
 depmesh complete-action-request AR-42-Q consistent --report "The requirement applies only to Python files."
 ```
 
+Depmesh saves your decision and runs the same processing command again with fresh limits.
+This can start more Codex sessions or present another request.
+Add `--no-continue` to save the decision and stop.
+
 A fix changes the files. Leave the old record alone and rescan.
 After editing either file, add `--scan` to the first `checks process` command to refresh all pairs for `strict_consistency` before processing just the README.
 Use `checks scan` separately if you need scan statistics.
@@ -236,7 +240,8 @@ Human and LLM output group dependencies by relation and mark missing files with 
 Ordinary results appear after successful command completion.
 Warnings appear after results or reported errors.
 Expected failures suppress pending output and exit nonzero.
-If `checks process` fails, earlier batches keep their saved results. Use `checks query` in the same context to inspect them.
+If processing fails, earlier batches keep their saved results. Use `checks query` in the same context to inspect them.
+If continuation fails after a decision, the decision is saved. Retry the original `checks process` command.
 All output cells, including errors, go to stdout; framework argument-parsing diagnostics may still use stderr.
 
 ## Installation

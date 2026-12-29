@@ -28,9 +28,7 @@ def _parse_action_request_id(value: str) -> ActionRequestId:
     try:
         return ActionRequestId(value)
     except ValueError as error:
-        raise typer.BadParameter(
-            "Copy the full action request ID from checks process, including its suffix."
-        ) from error
+        raise typer.BadParameter("Copy the full ID from the current action request, including its suffix.") from error
 
 
 def _parse_status(value: str) -> str:
@@ -176,7 +174,12 @@ MatchOption = Annotated[
 
 ActionRequestIdArgument = Annotated[
     ActionRequestId,
-    typer.Argument(metavar="ID", parser=_parse_action_request_id, help="Checked request ID from checks process."),
+    typer.Argument(metavar="ID", parser=_parse_action_request_id, help="Full ID of the outstanding action request."),
+]
+
+NoContinueOption = Annotated[
+    bool,
+    typer.Option("--no-continue", help="Save the decision without scanning or running more processors."),
 ]
 
 StatusArgument = Annotated[

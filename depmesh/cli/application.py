@@ -21,12 +21,16 @@ from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result
 from llm_tool_cli.paths import PathInput, ProjectPathId
 
+from depmesh.checks import record_context
 from depmesh.checks.entities import (
     PENDING,
     CheckContext,
     CheckReport,
     CheckStatus,
+    DispatchCount,
+    JobCount,
     PairSelectionPolicy,
+    ProcessingLimits,
     RecordField,
     RecordId,
     RecordLimit,
@@ -53,6 +57,7 @@ from depmesh.cli.entities import (
     LimitOption,
     MatchOption,
     MaxDispatchesOption,
+    NoContinueOption,
     OlderThanOption,
     OrderByOption,
     OutdatedOption,
@@ -72,10 +77,9 @@ from depmesh.cli.entities import (
 from depmesh.cli.errors import FileListReadFailed, ReportReadFailed
 from depmesh.domain.entities import ArtifactId, FilesetName
 from depmesh.filesets import FilesetCache, fileset_cache, parse_selected_paths
-from depmesh.processing.entities import DispatchCount, JobCount, ProcessingLimits
 from depmesh.protocol import SkillDocument
 from depmesh.runtime import commands
-from depmesh.storage import Storage, record_context, selected_cache, storage
+from depmesh.storage import Storage, selected_cache, storage
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
 app = create_app(help="Inspect configured relations, dependencies, filesets, and checks.")
@@ -276,7 +280,8 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
     Use --jobs N to run up to N batches at once. Each completion can unlock new work on the frontier.
     Use --max-dispatches or --launch-window to bound automatic cycles.
     On an action request or error, Depmesh starts no more batches and saves valid results from active batches.
-    Follow the first request with depmesh complete-action-request ID STATUS, then repeat this command.
+    Follow the first request with depmesh complete-action-request ID STATUS to save the decision and continue.
+    Repeating the same request reuses its ID. Changing processing options replaces the ID for that record.
     With no request, resume if the frontier size is positive.
     """
     with _check_command_context(context, check_context) as cwd:
@@ -319,17 +324,19 @@ def complete_action_request(
     action_request_id: ActionRequestIdArgument,
     status: StatusArgument,
     report: ReportOption = None,
+    no_continue: NoContinueOption = False,
 ) -> None:
-    """Apply one allowed status to the current request without scanning or starting more work.
+    """Save one allowed decision and continue processing with the original options.
 
-    Use the project and cache from checks process. The ID selects the record's context.
-    Choose a status listed in the request, then rerun checks process to resume.
+    Use the same configuration file and cache. The request ID selects the record and context.
+    Each continuation starts with fresh limits and repeats the scan if you used --scan.
+    Follow any new request in the output. Use --no-continue to stop after saving the decision.
     """
     with _workspace_command_context(context):
         if status == PENDING and report:
             Err([cli_errors.InvalidArguments(reason="A pending record cannot have a report. Omit --report.")]).unwrap()
         commands.complete_action_request(
-            action_request_id, CheckStatus(status), report=_report_value(report).unwrap()
+            action_request_id, CheckStatus(status), report=_report_value(report).unwrap(), no_continue=no_continue
         ).unwrap()
 
 

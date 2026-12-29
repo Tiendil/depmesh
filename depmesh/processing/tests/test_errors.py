@@ -2,8 +2,9 @@ from datetime import timedelta
 
 import pytest
 
-from depmesh.checks.entities import CheckName, ProcessorName, RecordId
+from depmesh.checks.entities import ActionRequestId, CheckName, ProcessorName, RecordId
 from depmesh.processing.errors import (
+    ActionRequestContinuationFailed,
     AssessmentFailed,
     InvalidProcessorResponse,
     ProcessorExecutionFailed,
@@ -12,6 +13,19 @@ from depmesh.processing.errors import (
     ProcessorStartFailed,
     ProcessorTimedOut,
 )
+
+
+class TestActionRequestContinuationFailed:
+    def test_as_record__identifies_the_saved_decision_and_how_to_resume(self) -> None:
+        error = ActionRequestContinuationFailed(action_request_id=ActionRequestId.build(42))
+
+        record = error.as_record()
+
+        assert record["code"] == "action_request_continuation_failed"
+        assert record["action_request_id"] == "AR-42-Q"
+        assert "AR-42-Q" in error.format_message()
+        assert "saved" in error.format_message()
+        assert any("checks process" in hint for hint in error.ways_to_fix)
 
 
 class TestAssessmentFailed:

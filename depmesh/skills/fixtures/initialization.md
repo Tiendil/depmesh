@@ -14,7 +14,7 @@ Initialization creates only the configuration file and never overwrites an exist
 
 The version 3 starter defines one relation with two directions, `governs` and `governed_by`. The example filesets, rules, and `conformance` check are commented out.
 
-To try the example, uncomment the `[filesets]` table and the `rules` array. Adjust the paths to your project so the scan finds pairs. Uncomment the entire `conformance` check, including its `statuses` and `processors.assess` tables. Run `depmesh -p llm checks process --context demo --check conformance --scan --all` to see the first action request. Choose `passed` or `failed` with the supplied command, then repeat processing.
+To try the example, uncomment the `[filesets]` table and the `rules` array. Adjust the paths to your project so the scan finds pairs. Uncomment the entire `conformance` check, including its `statuses` and `processors.assess` tables. Run `depmesh -p llm checks process --context demo --check conformance --scan --all` to see the first action request. Choose `passed` or `failed` with the supplied command. Depmesh rescans and shows the next request, if any.
 
 For fileset, property, rule, and check syntax with TOML examples, run `depmesh -p llm skill configuration`.
 

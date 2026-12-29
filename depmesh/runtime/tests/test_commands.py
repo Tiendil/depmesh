@@ -6,6 +6,7 @@ from typing import TypedDict
 
 import pytest
 from llm_tool_cli.cli.errors import InvalidArguments
+from llm_tool_cli.config.project import project_config
 from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.core.result import Err, Ok
@@ -15,17 +16,20 @@ from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
 from pytest_mock import MockerFixture
 
-from depmesh.check_records import mark_records, scan
+from depmesh.check_records import issue_action_request, mark_records, scan
 from depmesh.check_records.entities import FileCount, ScanResult
 from depmesh.check_records.errors import ActionRequestStatusNotAllowed
 from depmesh.check_records.tests.helpers import queue, resolve_checks
 from depmesh.checks.entities import (
     PENDING,
+    ActionRequest,
     ActionRequestId,
     CheckName,
     CheckReport,
     CheckStatus,
+    JobCount,
     PairSelectionPolicy,
+    ProcessingLimits,
     RecordCutoff,
     RecordDirectory,
     RecordField,
@@ -36,6 +40,8 @@ from depmesh.checks.entities import (
     RecordSelection,
 )
 from depmesh.checks.errors import UnknownCheck
+from depmesh.checks.errors import UnknownRelationFilter as UnknownCheckRelationFilter
+from depmesh.checks.tests.make import make_processing_options
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.domain.entities import ArtifactId, Dependency, FilesetName, FileState, RelationId
 from depmesh.filesets import (
@@ -45,7 +51,7 @@ from depmesh.filesets import (
     fileset_cache,
 )
 from depmesh.filesets.errors import FilesetCommandFailed, UnknownFilesetArgument
-from depmesh.processing.entities import JobCount, ProcessingLimits
+from depmesh.processing.errors import ActionRequestContinuationFailed
 from depmesh.processing.tests.helpers import processors
 from depmesh.protocol.cells import (
     ActionRequestCell,
@@ -290,7 +296,8 @@ class TestProcessChecks:
         assert isinstance(summary, CheckSummaryCell)
         assert summary.statuses_by_check == {"review": {PENDING: 1}}
         assert isinstance(request, ActionRequestCell)
-        assert request.request.action_request_id == ActionRequestId.build(RecordId(before[0].id))
+        assert isinstance(request.action_request_id, ActionRequestId)
+        assert request.request.record_id == before[0].id
         assert request.request.text == "Check @/a against @/doc."
         assert request.request.transitions == ("passed", "failed")
         assert request.config_path == Path(project) / "depmesh.toml"
@@ -329,7 +336,7 @@ class TestProcessChecks:
         assert isinstance(summary, CheckSummaryCell)
         assert summary.statuses_by_check == {check: {PENDING: 1}}
         assert isinstance(request, ActionRequestCell)
-        assert request.request.action_request_id == ActionRequestId.build(RecordId(rows[2].id))
+        assert request.request.record_id == rows[2].id
 
     def test_summary_includes_completed_and_pending_matches_beyond_the_initial_frontier(
         self, collected_output: CollectingEmitter
@@ -404,8 +411,8 @@ class TestProcessChecks:
         assert not collected_output.cells
         assert read_records() == before
 
-    @pytest.mark.parametrize("operation", ["process", "summarize_records"])
-    def test_processing_or_summary_failure_suppresses_all_cells(
+    @pytest.mark.parametrize("operation", ["process", "summarize_records", "issue_action_request"])
+    def test_processing_summary_or_request_failure_suppresses_all_cells(
         self, operation: str, project: PathInput, collected_output: CollectingEmitter, mocker: MockerFixture
     ) -> None:
         queue(("documentation", "@/a", "@/doc"))
@@ -428,13 +435,29 @@ class TestProcessChecks:
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestCompleteActionRequest:
-    def test_applies_the_status_and_report_and_emits_the_committed_count(
-        self, collected_output: CollectingEmitter
+    @staticmethod
+    def issue(record_id: int) -> ActionRequestId:
+        request = ActionRequest(
+            record_id=RecordId(record_id),
+            text="Check @/a against @/doc.",
+            transitions=(CheckStatus("passed"), CheckStatus("failed")),
+        )
+        options = make_processing_options(project_config.get().config_path).replace(
+            check_names=(CheckName("review"),),
+            selection=RecordSelection(files=FilesetName("changes"), policy=PairSelectionPolicy.source),
+        )
+        return issue_action_request(request, options).unwrap()
+
+    def test_no_continue_emits_only_the_count_without_evaluating_selection(
+        self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:
         selected, other = queue(("review", "@/a", "@/doc"), ("review", "@/b", "@/doc"))
-        request_id = ActionRequestId.build(RecordId(selected.id))
+        request_id = self.issue(selected.id)
+        (project / "changes.py").write_text("raise SystemExit(7)")
 
-        commands.complete_action_request(request_id, CheckStatus("failed"), report=CheckReport("details")).unwrap()
+        commands.complete_action_request(
+            request_id, CheckStatus("failed"), report=CheckReport("details"), no_continue=True
+        ).unwrap()
 
         (cell,) = collected_output.cells
         assert cell.model_dump()["meta"] == {"type": "check_mark", "records_changed": 1}
@@ -443,11 +466,87 @@ class TestCompleteActionRequest:
             other.id: (PENDING, None),
         }
 
+    def test_reuses_selection_and_emits_the_acknowledgement_before_processing(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        selected, other, excluded = queue(
+            ("review", "@/a", "@/doc"), ("review", "@/b", "@/doc"), ("review", "@/c", "@/doc")
+        )
+        request_id = self.issue(selected.id)
+        (project / "changes.py").write_text("print('a')\nprint('b')")
+
+        commands.complete_action_request(request_id, CheckStatus("passed"), report=None, no_continue=False).unwrap()
+
+        marked, counts, summary, request = collected_output.cells
+        assert marked.model_dump()["meta"] == {"type": "check_mark", "records_changed": 1}
+        assert isinstance(counts, CheckProcessCell)
+        assert counts.result.frontier_size == 1
+        assert isinstance(summary, CheckSummaryCell)
+        assert summary.statuses_by_check == {"review": {PENDING: 1, "passed": 1}}
+        assert isinstance(request, ActionRequestCell)
+        assert request.request.record_id == other.id
+        assert request.action_request_id != request_id
+        assert {row.id: row.status for row in read_records()} == {
+            selected.id: "passed",
+            other.id: PENDING,
+            excluded.id: PENDING,
+        }
+
+    def test_reused_request_reports_removed_filters_in_original_argument_order(
+        self, collected_output: CollectingEmitter
+    ) -> None:
+        queue(("review", "@/a", "@/doc"))
+        review = CheckName("review")
+        checks = (CheckName("documentation"), CheckName("coverage"), review)
+        relations = (RelationId("tests"), RelationId("tested_by"), RelationId("docs"))
+        selection = RecordSelection(files=frozenset({ProjectPathId("@/a")}), policy=PairSelectionPolicy.source)
+        limits = make_processing_options(project_config.get().config_path).limits
+        for names, filters in ((checks * 2, relations * 2), (checks[::-1], relations[::-1])):
+            commands.process_checks(
+                limits=limits, selection=selection, scan=False, check_names=names, relation_filters=filters
+            ).unwrap()
+        first, repeated = (cell for cell in collected_output.cells if isinstance(cell, ActionRequestCell))
+        assert first.action_request_id == repeated.action_request_id
+        active = workspace.get()
+        reduced = active.replace(
+            checks={review: active.checks[review]}, relations=(active.get_relation(RelationId("docs")),)
+        )
+
+        with workspace.scope(reduced):
+            result = commands.complete_action_request(
+                first.action_request_id, CheckStatus("passed"), report=None, no_continue=False
+            )
+
+        assert result.unwrap_err() == [
+            UnknownCheck(check=CheckName("documentation")),
+            UnknownCheck(check=CheckName("coverage")),
+            UnknownCheckRelationFilter(relation=RelationId("tests")),
+            UnknownCheckRelationFilter(relation=RelationId("tested_by")),
+            ActionRequestContinuationFailed(action_request_id=first.action_request_id),
+        ]
+        assert read_records()[0].status == "passed"
+
+    def test_failure_during_continuation_preserves_the_decision(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        (record,) = queue(("review", "@/a", "@/doc"))
+        request_id = self.issue(record.id)
+        (project / "changes.py").write_text("raise SystemExit(7)")
+
+        result = commands.complete_action_request(request_id, CheckStatus("passed"), report=None, no_continue=False)
+
+        assert result.unwrap_err() == [
+            FilesetCommandFailed(scope=("fileset `changes`",), returncode=7, stderr=""),
+            ActionRequestContinuationFailed(action_request_id=request_id),
+        ]
+        (saved,) = read_records()
+        assert (saved.id, saved.status) == (record.id, "passed")
+
     def test_rejected_status_suppresses_the_acknowledgement(self, collected_output: CollectingEmitter) -> None:
         before = queue(("review", "@/a", "@/doc"))
-        request_id = ActionRequestId.build(RecordId(before[0].id))
+        request_id = self.issue(before[0].id)
 
-        result = commands.complete_action_request(request_id, PENDING, report=None)
+        result = commands.complete_action_request(request_id, PENDING, report=None, no_continue=False)
 
         assert result.unwrap_err() == [ActionRequestStatusNotAllowed(action_request_id=request_id, status=PENDING)]
         assert collected_output.cells == []

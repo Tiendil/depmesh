@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Mapping
 from datetime import timedelta
@@ -9,7 +10,7 @@ from typing import Annotated, Literal, NewType, Self, assert_never
 import durationpy
 import pydantic
 from llm_tool_cli.core.entities import BaseEntity, CheckedId, Identifier
-from llm_tool_cli.paths import ProjectPathId
+from llm_tool_cli.paths import ProjectConfigPath, ProjectPathId
 
 from depmesh.checks.processors import parse_processor
 from depmesh.domain.entities import (
@@ -67,7 +68,8 @@ class RecordDirectory(BaseEntity):
 class RecordSelection(BaseEntity):
     """File and policy overrides. Each omitted value comes from the check."""
 
-    files: FilesetName | frozenset[ProjectPathId] | RecordDirectory | None
+    # Keep FilesetName last. Its string serializer would also accept the path set and directory.
+    files: frozenset[ProjectPathId] | RecordDirectory | FilesetName | None
     policy: PairSelectionPolicy | None
 
 
@@ -105,6 +107,9 @@ class ActionRequestId(CheckedId):
 RecordId = NewType("RecordId", int)
 RecordLimit = NewType("RecordLimit", int)
 RecordCount = NewType("RecordCount", int)
+DispatchCount = NewType("DispatchCount", int)
+JobCount = NewType("JobCount", int)
+ActionRequestDigest = NewType("ActionRequestDigest", bytes)
 RecordCutoff = NewType("RecordCutoff", int)
 type RecordCounts = dict[CheckName, dict[CheckStatus, RecordCount]]
 CheckReport = NewType("CheckReport", str)
@@ -127,6 +132,38 @@ ProcessorTimeout = Annotated[
     pydantic.Field(le=timedelta(days=24)),
     pydantic.BeforeValidator(_duration_input),
 ]
+
+
+class ProcessingLimits(BaseEntity):
+    """Bounds for one invocation. With no bounds, the whole selection can advance."""
+
+    at_most: Annotated[RecordLimit, pydantic.Field(gt=0)] | None
+    max_dispatches: Annotated[DispatchCount, pydantic.Field(gt=0)] | None
+    launch_window: _PositiveTimedelta | None
+    frontier: bool
+    jobs: Annotated[JobCount, pydantic.Field(strict=True, gt=0)]
+
+
+class ProcessingOptions(BaseEntity):
+    """Inputs for a fresh invocation, before resolving filesets and check defaults."""
+
+    config_path: ProjectConfigPath
+    check_names: tuple[CheckName, ...]
+    relation_filters: tuple[RelationId, ...]
+    selection: RecordSelection
+    scan: bool
+    limits: ProcessingLimits
+
+    def is_equivalent_to(self, other: Self) -> bool:
+        """Ignore filter order for request reuse while preserving it for diagnostics on replay."""
+        return (
+            self.config_path == other.config_path
+            and set(self.check_names) == set(other.check_names)
+            and set(self.relation_filters) == set(other.relation_filters)
+            and self.selection == other.selection
+            and self.scan == other.scan
+            and self.limits == other.limits
+        )
 
 
 class RecordQueryScope(StrEnum):
@@ -310,6 +347,23 @@ class ActionRequestConfig(BaseEntity):
         values = record.model_dump()
         values["report"] = record.report or ""
         return self.text.format_map(values)
+
+
+class ActionRequest(BaseEntity):
+    """The decision offered for one current record."""
+
+    record_id: RecordId
+    text: str
+    transitions: tuple[CheckStatus, ...]
+
+    @classmethod
+    def from_record(cls, record: RecordDetails, processor: ActionRequestConfig) -> Self:
+        return cls(record_id=record.record_id, text=processor.render(record), transitions=processor.output)
+
+    @property
+    def digest(self) -> ActionRequestDigest:
+        """Compare offers without persisting another copy of a rendered report."""
+        return ActionRequestDigest(hashlib.sha256(self.model_dump_json().encode()).digest())
 
 
 ProcessorDefinition = Annotated[

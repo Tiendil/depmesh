@@ -14,7 +14,7 @@ Configuration versions are independent of Depmesh releases. When a release requi
 
 Depmesh searches the current directory and its parents for `depmesh.toml`. Use `--config PATH` to select a configuration file directly. Its directory is the project root.
 
-Use a trusted configuration. Loading it imports every configured Python processor and runs module initialization code, even for `dependencies` and `checks scan`. Only `checks process` sends records to processors.
+Use a trusted configuration. Loading it imports every configured Python processor and runs module initialization code, even for `dependencies` and `checks scan`. Both `checks process` and automatic continuation after `complete-action-request` can send records to processors.
 
 A fileset can run a command or Git to obtain paths. A dependency query, check or fileset inspection can run the sources needed to evaluate its filesets. Each named source runs at most once per invocation. A later invocation evaluates it again.
 
@@ -357,7 +357,13 @@ depmesh -p llm complete-action-request AR-42-Q consistent --report "The caller v
 
 Completion accepts only a status offered by the current request. It returns a `check_mark` cell with `records_changed`. Omit `--report` to preserve a report or use `--report -` to replace it from UTF-8 standard input. Choosing `pending` clears the report and takes no `--report`.
 
-The ID refers to the current request for the record. A later request on that record uses the same ID. Completion checks the stored record without scanning or starting another batch. Repeat `checks process` to resume. After fixing files, rerun with `--scan` so Depmesh retires the old record and checks the new versions.
+After saving the decision, Depmesh automatically runs the original `checks process` operation again. It starts with fresh limits, reevaluates named filesets and repeats the scan if you used `--scan`. It reuses explicit paths, including those read from `--files-from -`. The usual `check_process` and `check_summary` cells follow `check_mark`. Handle any new `action_request` that follows them.
+
+Add `--no-continue` to the completion command when you want to stop after `check_mark`, for example when a workflow runs the next scan itself. If you fixed the files, rerun processing with `--scan` to check the new versions. Leave the old request unanswered.
+
+Each current record can have one outstanding request. Repeating the same processing command for the same decision reuses its ID. Reordering filters or changing the output protocol keeps the ID.
+
+Selecting a different configuration file or changing the processing options, instructions or ordered choices replaces the request when processing presents it again. Use the latest ID. Completion consumes it even when `records_changed` is zero. Changing the record's status or report, deleting it or making it obsolete also retires the ID.
 
 ### Pause Before Independent Review and Resume
 
@@ -374,6 +380,8 @@ depmesh -p llm checks process --context local --check incremental_consistency --
 A `suspected` result sends the saved report to an independent reviewer in a fresh session. A new report replaces the saved text. A null Codex report or an omitted command report preserves it unless the record returns to `pending`.
 
 ### Resume After a Failure
+
+If you see `action_request_continuation_failed`, Depmesh already saved your decision. Fix the reported problem and rerun the original `checks process` command. The completed ID is no longer available.
 
 If either external processor cannot start, times out, exits unsuccessfully or returns an invalid response, its entire batch stays unchanged. An `assessment_failed` error means Codex could not assess the batch. Check the reason and retry in the same context. A failed review leaves the suspected result and its report available for retry.
 

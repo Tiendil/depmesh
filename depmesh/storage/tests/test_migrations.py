@@ -57,3 +57,11 @@ class TestCreateCheckRecords:
         assert db.execute("""
             SELECT type, "notnull" FROM pragma_table_info('current_records') WHERE name = 'queued_at'
             """).fetchone() == ("INTEGER", 0)
+
+    def test_action_requests_require_a_unique_current_record_with_cascading_deletion(self) -> None:
+        db = get_database().unwrap()
+
+        assert db.execute("""
+            SELECT "table", "from", "to", on_delete FROM pragma_foreign_key_list('action_requests')
+            """).fetchall() == [("current_records", "record_id", "record_id", "CASCADE")]
+        assert ["record_id"] in [index.columns for index in db.table("action_requests").indexes if index.unique]

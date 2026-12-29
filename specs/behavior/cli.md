@@ -26,7 +26,7 @@ Framework parsing MAY use ordinary non-JSON stderr diagnostics even under automa
 For a fixed configuration, filesystem state and initial cache contents, the same arguments, working directory, and invocation environment MUST produce the same payloads and order.
 The invocation environment includes the results of any fileset commands and Git queries.
 For [result age](./check_records.md#result-age) filters and [retention](./check_records.md#retention-of-obsolete-pending-records), the invocation environment includes the reference time.
-For `checks process`, the invocation environment includes processor responses and the timing of batch dispatches and completions.
+For processing, including continuation after an action request, the invocation environment includes processor responses and the timing of batch dispatches and completions.
 Completion order can change which batches start before a stop or a work limit.
 Cell IDs MUST follow `specs/behavior/protocol.md` in `llm-tool-cli` and MAY vary per invocation.
 Configuration-dependent commands MUST select and validate the configuration before performing their requested work.
@@ -48,7 +48,7 @@ Each command MUST have a single accepted name.
 - `checks query --context TEXT [OPTIONS] [ARTIFACT]...` — Read current or obsolete records of configured checks across scans.
 - `checks mark STATUS --context TEXT [OPTIONS] [ARTIFACT]...` — Record a result or return selected records to the queue.
 - `checks delete --context TEXT [OPTIONS] [ARTIFACT]...` — Remove selected records or all records of unconfigured checks.
-- `complete-action-request ID STATUS [--report TEXT]` — Apply an allowed status to the record identified by the request.
+- `complete-action-request ID STATUS [--report TEXT] [--no-continue]` — Apply an allowed status and continue processing by default.
 - `context list` — List stored check contexts and their record counts.
 - `context delete TEXT` — Remove all records in one check context.
 - `cache clean [--global | --all]` — Clear the current project's cache by default.
@@ -421,6 +421,7 @@ Automation output MUST include the generated `id`, null `content` and the follow
 If an [action request](./processing.md#action-requests) is ready, Depmesh MUST emit one `action_request` cell after the summary.
 All protocols MUST include `action_request_id` and the rendered instructions.
 Human and LLM output MUST show one completion command per allowed status in declaration order, preserving the selected configuration and cache.
+They MUST explain automatic continuation and how to disable it.
 Automation MUST carry the instructions in `content` and the ordered list of status names in `transitions`.
 Without a request, a positive `frontier_size` means a bound prevented further processing.
 A zero size means the selection has no remaining work.
@@ -601,10 +602,14 @@ Its `records_removed` field MUST count the records deleted, including zero when 
 It MUST accept no `--context` or record filters.
 Invalid IDs, unavailable requests and disallowed statuses MUST be argument errors.
 The optional `--report TEXT` and `--report -` MUST follow the [mark command](#mark-check-records) rules, including rejection of reports for `pending`.
-On success, the command MUST emit a `check_mark` acknowledgement with the number of records changed.
+On success, the command MUST emit a `check_mark` acknowledgement with the number of records changed by the decision.
+By default it MUST follow that acknowledgement with the normal [processing output](#process-check-records), including any next action request.
+With `--no-continue` it MUST emit only the acknowledgement.
+If continuation fails, the command MUST suppress ordinary output and report the underlying failures and `action_request_continuation_failed`.
+The latter MUST identify the completed request and advise retrying processing without resubmitting the decision.
 
 **Example:** `depmesh complete-action-request AR-42-Q approved` preserves an existing report.
-If the record now has no processor, repeating the command fails.
+Repeating the command with the consumed ID fails even if the record needs another decision.
 
 ## Context Command
 

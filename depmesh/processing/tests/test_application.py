@@ -6,6 +6,7 @@ from pathlib import Path
 from threading import Barrier, Event
 
 import pytest
+from llm_tool_cli.config.project import project_config
 from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.core.result import Err, Ok, Result
@@ -16,6 +17,7 @@ from depmesh import storage
 from depmesh.check_records import (
     apply_decisions,
     complete_action_request,
+    issue_action_request,
     processing_frontier,
     resolve_record_selection,
     scan,
@@ -24,12 +26,15 @@ from depmesh.check_records.entities import FrontierListing
 from depmesh.check_records.errors import StaleRecord
 from depmesh.check_records.tests.helpers import queue, resolve_checks, unrestricted_selection
 from depmesh.checks.entities import (
-    ActionRequestId,
+    ActionRequest,
     BatchPolicy,
     CheckName,
     CheckReport,
     CheckStatus,
+    DispatchCount,
+    JobCount,
     PairSelectionPolicy,
+    ProcessingLimits,
     ProcessorConfig,
     ProcessorName,
     RecordDetails,
@@ -39,6 +44,7 @@ from depmesh.checks.entities import (
     RecordUpdate,
 )
 from depmesh.checks.tests.fixtures import custom_processor
+from depmesh.checks.tests.make import make_processing_options
 from depmesh.domain.entities import FilesetName, FileState
 from depmesh.filesets import FilesetCache, fileset_cache
 from depmesh.processing import process
@@ -48,14 +54,7 @@ from depmesh.processing.application import (
     _next_batch,
     _same_group,
 )
-from depmesh.processing.entities import (
-    ActionRequest,
-    BatchDecisions,
-    DispatchCount,
-    JobCount,
-    ProcessingLimits,
-    ProcessorDecision,
-)
+from depmesh.processing.entities import BatchDecisions, ProcessorDecision
 from depmesh.processing.errors import InvalidProcessorResponse, ProcessorFailed
 from depmesh.processing.tests.helpers import fake_codex, processors
 from depmesh.storage.errors import CheckDatabaseError
@@ -438,7 +437,7 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
                 assert (result.records_processed, result.dispatches, result.batches) == (0, 0, 0)
                 assert result.frontier_size == 3
                 assert result.action_request == ActionRequest(
-                    action_request_id=ActionRequestId.build(first.id),
+                    record_id=RecordId(first.id),
                     text=(
                         f"Assess documentation #{first.id} (review) @/e -> @/f " "{evidence} [ {target}\nEvidence. ]"
                     ),
@@ -448,6 +447,7 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
 
     def test_completing_one_request_reveals_the_next_for_the_same_frontier(self) -> None:
         first, next_record = queue(("documentation", "@/a", "@/b"), ("documentation", "@/c", "@/d"))
+        options = make_processing_options(project_config.get().config_path)
         with processors(assess=ASSESS):
             for expected, size in [(first.id, 2), (next_record.id, 1)]:
                 result = process(limits=ALL, selection=unrestricted_selection()).unwrap()
@@ -455,9 +455,12 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
                 assert result.frontier_size == size
                 assert result.dispatches == 0
                 assert result.action_request is not None
-                request_id = result.action_request.action_request_id
-                assert request_id == ActionRequestId.build(expected)
-                assert complete_action_request(request_id, CheckStatus("passed"), report=None).unwrap() == 1
+                assert result.action_request.record_id == expected
+                request_id = issue_action_request(result.action_request, options).unwrap()
+                completed = complete_action_request(
+                    request_id, CheckStatus("passed"), report=None, config_path=options.config_path
+                ).unwrap()
+                assert completed.records_changed == 1
 
             done = process(limits=ALL, selection=unrestricted_selection()).unwrap()
             assert done.frontier_size == 0
@@ -475,7 +478,7 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
         assert result.frontier_size == 1
         assert (result.records_processed, result.dispatches, result.batches) == (1, 1, 1)
         assert result.action_request is not None
-        assert result.action_request.action_request_id == ActionRequestId.build(blocked.id)
+        assert result.action_request.record_id == blocked.id
         assert statuses() == {first.id: "passed", blocked.id: "manual"}
 
     def test_first_request_prevents_refill_and_the_last_commit_can_change_which_request_is_first(
@@ -518,7 +521,7 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
         assert (result.records_processed, result.dispatches, result.batches) == (2, 2, 2)
         assert result.frontier_size == 3
         assert result.action_request is not None
-        assert result.action_request.action_request_id == ActionRequestId.build(slow.id)
+        assert result.action_request.record_id == slow.id
         assert result.action_request.text.endswith("[@/a]")
         assert {row.id: (row.status, row.report) for row in read_records()} == {
             slow.id: ("review", "@/a"),
@@ -574,7 +577,7 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
 
         assert result.frontier_size == 1
         assert result.action_request == ActionRequest(
-            action_request_id=ActionRequestId.build(record.id),
+            record_id=RecordId(record.id),
             text=f"Assess documentation #{record.id} (pending) @/a -> @/b {{evidence}} []",
             transitions=(CheckStatus("passed"),),
         )
@@ -711,7 +714,7 @@ for line in sys.stdin:
 
         assert result.frontier_size == 1
         assert result.action_request is not None
-        assert result.action_request.action_request_id == ActionRequestId.build(retry.id)
+        assert result.action_request.record_id == retry.id
         assert (result.batches, result.dispatches) == (1, 2)
         assert {row.id: (row.status, row.report, row.queued_at is not None) for row in read_records()} == {
             retry.id: ("pending", None, True),

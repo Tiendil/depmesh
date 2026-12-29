@@ -13,7 +13,8 @@
 - Added named `constant`, `command`, `codex_cli` and `action_request` processors. Allowed transition cycles, including retries.
 - Added `checks process` to advance current records within work limits and resume from saved batches. Added `--scan` to refresh all pairs before processing selected records.
 - Reported work counts, frontier size and a summary of all selected current records. Paused on the first action request after saving active batches.
-- Added `complete-action-request ID STATUS` to apply an allowed transition with an optional report. The request ID identified the record across contexts in the project cache.
+- Added `complete-action-request ID STATUS` to save an allowed decision with an optional report and continue processing with the original options and fresh limits. Added `--no-continue` to stop after saving the decision.
+- Assigned a separate ID to each action request. Repeating the same request reused its ID. Changing the processing options or the decision offered for that record replaced the outstanding request.
 - Added `command` processors with per-record JSON Lines decisions. Depmesh checked file versions on receipt, saved matching decisions and reported stale record IDs for rescanning.
 - Added `checks process --jobs N` to run up to N batches concurrently. Depmesh started newly eligible work as batches finished and saved valid results from active batches after a stop or failure.
 - Added `codex_cli` execution with a fresh ephemeral session and a required JSON Schema per batch. Supported optional model and reasoning effort settings. Independent reviews resumed from saved reports.

@@ -4,8 +4,10 @@ from collections.abc import Iterable, Mapping, Sequence
 
 from llm_tool_cli.core.errors import EnvironmentErrors
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
+from llm_tool_cli.paths import ProjectConfigPath
 
 from depmesh import storage
+from depmesh.check_records.entities import ActionRequestCompletion
 from depmesh.check_records.errors import (
     ActionRequestStatusNotAllowed,
     ActionRequestUnavailable,
@@ -16,6 +18,7 @@ from depmesh.check_records.errors import (
 from depmesh.check_records.listing import query_records
 from depmesh.checks.entities import (
     PENDING,
+    ActionRequest,
     ActionRequestConfig,
     ActionRequestId,
     CheckName,
@@ -61,20 +64,23 @@ def mark_records(  # noqa: CFQ002 - Keep the handling of late results separate f
 
 @unwrap_to_error
 def complete_action_request(
-    action_request_id: ActionRequestId, status: CheckStatus, *, report: CheckReport | None
-) -> Result[RecordCount]:
+    action_request_id: ActionRequestId,
+    status: CheckStatus,
+    *,
+    report: CheckReport | None,
+    config_path: ProjectConfigPath,
+) -> Result[ActionRequestCompletion]:
     """Apply one allowed transition under the same cache lock as the lookup."""
-    record_id = RecordId(action_request_id.number)
-    context = storage.find_record_context(record_id).unwrap()
-    if context is None:
+    request = storage.find_action_request(action_request_id).unwrap()
+    if request is None or request.options.config_path != config_path:
         return Err([ActionRequestUnavailable(action_request_id=action_request_id)])
 
-    with storage.record_context.scope(context):
+    with storage.record_context.scope(request.context):
         records = query_records(
             selection=None,
             check_names=(),
             relation_filters=(),
-            filters=RecordFilters(record_ids=frozenset({record_id})),
+            filters=RecordFilters(record_ids=frozenset({request.record_id})),
             scope=RecordQueryScope.current,
             fields=None,
             order_by=None,
@@ -84,14 +90,21 @@ def complete_action_request(
             return Err([ActionRequestUnavailable(action_request_id=action_request_id)])
         (record,) = records
         processor = workspace.get().checks[record.check].processor_for(record.status)
-        if not isinstance(processor, ActionRequestConfig):
+        if (
+            not isinstance(processor, ActionRequestConfig)
+            or ActionRequest.from_record(record, processor).digest != request.digest
+        ):
             return Err([ActionRequestUnavailable(action_request_id=action_request_id)])
         if status not in processor.output:
             return Err([ActionRequestStatusNotAllowed(action_request_id=action_request_id, status=status)])
 
         changes = _calculate_result_changes([(record, (status, report))])
-        storage.update_results(changes).unwrap()
-        return Ok(RecordCount(len(changes)))
+        storage.update_results(changes, completed_record=request.record_id).unwrap()
+        return Ok(
+            ActionRequestCompletion(
+                records_changed=RecordCount(len(changes)), context=request.context, options=request.options
+            )
+        )
 
 
 @unwrap_to_error

@@ -5,38 +5,17 @@ from llm_tool_cli.core.entities import BaseEntity
 
 from depmesh.checks.entities import (
     PENDING,
-    ActionRequestId,
+    ActionRequest,
     CheckReport,
     CheckStatus,
-    PositiveDuration,
+    DispatchCount,
     RecordCount,
     RecordId,
-    RecordLimit,
     RecordUpdate,
 )
 
-DispatchCount = NewType("DispatchCount", int)
 BatchCount = NewType("BatchCount", int)
-JobCount = NewType("JobCount", int)
 type BatchDecisions = dict[RecordId, RecordUpdate]
-
-
-class ProcessingLimits(BaseEntity):
-    """Bounds for one invocation. With no bounds, the whole selection can advance."""
-
-    at_most: Annotated[RecordLimit, pydantic.Field(gt=0)] | None
-    max_dispatches: Annotated[DispatchCount, pydantic.Field(gt=0)] | None
-    launch_window: PositiveDuration | None
-    frontier: bool
-    jobs: Annotated[JobCount, pydantic.Field(strict=True, gt=0)]
-
-
-class ActionRequest(BaseEntity):
-    """A caller decision derived from a record and its current processor."""
-
-    action_request_id: ActionRequestId
-    text: str
-    transitions: tuple[CheckStatus, ...]
 
 
 class ProcessingResult(BaseEntity):

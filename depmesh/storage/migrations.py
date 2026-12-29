@@ -52,3 +52,11 @@ def create_check_records(db: Database) -> None:
             report TEXT NOT NULL
         )
         """)
+    db.execute("""
+        CREATE TABLE action_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            record_id INTEGER NOT NULL UNIQUE REFERENCES current_records(record_id) ON DELETE CASCADE,
+            digest BLOB NOT NULL,
+            processing_options TEXT NOT NULL
+        )
+        """)

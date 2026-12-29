@@ -27,17 +27,41 @@ If selection or a storage read fails, Depmesh MUST propagate the failure without
 
 An `action_request` processor MUST present its [rendered instructions](./config.md#processor-definitions) and allowed output statuses in declaration order to the caller.
 It MUST NOT start a batch, consume a dispatch or change the record.
-The request ID MUST encode the numeric record ID in the checked `AR` format used by Donna.
-Depmesh MUST derive the request from the current record and active configuration without storing it separately.
-The same record can therefore present a different request later under the same ID.
+Each current record MUST have at most one outstanding request.
+Depmesh MUST issue a request only for the decision it presents after scheduling stops.
+Each new request MUST receive its own database-wide ID in the checked `AR` format used by Donna.
+Depmesh MUST NOT reuse a retired ID.
 
-[Completing a request](./cli.md#complete-an-action-request) MUST use the ID to select the record's context within the selected project cache.
-The record MUST be visible and current and its status MUST still select an action request processor.
+Presenting the same instructions and ordered choices for the same record with equivalent processing options MUST reuse the outstanding request and its ID.
+Otherwise the new request MUST replace the outstanding one, making the previous ID unavailable.
+Depmesh MUST compare the following inputs.
+
+- The selected configuration file.
+- Check and relation filters, ignoring duplicates and order.
+- File and pair policy overrides, retaining named filesets by name and explicit paths as a set of normalized identities, including paths read from standard input.
+- The scan flag, concurrency and [work bounds](#work-bounds) with defaults applied.
+
+The output protocol MUST NOT affect request identity.
+Repeating a processing command MUST still run the requested scan and scheduling rules.
+An unchanged scan MUST preserve outstanding requests.
+Making the record obsolete, deleting it or changing its status or report MUST retire its request.
+
+[Completing a request](./cli.md#complete-an-action-request) MUST use the outstanding ID to select the record and its context within the selected project cache.
+The configuration path MUST match the issuing path.
+The record MUST be visible and current and its status MUST still select an action request processor with the same rendered instructions and ordered choices.
 Otherwise, completion MUST fail with `action_request_unavailable`.
 The requested status MUST belong to that processor's `output` or completion MUST fail with `action_request_status_not_allowed`.
-Completion MUST apply the [result update rules](./check_records.md#recording-results) to this record only.
-It MUST NOT require an earlier invocation, reconstruct its file selection, check the frontier, scan or resume processing.
-A failed completion MUST leave records unchanged.
+Completion MUST atomically apply the [result update rules](./check_records.md#recording-results) to that record and retire the request, even for an unchanged result.
+A rejected decision MUST leave the request and records unchanged.
+
+By default, after committing the decision Depmesh MUST start a fresh processing invocation in the same context with the saved options.
+It MUST resolve the selection again, repeat the scan only if requested and start with fresh work bounds.
+Failure during continuation MUST preserve the completed decision and any subsequent committed work.
+When the caller disables continuation, completion MUST stop after the decision without evaluating filesets, scanning or scheduling.
+
+**Example:** Repeating a request with two jobs preserves its ID.
+Processing the same record with four jobs replaces that ID.
+Completing the replacement starts a new invocation with four jobs.
 
 ## Scheduling
 
@@ -137,7 +161,7 @@ Each module selected by a [processor kind](./config.md#processor-definitions) MU
 The model MUST preserve the common processor fields and constraints and reject unknown settings.
 Modules MUST leave assessments to `run` and keep initialization and validation free of side effects.
 
-Only `checks process` MAY call `run`.
+Only processing, including [continuation after a decision](#action-requests), MAY call `run`.
 Depmesh MUST pass three positional arguments in order.
 
 - The processor name local to the check.

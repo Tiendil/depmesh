@@ -75,7 +75,7 @@ class TestConnect:
             with closing(database.conn):
                 assert database.execute("PRAGMA foreign_keys").fetchone() == (1,)
                 assert database.execute("SELECT migration_set, name FROM _sqlite_migrations").fetchall() == [
-                    ("depmesh", "create_check_records")
+                    ("depmesh", "create_check_records"),
                 ]
 
     def test_reports_database_open_failure(self, tmp_path: Path) -> None:

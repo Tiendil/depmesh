@@ -14,6 +14,8 @@ from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutput
 from llm_tool_cli.protocol.output_cells.base import OutputCell
 
 from depmesh.checks.entities import (
+    ActionRequest,
+    ActionRequestId,
     CheckContext,
     CheckName,
     CheckRecordContext,
@@ -27,7 +29,7 @@ from depmesh.discovery.entities import QueryResult
 from depmesh.domain.entities import FileState, RelationDescription, RelationDirection, RelationId
 from depmesh.filesets import PropertyDefinitions
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
-from depmesh.processing.entities import ActionRequest, ProcessingResult
+from depmesh.processing.entities import ProcessingResult
 
 _MISSING_SUFFIX = " (missing)"
 
@@ -301,6 +303,7 @@ class ActionRequestCell(LogicCell):
     _kind: ClassVar[str] = "action_request"
 
     is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
+    action_request_id: ActionRequestId
     request: ActionRequest
     config_path: ProjectConfigPath
     cache_dir: CacheRootPath
@@ -320,7 +323,7 @@ class ActionRequestCell(LogicCell):
             "--cache-dir",
             str(self.cache_dir),
             "complete-action-request",
-            request.action_request_id,
+            self.action_request_id,
         ]
         text = "".join(
             char if char.isprintable() or char == "\n" else ascii(char)[1:-1]
@@ -332,6 +335,8 @@ class ActionRequestCell(LogicCell):
             "## Complete the action request",
             "",
             "To record a decision, choose one command.",
+            "Processing continues automatically with the original options and fresh limits.",
+            "To stop after saving the decision, add `--no-continue` before the ID.",
             'For a status other than `pending`, add `--report "reason"` before the ID to replace the report.',
             "",
             "```bash",
@@ -342,7 +347,7 @@ class ActionRequestCell(LogicCell):
         lines.append("```")
         return [
             cell_type.build_markdown(
-                kind=self._kind, type=self._kind, action_request_id=request.action_request_id, content="\n".join(lines)
+                kind=self._kind, type=self._kind, action_request_id=self.action_request_id, content="\n".join(lines)
             )
         ]
 
@@ -351,7 +356,7 @@ class ActionRequestCell(LogicCell):
             AutomationOutputCell.build_markdown(
                 kind=self._kind,
                 type=self._kind,
-                action_request_id=self.request.action_request_id,
+                action_request_id=self.action_request_id,
                 content=self.request.text,
                 transitions=list(self.request.transitions),
             )

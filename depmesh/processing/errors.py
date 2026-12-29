@@ -1,9 +1,18 @@
-from depmesh.checks.entities import CheckName, PositiveDuration, ProcessorName, RecordId
+from depmesh.checks.entities import ActionRequestId, CheckName, PositiveDuration, ProcessorName, RecordId
 from depmesh.core import errors as core_errors
 
 
 class EnvironmentError(core_errors.EnvironmentError):
     code: str = "processing_error"
+
+
+class ActionRequestContinuationFailed(EnvironmentError):
+    code: str = "action_request_continuation_failed"
+    message: str = "Depmesh saved the decision for {error.action_request_id}, but processing failed afterwards."
+    ways_to_fix: list[str] = [
+        "Fix the reported problem and rerun the original `checks process` command. The completed ID cannot be reused."
+    ]
+    action_request_id: ActionRequestId
 
 
 class ProcessorError(EnvironmentError):

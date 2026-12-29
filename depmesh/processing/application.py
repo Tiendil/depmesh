@@ -13,23 +13,18 @@ from depmesh.check_records import apply_decisions, processing_frontier
 from depmesh.check_records.entities import ResolvedRecordSelection
 from depmesh.checks import BUILTIN_PROCESSORS, processor_module_name
 from depmesh.checks.entities import (
+    ActionRequest,
     ActionRequestConfig,
-    ActionRequestId,
     BatchPolicy,
+    DispatchCount,
+    ProcessingLimits,
     ProcessorConfig,
     ProcessorDefinition,
     RecordCount,
     RecordDetails,
     RecordId,
 )
-from depmesh.processing.entities import (
-    ActionRequest,
-    BatchCount,
-    BatchDecisions,
-    DispatchCount,
-    ProcessingLimits,
-    ProcessingResult,
-)
+from depmesh.processing.entities import BatchCount, BatchDecisions, ProcessingResult
 from depmesh.processing.processors import dispatch
 
 type _ActiveBatches = dict[Future[Result[BatchDecisions]], tuple[ProcessorConfig, list[RecordDetails]]]
@@ -91,21 +86,13 @@ def process(
                 break
             _finish_batches(active, drain=False).unwrap()
 
-    action_request = None
-    if request is not None:
-        record, config = request
-        action_request = ActionRequest(
-            action_request_id=ActionRequestId.build(record.record_id),
-            text=config.render(record),
-            transitions=config.output,
-        )
     return Ok(
         ProcessingResult(
             records_processed=RecordCount(len(admitted)),
             dispatches=DispatchCount(dispatches),
             batches=BatchCount(batches),
             frontier_size=RecordCount(len(frontier)),
-            action_request=action_request,
+            action_request=ActionRequest.from_record(*request) if request is not None else None,
         )
     )
 

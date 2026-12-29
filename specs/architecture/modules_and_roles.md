@@ -35,7 +35,7 @@ The following modules are its direct children.
   It owns the shared processor configuration model and [processor kind resolution](../behavior/config.md#processor-definitions).
   It MUST resolve each configured module and use its model to validate the settings without invoking the processor.
   It MUST validate [processor transitions](../behavior/config.md#processor-transitions) and action request templates using only the definition.
-  It owns the checked action request ID derived from a record ID.
+  It owns the checked action request ID, the decision presented to the caller and the processing options shared by scheduling and storage.
   For a given status it MUST return the processor accepting it, or no processor.
   The module defines the type for the [check context](../behavior/check_records.md#check-contexts).
   It MUST represent the immutable record identity and the integer record ID as distinct types.
@@ -93,7 +93,8 @@ The following modules are its direct children.
   For manual updates, the module MUST validate allowed statuses and return the changed record count only after success.
   For automatic updates, it MUST accept validated decisions for the current batch under the invocation's exclusive cache lock.
   It MUST [verify processor decisions](../behavior/processing.md#verifying-processor-decisions) using file digests from `depmesh.filesets` and stored identities from `depmesh.storage`.
-  For [action request completion](../behavior/processing.md#action-requests), it MUST select the record's context and validate the current processor and the requested transition.
+  It MUST issue the selected [action request](../behavior/processing.md#action-requests) with its processing options.
+  For completion, it MUST select the request's record and context, validate the current processor and transition, and return the committed count and inputs for continuation.
   All update paths MUST share report handling and submit only changed results together.
   [Filtered deletion](../behavior/check_records.md#deleting-records) MUST share record selection with queries and request the same current or obsolete records.
   For deletion limited to hidden records, the module MUST supply the complete set of configured check names to preserve.
@@ -112,7 +113,7 @@ The following modules are its direct children.
   It MUST obtain the processing frontier and commit each batch through `depmesh.check_records`.
   Concurrent processor calls MUST return decisions or failures to the coordinator without accessing the record database.
 - `depmesh.storage` owns the [check record database](./storage.md), including cache access and transactions.
-  It counts records by context across the project, resolves the context of a current record by ID for action request completion and MUST restrict all other record operations to the active check context.
+  It counts records by context across the project, resolves outstanding requests by ID for completion and MUST restrict all other record operations to the active check context.
   It reads stored pairs and records and applies the record changes requested by its caller.
   It MUST apply different statuses and reports by record ID in a single transaction.
   It cleans up obsolete pending records after applying the scan changes in the same transaction and returns the removal count.
@@ -128,6 +129,7 @@ The following modules are its direct children.
   It invokes `depmesh.check_records` and orders statuses for both scan statistics and record summaries.
   It MUST reuse one resolved selection for the optional scan, processing and the resulting record summary.
   It invokes `depmesh.processing` and supplies the processing result, summary and any action request to `depmesh.protocol`.
+  It MUST use the same processing operation for initial calls and automatic continuation after a committed action request.
   For record queries it passes the requested ordering and field selection to `depmesh.check_records`.
   It supplies the returned records, their active check and canonical relation descriptions and any field selection to `depmesh.protocol`.
   It normalizes the shared record filters, including explicit artifact and directory arguments, and submits acknowledgements for result updates and deletions.

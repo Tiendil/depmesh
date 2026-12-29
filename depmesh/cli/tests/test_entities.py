@@ -26,7 +26,7 @@ class TestParseArtifact:
 
 
 class TestParseActionRequestId:
-    def test_returns_a_checked_record_id(self) -> None:
+    def test_returns_a_checked_request_id(self) -> None:
         value = _parse_action_request_id("AR-42-Q")
 
         assert isinstance(value, ActionRequestId)
@@ -34,7 +34,7 @@ class TestParseActionRequestId:
 
     @pytest.mark.parametrize("value", ["", "42", "AR-42", "AR-42-A", "XX-42-Q"])
     def test_rejects_malformed_or_mistyped_ids(self, value: str) -> None:
-        with pytest.raises(typer.BadParameter):
+        with pytest.raises(typer.BadParameter, match="current action request"):
             _parse_action_request_id(value)
 
 

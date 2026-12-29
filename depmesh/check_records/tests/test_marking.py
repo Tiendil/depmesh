@@ -1,15 +1,16 @@
 from collections.abc import Iterator
 
 import pytest
+from llm_tool_cli.config.project import project_config
 from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.core.result import Err
 from llm_tool_cli.output.tests.helpers import CollectingEmitter
-from llm_tool_cli.paths import PathInput, ProjectPathId
+from llm_tool_cli.paths import PathInput, ProjectConfigPath, ProjectPathId
 from pytest_mock import MockerFixture
 
 from depmesh import storage
-from depmesh.check_records import apply_decisions, complete_action_request, query_records
+from depmesh.check_records import apply_decisions, complete_action_request, issue_action_request, query_records
 from depmesh.check_records.errors import (
     ActionRequestStatusNotAllowed,
     ActionRequestUnavailable,
@@ -21,6 +22,7 @@ from depmesh.check_records.marking import _calculate_result_changes, _resolve_ma
 from depmesh.check_records.tests.helpers import ALL_CHECKS, FULL_OUTPUT, queue
 from depmesh.checks.entities import (
     PENDING,
+    ActionRequest,
     ActionRequestId,
     CheckContext,
     CheckDefinition,
@@ -28,12 +30,14 @@ from depmesh.checks.entities import (
     CheckReport,
     CheckStatus,
     PairSelectionPolicy,
+    ProcessingOptions,
     RecordDetails,
     RecordFilters,
     RecordId,
     RecordQueryScope,
     RecordSelection,
 )
+from depmesh.checks.tests.make import make_processing_options
 from depmesh.domain.entities import FilesetName, FileState, RelationId
 from depmesh.filesets.errors import FilesetCommandFailed, UnknownFilesetArgument
 from depmesh.storage.errors import CheckDatabaseError
@@ -480,6 +484,20 @@ class TestMarkRecords:
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestCompleteActionRequest:
+    @pytest.fixture
+    def options(self, workspace_scope: None) -> ProcessingOptions:
+        return make_processing_options(project_config.get().config_path)
+
+    @staticmethod
+    def issue_review(record_id: int, report: str, options: ProcessingOptions) -> ActionRequestId:
+        seed_completed_result(record_id, "failed", report)
+        request = ActionRequest(
+            record_id=RecordId(record_id),
+            text=f"Assess {report}",
+            transitions=(CheckStatus("passed"), PENDING, CheckStatus("failed")),
+        )
+        return issue_action_request(request, options).unwrap()
+
     @pytest.fixture(autouse=True)
     def action_requests(self, workspace_scope: None) -> Iterator[None]:
         active = workspace.get()
@@ -512,18 +530,21 @@ class TestCompleteActionRequest:
         ("report", "expected"), [(None, "Evidence."), (CheckReport(""), ""), (CheckReport(" New.\n"), " New.\n")]
     )
     def test_updates_only_the_identified_record_in_its_own_context_and_restores_the_original_context(
-        self, report: CheckReport | None, expected: str
+        self, options: ProcessingOptions, report: CheckReport | None, expected: str
     ) -> None:
         (other,) = queue(REVIEW)
         with storage.record_context.scope(CheckContext(" Test ")):
             _, target = queue(REVIEW)
-            seed_completed_result(target.id, "failed", "Evidence.")
+            request_id = self.issue_review(target.id, "Evidence.", options)
 
-        changed = complete_action_request(
-            ActionRequestId.build(target.id), CheckStatus("passed"), report=report
+        completed = complete_action_request(
+            request_id, CheckStatus("passed"), report=report, config_path=options.config_path
         ).unwrap()
 
-        assert changed == 1
+        assert completed.records_changed == 1
+        assert completed.context == " Test "
+        assert completed.options == options
+        assert storage.find_action_request(request_id).unwrap() is None
         assert storage.record_context.get() == "test"
         stored = read_records()
         assert other in stored
@@ -532,13 +553,13 @@ class TestCompleteActionRequest:
             target.id: ("passed", expected),
         }
 
-    def test_requeues_after_existing_work_and_clears_the_report_without_starting_processing(self) -> None:
+    def test_requeues_after_existing_work_and_clears_the_report(self, options: ProcessingOptions) -> None:
         record, pending = queue(REVIEW, DOCUMENTATION)
-        seed_completed_result(record.id, "failed", "Withdraw.")
-        request_id = ActionRequestId.build(record.id)
+        request_id = self.issue_review(record.id, "Withdraw.", options)
 
-        assert complete_action_request(request_id, PENDING, report=None).unwrap() == 1
+        completed = complete_action_request(request_id, PENDING, report=None, config_path=options.config_path).unwrap()
 
+        assert completed.records_changed == 1
         queued = query_records(
             **ALL_CHECKS, filters=RecordFilters(), scope=RecordQueryScope.current, **FULL_OUTPUT
         ).unwrap()
@@ -547,23 +568,30 @@ class TestCompleteActionRequest:
             (record.id, PENDING, None),
         ]
 
-    def test_accepts_a_pending_request_outside_the_frontier_without_a_processing_invocation(self) -> None:
+    def test_accepts_an_outstanding_pending_request_outside_the_frontier(self, options: ProcessingOptions) -> None:
         predecessor, record = queue(("documentation", "@/rules", "@/src/a.py"), DOCUMENTATION)
+        request = ActionRequest(
+            record_id=RecordId(record.id),
+            text="Check @/src/a.py against @/README.md.",
+            transitions=(CheckStatus("passed"), CheckStatus("failed")),
+        )
+        request_id = issue_action_request(request, options).unwrap()
 
-        count = complete_action_request(
-            ActionRequestId.build(record.id), CheckStatus("failed"), report=CheckReport("Findings.")
+        completed = complete_action_request(
+            request_id, CheckStatus("failed"), report=CheckReport("Findings."), config_path=options.config_path
         ).unwrap()
 
-        assert count == 1
+        assert completed.records_changed == 1
         stored = {row.id: row for row in read_records()}
         assert stored[predecessor.id] == predecessor
         updated = stored[record.id]
         assert (updated.status, updated.report, updated.queued_at) == ("failed", "Findings.", None)
 
-    def test_checks_mark_can_override_a_processor_and_invalidates_the_request(self) -> None:
+    def test_checks_mark_can_override_a_processor_and_invalidates_the_request(
+        self, options: ProcessingOptions
+    ) -> None:
         (record,) = queue(REVIEW)
-        seed_completed_result(record.id, "failed", "Retained.")
-        request_id = ActionRequestId.build(record.id)
+        request_id = self.issue_review(record.id, "Retained.", options)
         filters = RecordFilters(record_ids=frozenset({RecordId(record.id)}))
 
         assert (
@@ -575,71 +603,123 @@ class TestCompleteActionRequest:
         before = read_records()
         assert [(row.id, row.status, row.report) for row in before] == [(record.id, "suspected", "Retained.")]
 
-        result = complete_action_request(request_id, CheckStatus("passed"), report=None)
+        result = complete_action_request(
+            request_id, CheckStatus("passed"), report=None, config_path=options.config_path
+        )
 
         assert result.unwrap_err() == [ActionRequestUnavailable(action_request_id=request_id)]
         assert read_records() == before
 
-    def test_self_transition_without_a_new_report_keeps_the_request_and_its_age(self) -> None:
+    def test_self_transition_consumes_the_request_without_changing_the_record_age(
+        self, options: ProcessingOptions
+    ) -> None:
         (record,) = queue(REVIEW)
-        seed_completed_result(record.id, "failed", "Retained.")
+        request_id = self.issue_review(record.id, "Retained.", options)
         before = read_records()
 
-        count = complete_action_request(ActionRequestId.build(record.id), CheckStatus("failed"), report=None).unwrap()
+        completed = complete_action_request(
+            request_id, CheckStatus("failed"), report=None, config_path=options.config_path
+        ).unwrap()
 
-        assert count == 0
+        assert completed.records_changed == 0
+        assert storage.find_action_request(request_id).unwrap() is None
+        retry = complete_action_request(
+            request_id, CheckStatus("passed"), report=None, config_path=options.config_path
+        )
+        assert retry.unwrap_err() == [ActionRequestUnavailable(action_request_id=request_id)]
         assert read_records() == before
 
     @pytest.mark.parametrize("status", ["suspected", "Passed", "unknown", " passed "])
-    def test_rejects_status_outside_the_allowed_outputs_even_if_the_check_declares_it(self, status: str) -> None:
+    def test_rejects_status_outside_the_allowed_outputs_even_if_the_check_declares_it(
+        self, options: ProcessingOptions, status: str
+    ) -> None:
         (record,) = queue(REVIEW)
-        seed_completed_result(record.id, "failed", "Retain.")
+        request_id = self.issue_review(record.id, "Retain.", options)
         before = read_records()
 
         result = complete_action_request(
-            ActionRequestId.build(record.id), CheckStatus(status), report=CheckReport("Replace.")
+            request_id, CheckStatus(status), report=CheckReport("Replace."), config_path=options.config_path
         )
 
         assert result.unwrap_err() == [
-            ActionRequestStatusNotAllowed(
-                action_request_id=ActionRequestId.build(record.id), status=CheckStatus(status)
-            )
+            ActionRequestStatusNotAllowed(action_request_id=request_id, status=CheckStatus(status))
         ]
+        assert storage.find_action_request(request_id).unwrap() is not None
         assert read_records() == before
 
     @pytest.mark.parametrize(
-        "case", ["missing", "hidden", "obsolete", "obsolete_pending", "automatic", "passed", "removed"]
+        "case", ["hidden", "automatic", "removed", "terminal", "instructions", "order", "configuration"]
     )
-    def test_rejects_unavailable_requests_without_changing_records(self, case: str) -> None:
-        check = {"hidden": HIDDEN, "obsolete_pending": DOCUMENTATION}.get(case, REVIEW)
-        (record,) = queue(check)
-        if case in {"obsolete", "passed", "removed"}:
-            seed_completed_result(record.id, "failed" if case == "obsolete" else case, "Retained.")
-        if case in {"obsolete", "obsolete_pending"}:
-            deactivate_records(record.id)
-        request_id = ActionRequestId.build(record.id + 1 if case == "missing" else record.id)
-        before = read_records()
-
-        result = complete_action_request(request_id, CheckStatus("passed"), report=None)
-
-        assert result.unwrap_err() == [ActionRequestUnavailable(action_request_id=request_id)]
-        assert read_records() == before
-
-    @pytest.mark.parametrize(
-        "operation", ["find_record_context", "record_details", "record_reports", "update_results"]
-    )
-    def test_propagates_storage_failure_without_changing_the_request(
-        self, operation: str, mocker: MockerFixture
+    def test_rejects_an_incompatible_configuration_without_changing_the_request(
+        self, case: str, options: ProcessingOptions, project: PathInput
     ) -> None:
         (record,) = queue(REVIEW)
-        seed_completed_result(record.id, "failed", "Retained.")
+        request_id = self.issue_review(record.id, "Retained.", options)
         before = read_records()
-        failure = CheckDatabaseError(path=database_path(), reason="storage unavailable")
-        mocker.patch.object(storage, operation, return_value=Err([failure]))
+        saved = storage.find_action_request(request_id).unwrap()
+        active = workspace.get()
+        checks = dict(active.checks)
+        name = CheckName("review")
+        config_path = options.config_path
+        if case == "configuration":
+            config_path = ProjectConfigPath(project / "other.toml")
+        elif case == "hidden":
+            del checks[name]
+        else:
+            data = checks[name].model_dump(mode="json")
+            processor = data["processors"]["resolve"]
+            if case == "automatic":
+                data["processors"]["resolve"] = {"kind": "constant", "input": ["failed"], "output": ["passed"]}
+            elif case == "terminal":
+                del data["processors"]["resolve"]
+            elif case == "removed":
+                del data["processors"]["resolve"]
+                data["processors"]["assess"]["output"] = ["passed"]
+                del data["statuses"]["failed"]
+            elif case == "instructions":
+                processor["text"] = "Review {report}"
+            elif case == "order":
+                processor["output"].reverse()
+            checks[name] = CheckDefinition.model_validate(data)
 
-        result = complete_action_request(ActionRequestId.build(record.id), CheckStatus("passed"), report=None)
+        with workspace.scope(active.replace(checks=checks)):
+            result = complete_action_request(request_id, CheckStatus("passed"), report=None, config_path=config_path)
+
+        assert result.unwrap_err() == [ActionRequestUnavailable(action_request_id=request_id)]
+        assert storage.find_action_request(request_id).unwrap() == saved
+        assert read_records() == before
+
+    def test_an_eligible_record_alone_does_not_authorize_completion(self, options: ProcessingOptions) -> None:
+        (record,) = queue(REVIEW)
+        seed_completed_result(record.id, "failed", "Retained.")
+        guessed = ActionRequestId.build(record.id)
+        before = read_records()
+
+        result = complete_action_request(guessed, CheckStatus("passed"), report=None, config_path=options.config_path)
+
+        assert result.unwrap_err() == [ActionRequestUnavailable(action_request_id=guessed)]
+        assert read_records() == before
+
+    @pytest.mark.parametrize(
+        "operation", ["find_action_request", "record_details", "record_reports", "update_results"]
+    )
+    def test_propagates_storage_failure_without_changing_the_request(
+        self, options: ProcessingOptions, operation: str, mocker: MockerFixture
+    ) -> None:
+        (record,) = queue(REVIEW)
+        request_id = self.issue_review(record.id, "Retained.", options)
+        before = read_records()
+        saved = storage.find_action_request(request_id).unwrap()
+        failure = CheckDatabaseError(path=database_path(), reason="storage unavailable")
+        patched = mocker.patch.object(storage, operation, return_value=Err([failure]))
+
+        result = complete_action_request(
+            request_id, CheckStatus("passed"), report=None, config_path=options.config_path
+        )
 
         assert result.unwrap_err() == [failure]
+        mocker.stop(patched)
+        assert storage.find_action_request(request_id).unwrap() == saved
         assert read_records() == before
 
 

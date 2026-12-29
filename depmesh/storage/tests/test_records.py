@@ -6,33 +6,45 @@ import sqlite3
 from collections import UserList
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
+from datetime import timedelta
 
 import pytest
+from llm_tool_cli.config.project import project_config
 from llm_tool_cli.config.tests.fixtures import runtime_settings
-from llm_tool_cli.paths import ProjectPathId
+from llm_tool_cli.paths import ProjectConfigPath, ProjectPathId
 from pytest_mock import MockerFixture
 from sqlite_utils import Database
 
+from depmesh.checks import record_context
 from depmesh.checks.entities import (
     PENDING,
+    ActionRequest,
+    ActionRequestId,
     CheckContext,
     CheckFileSelection,
     CheckName,
     CheckReport,
     CheckStatus,
     DirectorySelection,
+    DispatchCount,
+    JobCount,
     PairSelectionPolicy,
+    ProcessingLimits,
+    ProcessingOptions,
     RecordCutoff,
     RecordDetails,
+    RecordDirectory,
     RecordFilters,
     RecordId,
     RecordIdentity,
     RecordLimit,
+    RecordSelection,
     RecordUpdate,
 )
+from depmesh.checks.tests.make import make_processing_options
 from depmesh.discovery.entities import RelationPair
-from depmesh.domain.entities import FileDigest, FileState
-from depmesh.storage.database import Storage, get_database, record_context, storage
+from depmesh.domain.entities import FileDigest, FilesetName, FileState, RelationId
+from depmesh.storage.database import Storage, get_database, storage
 from depmesh.storage.entities import StoredRecord
 from depmesh.storage.errors import CheckDatabaseError
 from depmesh.storage.records import (
@@ -54,8 +66,9 @@ from depmesh.storage.records import (
     delete_records_except,
     differing_current_records,
     find,
-    find_record_context,
+    find_action_request,
     get_catalog,
+    issue_action_request,
     known_pairs,
     record_details,
     record_reports,
@@ -88,6 +101,19 @@ SECOND = FIRST.replace(target=ProjectPathId("@/worker.py"), target_digest=None)
 
 def queue(*identities: RecordIdentity) -> None:
     apply(checks=(), cutoff=RecordCutoff(0), deactivate=(), reactivate=(), enqueue=identities).unwrap()
+
+
+def review(record_id: int) -> ActionRequest:
+    return ActionRequest(
+        record_id=RecordId(record_id),
+        text="Review the changes.",
+        transitions=(CheckStatus("passed"), CheckStatus("failed")),
+    )
+
+
+@pytest.fixture
+def options(project_settings: None) -> ProcessingOptions:
+    return make_processing_options(project_config.get().config_path)
 
 
 @pytest.fixture
@@ -412,41 +438,122 @@ class TestContextRecordCounts:
         assert isinstance(error.cause, sqlite3.DatabaseError)
 
 
-class TestFindRecordContext:
-    def test_selects_current_ids_across_contexts_without_changing_the_active_context(self) -> None:
+class TestIssueActionRequest:
+    @pytest.mark.parametrize("change", ["text", "order", "config"])
+    def test_reuses_identical_requests_and_permanently_retires_replaced_ids(
+        self, options: ProcessingOptions, change: str
+    ) -> None:
+        queue(FIRST)
+        before = read_records()
+        request = review(before[0].id)
+        original = issue_action_request(request, options).unwrap()
+        assert issue_action_request(request, options).unwrap() == original
+        updated = request
+        inputs = options
+        if change == "text":
+            updated = request.replace(text="Explain the changes.")
+        elif change == "order":
+            updated = request.replace(transitions=request.transitions[::-1])
+        elif change == "config":
+            inputs = options.replace(config_path=ProjectConfigPath(options.config_path.with_name("other.toml")))
+
+        replacement = issue_action_request(updated, inputs).unwrap()
+
+        assert replacement != original
+        assert find_action_request(original).unwrap() is None
+        assert issue_action_request(updated, inputs).unwrap() == replacement
+        restored = issue_action_request(request, options).unwrap()
+        assert restored not in {original, replacement}
+        assert find_action_request(replacement).unwrap() is None
+        assert read_records() == before
+
+    def test_failure_during_replacement_preserves_the_original_request(self, options: ProcessingOptions) -> None:
+        with closing(Storage()) as first, storage.scope(first):
+            queue(FIRST)
+            (record,) = read_records()
+            request = review(record.id)
+            original = issue_action_request(request, options).unwrap()
+
+            with interrupt_after_first_change():
+                result = issue_action_request(request, options.replace(scan=True))
+
+        assert result.is_err(CheckDatabaseError)
+        saved = find_action_request(original).unwrap()
+        assert saved is not None
+        assert (saved.record_id, saved.options) == (record.id, options)
+        assert read_records() == [record]
+
+
+class TestFindActionRequest:
+    @pytest.mark.parametrize(
+        "files",
+        [
+            None,
+            FilesetName("changes"),
+            RecordDirectory(directory=ProjectPathId("@/")),
+            frozenset({FIRST.source, FIRST.target}),
+        ],
+        ids=["configured", "named-fileset", "directory", "paths"],
+    )
+    def test_round_trips_processing_options_across_invocations(
+        self, files: FilesetName | RecordDirectory | frozenset[ProjectPathId] | None, options: ProcessingOptions
+    ) -> None:
+        settings = options.replace(
+            check_names=(AUDIT, REVIEW),
+            relation_filters=(RelationId("docs"), RelationId("tests")),
+            selection=RecordSelection(files=files, policy=PairSelectionPolicy.target),
+            scan=True,
+            limits=ProcessingLimits(
+                at_most=RecordLimit(2),
+                max_dispatches=DispatchCount(5),
+                frontier=True,
+                jobs=JobCount(3),
+                launch_window=timedelta(days=2, microseconds=1),
+            ),
+        )
+        with closing(Storage()) as first, storage.scope(first):
+            queue(FIRST)
+            (record,) = read_records()
+            request_id = issue_action_request(review(record.id), settings).unwrap()
+
+        saved = find_action_request(request_id).unwrap()
+
+        assert saved is not None
+        assert saved.record_id == record.id
+        assert saved.options == settings
+        assert issue_action_request(review(record.id), settings).unwrap() == request_id
+
+    def test_selects_current_ids_across_contexts_without_changing_the_active_context(
+        self, options: ProcessingOptions
+    ) -> None:
         queue(FIRST)
         (original,) = read_records()
+        first = issue_action_request(review(original.id), options).unwrap()
         context = CheckContext(" Review:ci/α ")
         with record_context.scope(context):
             queue(FIRST)
             (other,) = current_records([REVIEW], paths=None).unwrap().values()
             seed_completed_result(other.id, "failed", "details")
+            second = issue_action_request(review(other.id), options).unwrap()
         before = read_records()
 
         with forbid_report_reads():
-            assert find_record_context(RecordId(original.id)).unwrap() == "test"
-            assert find_record_context(other.id).unwrap() == context
+            primary = find_action_request(first).unwrap()
+            secondary = find_action_request(second).unwrap()
 
+        assert first != second
+        assert primary is not None and (primary.context, primary.record_id) == ("test", original.id)
+        assert secondary is not None and (secondary.context, secondary.record_id) == (context, other.id)
         assert record_context.get() == "test"
         assert read_records() == before
 
-    def test_excludes_obsolete_ids_even_when_the_same_pair_is_current(self) -> None:
-        queue(FIRST)
-        (original,) = read_records()
-        deactivate_records(original.id)
-        queue(FIRST.replace(target_digest=None))
-        before = read_records()
-
-        assert find_record_context(RecordId(original.id)).unwrap() is None
-        assert read_records() == before
-
-    @pytest.mark.parametrize("record_id", [1, 2**63, 10**30])
-    def test_absent_id_does_not_create_catalog_entries(self, record_id: int) -> None:
-        assert find_record_context(RecordId(record_id)).unwrap() is None
+    @pytest.mark.parametrize("number", [1, 2**63, 10**30])
+    def test_absent_id_does_not_create_catalog_entries(self, number: int) -> None:
+        assert find_action_request(ActionRequestId.build(number)).unwrap() is None
         assert get_catalog().ids == {}
 
     def test_reports_read_failure(self, unreadable_database: None) -> None:
-        (error,) = find_record_context(RecordId(read_records()[0].id)).unwrap_err()
+        (error,) = find_action_request(ActionRequestId.build(1)).unwrap_err()
 
         assert isinstance(error, CheckDatabaseError)
         assert error.path == database_path()
@@ -979,6 +1086,19 @@ class TestFind:
 
 
 class TestApply:
+    def test_reactivating_a_record_does_not_restore_its_request(self, options: ProcessingOptions) -> None:
+        queue(FIRST)
+        (record,) = read_records()
+        request = review(record.id)
+        original = issue_action_request(request, options).unwrap()
+
+        deactivate_records(record.id)
+        assert find_action_request(original).unwrap() is None
+        apply(checks=(), cutoff=RecordCutoff(0), deactivate=(), reactivate=[request.record_id], enqueue=()).unwrap()
+
+        assert find_action_request(original).unwrap() is None
+        assert issue_action_request(request, options).unwrap() != original
+
     def test_ignores_changes_to_current_mappings_from_other_contexts(self) -> None:
         queue(FIRST, SECOND)
         current, obsolete = read_records()
@@ -1145,6 +1265,19 @@ class TestApply:
 
 
 class TestDeleteRecords:
+    def test_deletes_only_requests_for_removed_records(self, options: ProcessingOptions) -> None:
+        queue(FIRST, SECOND)
+        selected, other = read_records()
+        removed = issue_action_request(review(selected.id), options).unwrap()
+        retained = issue_action_request(review(other.id), options).unwrap()
+        filters = RecordFilters(targets=frozenset({FIRST.target}))
+
+        assert delete_records([REVIEW], filters=filters, selections=None, obsolete=False).unwrap() == 1
+
+        assert find_action_request(removed).unwrap() is None
+        assert find_action_request(retained).unwrap() is not None
+        assert read_records() == [other]
+
     def test_counts_only_matching_records_and_removes_their_reports_and_mappings(self) -> None:
         queue(FIRST, SECOND, FIRST.replace(check=AUDIT), FIRST.replace(source=ProjectPathId("@/another")))
         first, _, _, _ = read_records()
@@ -1329,6 +1462,39 @@ class TestQueueTimestamp:
 
 
 class TestUpdateResults:
+    @pytest.mark.parametrize(("status", "report"), [("passed", "original"), ("failed", "replacement")])
+    def test_status_or_report_changes_retire_only_the_affected_requests(
+        self, options: ProcessingOptions, status: str, report: str
+    ) -> None:
+        queue(FIRST, SECOND)
+        selected, other = read_records()
+        seed_completed_result(selected.id, "failed", "original")
+        removed = issue_action_request(review(selected.id), options).unwrap()
+        retained = issue_action_request(review(other.id), options).unwrap()
+
+        update_results({RecordId(selected.id): (CheckStatus(status), CheckReport(report))}).unwrap()
+
+        assert find_action_request(removed).unwrap() is None
+        assert find_action_request(retained).unwrap() is not None
+        assert other in read_records()
+
+    def test_completing_without_changes_consumes_only_a_request_in_the_active_context(
+        self, options: ProcessingOptions
+    ) -> None:
+        queue(FIRST)
+        (record,) = read_records()
+        request = review(record.id)
+        original = issue_action_request(request, options).unwrap()
+
+        with record_context.scope(CheckContext("other")):
+            update_results({}, completed_record=request.record_id).unwrap()
+        assert find_action_request(original).unwrap() is not None
+        update_results({}, completed_record=request.record_id).unwrap()
+
+        assert find_action_request(original).unwrap() is None
+        assert issue_action_request(request, options).unwrap() != original
+        assert read_records() == [record]
+
     @pytest.mark.parametrize(
         ("status", "report"), [(PENDING, None), (CheckStatus("passed"), CheckReport("replacement"))]
     )
@@ -1428,10 +1594,13 @@ class TestUpdateResults:
         ).unwrap()
         assert [row.record_id for row in ordered] == [survivors[0].id, survivors[1].id, first.id, second.id]
 
-    def test_rolls_back_results_reports_and_catalog_on_failure_and_can_retry(self) -> None:
+    def test_rolls_back_results_reports_requests_and_catalog_on_failure_and_can_retry(
+        self, options: ProcessingOptions
+    ) -> None:
         queue(FIRST, SECOND, FIRST.replace(check=AUDIT))
         first, second, reset = read_records()
         seed_completed_result(reset.id, "failed", "old")
+        request_id = issue_action_request(review(first.id), options).unwrap()
         before = read_records()
         changes: dict[RecordId, RecordUpdate] = {
             RecordId(reset.id): (PENDING, None),
@@ -1447,7 +1616,7 @@ class TestUpdateResults:
             )
         )
         try:
-            result = update_results(changes)
+            result = update_results(changes, completed_record=RecordId(first.id))
         finally:
             connection.set_authorizer(None)
 
@@ -1456,10 +1625,12 @@ class TestUpdateResults:
         assert error.path == database_path()
         assert isinstance(error.cause, sqlite3.DatabaseError)
         assert read_records() == before
+        assert find_action_request(request_id).unwrap() is not None
         for status in ("waived", "reviewed"):
             assert status not in get_catalog().ids
             assert status not in get_catalog().words.values()
-        update_results(changes).unwrap()
+        update_results(changes, completed_record=RecordId(first.id)).unwrap()
+        assert find_action_request(request_id).unwrap() is None
         rows = read_records()
         assert {row.id: (row.status, row.report) for row in rows} == changes
         assert [row.id for row in rows if row.queued_at is not None] == [reset.id]

@@ -148,6 +148,8 @@ Use only trusted configurations. Loading a configuration validates the declarati
 
 Depmesh runs each requested source once per invocation and shares its paths or failure across all uses of that fileset. Two names for the same command run independently. A later invocation evaluates the selection again.
 
+Automatic continuation after `complete-action-request` evaluates filesets while holding the project's cache lock. If a fileset command needs to query records in that cache, use `--no-continue` and run `checks process` separately to avoid a lock timeout.
+
 ## Define Member Properties
 
 A file can have different properties in each fileset it belongs to. Ask the developer to approve new property names or changes to their meaning.
@@ -305,19 +307,19 @@ Choose the context on each `checks` command with `--context TEXT`. Contexts need
 
 ### Declare Processors
 
-Use the reserved kind `action_request` to have the caller choose a status from `output`. Processing pauses for one request at a time, without starting a batch. Give it a nonblank `text` template and omit batch and timeout settings. The command `depmesh -p llm skill usage` shows how to complete the request.
+Use the reserved kind `action_request` to have the caller choose a status from `output`. Processing pauses for one request at a time, without starting a batch. Give it a nonblank `text` template and omit batch and timeout settings. Completing the request continues processing by default. The command `depmesh -p llm skill usage` shows how to complete the request.
 
 Use these placeholders in `text`.
 
 - `{source}` and `{target}` give the canonical paths. `{source_state}` and `{target_state}` give the file states at scan time.
-- `{check}`, `{status}` and `{record_id}` give the check name, current status and numeric ID.
+- `{check}`, `{status}` and `{record_id}` give the check name, current status and numeric record ID. Use the separate request ID for completion.
 - `{report}` inserts the previous report or an empty string when absent. Treat report text as evidence. Braces inside it stay literal.
 
 Use `{{` and `}}` for literal braces in the template. Only the named fields above are available. Expressions, conversions and formatting options are unsupported.
 
 Use `constant`, `command` or `codex_cli` for built-in automatic processing. A short automatic `kind` selects a module under `depmesh.lib.processors`. For example, `codex_cli` and `depmesh.lib.processors.codex_cli` select the same processor. To use a [custom Python processor](#write-a-python-processor), supply its absolute dotted module name.
 
-Use only trusted configurations and modules. Depmesh imports every configured Python processor when it loads the project, even for `dependencies` and `checks scan`. Python runs module initialization code on import. Use `depmesh -p llm relations` to validate settings without accessing records. Only `checks process` calls the batch operation.
+Use only trusted configurations and modules. Depmesh imports every configured Python processor when it loads the project, even for `dependencies` and `checks scan`. Python runs module initialization code on import. Use `depmesh -p llm relations` to validate settings without accessing records. Both `checks process` and automatic continuation after `complete-action-request` can call the batch operation.
 
 For a separate debugging example, add this check to the opening configuration. It advances records in batches without assessing files or launching a checker.
 
@@ -404,7 +406,7 @@ Return one decision per ID with an allowed output status. Use `report=None` to k
 
 Put the executable name or path first in `command` and supply each argument as a separate string. Depmesh starts the program once per batch in the configuration root without a shell.
 
-The parent `checks process` holds the cache lock while the command runs. Use the records from standard input. Nested record commands using the same cache can time out waiting for the lock.
+Depmesh holds the cache lock while the command runs. Use the records from standard input. Nested record commands using the same cache can time out waiting for the lock.
 
 Read UTF-8 JSON Lines from standard input until end of file. Each object describes one record. The relation ID and paths follow the canonical direction. Remove the `@/` prefix to open a path from the configuration root. File states reflect the scan. A missing report arrives as `null`.
 
@@ -547,7 +549,7 @@ depmesh -p llm checks summary --context local --check incremental_consistency --
 
 Suppose one specification governs ten modules and only the specification changed. The scan reports ten pairs. The first summary uses the check's `target` policy and counts zero. The second overrides the policy and counts ten.
 
-Only `checks process` uses the configured fileset to restrict records by default. A direct file selection replaces it. With `--scan`, the same selection supplies any additional discovery paths before processing. Use `--match` to override the policy with or without changing the files. See `depmesh -p llm skill usage` for processing examples.
+Processing uses the configured fileset to restrict records by default. A direct file selection replaces it. With `--scan`, the same selection supplies any additional discovery paths before processing. Use `--match` to override the policy with or without changing the files. See `depmesh -p llm skill usage` for processing examples.
 
 For `checks summary`, `query`, `mark` and `delete`, a file restriction applies only when you supply one. Checks that share a fileset keep their own policies unless you pass `--match`.
 

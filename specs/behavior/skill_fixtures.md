@@ -46,6 +46,7 @@ Usage MUST describe:
 - how completion order can affect work before a stop, which results are saved and how concurrent failures are reported.
 - how to interpret work counts and frontier size alongside the [record summary](./check_records.md#record-summaries) and resume from committed batches.
 - when processing pauses for an action request and how to complete it with an allowed status and optional report.
+- when a request ID is reused or replaced, how completion continues processing, when to use `--no-continue` and how to retry a failed continuation.
 - how to resume independent Codex review with the stored report.
 - how to distinguish a rejected batch, including a Codex assessment failure, from skipped decisions for stale records and when to scan again.
 - how to distinguish scan scope from invalidation across configured checks.

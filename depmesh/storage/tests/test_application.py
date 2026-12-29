@@ -7,9 +7,9 @@ from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.tool_cache import ToolCache, errors
 
+from depmesh.checks import record_context
 from depmesh.checks.entities import CheckContext, CheckName
 from depmesh.storage import Storage, current_records, known_pairs, selected_cache, storage
-from depmesh.storage.database import record_context
 from depmesh.storage.tests.helpers import database_path
 
 __all__ = ["runtime_settings"]

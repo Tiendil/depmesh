@@ -83,7 +83,7 @@ match messages:
         print("".join(c if c.isprintable() or c == "\n" else ascii(c)[1:-1] for c in text.replace("\r\n", "\n")))
         print("\nDepmesh completion commands for this finding")
         for status in statuses:
-            print(shlex.join([*depmesh, "-p", "llm", "complete-action-request", request, status]))
+            print(shlex.join([*depmesh, "-p", "llm", "complete-action-request", "--no-continue", request, status]))
         sys.exit(10)
     case _:
         sys.exit("Invalid Depmesh processing result")
@@ -100,6 +100,7 @@ kind = "donna.lib.request_action"
 {{ donna.lib.task_variable("diagnostics") | quote("md_fence", "text") }}
 
 Follow the Depmesh request above. Its ID belongs to Depmesh.
+Keep `--no-continue` in the completion command so Donna can run the next scan.
 After a fix, dismissal or requeue, choose {{ donna.lib.goto("cycle") }} to rescan.
 If you cannot resolve the finding, choose {{ donna.lib.goto("blocked") }}.
 

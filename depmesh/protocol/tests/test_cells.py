@@ -14,6 +14,7 @@ from llm_tool_cli.protocol.tests.helpers import cell_payloads
 
 from depmesh.checks.entities import (
     PENDING,
+    ActionRequest,
     ActionRequestId,
     CheckContext,
     CheckDescription,
@@ -21,6 +22,7 @@ from depmesh.checks.entities import (
     CheckRecordContext,
     CheckReport,
     CheckStatus,
+    DispatchCount,
     RecordCount,
     RecordDetails,
     RecordField,
@@ -38,7 +40,7 @@ from depmesh.domain.entities import (
 )
 from depmesh.filesets import PropertyTemplate
 from depmesh.filesets.entities import DeclaredPropertyName, FilesetName, PropertyValue
-from depmesh.processing.entities import ActionRequest, BatchCount, DispatchCount, ProcessingResult
+from depmesh.processing.entities import BatchCount, ProcessingResult
 from depmesh.protocol.cells import (
     ActionRequestCell,
     CheckProcessCell,
@@ -435,7 +437,7 @@ class TestCheckScanCell:
 @pytest.fixture
 def action_request() -> ActionRequest:
     return ActionRequest(
-        action_request_id=ActionRequestId.build(RecordId(42)),
+        record_id=RecordId(17),
         text="Review @/café.py.\nCompare the two versions.",
         transitions=(CheckStatus("consistent"), CheckStatus(" needs 'review' "), CheckStatus("-skip"), PENDING),
     )
@@ -488,6 +490,7 @@ class TestActionRequestCell:
     @pytest.fixture
     def cell(self, action_request: ActionRequest, tmp_path: Path) -> ActionRequestCell:
         return ActionRequestCell(
+            action_request_id=ActionRequestId.build(42),
             request=action_request,
             config_path=ProjectConfigPath(tmp_path / "custom config.toml"),
             cache_dir=CacheRootPath(tmp_path / "project's cache"),
@@ -509,6 +512,7 @@ class TestActionRequestCell:
         assert output.model_dump()["meta"] == {"type": "action_request", "action_request_id": "AR-42-Q"}
         assert output.content is not None
         assert cell.request.text in output.content
+        assert "--no-continue" in output.content
         commands = [shlex.split(line) for line in output.content.splitlines() if "complete-action-request" in line]
         assert [command[command.index("complete-action-request") :] for command in commands] == [
             ["complete-action-request", "AR-42-Q", "consistent"],

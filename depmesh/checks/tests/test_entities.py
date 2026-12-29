@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import hashlib
 from datetime import timedelta
+from pathlib import Path
 
 import pydantic
 import pytest
 from llm_tool_cli.core.entities import BaseEntity
-from llm_tool_cli.paths import ProjectPathId
+from llm_tool_cli.paths import ProjectConfigPath, ProjectPathId
 
 from depmesh.checks.entities import (
+    ActionRequest,
     ActionRequestConfig,
     ActionRequestId,
     BatchPolicy,
@@ -22,6 +24,8 @@ from depmesh.checks.entities import (
     CheckStatus,
     PairSelectionPolicy,
     PositiveDuration,
+    ProcessingLimits,
+    ProcessingOptions,
     ProcessorConfig,
     ProcessorName,
     RecordDetails,
@@ -30,7 +34,7 @@ from depmesh.checks.entities import (
     RecordIdentity,
     _duration_input,
 )
-from depmesh.checks.tests.make import STATUS_FIELDS
+from depmesh.checks.tests.make import STATUS_FIELDS, make_processing_options
 from depmesh.domain.entities import FilesetName, FileState, RelationDescription, RelationDirection, RelationId
 
 EMPTY_FILE_DIGEST = hashlib.sha256(b"").digest()
@@ -110,13 +114,83 @@ class TestCheckName:
 
 
 class TestActionRequestId:
-    def test_build__identifies_the_record_in_the_checked_action_request_format(self) -> None:
-        assert ActionRequestId.build(RecordId(42)) == "AR-42-Q"
+    def test_build__encodes_the_request_number_in_the_checked_format(self) -> None:
+        assert ActionRequestId.build(42) == "AR-42-Q"
 
     @pytest.mark.parametrize("value", ["42", "AR-42", "AR-42-A", "ID-42-Q"])
     def test_validate_python__rejects_other_prefixes_and_missing_or_wrong_checks(self, value: str) -> None:
         with pytest.raises(pydantic.ValidationError):
             pydantic.TypeAdapter(ActionRequestId).validate_python(value)
+
+
+class TestProcessingLimits:
+    @pytest.mark.parametrize("name", ["at_most", "max_dispatches", "jobs"])
+    @pytest.mark.parametrize("value", [0, -1])
+    def test_model_validate__requires_positive_counts(self, name: str, value: int) -> None:
+        limits = {
+            "at_most": None,
+            "max_dispatches": None,
+            "launch_window": None,
+            "frontier": False,
+            "jobs": 1,
+            name: value,
+        }
+
+        with pytest.raises(pydantic.ValidationError) as caught:
+            ProcessingLimits.model_validate(limits)
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == (name,)
+
+    @pytest.mark.parametrize("extra", [{}, {"jobs": None}, {"jobs": True}, {"jobs": 1.0}, {"jobs": "1"}])
+    def test_model_validate__requires_an_explicit_integer_job_count(self, extra: dict[str, object]) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            ProcessingLimits.model_validate(
+                {"at_most": None, "max_dispatches": None, "launch_window": None, "frontier": False, **extra}
+            )
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("jobs",)
+
+    @pytest.mark.parametrize(
+        "extra", [{}, {"launch_window": timedelta()}, {"launch_window": timedelta(seconds=-1)}, {"launch_window": 1}]
+    )
+    def test_model_validate__requires_a_positive_duration_or_explicit_none(self, extra: dict[str, object]) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            ProcessingLimits.model_validate(
+                {"at_most": None, "max_dispatches": None, "frontier": False, "jobs": 1, **extra}
+            )
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("launch_window",)
+
+
+class TestProcessingOptions:
+    options = make_processing_options(ProjectConfigPath(Path("/project/depmesh.toml")))
+
+    def test_is_equivalent_to__ignores_filter_order_and_duplicates(self) -> None:
+        checks = (CheckName("review"), CheckName("coverage"))
+        relations = (RelationId("tests"), RelationId("docs"))
+        original = self.options.replace(check_names=checks, relation_filters=relations)
+        repeated = original.replace(check_names=checks[::-1] * 2, relation_filters=relations[::-1] * 2)
+
+        assert original.is_equivalent_to(repeated)
+        assert repeated.is_equivalent_to(original)
+
+    @pytest.mark.parametrize(
+        "changed",
+        [
+            options.replace(config_path=ProjectConfigPath(Path("/project/other.toml"))),
+            options.replace(check_names=(CheckName("review"),)),
+            options.replace(relation_filters=(RelationId("docs"),)),
+            options.replace(selection=options.selection.replace(files=FilesetName("changes"))),
+            options.replace(scan=True),
+            options.replace(limits=options.limits.replace(frontier=True)),
+        ],
+        ids=["config", "checks", "relations", "selection", "scan", "limits"],
+    )
+    def test_is_equivalent_to__distinguishes_each_processing_input(self, changed: ProcessingOptions) -> None:
+        assert not self.options.is_equivalent_to(changed)
 
 
 class TestDurationInput:
@@ -388,6 +462,44 @@ class TestProcessorConfig:
 
         (error,) = caught.value.errors()
         assert error["loc"][:2] == ("processors", "review")
+
+
+class TestActionRequest:
+    def test_from_record__renders_the_instructions_and_preserves_choice_order(self) -> None:
+        processor = ActionRequestConfig.model_validate(
+            {
+                **ACTION_REQUEST,
+                "input": ["review"],
+                "text": "Assess {source} ({report})",
+                "output": ["passed", "failed"],
+            }
+        )
+        record = RecordDetails(
+            record_id=RecordId(12),
+            check=CheckName("review"),
+            source=ProjectPathId("@/src/a.py"),
+            source_state=FileState.present,
+            target=ProjectPathId("@/guide.md"),
+            target_state=FileState.missing,
+            status=processor.input[0],
+            report=CheckReport("Evidence"),
+        )
+
+        request = ActionRequest.from_record(record, processor)
+
+        assert request.record_id == 12
+        assert request.text == "Assess @/src/a.py (Evidence)"
+        assert request.transitions == ("passed", "failed")
+
+    def test_digest__distinguishes_record_instructions_and_ordered_choices(self) -> None:
+        request = ActionRequest(
+            record_id=RecordId(2), text="Review.", transitions=(CheckStatus("passed"), CheckStatus("failed"))
+        )
+
+        assert request.digest == ActionRequest.model_validate_json(request.model_dump_json()).digest
+        assert request.digest != request.replace(record_id=RecordId(3)).digest
+        assert request.digest != request.replace(text="Review!").digest
+        assert request.digest != request.replace(transitions=request.transitions[::-1]).digest
 
 
 class TestActionRequestConfig:

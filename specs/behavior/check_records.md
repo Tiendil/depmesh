@@ -17,7 +17,7 @@ Depmesh MUST compare context values as exact text, including case and surroundin
 An unused context MUST behave as an empty set of records without prior registration.
 
 All operations in this specification except [listing contexts](#managing-contexts) MUST apply only to the selected context.
-[Action request completion](./processing.md#action-requests) selects the context by record ID before applying the update.
+[Action request completion](./processing.md#action-requests) selects the context through the outstanding request's record before applying the update.
 The context restriction includes discovery of previously stored pairs, invalidation across checks and cleanup of obsolete pending records.
 Only records in that context MAY contribute to the frontier, including connections through nonmatching records.
 An ID belonging to another context MUST behave like an absent ID, including during validation of late results.
