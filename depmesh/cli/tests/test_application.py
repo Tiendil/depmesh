@@ -3025,7 +3025,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             ["--jobs", "-1"],
             ["--jobs", "1.5"],
             ["--status", "pending"],
-            ["--record", "1"],
+            ["--record", "CR-1-b"],
             ["--outdated"],
             ["--show-records"],
         ],
@@ -3350,7 +3350,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         assert summary["type"] == "check_summary"
         assert summary["statuses"] == {"pending": 4}
         assert request["type"] == "action_request"
-        assert isinstance(first_id, int)
+        assert first_id == "CR-1-b"
         assert ActionRequestId(str(request["action_request_id"])).number > 0
         assert request["content"] == f"Review audit {first_id} for @/src/a.py and @/tests/test_a.py."
         assert request["transitions"] == ["passed", "failed"]
@@ -3557,6 +3557,32 @@ print(json.dumps({"record_id": first["record_id"], "status": "passed"}), end="")
             for row, report in zip(before, [None, "Résumé\n@/src/b.py", None, None, ""], strict=True)
         ]
 
+    @pytest.mark.parametrize("invalid", [2, "CR-2-b", "AR-2-c"])
+    def test_invalid_command_record_id_leaves_the_whole_batch_unchanged(
+        self, cli: click.Command, tmp_path: Path, command_processors: list[str], invalid: int | str
+    ) -> None:
+        before = check_payloads(cli, command_processors, "query", "--check", "audit")
+        (tmp_path / "assess.py").write_text(
+            f"""import json
+import sys
+
+first, second = map(json.loads, sys.stdin)
+assert second["record_id"] == "CR-2-c"
+print(json.dumps(dict(record_id=first["record_id"], status="passed")))
+print(json.dumps(dict(record_id={invalid!r}, status="passed")))
+""",
+            encoding="utf-8",
+        )
+        options = [*command_processors, "-p", "automation", "checks", "process", "--check", "audit"]
+
+        result = CliRunner().invoke(cli, options)
+
+        assert result.exit_code == 3
+        assert not result.stderr
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert (error["code"], error["record_id"]) == ("invalid_processor_response", before[0]["record_id"])
+        assert check_payloads(cli, command_processors, "query", "--check", "audit") == before
+
     def test_timeout_reports_the_first_id_and_leaves_the_batch_unchanged(
         self, cli: click.Command, tmp_path: Path, command_processors: list[str]
     ) -> None:
@@ -3654,6 +3680,7 @@ records = json.loads(prompt.splitlines()[-1])["records"]
 if "--model=validator" in args:
     assert "Compare the tests with their sources." in prompt
     first, second = records
+    assert (first["record_id"], second["record_id"]) == ("CR-1-b", "CR-2-c")
     decisions = [
         dict(record_id=second["record_id"], status="suspected", report="Résumé\nCheck b.py."),
         dict(record_id=first["record_id"], status="passed", report=None),
@@ -3936,6 +3963,7 @@ class TestCompleteActionRequest:
             ["AR-42-Q", ""],
             ["AR-42-Q", "passed", "--context", "test"],
             ["42", "passed"],
+            ["CR-42-Q", "passed"],
             ["AR-42-A", "passed"],
         ],
     )
@@ -4168,6 +4196,25 @@ class TestRecordFields:
 
 
 class TestQueryChecks:
+    def test_projects_checked_record_ids_in_numeric_order(
+        self, cli: click.Command, configured_checks: list[str], tmp_path: Path
+    ) -> None:
+        for module in "cde":
+            touch(tmp_path / f"src/{module}.py")
+            touch(tmp_path / f"tests/test_{module}.py")
+        check_payloads(cli, configured_checks, "scan")
+        check_payloads(cli, configured_checks, "mark", "passed", "--record", "CR-10-k")
+        filters = ["--record", "CR-10-k", "--record", "CR-2-c"]
+
+        rows = check_payloads(
+            cli, configured_checks, "query", *filters, "--order-by", "record_id", "--fields", "record_id"
+        )
+
+        assert rows == [
+            {"type": "check_record", "record_id": "CR-2-c", "content": None},
+            {"type": "check_record", "record_id": "CR-10-k", "content": None},
+        ]
+
     def test_order_by_alone_keeps_full_records_and_breaks_ties_in_queue_order(
         self, cli: click.Command, scanned: list[str]
     ) -> None:
@@ -4204,7 +4251,7 @@ class TestQueryChecks:
             "checks",
             "query",
             "--fields",
-            "target,check",
+            "target,record_id,check",
             "--check",
             "audit",
             "@/src/b.py",
@@ -4218,7 +4265,10 @@ class TestQueryChecks:
         if protocol == "llm":
             assert "type=check_records" in lines
             lines = lines[lines.index("") + 1 : -1]
-        assert [line.split() for line in lines if line] == [["target", "check"], ["@/tests/test_b.py", "audit"]]
+        assert [line.split() for line in lines if line] == [
+            ["target", "record_id", "check"],
+            ["@/tests/test_b.py", "CR-2-c", "audit"],
+        ]
 
     @pytest.mark.parametrize("option", ["--fields", "--order-by"])
     @pytest.mark.parametrize(
@@ -4455,6 +4505,10 @@ class TestQueryChecks:
             ("--record", "0"),
             ("--record", "-1"),
             ("--record", "one"),
+            ("--record", "42"),
+            ("--record", "CR-0-a"),
+            ("--record", "CR-42-q"),
+            ("--record", "AR-42-Q"),
             ("--older-than-days", "1"),
             ("--older-than", "30"),
             ("--older-than", "-1h"),
@@ -4518,11 +4572,9 @@ class TestQueryChecks:
         assert result.exit_code == 0, result.exception
         assert not result.stderr
         (record,) = cell_payloads(json_lines(result.stdout))
-        record_id = record["record_id"]
-        assert isinstance(record_id, int) and record_id > 0
         assert record == {
             "type": "check_record",
-            "record_id": record_id,
+            "record_id": "CR-2-c",
             "check": "audit",
             "relation": "tests",
             "source": "@/src/b.py",
@@ -4622,11 +4674,11 @@ class TestQueryChecks:
         assert result.stdout.count("Check coverage.") == 1
         assert result.stdout.count("Tests related to the input artifacts.") == 1
         assert "Artifacts tested by the input artifacts." not in result.stdout
-        rows = [line.split() for line in lines if re.match(r"\s*\d+\s", line)]
-        assert [row[1:] for row in rows] == [
-            ["pending", "audit", "@/src/a.py", "@/tests/test_a.py"],
-            ["pending", "audit", "@/src/b.py", "@/tests/test_b.py"],
-            ["pending", "review", "@/src/a.py", "@/tests/test_a.py"],
+        rows = [line.split() for line in lines if line.lstrip().startswith("CR-")]
+        assert rows == [
+            ["CR-1-b", "pending", "audit", "@/src/a.py", "@/tests/test_a.py"],
+            ["CR-2-c", "pending", "audit", "@/src/b.py", "@/tests/test_b.py"],
+            ["CR-3-d", "pending", "review", "@/src/a.py", "@/tests/test_a.py"],
         ]
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
@@ -4733,6 +4785,21 @@ class TestReadReport:
 
 
 class TestMarkChecks:
+    def test_mistyped_id_rejects_all_records_before_reading_the_report(
+        self, cli: click.Command, scanned: list[str]
+    ) -> None:
+        before = check_payloads(cli, scanned, "query")
+        filters = ["--record", "CR-1-b", "--record", "CR-2-b", "--report", "-"]
+        args = [*scanned, "-p", "automation", "checks", "mark", "passed", *filters]
+
+        result = CliRunner().invoke(cli, args, input=b"\xff")
+
+        assert result.exit_code == 2
+        assert not result.stdout
+        assert "--record" in result.stderr
+        assert "checks query" in result.stderr
+        assert check_payloads(cli, scanned, "query") == before
+
     def test_result_awaiting_review_survives_rescan_until_manual_requeue(
         self, cli: click.Command, tmp_path: Path, scanned: list[str], mocker: MockerFixture
     ) -> None:
@@ -4765,7 +4832,7 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
         (tmp_path / "src/b.py").write_text("changed")
         check_payloads(cli, scanned, "scan")
         (tmp_path / "src/a.py").write_text("not yet scanned")
-        ids = ["--record", str(current["record_id"]), "--record", str(obsolete["record_id"]), "--record", "999"]
+        ids = ["--record", str(current["record_id"]), "--record", str(obsolete["record_id"]), "--record", "CR-999-qh"]
         filters = ["--if-current", "--status", "pending", *ids]
 
         assert check_payloads(cli, scanned, "query", "--status", "pending", *ids) == [current]
@@ -5019,14 +5086,14 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
         self, cli: click.Command, scanned: list[str], selection: list[str]
     ) -> None:
         before = check_payloads(cli, scanned, "query")
-        filters = [*selection, "--record", str(before[0]["record_id"]), "--record", "999"]
+        filters = [*selection, "--record", str(before[0]["record_id"]), "--record", "CR-999-qh"]
         result = CliRunner().invoke(cli, [*scanned, "-p", "automation", "checks", "mark", "passed", *filters])
 
         assert result.exit_code == 1
         assert not result.stderr
         expected = RecordNotCurrent(record_id=RecordId(999))
         (error,) = cell_payloads(json_lines(result.stdout))
-        assert (error["type"], error["code"], error["record_id"]) == ("error", expected.code, 999)
+        assert (error["type"], error["code"], error["record_id"]) == ("error", expected.code, "CR-999-qh")
         assert expected.format_message() in str(error["content"])
         assert check_payloads(cli, scanned, "query") == before
 
@@ -5173,7 +5240,7 @@ class TestDeleteChecks:
             ["--unconfigured", "--match", "source"],
             ["--unconfigured", "--check", "audit"],
             ["--unconfigured", "-r", "tests"],
-            ["--unconfigured", "--record", "1"],
+            ["--unconfigured", "--record", "CR-1-b"],
             ["--unconfigured", "--source", "@/src/a.py"],
             ["--unconfigured", "--target", "@/tests/test_a.py"],
             ["--unconfigured", "--status", "pending"],
@@ -5340,7 +5407,7 @@ class TestDeleteChecks:
         self, cli: click.Command, scanned: list[str]
     ) -> None:
         first, *others = check_payloads(cli, scanned, "query")
-        ids = ["--record", str(first["record_id"])] * 2 + ["--record", "999"]
+        ids = ["--record", str(first["record_id"])] * 2 + ["--record", "CR-999-qh"]
 
         for expected in [1, 0]:
             assert check_payloads(cli, scanned, "delete", *ids) == [

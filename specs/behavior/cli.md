@@ -312,6 +312,9 @@ For example, two checks that select the same single pair of distinct paths in an
 
 ### Check record filters
 
+All CLI protocols MUST use [checked record IDs](./config.md#checked-record-ids) for record IDs in input, output and diagnostics.
+An invalid `--record` value, including a bare integer, MUST fail the command as an argument error before reading standard input or changing any records.
+
 The following commands MUST apply the same [record filters](./check_records.md#record-selection) in the selected project's cache.
 
 - `checks summary`
@@ -325,7 +328,7 @@ Each command MUST accept the following repeatable filters.
 - `--relation ID` or `-r ID` selects checks for either direction of a configured relation.
 - `--source PATH` and `--target PATH` match the corresponding canonical endpoints using the [artifact argument rules](#argument-artifact).
 - `--status STATUS` matches a nonempty stored status.
-- `--record RECORD_ID` matches a positive integer record ID.
+- `--record RECORD_ID` matches the record identified by the full checked ID.
 
 These commands MUST ignore configured file restrictions and apply only the requested filters.
 
@@ -473,7 +476,8 @@ All protocols MUST preserve the resulting order across checks.
 `checks query` MUST accept `--order-by FIELD,...` for [explicit ordering](./check_records.md#processing-order) and `--fields FIELD,...` for [field selection](./check_records.md#record-contents).
 Both options MUST accept the same record fields for current and obsolete records.
 
-- `record_id` is the numeric record ID.
+- `record_id` is the checked record ID string.
+  Ordering uses the underlying number.
 - `check`, `relation` and `status` are the check name, canonical relation ID and stored status.
 - `source` and `target` are the root-anchored paths in canonical order.
 - `source_state` and `target_state` are the [file states](#file-state) at scan time.
@@ -499,7 +503,7 @@ Checks and relations MUST appear in order of first occurrence in the result.
 
 The full table MUST show a header and one line per record with these columns in order.
 
-- `ID` — the numeric record ID.
+- `ID` — the checked record ID.
 - `Status` — the stored status.
 - `Check` — the check name.
 - `Source` and `Target` — the root-anchored paths in canonical order.
@@ -512,18 +516,18 @@ In the full table, each report MUST appear immediately below its row with the la
 
 Automation MUST emit one cell of kind and type `check_record` per returned record.
 Each cell MUST include the generated `id`, `type` and null `content` alongside exactly the [record fields](#query-fields) selected for output.
-The generated cell `id` MUST remain distinct from the numeric `record_id`.
+The generated cell `id` MUST remain distinct from the checked `record_id`.
 
 For example, `depmesh -p automation checks query --status pending --limit 1` can return this record.
 
 ```jsonl
-{"check":"review","check_description":null,"content":null,"id":"<id-1>","record_id":17,"relation":"governs","relation_description":null,"report":null,"source":"@/rules.md","source_state":"present","status":"pending","target":"@/app.py","target_state":"missing","type":"check_record"}
+{"check":"review","check_description":null,"content":null,"id":"<id-1>","record_id":"CR-17-r","relation":"governs","relation_description":null,"report":null,"source":"@/rules.md","source_state":"present","status":"pending","target":"@/app.py","target_state":"missing","type":"check_record"}
 ```
 
 With `--fields record_id,target`, the same query returns only the two requested record fields alongside the protocol fields.
 
 ```jsonl
-{"content":null,"id":"<id-2>","record_id":17,"target":"@/app.py","type":"check_record"}
+{"content":null,"id":"<id-2>","record_id":"CR-17-r","target":"@/app.py","type":"check_record"}
 ```
 
 ### Mark check records
@@ -554,9 +558,9 @@ A report read or decoding failure MUST be an environment error.
 On success, every protocol MUST emit one metadata-only cell of kind and type `check_mark`.
 Its `records_changed` field MUST count the records whose status or report changed, including zero for an empty selection or an unchanged result.
 
-**Example:** If record 17 is current and pending and its check allows `failed`, `depmesh -p automation checks mark failed --record 17 --status pending --report "Missing validation"` returns the following acknowledgement.
+**Example:** If record `CR-17-r` is current and pending and its check allows `failed`, `depmesh -p automation checks mark failed --record CR-17-r --status pending --report "Missing validation"` returns the following acknowledgement.
 Repeating the command while the record is current returns `records_changed` equal to zero because the record is now failed.
-Adding `--if-current` to the original command also returns zero if a scan made record 17 obsolete before the first update.
+Adding `--if-current` to the original command also returns zero if a scan made record `CR-17-r` obsolete before the first update.
 
 ```jsonl
 {"content":null,"id":"<id-1>","records_changed":1,"type":"check_mark"}

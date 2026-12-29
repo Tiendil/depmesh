@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -6,7 +7,7 @@ from llm_tool_cli.paths import PathInput
 
 from depmesh.check_records import processing_frontier, resolve_record_selection
 from depmesh.check_records.tests.helpers import ALL_CHECKS, queue
-from depmesh.checks.entities import CheckReport, CheckStatus, ProcessorConfig, ProcessorName, RecordId
+from depmesh.checks.entities import CheckedRecordId, CheckReport, CheckStatus, ProcessorConfig, ProcessorName, RecordId
 from depmesh.checks.tests.fixtures import custom_processor
 from depmesh.lib.processors.command import CommandDecision
 from depmesh.lib.processors.tests.make import review_batch
@@ -43,21 +44,32 @@ class TestCollectDecisions:
 
         assert isinstance(error, InvalidProcessorResponse)
         assert "missing" in error.reason
-        assert "3" in error.reason
-        assert ("7" in error.reason) == (7 not in ids)
+        assert "CR-3-d" in error.reason
+        assert ("CR-7-h" in error.reason) == (7 not in ids)
         assert "line" not in error.reason
 
     @pytest.mark.parametrize(
         ("record_id", "status", "reason"),
-        [(7, "passed", "duplicate"), (9, "passed", "unexpected"), (3, "failed", "output"), (3, "passed ", "output")],
+        [
+            (7, "passed", ("duplicate", "CR-7-h")),
+            (9, "passed", ("unexpected", "CR-9-j")),
+            (3, "failed", ("output",)),
+            (3, "passed ", ("output",)),
+        ],
     )
     @pytest.mark.parametrize(("decision", "unit"), [(CommandDecision, "line"), (ProcessorDecision, "decision")])
     def test_invalid_decision_identifies_its_position_and_the_batch(
-        self, record_id: int, status: str, reason: str, decision: type[ProcessorDecision], unit: str
+        self,
+        record_id: int,
+        status: str,
+        reason: tuple[str, ...],
+        decision: type[ProcessorDecision],
+        unit: str,
     ) -> None:
+        encode: Callable[[int], str | int] = CheckedRecordId.build if decision is CommandDecision else int
         decisions = [
-            decision.model_validate({"record_id": 7, "status": "passed", "report": "OK."}),
-            decision.model_validate({"record_id": record_id, "status": status, "report": "Details."}),
+            decision.model_validate({"record_id": encode(7), "status": "passed", "report": "OK."}),
+            decision.model_validate({"record_id": encode(record_id), "status": status, "report": "Details."}),
         ]
 
         (error,) = collect_decisions(NAME, PROCESSOR, BATCH, decisions).unwrap_err()
@@ -65,7 +77,7 @@ class TestCollectDecisions:
         assert isinstance(error, InvalidProcessorResponse)
         assert (error.check, error.processor, error.record_id) == ("review", "assess", 7)
         assert f"{unit} 2" in error.reason
-        assert reason in error.reason
+        assert all(fragment in error.reason for fragment in reason)
 
     def test_indexes_decisions_by_id_independently_of_order(self) -> None:
         decisions = [

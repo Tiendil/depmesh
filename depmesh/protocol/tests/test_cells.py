@@ -25,7 +25,6 @@ from depmesh.checks.entities import (
     RecordCount,
     RecordDetails,
     RecordField,
-    RecordFieldValue,
     RecordId,
 )
 from depmesh.discovery.entities import QueryResult
@@ -99,12 +98,12 @@ class TestDisplayRecordValue:
         ("value", "expected"),
         [
             (None, "null"),
-            (RecordId(12), "12"),
+            ("CR-12-m", "CR-12-m"),
             (FileState.missing, "missing"),
             (CheckReport("two words"), "two words"),
         ],
     )
-    def test_displays_unambiguous_values(self, value: RecordFieldValue, expected: str) -> None:
+    def test_displays_unambiguous_values(self, value: str | None, expected: str) -> None:
         assert _display_record_value(value, "  ") == expected
 
     @pytest.mark.parametrize("value", ["", "null", " padded ", "two  words", "a\r\nb\n", "a\tb", "a\x1bb"])
@@ -675,6 +674,19 @@ class TestCheckRecordsCell:
         ]
 
     @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__projects_the_full_checked_id(self, cell: CheckRecordsCell, protocol: Protocol) -> None:
+        projected = CheckRecordsCell(
+            records=(cell.records[0].replace(record_id=RecordId(62)),),
+            checks=cell.checks,
+            fields=(RecordField.record_id,),
+        )
+
+        (output,) = projected.render(protocol)
+
+        assert output.content is not None
+        assert output.content.splitlines() == ["record_id", "CR-62-ba"]
+
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
     def test_render__projects_descriptions_and_reports_in_their_own_rows(
         self, cell: CheckRecordsCell, protocol: Protocol
     ) -> None:
@@ -715,7 +727,7 @@ class TestCheckRecordsCell:
                 "type": "check_record",
                 "report": report,
                 "target_state": "missing",
-                "record_id": 17,
+                "record_id": "CR-17-r",
                 "relation_description": None,
                 "content": None,
             }
@@ -753,12 +765,12 @@ class TestCheckRecordsCell:
         header = [line.split() for line in lines].index(["ID", "Status", "Check", "Source", "Target"])
         rows = lines[header + 1 :]
         assert [" ".join(line.split()) for line in rows] == [
-            "17 pending review @/docs.md @/missing.py (missing)",
-            "3 failed audit @/docs.md @/missing.py (missing)",
+            "CR-17-r pending review @/docs.md @/missing.py (missing)",
+            "CR-3-d failed audit @/docs.md @/missing.py (missing)",
             "Report: Check the first line.",
             "See the next line.",
-            "14 pending review @/future.md (missing) @/app.py",
-            "42 pending coverage @/docs.md @/missing.py (missing)",
+            "CR-14-o pending review @/future.md (missing) @/app.py",
+            "CR-42-Q pending coverage @/docs.md @/missing.py (missing)",
         ]
         assert rows[2].startswith(" ") and rows[3].startswith(" ")
 
@@ -823,10 +835,10 @@ class TestCheckRecordsCell:
             ]
         )
         assert [(row["record_id"], row["check"], row["check_description"]) for row in records] == [
-            (17, "review", "Check rules."),
-            (3, "audit", "Audit code."),
-            (14, "review", "Check rules."),
-            (42, "coverage", None),
+            ("CR-17-r", "review", "Check rules."),
+            ("CR-3-d", "audit", "Audit code."),
+            ("CR-14-o", "review", "Check rules."),
+            ("CR-42-Q", "coverage", None),
         ]
         assert [(row["relation"], row["relation_description"]) for row in records] == [
             ("governs", "Governed artifacts."),
@@ -861,7 +873,7 @@ class TestCheckRecordsCell:
         assert cell_payloads([json.loads(render_one(completed, Protocol.automation))]) == [
             {
                 "type": "check_record",
-                "record_id": 17,
+                "record_id": "CR-17-r",
                 "check": "review",
                 "relation": "governs",
                 "source": "@/docs.md",

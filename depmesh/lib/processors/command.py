@@ -16,7 +16,7 @@ from depmesh.checks.entities import (
     RecordDetails,
 )
 from depmesh.core.commands import CommandArguments
-from depmesh.lib.processors.execution import execute, unique_fields
+from depmesh.lib.processors.execution import ExternalDecision, execute, unique_fields
 from depmesh.processing.entities import ProcessorDecision
 from depmesh.processing.errors import InvalidProcessorResponse
 from depmesh.workspace import workspace
@@ -27,7 +27,7 @@ class Config(ProcessorConfig):
     timeout: ProcessorTimeout | None = None
 
 
-class CommandDecision(ProcessorDecision):
+class CommandDecision(ExternalDecision):
     """Only omission can request preservation of a report in JSON Lines."""
 
     unit: ClassVar[str] = "line"

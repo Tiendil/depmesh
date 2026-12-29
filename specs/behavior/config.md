@@ -218,7 +218,7 @@ It MUST accept only the shared fields and a required `text` template containing 
 Depmesh MUST validate the template during configuration loading.
 The following placeholders refer to the current record.
 
-- `{record_id}` — the numeric record ID.
+- `{record_id}` — the [checked record ID](#checked-record-ids).
 - `{check}` and `{status}` — check name and stored status.
 - `{source}` and `{target}` — canonical root-anchored paths.
 - `{source_state}` and `{target_state}` — file states at scan time.
@@ -400,10 +400,20 @@ A missing value MUST differ from every file digest, including the digest of an e
 The record identity MUST depend only on those inputs, regardless of the check's file selection or other settings.
 Restoring the same file contents at the same paths MUST restore the previous identity for that check.
 
-The database MUST assign each new check record a unique integer record ID.
+The database MUST assign each new check record a unique positive integer record ID.
 The database MUST allow at most one stored record per identity, including identities with missing files.
 A retained record MUST keep its ID.
 The database MUST NOT reassign a deleted record's ID, even when the same identity is stored again.
+
+### Checked record IDs
+
+The checked form of a record ID MUST use the same format as an [action request ID](./processing.md#action-requests) with the prefix `CR`.
+It MUST consist of `CR-`, the positive record ID in decimal without leading zeros, a hyphen and the same number in Base62 using the alphabet `abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789` in that order.
+The whole string MUST match exactly, including case.
+
+**Example:** Record 42 has the checked ID `CR-42-Q`.
+Changing only the number to `CR-43-Q` leaves an invalid suffix.
+Record 62 has the checked ID `CR-62-ba`.
 
 ## Filesets
 

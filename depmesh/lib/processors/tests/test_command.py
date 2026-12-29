@@ -70,11 +70,11 @@ class TestConfig:
 class TestCommandDecision:
     @pytest.mark.parametrize("status", ["pending", " Passed "])
     def test_validate_report__accepts_an_omitted_report_and_rejects_explicit_null(self, status: str) -> None:
-        decision = CommandDecision.model_validate({"record_id": 1, "status": status})
+        decision = CommandDecision.model_validate({"record_id": "CR-1-b", "status": status})
 
         assert (decision.record_id, decision.status, decision.report) == (1, status, None)
         with pytest.raises(pydantic.ValidationError):
-            CommandDecision.model_validate({"record_id": 1, "status": status, "report": None})
+            CommandDecision.model_validate({"record_id": "CR-1-b", "status": status, "report": None})
 
 
 @pytest.mark.usefixtures("workspace_scope")
@@ -87,8 +87,8 @@ class TestRun:
 from pathlib import Path
 
 Path("request.jsonl").write_bytes(sys.stdin.buffer.read())
-print('{"record_id":3,"status":"passed","report":"Résumé"}')
-print('{"record_id":7,"status":"pending"}')
+print('{"record_id":"CR-3-d","status":"passed","report":"Résumé"}')
+print('{"record_id":"CR-7-h","status":"pending"}')
 """
         processor = PROCESSOR.replace(command=(sys.executable, "-c", script), timeout=timeout)
 
@@ -102,7 +102,7 @@ print('{"record_id":7,"status":"pending"}')
         assert data.endswith(b"\n")
         assert [json.loads(line.decode("utf-8")) for line in data.splitlines()] == [
             {
-                "record_id": row.record_id,
+                "record_id": record_id,
                 "check": "review",
                 "relation": "docs",
                 "source": row.source,
@@ -112,7 +112,7 @@ print('{"record_id":7,"status":"pending"}')
                 "status": "review",
                 "report": row.report,
             }
-            for row in BATCH
+            for row, record_id in zip(BATCH, ("CR-7-h", "CR-3-d"), strict=True)
         ]
 
     def test_enforces_a_per_batch_timeout(self) -> None:
@@ -127,8 +127,8 @@ print('{"record_id":7,"status":"pending"}')
         assert (error.check, error.processor, error.record_id) == ("review", "assess", 7)
 
 
-FIRST_LINE = b'{"record_id":7,"status":"passed"}\n'
-SECOND_LINE = b'{"record_id":3,"status":"passed"}'
+FIRST_LINE = b'{"record_id":"CR-7-h","status":"passed"}\n'
+SECOND_LINE = b'{"record_id":"CR-3-d","status":"passed"}'
 
 
 class TestParseResponse:
@@ -141,7 +141,7 @@ class TestParseResponse:
 
     @pytest.mark.parametrize("terminator", [b"", b"\n", b"\r\n"])
     def test_accepts_one_decision_per_record_in_any_order(self, terminator: bytes) -> None:
-        output = b'{"record_id":3,"status":"passed","report":""}\r\n{"record_id":7,"status":"pending"}'
+        output = b'{"record_id":"CR-3-d","status":"passed","report":""}\r\n{"record_id":"CR-7-h","status":"pending"}'
 
         result = _parse_response(output + terminator, NAME, BATCH[0])
 
@@ -150,12 +150,24 @@ class TestParseResponse:
             (7, "pending", None),
         ]
 
+    @pytest.mark.parametrize("record_id", [3, "AR-3-d", "CR-3-e"])
+    def test_rejects_an_invalid_record_id_after_a_valid_decision(self, record_id: object) -> None:
+        second = json.dumps({"record_id": record_id, "status": "passed"}).encode()
+
+        (error,) = _parse_response(FIRST_LINE + second, NAME, BATCH[0]).unwrap_err()
+
+        assert isinstance(error, InvalidProcessorResponse)
+        assert "line 2" in error.reason
+        assert "record_id" in error.reason
+
     @pytest.mark.parametrize(
         "output",
         [
-            pytest.param(FIRST_LINE + b'{"record_id":7,"record_id":3,"status":"passed"}', id="duplicate-key"),
-            pytest.param(FIRST_LINE + b'{"record_id":3,"status":"passed","report":"\xff"}', id="invalid-utf8"),
-            pytest.param(FIRST_LINE + b'{"record_id":3,"status":"passed","report":"\\ud800"}', id="surrogate"),
+            pytest.param(
+                FIRST_LINE + b'{"record_id":"CR-7-h","record_id":"CR-3-d","status":"passed"}', id="duplicate-key"
+            ),
+            pytest.param(FIRST_LINE + b'{"record_id":"CR-3-d","status":"passed","report":"\xff"}', id="invalid-utf8"),
+            pytest.param(FIRST_LINE + b'{"record_id":"CR-3-d","status":"passed","report":"\\ud800"}', id="surrogate"),
             pytest.param(FIRST_LINE + b"\n" + SECOND_LINE, id="blank-line"),
             pytest.param(FIRST_LINE + b"[]", id="non-object"),
         ],

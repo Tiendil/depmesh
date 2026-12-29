@@ -14,6 +14,7 @@ from depmesh.cli.entities import (
     _parse_artifact,
     _parse_duration,
     _parse_identifier,
+    _parse_record_id,
     _parse_status,
     fileset_name,
 )
@@ -36,6 +37,21 @@ class TestParseActionRequestId:
     def test_rejects_malformed_or_mistyped_ids(self, value: str) -> None:
         with pytest.raises(typer.BadParameter, match="current action request"):
             _parse_action_request_id(value)
+
+
+class TestParseRecordId:
+    @pytest.mark.parametrize(("value", "number"), [("CR-1-b", 1), ("CR-999-qh", 999)])
+    def test_returns_the_record_number(self, value: str, number: int) -> None:
+        assert _parse_record_id(value) == number
+
+    @pytest.mark.parametrize("value", ["", "42", "CR-42", "CR-42-q", "CR-042-Q", "AR-42-Q", "CR-0-a", "CR-42-Q\n\x1b"])
+    def test_rejects_malformed_or_nonpositive_ids(self, value: str) -> None:
+        with pytest.raises(typer.BadParameter, match="checks query") as failure:
+            _parse_record_id(value)
+
+        assert f"Invalid record ID {value!r}" in failure.value.message
+        assert "\x1b" not in failure.value.message
+        assert "CR-42-Q" in failure.value.message
 
 
 class TestParseStatus:

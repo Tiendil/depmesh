@@ -42,8 +42,8 @@ class TestAssessmentFailed:
         assert record["check"] == "audit"
         assert record["processor"] == "review"
         assert record["reason"] == "Missing data."
-        assert record["record_id"] == 17
-        assert all(value in error.format_message() for value in ("audit", "review", "Missing data.", "17"))
+        assert record["record_id"] == "CR-17-r"
+        assert all(value in error.format_message() for value in ("audit", "review", "Missing data.", "CR-17-r"))
         assert error.ways_to_fix
 
 
@@ -55,7 +55,7 @@ class TestProcessorExecutionFailed:
 
         record = error.as_record()
         assert (record["code"], record["reason"]) == ("processor_execution_failed", "crashed")
-        assert all(value in error.format_message() for value in ("audit", "review", "17", "crashed"))
+        assert all(value in error.format_message() for value in ("audit", "review", "CR-17-r", "crashed"))
 
 
 class TestProcessorIOFailed:
@@ -66,7 +66,7 @@ class TestProcessorIOFailed:
 
         record = error.as_record()
         assert (record["code"], record["reason"]) == ("processor_io_failed", "denied")
-        assert all(value in error.format_message() for value in ("audit", "review", "17", "denied"))
+        assert all(value in error.format_message() for value in ("audit", "review", "CR-17-r", "denied"))
         assert error.ways_to_fix
 
 
@@ -78,7 +78,7 @@ class TestProcessorStartFailed:
 
         record = error.as_record()
         assert (record["code"], record["reason"]) == ("processor_start_failed", "denied")
-        assert all(value in error.format_message() for value in ("audit", "review", "17", "denied"))
+        assert all(value in error.format_message() for value in ("audit", "review", "CR-17-r", "denied"))
 
 
 class TestProcessorError:
@@ -119,7 +119,7 @@ class TestProcessorFailed:
 
         record = error.as_record()
         assert (record["code"], record["returncode"], record["stderr"]) == ("processor_failed", 9, "failed")
-        assert all(value in error.format_message() for value in ("audit", "review", "17", "9"))
+        assert all(value in error.format_message() for value in ("audit", "review", "CR-17-r", "9"))
 
 
 class TestProcessorTimedOut:
@@ -133,8 +133,8 @@ class TestProcessorTimedOut:
 
         record = error.as_record()
         assert record["code"] == "processor_timed_out"
-        assert (record["check"], record["processor"], record["record_id"]) == ("audit", "review", 17)
-        assert all(value in error.format_message() for value in ("audit", "review", "17"))
+        assert (record["check"], record["processor"], record["record_id"]) == ("audit", "review", "CR-17-r")
+        assert all(value in error.format_message() for value in ("audit", "review", "CR-17-r"))
 
 
 class TestInvalidProcessorResponse:
@@ -145,4 +145,4 @@ class TestInvalidProcessorResponse:
 
         record = error.as_record()
         assert (record["code"], record["reason"]) == ("invalid_processor_response", "invalid ID")
-        assert all(value in error.format_message() for value in ("audit", "review", "17", "invalid ID"))
+        assert all(value in error.format_message() for value in ("audit", "review", "CR-17-r", "invalid ID"))

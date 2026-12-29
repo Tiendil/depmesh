@@ -201,7 +201,8 @@ Add `--jobs 2` to limit this run to two concurrent batches.
 
 ### Manual results and cache cleanup
 
-If the files change during a check, the checker can report a result for the versions it assessed using `checks mark` with the original `--record` ID until that record is deleted.
+Copy the full ID from `checks query` when you use `--record`, for example `--record CR-42-Q`. Depmesh checks the suffix to catch typing mistakes.
+If the files change during a check, the checker can still report a result for the versions it assessed using `checks mark` with the original ID until that record is deleted.
 If the checker read live files, rescan the pair first. Add `--if-current --status pending` to mark the original ID only if it is still current and pending.
 By default, scans delete obsolete pending records last updated more than one day ago. This can happen in the scan that makes them obsolete.
 Set `obsolete_pending_retention` at the top of `depmesh.toml` to change the age threshold.

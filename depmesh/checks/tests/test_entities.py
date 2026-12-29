@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import timedelta
 from pathlib import Path
 
@@ -16,11 +17,13 @@ from depmesh.checks.entities import (
     BatchPolicy,
     CheckDefinition,
     CheckDescription,
+    CheckedRecordId,
     CheckFileSelection,
     CheckName,
     CheckRecordContext,
     CheckReport,
     CheckStatus,
+    JsonRecordId,
     PairSelectionPolicy,
     PositiveDuration,
     ProcessingLimits,
@@ -120,6 +123,33 @@ class TestActionRequestId:
     def test_validate_python__rejects_other_prefixes_and_missing_or_wrong_checks(self, value: str) -> None:
         with pytest.raises(pydantic.ValidationError):
             pydantic.TypeAdapter(ActionRequestId).validate_python(value)
+
+
+class TestCheckedRecordId:
+    @pytest.mark.parametrize(("number", "text"), [(42, "CR-42-Q"), (62, "CR-62-ba")])
+    def test_build__round_trips_the_record_number(self, number: int, text: str) -> None:
+        assert CheckedRecordId.build(number) == text
+        assert CheckedRecordId.decode(text) == number
+
+    @pytest.mark.parametrize("value", [42, "42", "CR-0-a", "CR-42-q", "AR-42-Q"])
+    def test_decode__requires_a_checked_positive_record_id(self, value: object) -> None:
+        with pytest.raises(ValueError):
+            CheckedRecordId.decode(value)
+
+    @pytest.mark.parametrize("value", [42, "42", "CR-42", "CR-42-q", "CR-042-Q", "AR-42-Q"])
+    def test_validate_python__requires_a_checked_record_id(self, value: object) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            pydantic.TypeAdapter(CheckedRecordId).validate_python(value)
+
+
+class TestRecordIdInput:
+    def test_decodes_checked_strings_only_in_json(self) -> None:
+        adapter: pydantic.TypeAdapter[RecordId] = pydantic.TypeAdapter(JsonRecordId)
+
+        assert adapter.validate_json('"CR-12-m"') == 12
+        assert adapter.validate_python(12) == 12
+        with pytest.raises(pydantic.ValidationError):
+            adapter.validate_python("CR-12-m")
 
 
 class TestProcessingLimits:
@@ -280,6 +310,28 @@ class TestRecordDetails:
             status=CheckStatus(" Needs review "),
             report=CheckReport("first\nsecond\n"),
         )
+
+    def test_model_dump__uses_the_checked_id_only_in_json(self, record: RecordDetails) -> None:
+        assert record.model_dump()["record_id"] == 12
+        assert record.model_dump(mode="json")["record_id"] == "CR-12-m"
+
+    def test_from_json__round_trips_the_checked_record_id(self, record: RecordDetails) -> None:
+        data = record.to_json()
+
+        assert json.loads(data)["record_id"] == "CR-12-m"
+        restored = RecordDetails.from_json(data)
+        assert restored == record
+        assert restored.record_id == 12
+
+    @pytest.mark.parametrize("value", [12, "12", "CR-12-n", "CR-0-a", "AR-12-m"])
+    def test_from_json__rejects_invalid_record_ids(self, record: RecordDetails, value: object) -> None:
+        data = record.model_dump(mode="json") | {"record_id": value}
+
+        with pytest.raises(pydantic.ValidationError) as caught:
+            RecordDetails.from_json(json.dumps(data))
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("record_id",)
 
     @pytest.mark.parametrize(
         ("field", "expected"),
@@ -575,7 +627,7 @@ class TestActionRequestConfig:
         )
 
         assert processor.render(record) == (
-            "  {check} review #12 [ Needs review ]\n"
+            "  {check} review #CR-12-m [ Needs review ]\n"
             "@/src/{report}.py (present) to @/guide.md (missing)\n"
             "{" + expected + "}  "
         )

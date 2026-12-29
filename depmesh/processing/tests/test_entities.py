@@ -36,7 +36,7 @@ class TestProcessorDecision:
         with pytest.raises(pydantic.ValidationError):
             ProcessorDecision.model_validate(data)
 
-    @pytest.mark.parametrize("record_id", [0, -1, True, 1.0, "1", None])
+    @pytest.mark.parametrize("record_id", [0, -1, True, 1.0, "1", "CR-1-b", None])
     def test_model_validate__requires_a_positive_integer_id(self, record_id: object) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
             ProcessorDecision.model_validate({"record_id": record_id, "status": "passed", "report": None})

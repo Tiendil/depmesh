@@ -16,13 +16,13 @@ from llm_tool_cli.protocol.output_cells.base import OutputCell
 from depmesh.checks.entities import (
     ActionRequest,
     ActionRequestId,
+    CheckedRecordId,
     CheckName,
     CheckRecordContext,
     CheckStatus,
     RecordCount,
     RecordDetails,
     RecordField,
-    RecordFieldValue,
 )
 from depmesh.discovery.entities import QueryResult
 from depmesh.domain.entities import FileState, RelationDescription, RelationDirection, RelationId
@@ -407,7 +407,7 @@ class CheckRecordsCell(LogicCell):
             header = ("ID", "Status", "Check", "Source", "Target")
             rows = [
                 (
-                    str(record.record_id),
+                    CheckedRecordId.build(record.record_id),
                     _display_name(record.status, separator=separator),
                     record.check,
                     _display_file(record.source, record.source_state, separator=separator),
@@ -419,10 +419,7 @@ class CheckRecordsCell(LogicCell):
             lines = []
             header = tuple(field.value for field in self.fields)
             rows = [
-                tuple(
-                    _display_record_value(record.field_value(field, self.checks[record.check]), separator)
-                    for field in self.fields
-                )
+                tuple(_display_record_value(self._field_value(record, field), separator) for field in self.fields)
                 for record in self.records
             ]
         # Limit padding so one long value cannot widen every row. Never truncate values.
@@ -453,22 +450,24 @@ class CheckRecordsCell(LogicCell):
         lines.extend(f"Relation {key} — {_display_detail(text)}" for key, text in relations.items())
         return lines
 
+    def _field_value(self, record: RecordDetails, field: RecordField) -> str | None:
+        """Only record IDs are numeric during ordering and checked strings in output."""
+        value = record.field_value(field, self.checks[record.check])
+        return CheckedRecordId.build(value) if isinstance(value, int) else value
+
     def render_automation(self) -> list[OutputCell]:
         fields = self.fields if self.fields is not None else tuple(RecordField)
         cells: list[OutputCell] = []
         for record in self.records:
-            check = self.checks[record.check]
-            values = {field.value: record.field_value(field, check) for field in fields}
+            values = {field.value: self._field_value(record, field) for field in fields}
             cells.append(AutomationOutputCell.build_meta(kind="check_record", type="check_record", **values))
         return cells
 
 
-def _display_record_value(value: RecordFieldValue, separator: str) -> str:
+def _display_record_value(value: str | None, separator: str) -> str:
     """Keep projected values on one line and distinguish absent text from an empty or literal value."""
     if value is None:
         return "null"
-    if isinstance(value, int):
-        return str(value)
     if value in ("", "null"):
         return json.dumps(value)
     return _display_name(value, separator=separator)

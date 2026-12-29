@@ -166,7 +166,7 @@ For the single pending pair in the scan example, the last command with `-p autom
 ```bash
 depmesh -p llm checks query --status pending --limit 10
 depmesh -p llm checks query --check strict_consistency --target @/src/app.py
-depmesh -p llm checks query --record 1
+depmesh -p llm checks query --record CR-1-b
 ```
 
 Combine filters to narrow the results. Repeat `--check`, `--relation`, `--source`, `--target`, `--status` or `--record` to accept any of that filter's values. A query with no matches succeeds and prints nothing.
@@ -185,17 +185,17 @@ For the example pair above, `depmesh -p llm checks query --status pending --limi
 Check strict_consistency (relation governs) — Check for all inconsistencies between an artifact and its specification.
 Relation governs — Artifacts governed by the specification.
 
-ID  Status   Check               Source             Target
-1   pending  strict_consistency  @/specs/python.md  @/src/app.py
+ID      Status   Check               Source             Target
+CR-1-b  pending  strict_consistency  @/specs/python.md  @/src/app.py
 ```
 
 Automation emits one `check_record` per match. For example, `depmesh -p automation checks query --check strict_consistency --status pending --limit 1` can return this record.
 
 ```jsonl
-{"check":"strict_consistency","check_description":"Check for all inconsistencies between an artifact and its specification.","content":null,"id":"<id>","record_id":1,"relation":"governs","relation_description":"Artifacts governed by the specification.","report":null,"source":"@/specs/python.md","source_state":"present","status":"pending","target":"@/src/app.py","target_state":"present","type":"check_record"}
+{"check":"strict_consistency","check_description":"Check for all inconsistencies between an artifact and its specification.","content":null,"id":"<id>","record_id":"CR-1-b","relation":"governs","relation_description":"Artifacts governed by the specification.","report":null,"source":"@/specs/python.md","source_state":"present","status":"pending","target":"@/src/app.py","target_state":"present","type":"check_record"}
 ```
 
-Use the numeric `ID` from the table or `record_id` from automation with `--record` in the same project and cache. The generated `id` identifies only the output cell. Querying the same record again produces a new cell ID.
+Copy the full `ID` from the table or the `record_id` string from automation into `--record` in the same project and cache. Depmesh checks the `CR-` prefix and case-sensitive suffix to catch typing mistakes. A number alone is invalid. The generated `id` identifies only the output cell. Querying the same record again produces a new cell ID.
 
 ### Choose Query Fields and Order
 
@@ -215,10 +215,10 @@ For the single pair above, the table contains one row.
 
 ```text
 record_id  target
-1          @/src/app.py
+CR-1-b     @/src/app.py
 ```
 
-Depmesh applies filters and the frontier before sorting, then takes the limit. Sorts are ascending. IDs sort numerically and other fields sort by exact text, including `--order-by status`. Absent values come last. Ties keep the default order.
+Depmesh applies filters and the frontier before sorting, then takes the limit. Sorts are ascending. Record IDs sort by their numeric part, so `CR-2-c` precedes `CR-10-k`. Other fields sort by exact text, including `--order-by status`. Absent values come last. Ties keep the default order.
 
 With `--fields`, human and LLM tables use the requested column order. Request file states separately to see whether paths were missing. Absent text appears as `null`, an empty report as `""` and literal null text as `"null"`. Multiline text uses JSON escapes on one line.
 
@@ -280,10 +280,10 @@ depmesh -p llm checks query --check review --status pending --frontier
 
 Only the first pair is ready. Its source appears as `@/rules.md (missing)`. Automation reports `source_state` as `missing`.
 
-If your policy allows skipping this pair and its record ID is 21, record the reason and request the frontier again.
+If your policy allows skipping this pair and its record ID is `CR-21-v`, record the reason and request the frontier again.
 
 ```bash
-depmesh -p llm checks mark skipped --check review --record 21 --status pending --report "The source file was missing."
+depmesh -p llm checks mark skipped --check review --record CR-21-v --status pending --report "The source file was missing."
 depmesh -p llm checks query --check review --status pending --frontier
 ```
 
@@ -389,11 +389,11 @@ On `stale_record`, one or both files differed from the scan when Depmesh checked
 
 Use `checks mark` to record a result, including one that needs further review. You can assign any status allowed by the check, independently of its processor transitions. Supply the new status after `mark`. Use `--status` to restrict the update to records with a particular previous status.
 
-For example, suppose the checker found missing validation for record 1 above and the check allows `failed`. Preview the selection, then record the finding in the same project and cache.
+For example, suppose the checker found missing validation for record `CR-1-b` above and the check allows `failed`. Preview the selection, then record the finding in the same project and cache.
 
 ```bash
-depmesh -p llm checks query --record 1 --status pending
-depmesh -p automation checks mark failed --record 1 --status pending --report "Missing validation"
+depmesh -p llm checks query --record CR-1-b --status pending
+depmesh -p automation checks mark failed --record CR-1-b --status pending --report "Missing validation"
 ```
 
 ```jsonl
@@ -407,7 +407,7 @@ Use the same filters as a query of current records. Marking does not accept `--f
 **Batch records that share a result.** If you already have the same decision for several records, repeat `--record` in one command so the CLI starts only once. In one benchmark, marking ten IDs together was about 10× faster than running ten commands. This example marks two reviewed records that both passed.
 
 ```bash
-depmesh -p llm checks mark passed --record 2 --record 3 --status pending
+depmesh -p llm checks mark passed --record CR-2-c --record CR-3-d --status pending
 ```
 
 With `--status pending`, Depmesh skips current records that already have results. By default, every supplied ID must belong to a configured check and identify a current record or an obsolete pending record eligible for a late result. With `--if-current`, Depmesh skips IDs outside the current selection. In both cases, every matching check must allow the new status. A failed update leaves the entire batch unchanged.
@@ -419,7 +419,7 @@ One supplied report applies to every match. Use separate commands for different 
 To withdraw a current result and remove its report, mark the record pending without `--report`.
 
 ```bash
-depmesh -p llm checks mark pending --record 1
+depmesh -p llm checks mark pending --record CR-1-b
 ```
 
 Requeued records go to the end of the queue in ascending record ID order. Already pending records keep their positions.
@@ -430,28 +430,28 @@ If a checker read live files, scan the assessed pairs again before submitting th
 
 ```bash
 depmesh -p llm checks scan &&
-    depmesh -p llm checks mark passed --record 16 --record 17 --if-current --status pending
+    depmesh -p llm checks mark passed --record CR-16-q --record CR-17-r --if-current --status pending
 ```
 
-Suppose the scan replaced 17 with 18 and left 16 current and pending. Only 16 receives the result. Depmesh skips 17 even if it is still pending and leaves 18 untouched. If neither original ID matches, the command succeeds with zero changes.
+Suppose the scan replaced `CR-17-r` with `CR-18-s` and left `CR-16-q` current and pending. Only `CR-16-q` receives the result. Depmesh skips the obsolete record even if it is still pending and leaves its replacement untouched. If neither original ID matches, the command succeeds with zero changes.
 
 Use `--if-current` with one or more `--record` IDs. It uses stored records and cannot detect a file edit until a scan observes it. Keep `--status pending` to avoid replacing an existing result. A record with a result can still be current.
 
 ### Record a Late Result
 
-Suppose a checker assessed the versions in record 17. Before it reports the result, a scan observes a change to `src/app.py`, retains record 17 and queues record 18. Use the original ID in the same project and cache. The same `mark` command works whether 17 is still current or has become obsolete.
+Suppose a checker assessed the versions in record `CR-17-r`. Before it reports the result, a scan observes a change to `src/app.py`, retains the original record and queues `CR-18-s`. Use the original ID in the same project and cache. The same `mark` command works whether `CR-17-r` is still current or has become obsolete.
 
 ```bash
-depmesh -p llm checks mark passed --record 17 --status pending
-depmesh -p llm checks query --outdated --record 17
-depmesh -p llm checks query --record 18
+depmesh -p llm checks mark passed --record CR-17-r --status pending
+depmesh -p llm checks query --outdated --record CR-17-r
+depmesh -p llm checks query --record CR-18-s
 ```
 
-Record 17 stays obsolete with its result. Record 18 stays pending. A later scan that matches the original versions can reuse 17 and its result.
+Record `CR-17-r` stays obsolete with its result. Record `CR-18-s` stays pending. A later scan that matches the original versions can reuse `CR-17-r` and its result.
 
 Only an explicit `--record` without `--if-current` can give an obsolete pending record a result. Other filters still apply. The ID remains eligible until deletion, even after the retention period has elapsed. By default, Depmesh rejects attempts to mark an obsolete record that already has a result or to requeue an obsolete record.
 
-If a retry fails, inspect the original ID with `checks query --record 17` and `checks query --outdated --record 17`. The first update may already have succeeded. If neither query finds the ID, verify that you selected the same project and cache and that the check is still configured. A scan may already have deleted the record. Never transfer its result to a replacement ID.
+If a retry fails, inspect the original ID with `checks query --record CR-17-r` and `checks query --outdated --record CR-17-r`. The first update may already have succeeded. If neither query finds the ID, verify that you selected the same project and cache and that the check is still configured. A scan may already have deleted the record. Never transfer its result to a replacement ID.
 
 ## Preview and Delete Check Records
 
@@ -468,11 +468,11 @@ depmesh -p llm checks delete --check strict_consistency --status pending
 
 Add `--outdated` to both commands to select only obsolete records, including those still awaiting results. Several versions of the same pair can have different record IDs. Summaries and the frontier cover only current records.
 
-For a separate example, start with record 1 still marked `failed`. Edit `src/app.py` and scan again. Record 1 becomes obsolete. Preview it and remove it while keeping its replacement.
+For a separate example, start with record `CR-1-b` still marked `failed`. Edit `src/app.py` and scan again. The record becomes obsolete. Preview it and remove it while keeping its replacement.
 
 ```bash
-depmesh -p llm checks query --outdated --record 1
-depmesh -p automation checks delete --outdated --record 1
+depmesh -p llm checks query --outdated --record CR-1-b
+depmesh -p automation checks delete --outdated --record CR-1-b
 ```
 
 ```jsonl

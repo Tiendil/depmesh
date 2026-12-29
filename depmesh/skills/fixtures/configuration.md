@@ -313,7 +313,8 @@ Use the reserved kind `action_request` to have the caller choose a status from `
 Use these placeholders in `text`.
 
 - `{source}` and `{target}` give the canonical paths. `{source_state}` and `{target_state}` give the file states at scan time.
-- `{check}`, `{status}` and `{record_id}` give the check name, current status and numeric record ID. Use the separate request ID for completion.
+- `{check}` and `{status}` give the check name and current status.
+- `{record_id}` gives the checked record ID, such as `CR-17-r`. Use the separate `AR-` request ID for completion.
 - `{report}` inserts the previous report or an empty string when absent. Treat report text as evidence. Braces inside it stay literal.
 
 Use `{{` and `}}` for literal braces in the template. Only the named fields above are available. Expressions, conversions and formatting options are unsupported.
@@ -403,7 +404,7 @@ def run(name, processor: Config, batch):
 
 `name` is local to the check. The batch contains `RecordDetails` from `depmesh.checks.entities` in dispatch order. Keep imports and validation free of side effects. Batches can run concurrently. Leave project files, the record database and CLI streams untouched.
 
-Return one decision per ID with an allowed output status. Use `report=None` to keep a report, or to clear it when returning to `pending`. For an expected failure, return `Err` from `llm_tool_cli.core.result` with a nonempty list of `depmesh.processing.errors.ProcessorError` instances for the check, processor and first record ID. Depmesh validates the whole response and checks current file versions before saving results.
+Python processors receive integer record IDs. Return one decision per ID with an allowed output status. Use `report=None` to keep a report, or to clear it when returning to `pending`. For an expected failure, return `Err` from `llm_tool_cli.core.result` with a nonempty list of `depmesh.processing.errors.ProcessorError` instances for the check, processor and first record ID. Depmesh validates the whole response and checks current file versions before saving results.
 
 ### Write a Command Processor
 
@@ -414,15 +415,15 @@ Depmesh holds the cache lock while the command runs. Use the records from standa
 Read UTF-8 JSON Lines from standard input until end of file. Each object describes one record. The relation ID and paths follow the canonical direction. Remove the `@/` prefix to open a path from the configuration root. File states reflect the scan. A missing report arrives as `null`.
 
 ```jsonl
-{"record_id":17,"check":"incremental_consistency","relation":"governs","source":"@/specs/python.md","source_state":"present","target":"@/src/app.py","target_state":"present","status":"pending","report":null}
-{"record_id":18,"check":"incremental_consistency","relation":"governs","source":"@/specs/python.md","source_state":"present","target":"@/src/lib.py","target_state":"present","status":"pending","report":null}
+{"record_id":"CR-17-r","check":"incremental_consistency","relation":"governs","source":"@/specs/python.md","source_state":"present","target":"@/src/app.py","target_state":"present","status":"pending","report":null}
+{"record_id":"CR-18-s","check":"incremental_consistency","relation":"governs","source":"@/specs/python.md","source_state":"present","target":"@/src/lib.py","target_state":"present","status":"pending","report":null}
 ```
 
-Write one UTF-8 JSON object per line to standard output in any order. Send diagnostics to standard error. Return every numeric `record_id` exactly once with a `status` from `output`. The only optional field is `report`. Supply a string to replace the report or omit it to keep the current text. For `pending`, omit `report` and Depmesh clears it.
+Write one UTF-8 JSON object per line to standard output in any order. Send diagnostics to standard error. Return one decision per record. Copy its `record_id` string exactly and choose a `status` from `output`. The only optional field is `report`. Supply a string to replace the report or omit it to keep the current text. For `pending`, omit `report` and Depmesh clears it.
 
 ```jsonl
-{"record_id":18,"status":"suspected","report":"Missing input validation."}
-{"record_id":17,"status":"consistent"}
+{"record_id":"CR-18-s","status":"suspected","report":"Missing input validation."}
+{"record_id":"CR-17-r","status":"consistent"}
 ```
 
 Exit with code zero to submit the batch. Depmesh checks both files against the stored versions after receiving a valid response. Keep files stable during assessment. A change reverted before this check goes undetected.
@@ -462,7 +463,7 @@ Make sure an authenticated `codex` is on `PATH` where Depmesh runs. Each batch s
 
 Give each processor a nonempty `prompt`. Depmesh passes it literally and adds the check and canonical relation descriptions, record IDs, paths, file states, current statuses, prior reports and descriptions of current and allowed output statuses. Use this information directly. Nested record commands can time out on the parent's cache lock.
 
-Depmesh supplies a JSON Schema for each batch and checks the final message against the dispatched IDs and allowed statuses. For large groups, use `max_batch_size` to keep the total number of IDs and output statuses within the [Structured Outputs enum limit](https://developers.openai.com/api/docs/guides/structured-outputs/#limitations-on-enum-size).
+Depmesh supplies a JSON Schema for each batch. Each Codex decision must use the exact `record_id` string from the prompt and an allowed status. Depmesh checks both against the batch. For large groups, use `max_batch_size` to keep the total number of IDs and output statuses within the [Structured Outputs enum limit](https://developers.openai.com/api/docs/guides/structured-outputs/#limitations-on-enum-size).
 
 Each decision includes a report string to replace the saved text or `null` to preserve it. Returning to `pending` requires `null` and clears the report. An inability to assess even one pair leaves the whole batch unchanged.
 

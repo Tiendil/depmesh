@@ -167,6 +167,7 @@ Depmesh MUST pass three positional arguments in order.
 - The validated `Config` instance for that declaration.
 - A nonempty sequence of `depmesh.checks.entities.RecordDetails` in dispatch order.
 
+The in-process Python interface MUST use integer record IDs in the batch, decisions and processor errors.
 The same processor MAY receive concurrent calls for different batches.
 Processors MUST leave project files, check records and CLI streams unchanged.
 They MUST return a `Result` from `llm_tool_cli.core.result`.
@@ -181,6 +182,10 @@ Depmesh MUST reject malformed results, missing, repeated or unexpected IDs and d
 If a third-party module raises an exception during its batch operation, Depmesh MUST report `processor_execution_failed` with the reason.
 
 ### External processors
+
+Both `command` and `codex_cli` MUST exchange record IDs as [checked record ID](./config.md#checked-record-ids) strings.
+Each decision MUST return the exact ID supplied for its record.
+An invalid ID or a bare number MUST fail the batch with `invalid_processor_response`.
 
 For both `command` and `codex_cli`, Depmesh MUST run the executable directly once per batch in the configuration root.
 If the process cannot start, Depmesh MUST report `processor_start_failed` with the reason.
@@ -199,7 +204,7 @@ It MUST exchange UTF-8 JSON Lines with the command independently of the caller's
 Depmesh MUST send one object per record in batch order to standard input, terminate each line with LF and then close the stream.
 Each object MUST contain exactly these fields.
 
-- `record_id` — the integer record ID.
+- `record_id` — the checked record ID.
 - `check` and `relation` — the check name and the canonical relation ID, even when the check uses the reverse ID.
 - `source` and `target` — normalized project paths in canonical order.
 - `source_state` and `target_state` — `present` or `missing` as observed by the scan.
@@ -209,7 +214,7 @@ On exit code zero, Depmesh MUST read decisions only from standard output.
 It MUST accept LF or CRLF and an optional final line ending.
 Each line MUST contain one JSON object with exactly the following required fields and optional report.
 
-- `record_id` MUST be the integer ID of a dispatched record.
+- `record_id` MUST be the checked ID of a dispatched record.
 - `status` MUST exactly match a status in the processor's `output`.
 - `report` MAY supply a string, including an empty one, for a status other than `pending`.
   The processor MUST omit `report` to preserve an existing report or to return a record to `pending`.
@@ -231,7 +236,7 @@ It MUST include the following batch data as JSON.
 
 Depmesh MUST supply a JSON Schema for the batch through `--output-schema`.
 The schema MUST require a single object with a `decisions` array and an `error` string or `null`.
-Each decision MUST require an integer `record_id` from this batch, a `status` from the declared outputs and a `report` that is a string or `null`.
+Each decision MUST require a string `record_id` from the checked IDs in this batch, a `status` from the declared outputs and a `report` that is a string or `null`.
 The schema MUST reject additional fields at both levels.
 Depmesh MUST use separate temporary schema and final message files per batch and clean them up after execution.
 It MUST read only the final message specified by `--output-last-message` after a successful exit.

@@ -30,7 +30,6 @@ from depmesh.checks.entities import (
     PairSelectionPolicy,
     ProcessingLimits,
     RecordField,
-    RecordId,
     RecordLimit,
     RecordQueryScope,
     RecordSelection,
@@ -322,7 +321,7 @@ def summarize_checks(  # noqa: CFQ002 - Typer needs a separate parameter for eac
             statuses=[CheckStatus(name) for name in status or ()],
             sources=source or (),
             targets=target or (),
-            record_ids=[RecordId(value) for value in record or ()],
+            record_ids=record or (),
             older_than=older_than,
         ).unwrap()
 
@@ -385,7 +384,7 @@ def query_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
             statuses=[CheckStatus(name) for name in status or ()],
             sources=source or (),
             targets=target or (),
-            record_ids=[RecordId(value) for value in record or ()],
+            record_ids=record or (),
             older_than=older_than,
             scope=scope,
             fields=selected_fields,
@@ -479,7 +478,7 @@ def mark_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
             statuses=[CheckStatus(name) for name in status or ()],
             sources=source or (),
             targets=target or (),
-            record_ids=[RecordId(value) for value in record or ()],
+            record_ids=record or (),
             older_than=older_than,
         ).unwrap()
 
@@ -542,7 +541,7 @@ def delete_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
             statuses=[CheckStatus(name) for name in status or ()],
             sources=source or (),
             targets=target or (),
-            record_ids=[RecordId(value) for value in record or ()],
+            record_ids=record or (),
             older_than=older_than,
             obsolete=outdated,
         ).unwrap()

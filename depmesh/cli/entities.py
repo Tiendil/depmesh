@@ -9,10 +9,12 @@ from llm_tool_cli.core.entities import Identifier
 
 from depmesh.checks.entities import (
     ActionRequestId,
+    CheckedRecordId,
     CheckName,
     PairSelectionPolicy,
     PositiveDuration,
     RecordField,
+    RecordId,
 )
 from depmesh.domain.entities import ArtifactId, FilesetName, RelationId
 
@@ -29,6 +31,16 @@ def _parse_action_request_id(value: str) -> ActionRequestId:
         return ActionRequestId(value)
     except ValueError as error:
         raise typer.BadParameter("Copy the full ID from the current action request, including its suffix.") from error
+
+
+def _parse_record_id(value: str) -> RecordId:
+    try:
+        return CheckedRecordId.decode(value)
+    except ValueError as error:
+        raise typer.BadParameter(
+            f"Invalid record ID {value!r}. "
+            "Copy the full record ID from `checks query`, including its suffix (for example, CR-42-Q)."
+        ) from error
 
 
 def _parse_status(value: str) -> str:
@@ -250,8 +262,13 @@ TargetOption = Annotated[
 ]
 
 RecordOption = Annotated[
-    list[int] | None,
-    typer.Option("--record", metavar="RECORD_ID", min=1, help="Match a numeric record_id. Repeat for alternatives."),
+    list[RecordId] | None,
+    typer.Option(
+        "--record",
+        metavar="RECORD_ID",
+        parser=_parse_record_id,
+        help="Match a full record ID from checks query, such as CR-42-Q. Repeat for alternatives.",
+    ),
 ]
 
 OlderThanOption = Annotated[

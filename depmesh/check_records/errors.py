@@ -3,7 +3,7 @@ from typing import Annotated, ClassVar
 import pydantic
 from llm_tool_cli.core.entities import ExitCode
 
-from depmesh.checks.entities import ActionRequestId, CheckName, CheckStatus, RecordId
+from depmesh.checks.entities import ActionRequestId, CheckedRecordId, CheckName, CheckStatus, JsonRecordId
 from depmesh.core import errors as core_errors
 
 
@@ -12,27 +12,33 @@ class EnvironmentError(core_errors.EnvironmentError):
     code: str = "check_record_error"
 
 
-class RecordNotCurrent(EnvironmentError):
+class _RecordError(EnvironmentError):
+    record_id: JsonRecordId
+
+    @property
+    def checked_record_id(self) -> CheckedRecordId:
+        return CheckedRecordId.build(self.record_id)
+
+
+class RecordNotCurrent(_RecordError):
     code: str = "record_not_current"
-    message: str = "Record {error.record_id} is not eligible for this update."
+    message: str = "Record {error.checked_record_id} is not eligible for this update."
     ways_to_fix: list[str] = [
         "Check the original ID in the same project and cache with "
-        "`depmesh checks query --record {error.record_id}` "
-        "and `depmesh checks query --outdated --record {error.record_id}`.",
+        "`depmesh checks query --record {error.checked_record_id}` "
+        "and `depmesh checks query --outdated --record {error.checked_record_id}`.",
         "Keep the result tied to the ID you assessed. An obsolete record can receive a result only while pending.",
     ]
-    record_id: RecordId
 
 
-class StaleRecord(EnvironmentError):
+class StaleRecord(_RecordError):
     cli_exit_code: ClassVar[ExitCode] = ExitCode.environment_error
     code: str = "stale_record"
     message: str = (
-        "Files for record {error.record_id} no longer match the scan. Depmesh skipped this decision "
+        "Files for record {error.checked_record_id} no longer match the scan. Depmesh skipped this decision "
         "and saved decisions for matching records."
     )
     ways_to_fix: list[str] = ["Run `depmesh checks process` again with `--scan` to refresh the affected pairs."]
-    record_id: RecordId
 
 
 class ActionRequestUnavailable(EnvironmentError):

@@ -28,6 +28,7 @@ from depmesh.check_records.tests.helpers import queue, resolve_checks, unrestric
 from depmesh.checks.entities import (
     ActionRequest,
     BatchPolicy,
+    CheckedRecordId,
     CheckName,
     CheckReport,
     CheckStatus,
@@ -439,7 +440,8 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
                 assert result.action_request == ActionRequest(
                     record_id=RecordId(first.id),
                     text=(
-                        f"Assess documentation #{first.id} (review) @/e -> @/f " "{evidence} [ {target}\nEvidence. ]"
+                        f"Assess documentation #{CheckedRecordId.build(first.id)} (review) @/e -> @/f "
+                        "{evidence} [ {target}\nEvidence. ]"
                     ),
                     transitions=(CheckStatus("passed"), CheckStatus("pending")),
                 )
@@ -578,7 +580,7 @@ print(json.dumps({"record_id": row["record_id"], "status": "passed"}))
         assert result.frontier_size == 1
         assert result.action_request == ActionRequest(
             record_id=RecordId(record.id),
-            text=f"Assess documentation #{record.id} (pending) @/a -> @/b {{evidence}} []",
+            text=f"Assess documentation #{CheckedRecordId.build(record.id)} (pending) @/a -> @/b {{evidence}} []",
             transitions=(CheckStatus("passed"),),
         )
         assert result.dispatches == 1

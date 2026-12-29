@@ -105,6 +105,32 @@ class ActionRequestId(CheckedId):
 
 
 RecordId = NewType("RecordId", int)
+
+
+class CheckedRecordId(CheckedId):
+    __slots__ = ()
+    prefix = "CR"
+
+    @classmethod
+    def decode(cls, value: object) -> RecordId:
+        """Recover the positive database ID from a checked string."""
+        if not isinstance(value, str):
+            raise ValueError("Expected a checked record ID string")
+        number = cls(value).number
+        if number == 0:
+            raise ValueError("A record ID must be positive")
+        return RecordId(number)
+
+
+def _record_id_input(value: object, info: pydantic.ValidationInfo) -> object:
+    return CheckedRecordId.decode(value) if info.mode == "json" else value
+
+
+JsonRecordId = Annotated[
+    RecordId,
+    pydantic.BeforeValidator(_record_id_input, json_schema_input_type=CheckedRecordId),
+    pydantic.PlainSerializer(CheckedRecordId.build, return_type=str, when_used="json"),
+]
 RecordLimit = NewType("RecordLimit", int)
 RecordCount = NewType("RecordCount", int)
 DispatchCount = NewType("DispatchCount", int)
@@ -237,7 +263,7 @@ class RecordFilters(BaseEntity):
 class RecordDetails(BaseEntity):
     """The stored assessment and file states observed by the scan."""
 
-    record_id: RecordId
+    record_id: JsonRecordId
     check: CheckName
     source: ProjectPathId
     source_state: FileState
@@ -343,7 +369,7 @@ class ActionRequestConfig(BaseEntity):
 
     def render(self, record: RecordDetails) -> str:
         """Insert record values once, including any literal braces in a report."""
-        values = record.model_dump()
+        values = record.model_dump(mode="json")
         values["report"] = record.report or ""
         return self.text.format_map(values)
 

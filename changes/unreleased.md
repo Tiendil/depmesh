@@ -37,7 +37,8 @@
 - Scanned all pairs of participating checks even when the file selection for processing was empty. Selected paths helped discover missing files that globs alone could miss.
 - Added pair discovery across checks, keeping separate results for each check even when several checks assess the same relation.
 - Added SHA-256 digests for regular files and kept missing paths distinct from empty files. Digest requests rejected symbolic links below the project root and skipped other nonregular entries.
-- Defined check record identity by the check name, canonical source and target paths, and their file digests. Kept the integer record ID separate.
+- Defined check record identity by the check name, canonical source and target paths, and their file digests. Kept the integer database ID separate.
+- Used checked record IDs such as `CR-42-Q` in CLI arguments and output, action request templates and exchanges with `command` and `codex_cli` processors. Kept numeric ordering.
 - Upgraded `llm-tool-cli` to 0.3.14 and reused its parsed glob patterns, identifier validation and URL-safe Base64 encoding for file digests in JSON.
 - Changed the diagnostic for a missing file or directory passed to `--config` from `config_unreadable` to `config_not_found` during project discovery.
 - Added `checks scan` to queue new assessments, reuse records for matching file versions and invalidate stale records across configured checks. Scans reported counts by check and status, files examined and records created and removed.

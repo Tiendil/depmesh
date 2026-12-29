@@ -1,9 +1,10 @@
 import sys
 
+import pydantic
 import pytest
 
 from depmesh.checks.entities import ProcessorName
-from depmesh.lib.processors.execution import execute, unique_fields
+from depmesh.lib.processors.execution import ExternalDecision, execute, unique_fields
 from depmesh.lib.processors.tests.make import review_batch
 from depmesh.processing.errors import ProcessorFailed, ProcessorStartFailed
 from depmesh.workspace.tests.fixtures import project, workspace_scope
@@ -12,6 +13,21 @@ __all__ = ["project", "workspace_scope"]
 
 NAME = ProcessorName("assess")
 BATCH = review_batch()
+
+
+class TestExternalDecision:
+    def test_model_validate__decodes_a_checked_id(self) -> None:
+        decision = ExternalDecision.model_validate({"record_id": "CR-62-ba", "status": "passed", "report": None})
+
+        assert decision.record_id == 62
+
+    @pytest.mark.parametrize("record_id", [62, "62", "AR-62-ba", "CR-62-b", "CR-0-a", True, None])
+    def test_model_validate__requires_a_positive_checked_id(self, record_id: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            ExternalDecision.model_validate({"record_id": record_id, "status": "passed", "report": None})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("record_id",)
 
 
 @pytest.mark.usefixtures("workspace_scope")

@@ -2,17 +2,28 @@
 
 from collections.abc import Sequence
 
+import pydantic
 from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.result import Err, Ok, Result
 
-from depmesh.checks.entities import ProcessorName, ProcessorTimeout, RecordDetails
+from depmesh.checks.entities import CheckedRecordId, ProcessorName, ProcessorTimeout, RecordDetails, RecordId
 from depmesh.core.commands import run_command
 from depmesh.core.errors import CommandStartFailed, CommandTimedOut
+from depmesh.processing.entities import ProcessorDecision
 from depmesh.processing.errors import (
     ProcessorFailed,
     ProcessorStartFailed,
     ProcessorTimedOut,
 )
+
+
+class ExternalDecision(ProcessorDecision):
+    """Decode a checked ID before validating the decision against the Python processor contract."""
+
+    @pydantic.field_validator("record_id", mode="before", json_schema_input_type=CheckedRecordId)
+    @classmethod
+    def parse_record_id(cls, value: object) -> RecordId:
+        return CheckedRecordId.decode(value)
 
 
 def execute(

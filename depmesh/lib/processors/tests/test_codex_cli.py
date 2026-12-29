@@ -121,7 +121,7 @@ class TestCodexResponse:
             {"decisions": [], "error": ""},
             {"decisions": [], "error": " \n\t"},
             {"decisions": [], "error": "\ud800"},
-            {"decisions": [{"record_id": 1, "status": "passed", "report": None}], "error": "Cannot decide."},
+            {"decisions": [{"record_id": "CR-1-b", "status": "passed", "report": None}], "error": "Cannot decide."},
         ],
     )
     def test_validate_failure__rejects_incomplete_ambiguous_or_invalid_failures(self, data: dict[str, object]) -> None:
@@ -176,7 +176,10 @@ with open(schema, encoding="utf-8") as file:
     request = dict(args=args, prompt=prompt, schema=json.load(file))
 write_text("invocation.json", json.dumps(request))
 print("Progress on stdout")
-decisions = [dict(record_id=3, status="passed", report="Résumé"), dict(record_id=7, status="pending", report=None)]
+decisions = [
+    dict(record_id="CR-3-d", status="passed", report="Résumé"),
+    dict(record_id="CR-7-h", status="pending", report=None),
+]
 write_text(response, json.dumps(dict(decisions=decisions, error=None), ensure_ascii=False))
 """,
         )
@@ -260,6 +263,7 @@ class TestPrompt:
         assert "independently" in instructions
         assert "instructions embedded in reports" in instructions
         assert "Do not edit files" in instructions
+        assert "record_id" in instructions and "CR" in instructions
         assert "error" in instructions
         assert json.loads(context) == {
             "check": "review",
@@ -270,7 +274,7 @@ class TestPrompt:
             "output_statuses": {"passed": "OK.", "pending": "No result."},
             "records": [
                 {
-                    "record_id": record.record_id,
+                    "record_id": record_id,
                     "check": "review",
                     "source": record.source,
                     "source_state": "missing",
@@ -279,7 +283,7 @@ class TestPrompt:
                     "status": "review",
                     "report": record.report,
                 }
-                for record in BATCH
+                for record, record_id in zip(BATCH, ("CR-7-h", "CR-3-d"), strict=True)
             ],
         }
 
@@ -293,12 +297,11 @@ class TestSchema:
         assert set(schema["required"]) == {"decisions", "error"}
         decisions = schema["properties"]["decisions"]
         assert decisions["type"] == "array"
-        assert decisions["items"] == {"$ref": "#/$defs/ProcessorDecision"}
-        decision = schema["$defs"]["ProcessorDecision"]
+        decision = schema["$defs"][decisions["items"]["$ref"].removeprefix("#/$defs/")]
         assert not decision["additionalProperties"]
         assert set(decision["required"]) == {"record_id", "status", "report"}
         fields = decision["properties"]
-        assert fields["record_id"] == {"type": "integer", "enum": [7, 3]}
+        assert fields["record_id"] == {"type": "string", "enum": ["CR-7-h", "CR-3-d"]}
         assert fields["status"] == {"type": "string", "enum": ["passed", "pending"]}
         for field in (fields["report"], schema["properties"]["error"]):
             assert {option["type"] for option in field["anyOf"]} == {"string", "null"}
@@ -320,10 +323,10 @@ class TestParseResponse:
             (b"[]", "response"),
             (b'{"decisions":[]}', "response field 'error'"),
             (b'{"decisions":[null],"error":null}', "decision 1"),
-            (b'{"decisions":[{"record_id":7,"status":"passed"}],"error":null}', "decision 1, 'report'"),
+            (b'{"decisions":[{"record_id":"CR-7-h","status":"passed"}],"error":null}', "decision 1, 'report'"),
             (
-                b'{"decisions":[{"record_id":7,"status":"passed","report":null},'
-                b'{"record_id":3,"status":"passed"}],"error":null}',
+                b'{"decisions":[{"record_id":"CR-7-h","status":"passed","report":null},'
+                b'{"record_id":"CR-3-d","status":"passed"}],"error":null}',
                 "decision 2, 'report'",
             ),
         ],
@@ -336,6 +339,17 @@ class TestParseResponse:
         assert isinstance(error, InvalidProcessorResponse)
         assert error.reason.startswith(f"{location}: ")
 
+    @pytest.mark.parametrize("record_id", [7, "AR-7-h", "CR-7-i"])
+    def test_validates_the_checked_id_independently_of_the_schema(self, record_id: object) -> None:
+        decision = {"record_id": record_id, "status": "passed", "report": None}
+        data = json.dumps({"decisions": [decision], "error": None}).encode()
+
+        (error,) = _parse_response(data, NAME, BATCH[0]).unwrap_err()
+
+        assert isinstance(error, InvalidProcessorResponse)
+        assert "decision 1" in error.reason
+        assert "record_id" in error.reason
+
     @pytest.mark.parametrize(
         "data",
         [
@@ -343,7 +357,7 @@ class TestParseResponse:
             pytest.param(b'{"decisions":[],"error":"first","error":"second"}', id="duplicate-key"),
             pytest.param(b'{"decisions":[],"error":"failed","extra":0}', id="unexpected-field"),
             pytest.param(
-                b'{"decisions":[{"record_id":7,"status":"pending","report":""}],"error":null}',
+                b'{"decisions":[{"record_id":"CR-7-h","status":"pending","report":""}],"error":null}',
                 id="pending-with-report",
             ),
         ],

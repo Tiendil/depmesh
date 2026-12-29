@@ -7,7 +7,7 @@ import pydantic
 from llm_tool_cli.core.result import Err, Ok, Result
 
 from depmesh.checks import BUILTIN_PROCESSORS, processor_module_name
-from depmesh.checks.entities import ProcessorConfig, ProcessorName, RecordDetails
+from depmesh.checks.entities import CheckedRecordId, ProcessorConfig, ProcessorName, RecordDetails
 from depmesh.processing.entities import BatchDecisions, ProcessorDecision
 from depmesh.processing.errors import InvalidProcessorResponse, ProcessorError, ProcessorExecutionFailed
 from depmesh.workspace import workspace
@@ -87,13 +87,14 @@ def collect_decisions(
             return Err([invalid(f"{unit} {number}: {issue['msg']}").with_cause(error)])
         record_id = decision.record_id
         if record_id not in expected:
-            return Err([invalid(f"{unit} {number}: unexpected record_id {record_id}")])
+            return Err([invalid(f"{unit} {number}: unexpected record_id {CheckedRecordId.build(record_id)}")])
         if record_id in updates:
-            return Err([invalid(f"{unit} {number}: duplicate record_id {record_id}")])
+            return Err([invalid(f"{unit} {number}: duplicate record_id {CheckedRecordId.build(record_id)}")])
         if decision.status not in processor.output:
             return Err([invalid(f"{unit} {number}: status {decision.status!r} is outside the processor's output")])
         updates[record_id] = decision.status, decision.report
 
     if len(updates) != len(expected):
-        return Err([invalid(f"missing decisions for record IDs {sorted(expected.difference(updates))}")])
+        missing = ", ".join(CheckedRecordId.build(record_id) for record_id in sorted(expected.difference(updates)))
+        return Err([invalid(f"missing decisions for record IDs {missing}")])
     return Ok(updates)

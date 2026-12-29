@@ -18,8 +18,8 @@ class TestRecordNotCurrent:
         assert error.cli_exit_code == ExitCode.invalid_arguments
         record = error.as_record()
         assert record["code"] == "record_not_current"
-        assert record["record_id"] == 17
-        assert "17" in error.format_message()
+        assert record["record_id"] == "CR-17-r"
+        assert "CR-17-r" in error.format_message()
         assert error.ways_to_fix
 
 
@@ -63,8 +63,8 @@ class TestStaleRecord:
 
         record = error.as_record()
         assert error.cli_exit_code == ExitCode.environment_error
-        assert (record["code"], record["record_id"]) == ("stale_record", 17)
-        assert "17" in error.format_message()
+        assert (record["code"], record["record_id"]) == ("stale_record", "CR-17-r")
+        assert "CR-17-r" in error.format_message()
         guidance = " ".join(error.ways_to_fix)
         assert all(fragment in guidance for fragment in ("checks process", "--scan"))
 
