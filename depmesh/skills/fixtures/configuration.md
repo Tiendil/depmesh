@@ -5,6 +5,7 @@
 `depmesh.toml` describes project files, their relationships, and optional checks.
 
 - `version` selects the configuration format.
+- `jobs` sets the default limit on concurrent batches across all selected checks.
 - `obsolete_pending_retention` sets the age threshold for deleting obsolete pending records during scans.
 - `filesets` defines named groups of files for rules and checks, with optional properties for their members.
 - `relations` names both query directions for each relationship. Each relation's `rules` determine which pairs of files it connects.
@@ -375,6 +376,8 @@ Each `input` and `output` list needs at least one declared status, with no repea
 Every input can lead to any output of its processor, including a return to the same status. Cycles are allowed. Use `--max-dispatches` or `--launch-window` if an automatic cycle could keep running. Manual `checks mark` updates can assign any status declared by the check.
 
 Batch settings apply only to automatic processors. By default, `batch_by = "pair"` means one record. Within a check and processor on one frontier, `source` or `target` groups records by that canonical endpoint. Use `frontier` to group without a shared endpoint. An optional positive integer `max_batch_size` caps each batch. Each record keeps its own result.
+
+By default, Depmesh runs one batch at a time. To allow four concurrent batches, set `jobs = 4` next to `version`, before the first TOML table. Use a positive integer. For a single run, `checks process --jobs 2` overrides that setting and allows up to two concurrent batches.
 
 ### Write a Python Processor
 

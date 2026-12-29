@@ -43,7 +43,7 @@ Each command MUST have a single accepted name.
 - `filesets members NAME` — List one fileset's members, states and resolved properties.
 - `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
 - `checks scan [--check NAME]... [--relation ID]...` — Reconcile selected pairs with cached check records.
-- `checks process [--scan] [OPTIONS] [ARTIFACT]...` — Advance current records through configured processors within explicit work bounds.
+- `checks process [--scan] [OPTIONS] [ARTIFACT]...` — Advance current records through configured processors.
 - `checks summary [OPTIONS] [ARTIFACT]...` — Count current records across scans by check and status.
 - `checks query [OPTIONS] [ARTIFACT]...` — Read current or obsolete records of configured checks across scans.
 - `checks mark STATUS [OPTIONS] [ARTIFACT]...` — Record a result or return selected records to the queue.
@@ -375,14 +375,13 @@ A policy alone leaves a check without configured files unrestricted.
 The optional flag `--scan` MUST [scan all pairs of the participating checks](./check_records.md#scan-scope) before processing, using the same resolved file selections.
 The command MUST omit the `check_scan` cell.
 Without `--scan`, the command MUST use stored records without a scan.
-`--scan` MUST NOT count as a work bound.
-It MUST reject other record filters and query options except for the processing bound `--frontier`.
-The command MUST accept `--jobs N` to run up to N batches concurrently across the selection.
-It MUST default to one and reject nonpositive or noninteger values as argument errors before reading standard input, evaluating filesets or accessing records.
-`--jobs` MUST work with any valid choice of bounds, including `--all`.
-It MUST NOT satisfy the work bound requirement.
+The command MUST reject `--all` and other record filters and query options except for the processing bound `--frontier`.
 
-The caller MUST supply one or more of the following [work bounds](./processing.md#work-bounds) or use `--all` without any of them.
+The command MUST use the [configured `jobs` value](./config.md#toml-structure) unless the caller supplies `--jobs N` to run up to N batches concurrently across the selection.
+`--jobs` MUST accept only positive integers.
+
+By default, the command MUST process the selection without a work bound and still pause for an action request.
+The caller MAY combine any of the following [work bounds](./processing.md#work-bounds).
 
 - `--at-most N` limits distinct record IDs.
 - `--max-dispatches N` limits the total number of dispatches.
@@ -392,9 +391,7 @@ The caller MUST supply one or more of the following [work bounds](./processing.m
 `--at-most` and `--max-dispatches` MUST accept only positive integers.
 `--launch-window` MUST accept positive durations using the [retention duration rules](./config.md#obsolete-pending-retention).
 
-`--all` MUST allow unbounded work within the requested selection.
-It MUST still pause for an action request.
-The command MUST reject missing, conflicting or invalid bounds as argument errors before reading standard input, evaluating filesets or accessing records.
+The command MUST reject invalid bounds or `--jobs` values as argument errors before reading standard input, evaluating filesets or accessing records.
 
 On success every protocol MUST emit one `check_process` cell followed by one [`check_summary` cell](#summarize-check-records), even when no work ran.
 The summary MUST count all current records in the processing selection after processing ends, regardless of work bounds.

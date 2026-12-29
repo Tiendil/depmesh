@@ -11,6 +11,7 @@ from depmesh.checks.entities import (
     CheckDescription,
     CheckName,
     CheckRecordContext,
+    JobCount,
     PairSelectionPolicy,
 )
 from depmesh.checks.tests.make import STATUS_FIELDS, make_check
@@ -184,6 +185,14 @@ class TestCompileFilesets:
 
 
 class TestConfig:
+    @pytest.mark.parametrize("value", [None, True, False, 0, -1, 1.5, 2.0, "2"])
+    def test_model_validate__requires_a_positive_integer_for_jobs(self, value: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            Config.model_validate({"version": 3, "jobs": value})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("jobs",)
+
     @pytest.mark.parametrize("value", [None, 1, True, "1", "0s", "1ns", "P1D", "12:00:00"])
     def test_model_validate__rejects_invalid_retention_durations(self, value: object) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
@@ -523,6 +532,7 @@ class TestWorkspace:
         changes = FilesetName("changes")
         return Workspace(
             catalog=make_catalog(changes=define(exact("@/changes"))),
+            jobs=JobCount(1),
             obsolete_pending_retention=timedelta(days=1),
             relations=(
                 make_relation("governs", "governed_by"),
@@ -559,6 +569,7 @@ class TestWorkspace:
         )
         compiled = Workspace(
             catalog=make_catalog(),
+            jobs=JobCount(1),
             obsolete_pending_retention=timedelta(days=1),
             relations=(relation,),
             checks={
@@ -652,7 +663,11 @@ class TestWorkspace:
 
     def test_select_checks__rejects_unknown_relation_ids_even_without_checks(self) -> None:
         compiled = Workspace(
-            catalog=make_catalog(), relations=(), checks={}, obsolete_pending_retention=timedelta(days=1)
+            catalog=make_catalog(),
+            relations=(),
+            checks={},
+            jobs=JobCount(1),
+            obsolete_pending_retention=timedelta(days=1),
         )
         unknown = RelationId("unknown")
 

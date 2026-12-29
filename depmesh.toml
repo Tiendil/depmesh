@@ -1,4 +1,5 @@
 version = 3
+jobs = 20
 
 [filesets]
 changed_targets = { git = "diff", revision = "main" }

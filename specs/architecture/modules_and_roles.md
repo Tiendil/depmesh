@@ -54,7 +54,7 @@ The following modules are its direct children.
   It MUST check file state without reading file contents.
   It MUST remain independent of relation rules, workspace loading, and CLI and rendering concerns.
 - `depmesh.workspace` owns the configuration schema, workspace compilation, and the starter configuration under `depmesh/workspace/fixtures/`.
-  The compiled workspace MUST supply the project's [retention period](../behavior/config.md#obsolete-pending-retention).
+  The compiled workspace MUST supply the project's [default job count](../behavior/config.md#toml-structure) and [retention period](../behavior/config.md#obsolete-pending-retention).
   It filters checks by name and relation using only the compiled workspace's relation and check definitions.
   The compiled workspace MUST resolve either configured ID to the canonical relation without exposing its lookup table.
   It MUST supply each requested check's description and canonical relation direction for record queries.
@@ -136,7 +136,7 @@ The following modules are its direct children.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.
 - `depmesh.cli` owns argument parsing, reading reports or file lists from standard input, runtime invocation, and integration with shared output and error handling.
   It MUST validate field lists for ordering and projection before consuming selection input.
-  It MUST validate the choice of [processing bounds](../behavior/cli.md#process-check-records) before consuming selection input.
+  It MUST validate [processing bounds and the job count](../behavior/cli.md#process-check-records) before consuming selection input.
   It MUST validate the choice of input before reading standard input and use the path list parser from `depmesh.filesets`.
 
 The `depmesh.filesets.selections` package is an internal component family owned directly by `depmesh.filesets`, not a separate architectural module.

@@ -250,6 +250,13 @@ class TestConstructWorkspace:
         assert not compiled_workspace.catalog.definitions
         assert compiled_workspace.checks == {}
         assert compiled_workspace.obsolete_pending_retention == timedelta(days=1)
+        assert compiled_workspace.jobs == 1
+
+    @pytest.mark.parametrize("jobs", [1, 20])
+    def test_preserves_configured_job_count(self, jobs: int) -> None:
+        config = Config.model_validate({"version": 3, "jobs": jobs})
+
+        assert construct_workspace(config).jobs == jobs
 
     @pytest.mark.parametrize(
         ("duration", "expected"),

@@ -401,18 +401,6 @@ After adding, editing, moving, or deleting a Donna workflow, run `mise run harne
 
 Here is a list of available workflows.
 
-#### Inconsistency Check Workflow
-
-Run `donna -p llm run @/workflows/inconsistency-check.donna.md` to execute the workflow.
-
-Check artifacts against their specifications and repeat after each fix or dismissal.
-The default incremental mode compares tracked targets in the working tree directly with the local `main` branch, including staged and unstaged edits.
-The incremental check reuses results for unchanged file pairs even when `main` moves.
-The scan also checks deleted paths supplied by Git against the relation rules.
-Pass `--var mode=strict` to check every pair independently of Git.
-Use `--var jobs=2` to limit concurrency for the run. The default is 20 Codex sessions at once.
-
-
 #### Polishing Workflow
 
 Run `donna -p llm run @/workflows/polish.donna.md` to execute the workflow.
@@ -454,6 +442,24 @@ At the start of each work session, read the `depmesh` usage instructions:
 ```bash
 mise run depmesh:cli -- -p llm skill usage
 ```
+
+#### Inconsistency checks
+
+When the developer requests an inconsistency check, use `depmesh checks process --check incremental_consistency --scan`.
+Run it from the working tree with the agent protocol.
+
+```bash
+mise run depmesh:cli -- -p llm checks process --check incremental_consistency --scan
+```
+
+This checks tracked changes against local `main`, including staged and unstaged edits.
+Depmesh reuses results for unchanged file pairs even when `main` moves.
+For a full check independent of Git, replace `incremental_consistency` with `strict_consistency`.
+Use `--jobs N` to override the project default of 20 concurrent Codex sessions.
+
+Follow each Depmesh action request. In completion commands, replace `depmesh` with `mise run depmesh:cli --`.
+After a fix, rerun the check with `--scan` without completing the request for the old files.
+If all errors are `stale_record`, rerun the same check with `--scan`.
 
 ### `ast-grep`
 
@@ -969,7 +975,7 @@ The following modules are its direct children.
   It MUST check file state without reading file contents.
   It MUST remain independent of relation rules, workspace loading, and CLI and rendering concerns.
 - `depmesh.workspace` owns the configuration schema, workspace compilation, and the starter configuration under `depmesh/workspace/fixtures/`.
-  The compiled workspace MUST supply the project's [retention period](../behavior/config.md#obsolete-pending-retention).
+  The compiled workspace MUST supply the project's [default job count](../behavior/config.md#toml-structure) and [retention period](../behavior/config.md#obsolete-pending-retention).
   It filters checks by name and relation using only the compiled workspace's relation and check definitions.
   The compiled workspace MUST resolve either configured ID to the canonical relation without exposing its lookup table.
   It MUST supply each requested check's description and canonical relation direction for record queries.
@@ -1051,7 +1057,7 @@ The following modules are its direct children.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.
 - `depmesh.cli` owns argument parsing, reading reports or file lists from standard input, runtime invocation, and integration with shared output and error handling.
   It MUST validate field lists for ordering and projection before consuming selection input.
-  It MUST validate the choice of [processing bounds](../behavior/cli.md#process-check-records) before consuming selection input.
+  It MUST validate [processing bounds and the job count](../behavior/cli.md#process-check-records) before consuming selection input.
   It MUST validate the choice of input before reading standard input and use the path list parser from `depmesh.filesets`.
 
 The `depmesh.filesets.selections` package is an internal component family owned directly by `depmesh.filesets`, not a separate architectural module.

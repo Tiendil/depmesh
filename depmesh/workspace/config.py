@@ -28,5 +28,6 @@ def construct_workspace(config: Config) -> Workspace:
         catalog=config.catalog,
         relations=config.declared_relations,
         checks=config.checks,
+        jobs=config.jobs,
         obsolete_pending_retention=config.obsolete_pending_retention,
     )

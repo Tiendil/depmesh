@@ -57,7 +57,6 @@ from depmesh.cli.entities import (
     OlderThanOption,
     OrderByOption,
     OutdatedOption,
-    ProcessAllOption,
     ProcessFrontierOption,
     RecordArtifactsArgument,
     RecordOption,
@@ -206,8 +205,7 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
     max_dispatches: MaxDispatchesOption = None,
     launch_window: LaunchWindowOption = None,
     frontier: ProcessFrontierOption = False,
-    process_all: ProcessAllOption = False,
-    jobs: JobsOption = 1,
+    jobs: JobsOption = None,
 ) -> None:
     """Advance current records until an action request, a work bound or an empty frontier.
 
@@ -226,24 +224,18 @@ def process_checks(  # noqa: CFQ002 - Typer needs a separate parameter for each 
     If files no longer match the scan, Depmesh skips affected decisions, saves the rest and stops with an error.
     Rescan before resuming.
 
-    Combine --at-most, --max-dispatches, --launch-window and --frontier, or use --all alone for the work bound.
-    Use --jobs N to run up to N batches at once. Each completion can unlock new work on the frontier.
-    Use --max-dispatches or --launch-window to bound automatic cycles.
+    Processing has no work limit by default.
+    To limit work, use any combination of --at-most, --max-dispatches, --launch-window and --frontier.
+    Automatic cycles can run indefinitely without --max-dispatches or --launch-window.
+    Use --jobs N to override the project's concurrency limit. Each completion can unlock new work on the frontier.
     On an action request or error, Depmesh starts no more batches and saves valid results from active batches.
     Follow the first request with depmesh complete-action-request ID STATUS to save the decision and continue.
     Repeating the same request reuses its ID. Changing processing options replaces the ID for that record.
     With no request, resume if the frontier size is positive.
     """
     with _workspace_command_context(context) as cwd:
-        bounded = at_most is not None or max_dispatches is not None or launch_window is not None or frontier
-        if not bounded and not process_all:
-            reason = "checks process requires --at-most, --max-dispatches, --launch-window, --frontier or --all."
-            Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
-        if bounded and process_all:
-            reason = "Use --all without --at-most, --max-dispatches, --launch-window or --frontier."
-            Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
         limits = ProcessingLimits(
-            jobs=JobCount(jobs),
+            jobs=workspace.get().jobs if jobs is None else JobCount(jobs),
             at_most=RecordLimit(at_most) if at_most is not None else None,
             max_dispatches=DispatchCount(max_dispatches) if max_dispatches is not None else None,
             launch_window=launch_window,

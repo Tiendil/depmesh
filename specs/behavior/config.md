@@ -25,6 +25,7 @@ Configuration failures MUST preserve the diagnostic information specified by the
 The configuration MUST accept these top-level fields.
 
 - `version` — the required integer `3`, validated under the Version contract in `specs/behavior/config.md` in `llm-tool-cli`.
+- `jobs` — an optional positive integer limiting [concurrent batches](./processing.md#scheduling) across all selected checks, defaulting to `1`.
 - `obsolete_pending_retention` — the optional [retention period](#obsolete-pending-retention) for obsolete pending records, defaulting to `"1d"`.
 - `filesets` — a table of named fileset definitions, defaulting to an empty table.
 - `relations` — a table of relation declarations keyed by canonical ID, defaulting to an empty table.

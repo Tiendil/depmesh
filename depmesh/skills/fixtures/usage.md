@@ -310,22 +310,22 @@ Suppose the scan queued two independent pairs. Both advance to `ready` in one ba
 
 Every successful run returns `check_process` followed by `check_summary`, even when no records were processed. The first reports work counts and the size of the remaining processing frontier. The second counts **all current records in the same selection** after processing, including those outside the frontier. A single `action_request` cell follows when a decision is needed. Even with `--scan`, there is no `check_scan` cell.
 
-Choose at least one bound, or use `--all` for unlimited work within the selection. To process every file even if a check has a default fileset, use `--directory @/`. `--scan` alone does not count as a bound.
+By default, processing continues until the selection has no more work, a decision is needed or an error occurs. To limit work, combine any of these options.
 
 - `--at-most N` counts distinct record IDs. An admitted record can advance several times.
 - `--max-dispatches N` counts each record once per batch. A second transition costs another dispatch.
 - `--launch-window DURATION` limits when new batches can start. For example, `--launch-window 5m` starts the clock at the first dispatch. After five minutes Depmesh waits for active batches to finish and saves their valid results. A review that has yet to start waits for the next invocation.
 - `--frontier` admits only IDs on the initial processing frontier, including through later transitions.
 
-Automatic transitions can form cycles. Use `--max-dispatches` or `--launch-window` to bound repeated transitions. With only `--all`, `--frontier` or `--at-most`, an automatic cycle can run indefinitely.
+Automatic cycles can run indefinitely, even with `--frontier` or `--at-most`. Use `--max-dispatches` or `--launch-window` to bound repeated transitions.
 
-Use `--jobs N` with those bounds or `--all` to run up to N batches at once across all selected checks. The default is one. Work counts against the bounds as soon as a batch starts.
+Use `--jobs N` to run up to N batches at once across all selected checks. It overrides the project's `jobs` setting, which defaults to one. Work counts against the bounds as soon as a batch starts.
 
 As batches finish, Depmesh saves their results and recalculates the frontier. Newly eligible records can start while unrelated batches are still running, unless `--frontier` excludes their IDs. Active records still block their dependents.
 
-Choose checks with `--check` and `--relation`. By default, each check processes records matching its configured fileset and policy. A [direct file selection](#select-records-by-file) replaces the fileset and `--match` overrides the policy independently. Only `process` accepts `--match` without a file input. In that case a check without a configured fileset still covers all files.
+Choose checks with `--check` and `--relation`. By default, each check processes records matching its configured fileset and policy. A [direct file selection](#select-records-by-file) replaces the fileset and `--match` overrides the policy independently. Use `--directory @/` to include every file. Only `process` accepts `--match` without a file input. In that case a check without a configured fileset still covers all files.
 
-With `--scan`, file paths from the processing selection help discover missing files. A directory filter supplies no paths. The scan still refreshes every pair, even if the processing selection is empty. In the [summary example](#summarize-check-records), `--scan --fileset branch_changes --match target --all` refreshes all 500 pairs. Processing and its summary cover the 20 matches.
+With `--scan`, file paths from the processing selection help discover missing files. A directory filter supplies no paths. The scan still refreshes every pair, even if the processing selection is empty. In the [summary example](#summarize-check-records), `--scan --fileset branch_changes --match target` refreshes all 500 pairs. Processing and its summary cover the 20 matches.
 
 Processing respects precedence among selected records with an accepting processor. A declared status with no processor ends processing for that record. A removed status remains queryable but prevents processing if selected.
 
@@ -351,24 +351,24 @@ depmesh -p llm complete-action-request AR-42-Q consistent --report "The caller v
 
 Completion accepts only a status offered by the current request. It returns a `check_mark` cell with `records_changed`. Omit `--report` to preserve a report or use `--report -` to replace it from UTF-8 standard input. Choosing `pending` clears the report and takes no `--report`.
 
-After saving the decision, Depmesh automatically runs the original `checks process` operation again. It starts with fresh limits, reevaluates named filesets and repeats the scan if you used `--scan`. It reuses explicit paths, including those read from `--files-from -`. The usual `check_process` and `check_summary` cells follow `check_mark`. Handle any new `action_request` that follows them.
+After saving the decision, Depmesh automatically runs the original `checks process` operation again. It keeps the original concurrency limit, resets work bounds, reevaluates named filesets and repeats the scan if you used `--scan`. It reuses explicit paths, including those read from `--files-from -`. The usual `check_process` and `check_summary` cells follow `check_mark`. Handle any new `action_request` that follows them.
 
 Add `--no-continue` to the completion command when you want to stop after `check_mark`, for example when a workflow runs the next scan itself. If you fixed the files, rerun processing with `--scan` to check the new versions. Leave the old request unanswered.
 
-Each current record can have one outstanding request. Repeating the same processing command for the same decision reuses its ID. Reordering filters or changing the output protocol keeps the ID.
+Each current record can have one outstanding request. Repeating processing for the same decision with the same effective options reuses its ID. For example, specifying `--jobs 2` keeps the ID if the project already uses two jobs. Reordering filters or changing the output protocol keeps the ID.
 
 Selecting a different configuration file or changing the processing options, instructions or ordered choices replaces the request when processing presents it again. Use the latest ID. Completion consumes it even when `records_changed` is zero. Changing the record's status or report, deleting it or making it obsolete also retires the ID.
 
 ### Pause Before Independent Review and Resume
 
-Configure `incremental_consistency` as shown in “Assess and Review With Codex” in `depmesh -p llm skill configuration`. These commands select one target explicitly, replacing the default fileset. To cover all changed targets, configure `branch_changes` and the `target` policy as shown in “Select Files for Processing” before omitting the path. Without either file restriction, `--all` can send every pending pair in the check to Codex.
+Configure `incremental_consistency` as shown in “Assess and Review With Codex” in `depmesh -p llm skill configuration`. These commands select one target explicitly, replacing the default fileset. To cover all changed targets, configure `branch_changes` and the `target` policy as shown in “Select Files for Processing” before omitting the path. Without either file restriction, processing can send every pending pair in the check to Codex.
 
 For one newly queued target, limit the first invocation to one dispatch. Inspect the validator's report, then resume processing the target.
 
 ```bash
 depmesh -p llm checks process --check incremental_consistency --scan --max-dispatches 1 --match target @/src/app.py
 depmesh -p llm checks query --check incremental_consistency --target @/src/app.py
-depmesh -p llm checks process --check incremental_consistency --all --match target @/src/app.py
+depmesh -p llm checks process --check incremental_consistency --match target @/src/app.py
 ```
 
 A `suspected` result sends the saved report to an independent reviewer in a fresh session. A new report replaces the saved text. A null Codex report or an omitted command report preserves it unless the record returns to `pending`.

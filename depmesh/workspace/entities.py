@@ -17,6 +17,7 @@ from depmesh.checks.entities import (
     CheckDefinitions,
     CheckName,
     CheckRecordContext,
+    JobCount,
     PositiveDuration,
 )
 from depmesh.checks.errors import UnknownCheck, UnknownRelationFilter
@@ -114,6 +115,7 @@ class RelationInput(BaseEntity):
 
 
 class Config(BaseConfig[Literal[3]]):
+    jobs: JobCount = JobCount(1)
     obsolete_pending_retention: PositiveDuration = timedelta(days=1)
     filesets: Annotated[
         Mapping[FilesetName, FilesetDefinition],
@@ -144,6 +146,7 @@ class Config(BaseConfig[Literal[3]]):
 class Workspace(BaseEntity):
     catalog: FilesetCatalog
     relations: tuple[Relation, ...]
+    jobs: JobCount
     obsolete_pending_retention: timedelta
     checks: CheckDefinitions
 

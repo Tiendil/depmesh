@@ -7,6 +7,7 @@ from pathlib import Path
 
 from llm_tool_cli.paths import ProjectPathId
 
+from depmesh.checks.entities import JobCount
 from depmesh.filesets import (
     Bindings,
     DifferenceSelection,
@@ -125,6 +126,7 @@ def workspace_scope(catalog: FilesetCatalog | None = None) -> Iterator[FilesetCa
         catalog=make_catalog() if catalog is None else catalog,
         relations=(),
         checks={},
+        jobs=JobCount(1),
         obsolete_pending_retention=timedelta(days=1),
     )
     with workspace.scope(compiled_workspace), fileset_cache.scope(FilesetCache()):

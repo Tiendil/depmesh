@@ -298,12 +298,12 @@ LaunchWindowOption = Annotated[
 ]
 
 JobsOption = Annotated[
-    int,
+    int | None,
     typer.Option(
         "--jobs",
         metavar="N",
         min=1,
-        help="Run up to N batches at once. Supply a work bound or --all as well.",
+        help="Run up to N batches at once. Defaults to jobs in depmesh.toml, or 1 if omitted.",
     ),
 ]
 
@@ -312,11 +312,6 @@ ProcessFrontierOption = Annotated[
     typer.Option(
         "--frontier", help="Advance only IDs on the initial frontier, including through multiple processors."
     ),
-]
-
-ProcessAllOption = Annotated[
-    bool,
-    typer.Option("--all", help="Allow unlimited work within the selection. Action requests still pause processing."),
 ]
 
 FieldsOption = Annotated[

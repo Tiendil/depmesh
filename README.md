@@ -185,6 +185,20 @@ To reassess the README while keeping the original results, repeat the example wi
 Put `--cache-dir DIRECTORY` before `checks` or `complete-action-request` on every command in that run.
 See `depmesh skill configuration` for processor settings and the [processing specification](./specs/behavior/processing.md) for scheduling and resumption.
 
+### Review changed targets with Codex
+
+The incremental check compares tracked targets with the local `main` branch. It looks for contradictions introduced by those changes.
+
+```bash
+depmesh checks process --check incremental_consistency --scan
+```
+
+The scan refreshes all pairs for this check. Processing covers only changed targets and continues until it needs a decision, runs out of work or encounters an error.
+Depmesh reuses results for unchanged file pairs even when `main` moves. To reassess them, use a fresh `--cache-dir` as described above.
+
+This repository sets `jobs = 20` at the top of `depmesh.toml`, allowing up to 20 concurrent Codex sessions. Projects that omit `jobs` run one batch at a time.
+Add `--jobs 2` to limit this run to two concurrent batches.
+
 ### Manual results and cache cleanup
 
 If the files change during a check, the checker can report a result for the versions it assessed using `checks mark` with the original `--record` ID until that record is deleted.

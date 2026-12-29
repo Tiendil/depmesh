@@ -70,8 +70,7 @@ By default it MUST use current records from earlier scans.
 If requested, it MUST complete one [scan](./check_records.md#scan-scope) before computing the first frontier.
 A scan failure MUST prevent dispatch.
 After the scan, scheduling MUST leave the stored file versions unchanged.
-The caller MAY set a positive integer limit on the number of active batches across all selected checks.
-The default MUST be one batch at a time.
+The [project's `jobs` setting](./config.md#toml-structure) MUST limit the number of active batches across all selected checks unless the caller supplies a positive integer override.
 A batch is active from dispatch until Depmesh has handled its decisions or failure.
 Active records MUST participate in precedence calculations and MUST NOT be dispatched again while active.
 
@@ -106,8 +105,8 @@ After the caller completes the first request, processing can present the next on
 
 ### Work bounds
 
-The caller MUST specify one or more bounds or explicitly allow unbounded work.
-The bounds MUST apply together and only to this invocation.
+By default, processing MUST be unbounded within the selection.
+Any bounds the caller supplies MUST apply together and only to this invocation.
 Depmesh MUST count each batch against the bounds at dispatch, including all records still active.
 The concurrency limit MUST NOT count as a work bound.
 

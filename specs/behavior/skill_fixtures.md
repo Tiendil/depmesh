@@ -40,8 +40,9 @@ Usage MUST describe:
 - how to [scan all pairs of participating checks](./cli.md#scan-check-pairs), filter checks by name and relation and interpret the per-check counts and totals.
 - when a scan evaluates filesets, queues work and reuses results without running checkers.
 - how to [process current records](./cli.md#process-check-records) from earlier scans or refresh all pairs first with `--scan`.
-- how to override the files and policy for processing independently, limit work and resume automatic cycles safely.
-- how `--jobs` limits concurrent batches, when newly eligible records can start and how work bounds apply to active batches.
+- how to override the files and policy for processing independently.
+- when processing stops by default, how to combine [work bounds](./processing.md#work-bounds) and how to resume automatic cycles safely.
+- how `--jobs` overrides the project's limit on concurrent batches, when newly eligible records can start and how work bounds apply to active batches.
 - how `--launch-window` limits new batches, when it starts and how to resume work after it expires.
 - how completion order can affect work before a stop, which results are saved and how concurrent failures are reported.
 - how to interpret work counts and frontier size alongside the [record summary](./check_records.md#record-summaries) and resume from committed batches.
@@ -84,6 +85,7 @@ It MUST explain the following.
 - Paired relation IDs and rules with shared variables.
 - How to declare and compose [command and Git filesets](./config.md#fileset-sources), which paths they supply and when Depmesh runs them.
 - Named check definitions and their choice of relation direction.
+- How to set the default number of concurrent batches with the [top-level `jobs` setting](./config.md#toml-structure).
 - The project-wide [retention period](./config.md#obsolete-pending-retention), its default, duration syntax and effect on late results.
 - How to describe statuses in declaration order, identify statuses with no accepting processor and distinguish `pending` from results that need further assessment.
 - How to declare [processors](./config.md#processor-definitions) of each built-in kind, specify batching for automatic processors and configure action request templates and allowed transitions.

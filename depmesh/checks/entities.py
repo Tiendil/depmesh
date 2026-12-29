@@ -26,11 +26,13 @@ _CheckDescription = NewType("_CheckDescription", str)
 _CheckStatus = NewType("_CheckStatus", str)
 _StatusDescription = NewType("_StatusDescription", str)
 _BatchSize = NewType("_BatchSize", int)
+_JobCount = NewType("_JobCount", int)
 
 CheckDescription = Annotated[_CheckDescription, pydantic.StringConstraints(strict=True, min_length=1)]
 CheckStatus = Annotated[_CheckStatus, pydantic.StringConstraints(strict=True, min_length=1)]
 StatusDescription = Annotated[_StatusDescription, pydantic.StringConstraints(strict=True, min_length=1)]
 BatchSize = Annotated[_BatchSize, pydantic.Field(strict=True, gt=0)]
+JobCount = Annotated[_JobCount, pydantic.Field(strict=True, gt=0)]
 
 PENDING = CheckStatus("pending")
 
@@ -106,7 +108,6 @@ RecordId = NewType("RecordId", int)
 RecordLimit = NewType("RecordLimit", int)
 RecordCount = NewType("RecordCount", int)
 DispatchCount = NewType("DispatchCount", int)
-JobCount = NewType("JobCount", int)
 ActionRequestDigest = NewType("ActionRequestDigest", bytes)
 RecordCutoff = NewType("RecordCutoff", int)
 type RecordCounts = dict[CheckName, dict[CheckStatus, RecordCount]]
@@ -139,7 +140,7 @@ class ProcessingLimits(BaseEntity):
     max_dispatches: Annotated[DispatchCount, pydantic.Field(gt=0)] | None
     launch_window: _PositiveTimedelta | None
     frontier: bool
-    jobs: Annotated[JobCount, pydantic.Field(strict=True, gt=0)]
+    jobs: JobCount
 
 
 class ProcessingOptions(BaseEntity):
