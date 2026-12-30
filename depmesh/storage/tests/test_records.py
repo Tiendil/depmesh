@@ -16,7 +16,7 @@ from pytest_mock import MockerFixture
 from sqlite_utils import Database
 
 from depmesh.discovery.entities import RelationPair
-from depmesh.domain.entities import FileDigest, FilesetName, FileState, RelationId
+from depmesh.domain.entities import FileDigest, FilesetName, FileState
 from depmesh.policies.entities import (
     PENDING,
     ActionRequest,
@@ -456,7 +456,6 @@ class TestFindActionRequest:
     ) -> None:
         settings = options.replace(
             policy_names=(AUDIT, REVIEW),
-            relation_filters=(RelationId("docs"), RelationId("tests")),
             files=files,
             scan=True,
             limits=ProcessingLimits(

@@ -176,17 +176,15 @@ class ProcessingOptions(BaseEntity):
 
     config_path: ProjectConfigPath
     policy_names: tuple[PolicyName, ...]
-    relation_filters: tuple[RelationId, ...]
     files: TaskFiles | None
     scan: bool
     limits: ProcessingLimits
 
     def is_equivalent_to(self, other: Self) -> bool:
-        """Ignore filter order for request reuse while preserving it for diagnostics on replay."""
+        """Ignore policy order for request reuse while preserving it for diagnostics on replay."""
         return (
             self.config_path == other.config_path
             and set(self.policy_names) == set(other.policy_names)
-            and set(self.relation_filters) == set(other.relation_filters)
             and self.files == other.files
             and self.scan == other.scan
             and self.limits == other.limits

@@ -323,7 +323,9 @@ Use `--jobs N` to run up to N batches at once across all selected policies. It o
 
 As batches finish, Depmesh saves their results and recalculates the frontier. Newly eligible tasks can start while unrelated batches are still running. Active tasks still block their dependents.
 
-Choose policies with `--policy` and `--relation`. Each policy uses its configured fileset by default, or all files if it has no fileset. A [direct file selection](#select-tasks-by-file) replaces the fileset. Each policy keeps its own matching mode. For example, a policy that matches targets skips a task if you supply only its source. Use `--directory @/` to include every file.
+Use `--policy NAME` to choose a policy. Repeat it to include several policies. Omitting it includes all configured policies. This selection also applies to `--scan`.
+
+Each policy uses its configured fileset by default, or all files if it has no fileset. A [direct file selection](#select-tasks-by-file) replaces the fileset. Each policy keeps its own matching mode. For example, a policy that matches targets skips a task if you supply only its source. Use `--directory @/` to include every file.
 
 With `--scan`, file paths from the processing selection help discover missing files. A directory filter supplies no paths. The scan still refreshes tasks for every link, even if the processing selection is empty. In the [summary example](#summarize-tasks), `--scan --fileset branch_changes` refreshes all 500 tasks. If the policy matches targets, processing and its summary cover the 20 matches.
 
@@ -355,7 +357,7 @@ After saving the decision, Depmesh automatically runs the original `tasks proces
 
 Add `--no-continue` to the completion command when you want to stop after `task_mark`, for example when a workflow runs the next scan itself. If you fixed the files, rerun processing with `--scan` to check the new versions. Leave the old request unanswered.
 
-Each current task can have one outstanding request. Repeating processing for the same decision with the same effective options reuses its ID. For example, specifying `--jobs 2` keeps the ID if the project already uses two jobs. Reordering filters or changing the output protocol keeps the ID.
+Each current task can have one outstanding request. Repeating processing for the same decision with the same effective options reuses its ID. For example, specifying `--jobs 2` keeps the ID if the project already uses two jobs. Reordering policy names or changing the output protocol keeps the ID.
 
 Selecting a different configuration file or changing the processing options, instructions or ordered choices replaces the request when processing presents it again. Use the latest ID. Completion consumes it even when `tasks_changed` is zero. Changing the task's status or report, deleting it or making it obsolete also retires the ID.
 

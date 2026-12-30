@@ -199,14 +199,14 @@ def process_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
     files_from: FilesFromOption = None,
     scan: ScanOption = False,
     policy: PolicyOption = None,
-    relation: RelationOption = None,
     max_dispatches: MaxDispatchesOption = None,
     soft_stop_after: SoftStopAfterOption = None,
     jobs: JobsOption = None,
 ) -> None:
     """Advance current tasks until an action request, a work bound or an empty frontier.
 
-    Use --scan to refresh all pairs first or omit it to resume from stored tasks.
+    By default, all configured policies participate. Repeat --policy NAME to select specific policies.
+    Use --scan to refresh all pairs for the selected policies first or omit it to resume from stored tasks.
     Use paths, --directory, --fileset or --files-from - to replace each policy's configured fileset.
     Each policy keeps its matching mode (source, target, both or either). The default is either.
     After processing, the summary counts all matching current tasks, including those outside the work bounds.
@@ -249,7 +249,6 @@ def process_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
             limits=limits,
             files=selection.files if selection is not None else None,
             policy_names=policy or (),
-            relation_filters=relation or (),
         ).unwrap()
 
 

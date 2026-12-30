@@ -192,11 +192,10 @@ class TestProcessingLimits:
 class TestProcessingOptions:
     options = make_processing_options(ProjectConfigPath(Path("/project/depmesh.toml")))
 
-    def test_is_equivalent_to__ignores_filter_order_and_duplicates(self) -> None:
+    def test_is_equivalent_to__ignores_policy_order_and_duplicates(self) -> None:
         policies = (PolicyName("review"), PolicyName("coverage"))
-        relations = (RelationId("tests"), RelationId("docs"))
-        original = self.options.replace(policy_names=policies, relation_filters=relations)
-        repeated = original.replace(policy_names=policies[::-1] * 2, relation_filters=relations[::-1] * 2)
+        original = self.options.replace(policy_names=policies)
+        repeated = original.replace(policy_names=policies[::-1] * 2)
 
         assert original.is_equivalent_to(repeated)
         assert repeated.is_equivalent_to(original)
@@ -206,12 +205,11 @@ class TestProcessingOptions:
         [
             options.replace(config_path=ProjectConfigPath(Path("/project/other.toml"))),
             options.replace(policy_names=(PolicyName("review"),)),
-            options.replace(relation_filters=(RelationId("docs"),)),
             options.replace(files=FilesetName("changes")),
             options.replace(scan=True),
             options.replace(limits=options.limits.replace(soft_stop_after=timedelta(seconds=1))),
         ],
-        ids=["config", "policies", "relations", "files", "scan", "limits"],
+        ids=["config", "policies", "files", "scan", "limits"],
     )
     def test_is_equivalent_to__distinguishes_each_processing_input(self, changed: ProcessingOptions) -> None:
         assert not self.options.is_equivalent_to(changed)

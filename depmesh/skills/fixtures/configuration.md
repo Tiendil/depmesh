@@ -517,6 +517,8 @@ Values within one filter are alternatives. When you supply both policy names and
 
 Requesting only `test_coverage` with `governed_by` selects no policies because `test_coverage` assesses `tested_by`. An unknown policy name or relation ID fails the whole request.
 
+For `tasks process`, select policies by name, even with `--scan`. For example, `--policy strict_consistency --policy incremental_consistency` selects just those two policies. Omit `--policy` to include every configured policy.
+
 ### Select Files for Processing
 
 To process only changed targets by default, add these settings to the `[policies.incremental_consistency]` table above. This example uses the [`branch_changes` fileset](#select-files-with-git).

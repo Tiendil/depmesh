@@ -109,12 +109,11 @@ def process_tasks(
     limits: ProcessingLimits,
     files: TaskFiles | None,
     policy_names: Sequence[PolicyName],
-    relation_filters: Sequence[RelationId],
 ) -> Result[None]:
     resolved = tasks.resolve_task_selection(
         selection=TaskSelection(files=files, match=None),
         policy_names=policy_names,
-        relation_filters=relation_filters,
+        relation_filters=(),
     ).unwrap()
     result = process(limits=limits, selection=resolved, scan=scan).unwrap()
     counts = tasks.summarize_tasks(selection=resolved, filters=TaskFilters()).unwrap()
@@ -126,7 +125,6 @@ def process_tasks(
         options = ProcessingOptions(
             config_path=project_config.get().config_path,
             policy_names=tuple(dict.fromkeys(policy_names)),
-            relation_filters=tuple(dict.fromkeys(relation_filters)),
             files=files,
             scan=scan,
             limits=limits,
@@ -160,7 +158,6 @@ def complete_action_request(
         limits=options.limits,
         files=options.files,
         policy_names=options.policy_names,
-        relation_filters=options.relation_filters,
     )
     if result.is_err():
         return Err([*result.unwrap_err(), ActionRequestContinuationFailed(action_request_id=action_request_id)])

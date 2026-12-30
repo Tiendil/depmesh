@@ -46,7 +46,6 @@ from depmesh.policies.entities import (
     TaskStatus,
 )
 from depmesh.policies.errors import UnknownPolicy
-from depmesh.policies.errors import UnknownRelationFilter as UnknownPolicyRelationFilter
 from depmesh.policies.tests.make import make_processing_options
 from depmesh.processing.errors import ActionRequestContinuationFailed
 from depmesh.processing.tests.helpers import processors
@@ -283,15 +282,14 @@ class TestProcessTasks:
             files=frozenset({ProjectPathId("@/doc")}),
             scan=False,
             policy_names=[PolicyName("review"), PolicyName("coverage")],
-            relation_filters=[RelationId("docs")],
         ).unwrap()
 
         cell, summary, request = collected_output.cells
         assert isinstance(cell, TaskProcessCell)
-        assert cell.result.frontier_size == 1
+        assert cell.result.frontier_size == 2
         assert (cell.result.tasks_processed, cell.result.dispatches, cell.result.batches) == (0, 0, 0)
         assert isinstance(summary, TaskSummaryCell)
-        assert summary.statuses_by_policy == {"review": {PENDING: 1}}
+        assert summary.statuses_by_policy == {"review": {PENDING: 1}, "coverage": {PENDING: 1}}
         assert isinstance(request, ActionRequestCell)
         assert isinstance(request.action_request_id, ActionRequestId)
         assert request.request.task_id == before[0].id
@@ -316,7 +314,6 @@ class TestProcessTasks:
             files=None,
             scan=True,
             policy_names=[policy],
-            relation_filters=(),
         ).unwrap()
 
         rows = read_tasks()
@@ -352,7 +349,6 @@ class TestProcessTasks:
                 files=None,
                 scan=True,
                 policy_names=[policy],
-                relation_filters=(),
             ).unwrap()
 
         counts, summary = collected_output.cells
@@ -379,7 +375,6 @@ class TestProcessTasks:
                 files=frozenset({ProjectPathId("@/b")}),
                 scan=False,
                 policy_names=[PolicyName("documentation")],
-                relation_filters=(),
             ).unwrap()
 
         cell, summary = collected_output.cells
@@ -402,7 +397,6 @@ class TestProcessTasks:
             files=missing,
             scan=True,
             policy_names=[PolicyName("review")],
-            relation_filters=(),
         )
 
         assert result.unwrap_err() == [UnknownFilesetArgument(fileset=missing)]
@@ -421,7 +415,6 @@ class TestProcessTasks:
                 files=None,
                 scan=True,
                 policy_names=[PolicyName("documentation")],
-                relation_filters=(),
             )
 
         assert result.is_err(InvalidProjectPath)
@@ -444,7 +437,6 @@ class TestProcessTasks:
             files=None,
             scan=False,
             policy_names=[PolicyName("documentation")],
-            relation_filters=(),
         )
 
         assert result.unwrap_err() == [failure]
@@ -510,25 +502,20 @@ class TestCompleteActionRequest:
             excluded.id: PENDING,
         }
 
-    def test_reused_request_reports_removed_filters_in_original_argument_order(
+    def test_reused_request_reports_removed_policies_in_original_argument_order(
         self, collected_output: CollectingEmitter
     ) -> None:
         queue(("review", "@/a", "@/doc"))
         review = PolicyName("review")
         policies = (PolicyName("documentation"), PolicyName("coverage"), review)
-        relations = (RelationId("tests"), RelationId("tested_by"), RelationId("docs"))
         files = frozenset({ProjectPathId("@/doc")})
         limits = make_processing_options(project_config.get().config_path).limits
-        for names, filters in ((policies * 2, relations * 2), (policies[::-1], relations[::-1])):
-            commands.process_tasks(
-                limits=limits, files=files, scan=False, policy_names=names, relation_filters=filters
-            ).unwrap()
+        for names in (policies * 2, policies[::-1]):
+            commands.process_tasks(limits=limits, files=files, scan=False, policy_names=names).unwrap()
         first, repeated = (cell for cell in collected_output.cells if isinstance(cell, ActionRequestCell))
         assert first.action_request_id == repeated.action_request_id
         active = workspace.get()
-        reduced = active.replace(
-            policies={review: active.policies[review]}, relations=(active.get_relation(RelationId("docs")),)
-        )
+        reduced = active.replace(policies={review: active.policies[review]})
 
         with workspace.scope(reduced):
             result = commands.complete_action_request(
@@ -538,8 +525,6 @@ class TestCompleteActionRequest:
         assert result.unwrap_err() == [
             UnknownPolicy(policy=PolicyName("documentation")),
             UnknownPolicy(policy=PolicyName("coverage")),
-            UnknownPolicyRelationFilter(relation=RelationId("tests")),
-            UnknownPolicyRelationFilter(relation=RelationId("tested_by")),
             ActionRequestContinuationFailed(action_request_id=first.action_request_id),
         ]
         assert read_tasks()[0].status == "passed"

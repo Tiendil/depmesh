@@ -31,7 +31,7 @@
 - Added optional `files` and `match` settings to each policy. Processing used all files by default and matched either endpoint when a file selection had no explicit `match` setting.
 - Allowed direct file selections by path, directory, fileset or standard input on task commands. Processing kept each policy's matching mode. Queries, summaries, manual updates and deletions accepted `--match` with a direct selection.
 - Ran command and Git sources on first use and reused each named fileset's paths or failure for the rest of the invocation.
-- Added `--policy` to filter by policy name and `--relation` to filter by either ID of a relation. Combining the filters preserved each policy's declared direction.
+- Added repeatable `--policy` to select policies by name. Standalone scans, queries, summaries, manual updates and deletions also accepted `--relation` with either ID of a relation. Combining the filters preserved each policy's declared direction.
 - Added file selection for participating policies and preserved each policy's `match` setting when sharing a fileset.
 - Matched links against each policy's file selection.
 - Discovered links from supplied paths, returning each link once even when both endpoints were supplied or several rules matched.

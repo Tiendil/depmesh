@@ -3027,6 +3027,10 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             ["--at-most", "1"],
             ["--match", "both"],
             ["--match", "source", "@/src/a.py"],
+            ["--relation", "tests"],
+            ["-r", "tested_by"],
+            ["--relation", "tests", "--scan"],
+            ["-r", "tested_by", "--scan"],
             ["--max-dispatches", "-1"],
             ["--max-dispatches", "0"],
             ["--max-dispatches", "1.5"],
@@ -3128,7 +3132,6 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             (["--files-from", "-"], [0]),
             (["@/src/a.py"], [0]),
             (["--directory", "@/src"], [0, 1]),
-            (["-r", "links"], []),
         ],
     )
     def test_default_processing_advances_only_the_selected_tasks(
@@ -3343,20 +3346,21 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         assert task_payloads(cli, scanned, "process") == cells
         assert task_payloads(cli, scanned, "query") == before
 
-    def test_equivalent_paths_filters_and_limits_reuse_the_request(
-        self, cli: click.Command, scanned: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    def test_equivalent_paths_policies_and_limits_reuse_the_request(
+        self, cli: click.Command, configured_policies: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        with (tmp_path / "depmesh.toml").open("a", encoding="utf-8") as config:
+            config.write(f'\n[policies.excluded]\nrelation = "tests"\n{POLICY_STATUSES}\n')
         monkeypatch.chdir(tmp_path / "src")
         first = task_payloads(
             cli,
-            scanned,
+            configured_policies,
             "process",
+            "--scan",
             "--policy",
             "review",
             "--policy",
             "audit",
-            "-r",
-            "tests",
             "--soft-stop-after",
             "1m",
             "b.py",
@@ -3366,8 +3370,9 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
 
         repeated = task_payloads(
             cli,
-            scanned,
+            configured_policies,
             "process",
+            "--scan",
             "--jobs",
             "1",
             "--policy",
@@ -3376,8 +3381,6 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             "review",
             "--policy",
             "audit",
-            "--relation",
-            "tests",
             "--soft-stop-after",
             "60s",
             "--files-from",
@@ -3385,8 +3388,13 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             stdin=b"src/./a.py\n@/src/b.py\nsrc/b.py\n",
         )
 
+        assert first[1]["policies"] == [
+            {"policy": "audit", "tasks": 2, "statuses": {"pending": 2}},
+            {"policy": "review", "tasks": 2, "statuses": {"pending": 2}},
+        ]
         assert first[-1]["type"] == "action_request"
         assert repeated == first
+        assert task_payloads(cli, configured_policies, "query", "--policy", "excluded") == []
 
     @pytest.mark.parametrize(
         "options",
@@ -3396,7 +3404,6 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             ["--jobs", "2"],
             ["--scan"],
             ["--policy", "audit"],
-            ["-r", "tests"],
             ["--fileset", "sources"],
             ["--directory", "@/src"],
             ["@/src/a.py"],
@@ -3635,6 +3642,8 @@ Path("tests/test_b.py").write_text("changed")
         assert "--all" not in help_text
         assert "--frontier" not in help_text
         assert "--match" not in help_text
+        assert "--relation" not in help_text
+        assert "--policy" in help_text
         assert all(fragment in help_text for fragment in ("codex_cli", "ephemeral", "codex on PATH", "timeout"))
 
     @pytest.fixture

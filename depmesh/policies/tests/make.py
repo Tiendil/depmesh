@@ -40,7 +40,6 @@ def make_processing_options(config_path: ProjectConfigPath) -> ProcessingOptions
         config_path=config_path,
         files=None,
         policy_names=(),
-        relation_filters=(),
         scan=False,
         limits=ProcessingLimits(max_dispatches=None, jobs=JobCount(1), soft_stop_after=None),
     )

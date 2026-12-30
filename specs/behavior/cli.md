@@ -369,7 +369,8 @@ The command MUST reject conflicting input sources before reading standard input 
 ### Process tasks
 
 `tasks process` MUST apply the [scheduling rules](./processing.md#scheduling) to current tasks.
-It MUST accept repeatable `--policy NAME` and `-r ID` or `--relation ID` filters.
+It MUST accept repeatable `--policy NAME` and select all configured policies when omitted.
+It MUST reject `--relation` and `-r`, including with `--scan`.
 By default, it MUST use each policy's [configured fileset](./config.md#policy-file-selection).
 A [direct file selection](#direct-file-selection) MUST replace the configured files.
 The command MUST use each policy's matching mode for both configured and directly selected files.

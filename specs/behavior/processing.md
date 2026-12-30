@@ -11,7 +11,8 @@ Command syntax and output formatting are out of scope.
 
 ## Processing frontier
 
-The caller MAY select policies by name and relation and override their default files.
+The caller MAY select policies by name and override their default files.
+With no policy names, processing MUST include all configured policies.
 Processing MUST always use each policy's [endpoint matching mode](./config.md#policy-file-selection).
 Depmesh MUST apply the [task selection](./tasks.md#task-selection) rules to visible current tasks.
 Depmesh MUST report `status_not_allowed` if a selected task has a status absent from its [policy's status list](./config.md#policy-statuses), even if the project still defines that status.
@@ -38,7 +39,7 @@ Otherwise the new request MUST replace the outstanding one, making the previous 
 Depmesh MUST compare the following inputs.
 
 - The selected configuration file.
-- Policy and relation filters, ignoring duplicates and order.
+- Policy names, ignoring duplicates and order.
 - The file selection override, retaining named filesets by name and explicit paths as a set of normalized identities, including paths read from standard input.
 - The scan flag, concurrency and [work bounds](#work-bounds) with defaults applied.
 
