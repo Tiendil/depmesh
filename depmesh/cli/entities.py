@@ -168,7 +168,7 @@ MatchOption = Annotated[
         "--match",
         metavar="MODE",
         help=(
-            "Match selected files against the canonical source, target, both or either. "
+            "Requires a file selection. Match the canonical source, target, both or either. "
             "Defaults to each policy's matching mode (either if omitted)."
         ),
     ),

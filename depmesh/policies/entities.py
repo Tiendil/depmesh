@@ -66,11 +66,14 @@ class TaskDirectory(BaseEntity):
     directory: ProjectPathId
 
 
+# Keep FilesetName last. Its string serializer would also accept the path set and directory.
+type TaskFiles = frozenset[ProjectPathId] | TaskDirectory | FilesetName
+
+
 class TaskSelection(BaseEntity):
     """File and matching mode overrides. Each omitted value comes from the policy."""
 
-    # Keep FilesetName last. Its string serializer would also accept the path set and directory.
-    files: frozenset[ProjectPathId] | TaskDirectory | FilesetName | None
+    files: TaskFiles | None
     match: EndpointMatch | None
 
 
@@ -174,7 +177,7 @@ class ProcessingOptions(BaseEntity):
     config_path: ProjectConfigPath
     policy_names: tuple[PolicyName, ...]
     relation_filters: tuple[RelationId, ...]
-    selection: TaskSelection
+    files: TaskFiles | None
     scan: bool
     limits: ProcessingLimits
 
@@ -184,7 +187,7 @@ class ProcessingOptions(BaseEntity):
             self.config_path == other.config_path
             and set(self.policy_names) == set(other.policy_names)
             and set(self.relation_filters) == set(other.relation_filters)
-            and self.selection == other.selection
+            and self.files == other.files
             and self.scan == other.scan
             and self.limits == other.limits
         )

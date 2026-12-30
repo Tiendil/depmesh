@@ -40,7 +40,7 @@ Usage MUST describe:
 - how to [scan all pairs of participating policies](./cli.md#scan-tasks), filter policies by name and relation and interpret the per-policy counts and totals.
 - when a scan evaluates filesets, queues work and reuses results without running processors.
 - how to [process current tasks](./cli.md#process-tasks) from earlier scans or refresh all pairs first with `--scan`.
-- how to override the files and matching mode for processing independently.
+- how to override the files for processing while keeping each policy's matching mode.
 - when processing stops by default, how to combine [work bounds](./processing.md#work-bounds) and how to resume automatic cycles safely.
 - how `--jobs` overrides the project's limit on concurrent batches, when newly eligible tasks can start and how work bounds apply to active batches.
 - when the `--soft-stop-after` timer starts, how it affects a scan and active batches, and how to resume work after it expires.
@@ -55,7 +55,7 @@ Usage MUST describe:
 - how to summarize current tasks across scans, narrow the counts with task filters and interpret zero counts.
 - how to query current tasks across scans and request a limited batch in queue order.
 - how to [select and order query fields](./cli.md#query-fields), including how to order by an omitted field and interpret a limited result in each protocol.
-- how to [select stored tasks directly](./cli.md#direct-file-selection) by paths, directory, named fileset or standard input and override each policy's endpoint matching mode.
+- how to [select stored tasks directly](./cli.md#direct-file-selection) by paths, directory, named fileset or standard input and which commands allow a matching mode override.
 - which base directory applies to each input, how missing paths and empty file lists affect matches, and when standard input can supply a report.
 - how to request the [frontier](./tasks.md#frontier), choose which tasks count as unresolved and interpret dependencies through nonmatching tasks.
 - how a caller can save a configured result for a pair with a missing file and how the status filter affects the next frontier.

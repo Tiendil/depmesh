@@ -207,11 +207,11 @@ class TestProcessingOptions:
             options.replace(config_path=ProjectConfigPath(Path("/project/other.toml"))),
             options.replace(policy_names=(PolicyName("review"),)),
             options.replace(relation_filters=(RelationId("docs"),)),
-            options.replace(selection=options.selection.replace(files=FilesetName("changes"))),
+            options.replace(files=FilesetName("changes")),
             options.replace(scan=True),
             options.replace(limits=options.limits.replace(soft_stop_after=timedelta(seconds=1))),
         ],
-        ids=["config", "policies", "relations", "selection", "scan", "limits"],
+        ids=["config", "policies", "relations", "files", "scan", "limits"],
     )
     def test_is_equivalent_to__distinguishes_each_processing_input(self, changed: ProcessingOptions) -> None:
         assert not self.options.is_equivalent_to(changed)

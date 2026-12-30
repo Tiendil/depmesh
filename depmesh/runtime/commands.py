@@ -31,6 +31,7 @@ from depmesh.policies.entities import (
     TaskCutoff,
     TaskDirectory,
     TaskField,
+    TaskFiles,
     TaskFilters,
     TaskId,
     TaskLimit,
@@ -106,13 +107,12 @@ def process_tasks(
     *,
     scan: bool,
     limits: ProcessingLimits,
-    selection: TaskSelection | None,
+    files: TaskFiles | None,
     policy_names: Sequence[PolicyName],
     relation_filters: Sequence[RelationId],
 ) -> Result[None]:
-    selection = selection or TaskSelection(files=None, match=None)
     resolved = tasks.resolve_task_selection(
-        selection=selection,
+        selection=TaskSelection(files=files, match=None),
         policy_names=policy_names,
         relation_filters=relation_filters,
     ).unwrap()
@@ -127,7 +127,7 @@ def process_tasks(
             config_path=project_config.get().config_path,
             policy_names=tuple(dict.fromkeys(policy_names)),
             relation_filters=tuple(dict.fromkeys(relation_filters)),
-            selection=selection,
+            files=files,
             scan=scan,
             limits=limits,
         )
@@ -158,7 +158,7 @@ def complete_action_request(
     result = process_tasks(
         scan=options.scan,
         limits=options.limits,
-        selection=options.selection,
+        files=options.files,
         policy_names=options.policy_names,
         relation_filters=options.relation_filters,
     )

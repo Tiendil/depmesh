@@ -337,8 +337,8 @@ Discovering a related file MUST NOT add it to that selection.
 Depmesh MUST [filter policies by name and relation](#filtering-policies-by-name-and-relation) before resolving their file selections.
 If filtering fails, Depmesh MUST return its diagnostics unchanged without evaluating filesets.
 Depmesh MUST resolve one file selection per participating policy in declaration order.
-A file selection and a matching mode supplied by the caller MUST override the corresponding policy settings independently.
-Policies using the same fileset MUST retain their own matching modes unless the caller overrides `match`.
+A [direct file selection](./tasks.md#direct-file-selection) MUST replace the configured fileset for each participating policy.
+Policies using the same fileset MUST retain their own matching modes unless a [permitted override](./tasks.md#direct-file-selection) applies.
 With no participating policies, Depmesh MUST return an empty result without evaluating filesets.
 
 When neither the caller nor the policy supplies files, Depmesh MUST return an unrestricted selection without enumerating files.

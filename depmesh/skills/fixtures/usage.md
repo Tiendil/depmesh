@@ -237,7 +237,7 @@ To filter by file, choose one input for `tasks summary`, `query`, `process`, `ma
 
 Relative file and directory arguments start at the current directory. Paths from a fileset command or standard input start at the configuration root. All forms accept `@/` paths. In a path list, spaces are literal. An empty stream or empty fileset matches no tasks.
 
-Each policy specifies which endpoints must match. The default is `either`. Pass `--match` to override this setting for all selected policies. Choose `source` or `target` to require that canonical endpoint, `both` to require both endpoints, or `either` to require at least one. Other filters still apply.
+Each policy specifies which endpoints must match. The default is `either`. Processing always uses each policy's matching mode. With a direct file selection, `tasks summary`, `query`, `mark` and `delete` accept `--match` to override the mode for all selected policies. Choose `source` or `target` to require that canonical endpoint, `both` to require both endpoints, or `either` to require at least one. Other filters still apply.
 
 ```bash
 depmesh -p llm tasks query --status pending @/src/app.py
@@ -323,9 +323,9 @@ Use `--jobs N` to run up to N batches at once across all selected policies. It o
 
 As batches finish, Depmesh saves their results and recalculates the frontier. Newly eligible tasks can start while unrelated batches are still running. Active tasks still block their dependents.
 
-Choose policies with `--policy` and `--relation`. By default, each policy processes tasks according to its configured fileset and endpoint selection. A [direct file selection](#select-tasks-by-file) replaces the fileset and `--match` overrides the endpoint selection independently. Use `--directory @/` to include every file. Only `process` accepts `--match` without a file input. In that case a policy without a configured fileset still covers all files.
+Choose policies with `--policy` and `--relation`. Each policy uses its configured fileset by default, or all files if it has no fileset. A [direct file selection](#select-tasks-by-file) replaces the fileset. Each policy keeps its own matching mode. For example, a policy that matches targets skips a task if you supply only its source. Use `--directory @/` to include every file.
 
-With `--scan`, file paths from the processing selection help discover missing files. A directory filter supplies no paths. The scan still refreshes tasks for every link, even if the processing selection is empty. In the [summary example](#summarize-tasks), `--scan --fileset branch_changes --match target` refreshes all 500 tasks. Processing and its summary cover the 20 matches.
+With `--scan`, file paths from the processing selection help discover missing files. A directory filter supplies no paths. The scan still refreshes tasks for every link, even if the processing selection is empty. In the [summary example](#summarize-tasks), `--scan --fileset branch_changes` refreshes all 500 tasks. If the policy matches targets, processing and its summary cover the 20 matches.
 
 Processing respects precedence among selected tasks with an accepting processor. If the policy allows a status and no processor accepts it, processing ends for that task. A status removed from the policy remains queryable but prevents processing if selected, even if another policy still uses it.
 
@@ -351,7 +351,7 @@ depmesh -p llm complete-action-request AR-42-Q consistent --report "The caller v
 
 Completion accepts only a status offered by the current request. It returns a `task_mark` cell with `tasks_changed`. Omit `--report` to preserve a report or use `--report -` to replace it from UTF-8 standard input. Choosing `pending` clears the report and takes no `--report`.
 
-After saving the decision, Depmesh automatically runs the original `tasks process` operation again. It keeps the original concurrency limit, resets work bounds, reevaluates named filesets and repeats the scan if you used `--scan`. It reuses explicit paths, including those read from `--files-from -`. The usual `task_process` and `task_summary` cells follow `task_mark`. Handle any new `action_request` that follows them.
+After saving the decision, Depmesh automatically runs the original `tasks process` operation again. It keeps the original concurrency limit, resets work bounds, reevaluates named filesets and repeats the scan if you used `--scan`. It reuses explicit paths, including those read from `--files-from -`, and applies each policy's current matching mode. The usual `task_process` and `task_summary` cells follow `task_mark`. Handle any new `action_request` that follows them.
 
 Add `--no-continue` to the completion command when you want to stop after `task_mark`, for example when a workflow runs the next scan itself. If you fixed the files, rerun processing with `--scan` to check the new versions. Leave the old request unanswered.
 
@@ -361,14 +361,14 @@ Selecting a different configuration file or changing the processing options, ins
 
 ### Pause Before Independent Review and Resume
 
-Configure `incremental_consistency` as shown in “Assess and Review With Codex” in `depmesh -p llm skill configuration`. These commands select one target explicitly, replacing the default fileset. To process all changed targets, set `branch_changes` as the default for targets as shown in “Select Files for Processing” in the same skill, then omit the path. Without either file restriction, processing can send every pending task for that policy to Codex.
+Configure `incremental_consistency` as shown in “Assess and Review With Codex” and “Select Files for Processing” in `depmesh -p llm skill configuration`. This policy matches targets. The commands below replace its `branch_changes` fileset with one path. Omit the path to process all changed targets. Without either file restriction, processing can send every pending task for that policy to Codex.
 
 For one newly queued target, limit the first invocation to one dispatch. Inspect the validator's report, then resume processing the target.
 
 ```bash
-depmesh -p llm tasks process --policy incremental_consistency --scan --max-dispatches 1 --match target @/src/app.py
+depmesh -p llm tasks process --policy incremental_consistency --scan --max-dispatches 1 @/src/app.py
 depmesh -p llm tasks query --policy incremental_consistency --target @/src/app.py
-depmesh -p llm tasks process --policy incremental_consistency --match target @/src/app.py
+depmesh -p llm tasks process --policy incremental_consistency @/src/app.py
 ```
 
 A `suspected` result sends the saved report to an independent reviewer in a fresh session. A new report replaces the saved text. A null Codex report or an omitted command report preserves it unless the task returns to `pending`.

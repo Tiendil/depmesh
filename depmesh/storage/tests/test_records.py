@@ -32,12 +32,12 @@ from depmesh.policies.entities import (
     TaskCutoff,
     TaskDetails,
     TaskDirectory,
+    TaskFiles,
     TaskFilters,
     TaskId,
     TaskIdentity,
     TaskLimit,
     TaskReport,
-    TaskSelection,
     TaskStatus,
     TaskUpdate,
 )
@@ -452,12 +452,12 @@ class TestFindActionRequest:
         ids=["configured", "named-fileset", "directory", "paths"],
     )
     def test_round_trips_processing_options_across_invocations(
-        self, files: FilesetName | TaskDirectory | frozenset[ProjectPathId] | None, options: ProcessingOptions
+        self, files: TaskFiles | None, options: ProcessingOptions
     ) -> None:
         settings = options.replace(
             policy_names=(AUDIT, REVIEW),
             relation_filters=(RelationId("docs"), RelationId("tests")),
-            selection=TaskSelection(files=files, match=EndpointMatch.target),
+            files=files,
             scan=True,
             limits=ProcessingLimits(
                 max_dispatches=DispatchCount(5),

@@ -141,12 +141,12 @@ depmesh tasks query --policy strict_consistency --fileset changed_targets --matc
 
 The following `tasks process` commands can start live Codex sessions.
 You need an authenticated `codex` on `PATH` with access to the configured models.
-Limit processing to one task for this README and its [governing specification](./specs/documentation/readme.md).
+The `strict_consistency` policy uses the default matching mode, `either`. In this repository, the README appears only as the target of its [governing specification](./specs/documentation/readme.md), so selecting it matches one task.
 For a new task, pause before independent review to inspect the validator's result.
 
 ```bash
 depmesh tasks process --policy strict_consistency \
-    --max-dispatches 1 --match target @/README.md
+    --max-dispatches 1 @/README.md
 depmesh tasks query --policy strict_consistency --target @/README.md
 ```
 
@@ -317,8 +317,8 @@ The configuration supports four top-level tables.
 - `statuses` gives each task status one description shared by all policies that use it.
 - `policies` defines how to process the links of a relation. Each policy lists its allowed status names in processing order and declares its processors. Exactly one processor accepts `pending`. A status with no processor ends processing for that task.
 
-A policy can name a fileset in `files` to limit processing by default. Its `match` setting says which endpoint of each link must match.
-For example, `match = "target"` selects tasks whose target belongs to that fileset. The default, `either`, accepts a match at either end.
+A policy can name a fileset in `files` to limit processing by default. Its `match` setting says which endpoint of each link must match, even when you supply different files to `tasks process`.
+For example, `match = "target"` selects tasks whose target is among the selected files. The default, `either`, accepts a match at either end.
 Scans still refresh tasks for all links of the selected policies. Without filters, `tasks query` and `tasks summary` cover all current tasks of configured policies.
 
 In this example, the README specification governs the README, and `@/specs/python.md` governs every `.py` file. The `@/**/*.py` glob matches files in the project root and its subdirectories.

@@ -2954,10 +2954,7 @@ class TestTaskSelection:
 
         assert selection.unwrap() == TaskSelection(files=fileset, match=match)
 
-    @pytest.mark.parametrize("processing", [False, True])
-    def test_only_processing_can_override_the_match_mode_without_a_direct_selection(
-        self, tmp_path: Path, processing: bool
-    ) -> None:
+    def test_match_requires_a_direct_selection(self, tmp_path: Path) -> None:
         selection = _task_selection(
             cwd=PathInput(tmp_path),
             artifacts=None,
@@ -2966,13 +2963,9 @@ class TestTaskSelection:
             files_from=None,
             match=[EndpointMatch.both],
             all_tasks=False,
-            processing=processing,
         )
 
-        if processing:
-            assert selection.unwrap() == TaskSelection(files=None, match=EndpointMatch.both)
-        else:
-            assert selection.is_err(cli_errors.InvalidArguments)
+        assert selection.is_err(cli_errors.InvalidArguments)
 
     def test_conflict_precedes_reading_stdin(self, tmp_path: Path, mocker: MockerFixture) -> None:
         stdin = mocker.patch.object(sys, "stdin")
@@ -3032,6 +3025,8 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         "arguments",
         [
             ["--at-most", "1"],
+            ["--match", "both"],
+            ["--match", "source", "@/src/a.py"],
             ["--max-dispatches", "-1"],
             ["--max-dispatches", "0"],
             ["--max-dispatches", "1.5"],
@@ -3059,13 +3054,12 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         assert not result.stdout
         assert arguments[0] in result.stderr
 
-    @pytest.mark.parametrize("arguments", [["--match", "both"], ["--fileset", "changes"]])
     def test_rejects_conflicting_selections_before_reading_stdin_or_writing_tasks(
-        self, cli: click.Command, automatic: list[str], arguments: list[str]
+        self, cli: click.Command, automatic: list[str]
     ) -> None:
         before = task_payloads(cli, automatic, "query")
-        args = [*automatic, "-p", "automation", "tasks", "process", *arguments]
-        result = CliRunner().invoke(cli, [*args, "--files-from", "-", "--match", "source"], input=b"\xff")
+        args = [*automatic, "-p", "automation", "tasks", "process", "--fileset", "changes", "--files-from", "-"]
+        result = CliRunner().invoke(cli, args, input=b"\xff")
 
         assert result.exit_code == 1
         assert not result.stderr
@@ -3129,13 +3123,10 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         ("selection", "indices"),
         [
             ([], [1]),
-            (["--match", "target"], []),
             (["--fileset", "tests"], []),
-            (["--fileset", "tests", "--match", "target"], [0, 1]),
-            (["--fileset", "changes", "--match", "source"], [1]),
-            (["--fileset", "sources", "--match", "source"], [0, 1]),
+            (["--fileset", "sources"], [0, 1]),
             (["--files-from", "-"], [0]),
-            (["@/tests/test_b.py", "--match", "target"], [1]),
+            (["@/src/a.py"], [0]),
             (["--directory", "@/src"], [0, 1]),
             (["-r", "links"], []),
         ],
@@ -3205,13 +3196,15 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             ("review", "@/src/b.py", "pending"),
         ]
 
-    def test_match_override_without_configured_files_remains_unrestricted(
-        self, cli: click.Command, automatic: list[str]
-    ) -> None:
-        result, summary = task_payloads(cli, automatic, "process", "--match", "both", "--policy", "audit")
+    def test_direct_files_use_the_matching_mode_of_each_policy(self, cli: click.Command, scanned: list[str]) -> None:
+        result, summary, request = task_payloads(cli, scanned, "process", "@/tests/test_b.py")
 
-        assert (result["frontier_size"], result["tasks_processed"]) == (0, 2)
-        assert summary["policies"] == [{"policy": "audit", "tasks": 2, "statuses": {"passed": 2}}]
+        assert result["frontier_size"] == 1
+        assert summary["policies"] == [
+            {"policy": "audit", "tasks": 0, "statuses": {}},
+            {"policy": "review", "tasks": 1, "statuses": {"pending": 1}},
+        ]
+        assert "@/tests/test_b.py" in str(request["content"])
 
     @pytest.mark.parametrize("protocol", ["human", "llm"])
     def test_text_follows_the_counts_with_a_summary_of_selected_tasks(
@@ -3404,7 +3397,6 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             ["--scan"],
             ["--policy", "audit"],
             ["-r", "tests"],
-            ["--match", "source"],
             ["--fileset", "sources"],
             ["--directory", "@/src"],
             ["@/src/a.py"],
@@ -3642,6 +3634,7 @@ Path("tests/test_b.py").write_text("changed")
         assert "--jobs" in help_text
         assert "--all" not in help_text
         assert "--frontier" not in help_text
+        assert "--match" not in help_text
         assert all(fragment in help_text for fragment in ("codex_cli", "ephemeral", "codex on PATH", "timeout"))
 
     @pytest.fixture
@@ -3874,14 +3867,12 @@ class TestCompleteActionRequest:
             "audit",
             "--files-from",
             "-",
-            "--match",
-            "target",
             "--max-dispatches",
             "1",
             "--soft-stop-after",
             "1m",
         ]
-        initial, _, request = task_payloads(cli, action_policies, *args, stdin=b"tests/test_a.py\ntests/test_b.py\n")
+        initial, _, request = task_payloads(cli, action_policies, *args, stdin=b"src/a.py\nsrc/b.py\n")
         assert initial["dispatches"] == 1
         options = [*action_policies, "-p", "automation", "complete-action-request"]
         report = "Check completed.\n"
@@ -3905,23 +3896,28 @@ class TestCompleteActionRequest:
             ("@/src/b.py", "suspected", None),
         ]
 
-    def test_continuation_repeats_scan_and_resolves_named_filesets_again(
+    def test_continuation_repeats_scan_and_resolves_the_fileset_and_policy_modes_again(
         self, cli: click.Command, scanned: list[str], tmp_path: Path
     ) -> None:
-        _, _, request = task_payloads(cli, scanned, "process", "--scan", "--fileset", "changes")
+        initial, _, request = task_payloads(cli, scanned, "process", "--scan", "--fileset", "changes")
+        assert initial["frontier_size"] == 2
         assert "@/src/b.py" in str(request["content"])
         touch(tmp_path / "src/c.py")
         touch(tmp_path / "tests/test_c.py")
         config = tmp_path / "depmesh.toml"
-        config.write_text(config.read_text().replace("print('src/b.py')", "print('src/c.py')"))
+        updated = config.read_text().replace("print('src/b.py')", "print('src/c.py')")
+        config.write_text(updated.replace('match = "source"', 'match = "target"'))
         options = [*scanned, "-p", "automation", "complete-action-request", str(request["action_request_id"])]
 
         result = CliRunner().invoke(cli, [*options, "passed"])
 
         assert result.exit_code == 0, result.stdout
         _, counts, summary, following = cell_payloads(json_lines(result.stdout))
-        assert counts["frontier_size"] == 2
-        assert summary["statuses"] == {"pending": 2}
+        assert counts["frontier_size"] == 1
+        assert summary["policies"] == [
+            {"policy": "audit", "tasks": 0, "statuses": {}},
+            {"policy": "review", "tasks": 1, "statuses": {"pending": 1}},
+        ]
         assert "@/src/c.py" in str(following["content"])
 
     def test_continuation_failure_reports_the_saved_decision_and_consumes_the_request(

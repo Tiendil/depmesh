@@ -121,7 +121,7 @@ An obsolete selection MAY match several tasks for the same policy and canonical 
 Selection MUST NOT discover relation pairs, observe file versions or run processors.
 
 Depmesh MUST [filter configured policies by name and relation](./config.md#filtering-policies-by-name-and-relation) and resolve any file selections before accessing tasks.
-Automatic processing MUST use the [policy's file selection](./config.md#policy-file-selection) unless the caller overrides it.
+Automatic processing MUST use the [policy's configured fileset](./config.md#policy-file-selection) unless the caller supplies a direct file selection.
 Other task operations MUST leave files unrestricted unless the caller supplies a [direct file selection](#direct-file-selection).
 They MUST NOT evaluate a policy's default fileset or inherit a previous scan's file selection.
 Depmesh MUST match stored endpoints against [each policy's resolved selection](./config.md#matching-a-pair-against-a-file-selection).
@@ -143,7 +143,8 @@ An unfiltered summary counts all 500 and an unfiltered query returns all 500.
 ### Direct file selection
 
 A direct selection MUST supply the same files to every participating policy.
-Depmesh MUST use each policy's [endpoint matching mode](./config.md#policy-file-selection) unless the caller overrides the mode for all policies.
+Depmesh MUST use each policy's [endpoint matching mode](./config.md#policy-file-selection) by default.
+For queries, summaries, manual result updates and filtered deletions, a caller-supplied mode MUST override the matching mode for all participating policies.
 The selection MUST match the stored endpoints in canonical order and combine with all other task filters.
 It MUST take effect before [frontier selection](#frontier), ordering and limits.
 Both matching endpoints or duplicate paths MUST NOT cause the same task to match more than once.

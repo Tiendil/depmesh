@@ -274,14 +274,13 @@ class TestProcessTasks:
         before = queue(
             ("review", "@/a", "@/doc"),
             ("documentation", "@/a", "@/doc"),
-            ("coverage", "@/a", "@/test"),
-            ("review", "@/b", "@/doc"),
+            ("coverage", "@/doc", "@/test"),
+            ("review", "@/doc", "@/other"),
         )
-        selection = TaskSelection(files=frozenset({ProjectPathId("@/a")}), match=EndpointMatch.source)
 
         commands.process_tasks(
             limits=ProcessingLimits(max_dispatches=None, jobs=JobCount(1), soft_stop_after=None),
-            selection=selection,
+            files=frozenset({ProjectPathId("@/doc")}),
             scan=False,
             policy_names=[PolicyName("review"), PolicyName("coverage")],
             relation_filters=[RelationId("docs")],
@@ -314,7 +313,7 @@ class TestProcessTasks:
 
         commands.process_tasks(
             limits=ProcessingLimits(max_dispatches=None, jobs=JobCount(1), soft_stop_after=None),
-            selection=None,
+            files=None,
             scan=True,
             policy_names=[policy],
             relation_filters=(),
@@ -350,7 +349,7 @@ class TestProcessTasks:
         with processors(accept={"kind": "constant", "input": ["pending"], "output": ["passed"]}):
             commands.process_tasks(
                 limits=ProcessingLimits(max_dispatches=None, jobs=JobCount(1), soft_stop_after=timedelta(seconds=1)),
-                selection=None,
+                files=None,
                 scan=True,
                 policy_names=[policy],
                 relation_filters=(),
@@ -373,14 +372,11 @@ class TestProcessTasks:
             ("documentation", "@/b", "@/c"),
             ("documentation", "@/x", "@/y"),
         )
-        selection = TaskSelection(
-            files=frozenset({ProjectPathId("@/a"), ProjectPathId("@/b")}), match=EndpointMatch.source
-        )
 
         with processors(accept={"kind": "constant", "input": ["pending"], "output": ["passed"]}):
             commands.process_tasks(
                 limits=ProcessingLimits(max_dispatches=DispatchCount(1), jobs=JobCount(1), soft_stop_after=None),
-                selection=selection,
+                files=frozenset({ProjectPathId("@/b")}),
                 scan=False,
                 policy_names=[PolicyName("documentation")],
                 relation_filters=(),
@@ -403,7 +399,7 @@ class TestProcessTasks:
         missing = FilesetName("unknown")
         result = commands.process_tasks(
             limits=ProcessingLimits(max_dispatches=None, jobs=JobCount(1), soft_stop_after=None),
-            selection=TaskSelection(files=missing, match=None),
+            files=missing,
             scan=True,
             policy_names=[PolicyName("review")],
             relation_filters=(),
@@ -422,7 +418,7 @@ class TestProcessTasks:
         with processors(accept={"kind": "constant", "input": ["pending"], "output": ["passed"]}):
             result = commands.process_tasks(
                 limits=ProcessingLimits(max_dispatches=None, jobs=JobCount(1), soft_stop_after=None),
-                selection=None,
+                files=None,
                 scan=True,
                 policy_names=[PolicyName("documentation")],
                 relation_filters=(),
@@ -445,7 +441,7 @@ class TestProcessTasks:
 
         result = commands.process_tasks(
             limits=ProcessingLimits(max_dispatches=None, jobs=JobCount(1), soft_stop_after=None),
-            selection=None,
+            files=None,
             scan=False,
             policy_names=[PolicyName("documentation")],
             relation_filters=(),
@@ -466,7 +462,7 @@ class TestCompleteActionRequest:
         )
         options = make_processing_options(project_config.get().config_path).replace(
             policy_names=(PolicyName("review"),),
-            selection=TaskSelection(files=FilesetName("changes"), match=EndpointMatch.source),
+            files=FilesetName("changes"),
         )
         return issue_action_request(request, options).unwrap()
 
@@ -492,10 +488,10 @@ class TestCompleteActionRequest:
         self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:
         selected, other, excluded = queue(
-            ("review", "@/a", "@/doc"), ("review", "@/b", "@/doc"), ("review", "@/c", "@/doc")
+            ("review", "@/a", "@/doc"), ("review", "@/b", "@/doc"), ("review", "@/doc", "@/other")
         )
         request_id = self.issue(selected.id)
-        (project / "changes.py").write_text("print('a')\nprint('b')")
+        (project / "changes.py").write_text("print('doc')")
 
         commands.complete_action_request(request_id, TaskStatus("passed"), report=None, no_continue=False).unwrap()
 
@@ -521,11 +517,11 @@ class TestCompleteActionRequest:
         review = PolicyName("review")
         policies = (PolicyName("documentation"), PolicyName("coverage"), review)
         relations = (RelationId("tests"), RelationId("tested_by"), RelationId("docs"))
-        selection = TaskSelection(files=frozenset({ProjectPathId("@/a")}), match=EndpointMatch.source)
+        files = frozenset({ProjectPathId("@/doc")})
         limits = make_processing_options(project_config.get().config_path).limits
         for names, filters in ((policies * 2, relations * 2), (policies[::-1], relations[::-1])):
             commands.process_tasks(
-                limits=limits, selection=selection, scan=False, policy_names=names, relation_filters=filters
+                limits=limits, files=files, scan=False, policy_names=names, relation_filters=filters
             ).unwrap()
         first, repeated = (cell for cell in collected_output.cells if isinstance(cell, ActionRequestCell))
         assert first.action_request_id == repeated.action_request_id

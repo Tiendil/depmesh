@@ -8,7 +8,6 @@ from depmesh.policies.entities import (
     ProcessingLimits,
     ProcessingOptions,
     StatusDescription,
-    TaskSelection,
     TaskStatus,
 )
 
@@ -39,7 +38,7 @@ def make_processing_options(config_path: ProjectConfigPath) -> ProcessingOptions
     """Use the configured selection and one job without a scan or work bounds."""
     return ProcessingOptions(
         config_path=config_path,
-        selection=TaskSelection(files=None, match=None),
+        files=None,
         policy_names=(),
         relation_filters=(),
         scan=False,

@@ -130,20 +130,6 @@ class TestResolveTaskSelection:
         assert isinstance(first, PolicyFileSelection) and isinstance(second, PolicyFileSelection)
         assert first.paths is second.paths
 
-    def test_match_override_preserves_configured_and_unrestricted_files(self, project: PathInput) -> None:
-        (project / "changes.py").write_text("print('README.md')")
-        request = TaskSelection(files=None, match=EndpointMatch.both)
-
-        policies, selections = resolve_task_selection(
-            selection=request, policy_names=(), relation_filters=[RelationId("docs")]
-        ).unwrap()
-
-        assert list(policies) == ["documentation", "review"]
-        assert selections == {
-            "documentation": PolicyFileSelection(paths=None, match=EndpointMatch.both),
-            "review": PolicyFileSelection(paths=frozenset({ProjectPathId("@/README.md")}), match=EndpointMatch.both),
-        }
-
     @pytest.mark.parametrize("files", [FilesetName("readme"), frozenset({ProjectPathId("@/README.md")})])
     def test_override_replaces_configured_files_before_evaluation_and_preserves_match_modes(
         self, files: FilesetName | frozenset[ProjectPathId]
@@ -972,7 +958,7 @@ class TestProcessingFrontier:
         first, removed = queue(("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"))
         seed_completed_result(removed.id, "old", "Historical.")
         selection = resolve_task_selection(
-            selection=TaskSelection(files=frozenset({ProjectPathId("@/a")}), match=EndpointMatch.source),
+            selection=TaskSelection(files=frozenset({ProjectPathId("@/a")}), match=None),
             policy_names=(),
             relation_filters=(),
         ).unwrap()
@@ -1014,10 +1000,7 @@ class TestProcessingFrontier:
             ("documentation", "@/d", "@/e"),
         )
         seed_completed_result(final.id, "passed", None)
-        selection = TaskSelection(
-            files=frozenset({ProjectPathId("@/a"), ProjectPathId("@/b"), ProjectPathId("@/d")}),
-            match=EndpointMatch.source,
-        )
+        selection = TaskSelection(files=frozenset({ProjectPathId("@/b"), ProjectPathId("@/e")}), match=None)
 
         rows = processing_frontier(
             selection=resolve_task_selection(selection=selection, policy_names=(), relation_filters=()).unwrap(),
@@ -1061,7 +1044,7 @@ class TestProcessingFrontier:
         assert read_tasks() == before
 
     def test_empty_selection_leaves_the_cache_untouched(self) -> None:
-        selection = TaskSelection(files=frozenset(), match=EndpointMatch.either)
+        selection = TaskSelection(files=frozenset(), match=None)
 
         assert (
             processing_frontier(
@@ -1230,17 +1213,15 @@ class TestSelectTasks:
         assert read_tasks() == before
 
     @pytest.mark.parametrize(
-        ("match", "paths", "expected"),
+        ("paths", "expected"),
         [
-            (None, [], ["documentation"]),
-            (None, ["src/a.py"], ["coverage", "documentation"]),
-            (None, ["README.md"], ["review", "documentation"]),
-            (EndpointMatch.both, ["src/a.py"], ["documentation"]),
-            (EndpointMatch.both, ["src/a.py", "tests/a.py"], ["coverage", "documentation"]),
+            ([], ["documentation"]),
+            (["src/a.py"], ["coverage", "documentation"]),
+            (["README.md"], ["review", "documentation"]),
         ],
     )
-    def test_filters_stored_endpoints_with_configured_or_overridden_match_mode(
-        self, project: PathInput, match: EndpointMatch | None, paths: list[str], expected: list[str]
+    def test_filters_stored_endpoints_with_each_configured_match_mode(
+        self, project: PathInput, paths: list[str], expected: list[str]
     ) -> None:
         before = queue(
             ("review", "@/src/a.py", "@/README.md"),
@@ -1251,7 +1232,7 @@ class TestSelectTasks:
 
         result = _select_tasks(
             selection=resolve_task_selection(
-                selection=TaskSelection(files=None, match=match), policy_names=(), relation_filters=()
+                selection=TaskSelection(files=None, match=None), policy_names=(), relation_filters=()
             ).unwrap(),
             filters=TaskFilters(statuses=frozenset({PENDING})),
             storage_limit=TaskLimit(1),

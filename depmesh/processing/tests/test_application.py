@@ -21,7 +21,6 @@ from depmesh.policies.entities import (
     BatchPolicy,
     CheckedTaskId,
     DispatchCount,
-    EndpointMatch,
     JobCount,
     PolicyName,
     ProcessingLimits,
@@ -103,7 +102,7 @@ class TestProcess:
         restored.touch()
         scan(selection=resolve_policies(PolicyName("documentation"))).unwrap()
         restored.unlink()
-        selection = TaskSelection(files=FilesetName("code"), match=EndpointMatch.source)
+        selection = TaskSelection(files=FilesetName("code"), match=None)
         script = """import json
 import sys
 from pathlib import Path

@@ -197,7 +197,6 @@ def process_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
     directory: DirectoryOption = None,
     fileset: FilesetOption = None,
     files_from: FilesFromOption = None,
-    match: MatchOption = None,
     scan: ScanOption = False,
     policy: PolicyOption = None,
     relation: RelationOption = None,
@@ -208,8 +207,8 @@ def process_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
     """Advance current tasks until an action request, a work bound or an empty frontier.
 
     Use --scan to refresh all pairs first or omit it to resume from stored tasks.
-    Each policy uses its configured fileset and matching mode by default.
-    Use paths, --directory, --fileset or --files-from - to replace the files. Use --match to override the mode.
+    Use paths, --directory, --fileset or --files-from - to replace each policy's configured fileset.
+    Each policy keeps its matching mode (source, target, both or either). The default is either.
     After processing, the summary counts all matching current tasks, including those outside the work bounds.
 
     Constant processors assign a status without assessment.
@@ -238,18 +237,17 @@ def process_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
         )
         selection = _task_selection(
             cwd=cwd,
-            processing=True,
             artifacts=artifacts,
             directory=directory,
             fileset=fileset,
             files_from=files_from,
-            match=match,
+            match=None,
             all_tasks=False,
         ).unwrap()
         commands.process_tasks(
             scan=scan,
             limits=limits,
-            selection=selection,
+            files=selection.files if selection is not None else None,
             policy_names=policy or (),
             relation_filters=relation or (),
         ).unwrap()
@@ -552,7 +550,6 @@ def _task_selection(  # noqa: CFQ002 - Check mutually exclusive Typer arguments 
     files_from: list[str] | None,
     match: list[EndpointMatch] | None,
     all_tasks: bool,
-    processing: bool = False,
 ) -> Result[TaskSelection | None]:
     """Choose one file selection, rejecting conflicting options before reading standard input."""
     sources = bool(artifacts) + len(directory or ()) + len(fileset or ()) + len(files_from or ())
@@ -563,14 +560,12 @@ def _task_selection(  # noqa: CFQ002 - Check mutually exclusive Typer arguments 
         return Err([cli_errors.InvalidArguments(reason=reason)])
     if match and len(match) > 1:
         return Err([cli_errors.InvalidArguments(reason="Supply --match at most once.")])
-    mode = match[0] if match else None
     if not sources:
-        if mode is None:
-            return Ok(None)
-        if not processing:
+        if match:
             reason = "--match requires artifact paths, --directory, --fileset or --files-from -."
             return Err([cli_errors.InvalidArguments(reason=reason)])
-        return Ok(TaskSelection(files=None, match=mode))
+        return Ok(None)
+    mode = match[0] if match else None
     if artifacts:
         return commands.normalize_task_artifacts(artifacts, match=mode, cwd=cwd)
     if directory:

@@ -549,7 +549,7 @@ depmesh -p llm tasks summary --policy incremental_consistency --fileset branch_c
 
 Suppose one specification governs ten modules and only the specification changed. The scan reports ten tasks. The first summary uses the policy's `match = "target"` and counts zero. The second overrides that setting and counts ten.
 
-Processing uses the configured fileset to restrict tasks by default. A direct file selection replaces it. With `--scan`, the same selection supplies any additional discovery paths before processing. Use `--match` to override the endpoint selection with or without changing the files. See `depmesh -p llm skill usage` for processing examples.
+Processing uses the configured fileset to restrict tasks by default. A direct file selection replaces it and keeps each policy's `match` setting. With `--scan`, the same selection supplies any additional discovery paths before processing. See `depmesh -p llm skill usage` for processing examples.
 
 For `tasks summary`, `query`, `mark` and `delete`, a file restriction applies only when you supply one. Policies that share a fileset keep their own `match` settings unless you pass `--match`.
 

@@ -361,7 +361,7 @@ The caller MUST supply the selection in one of the following forms.
 A direct selection MUST satisfy the filter requirement for marking or deleting tasks.
 Marking and deletion MUST also reject a direct selection with `--all`.
 The command MUST reject repeated or conflicting direct selection options and repeated `--match` options.
-Only `tasks process` MAY accept `--match` without a direct selection.
+The command MUST reject `--match` without a direct selection.
 The command MUST report these invalid combinations as argument errors.
 Unknown matching modes, undeclared filesets, and values other than `-` for `--files-from` MUST also be argument errors.
 The command MUST reject conflicting input sources before reading standard input or evaluating a fileset.
@@ -370,10 +370,10 @@ The command MUST reject conflicting input sources before reading standard input 
 
 `tasks process` MUST apply the [scheduling rules](./processing.md#scheduling) to current tasks.
 It MUST accept repeatable `--policy NAME` and `-r ID` or `--relation ID` filters.
-By default, it MUST use each policy's [configured files and matching mode](./config.md#policy-file-selection).
+By default, it MUST use each policy's [configured fileset](./config.md#policy-file-selection).
 A [direct file selection](#direct-file-selection) MUST replace the configured files.
-`--match MODE` MUST override the matching mode independently, including when using the configured files.
-A matching mode alone leaves a policy without configured files unrestricted.
+The command MUST use each policy's matching mode for both configured and directly selected files.
+It MUST reject `--match`.
 
 The optional flag `--scan` MUST [scan all pairs of the participating policies](./tasks.md#scan-scope) before processing, using the same resolved file selections.
 The command MUST omit the `task_scan` cell.
