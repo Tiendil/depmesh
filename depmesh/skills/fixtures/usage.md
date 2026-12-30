@@ -329,7 +329,7 @@ Choose policies with `--policy` and `--relation`. By default, each policy proces
 
 With `--scan`, file paths from the processing selection help discover missing files. A directory filter supplies no paths. The scan still refreshes tasks for every link, even if the processing selection is empty. In the [summary example](#summarize-tasks), `--scan --fileset branch_changes --match target` refreshes all 500 tasks. Processing and its summary cover the 20 matches.
 
-Processing respects precedence among selected tasks with an accepting processor. A declared status with no processor ends processing for that task. A removed status remains queryable but prevents processing if selected.
+Processing respects precedence among selected tasks with an accepting processor. If the policy allows a status and no processor accepts it, processing ends for that task. A status removed from the policy remains queryable but prevents processing if selected, even if another policy still uses it.
 
 - If you receive an action request, handle it first. It takes priority over all bounds, even if a previous invocation saved the finding.
 - If there is no request and `frontier_size` is positive, repeat processing to continue work left by a bound.

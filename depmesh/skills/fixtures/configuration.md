@@ -9,6 +9,7 @@
 - `obsolete_pending_retention` sets the age threshold for deleting obsolete pending tasks during scans.
 - `filesets` defines named groups of files for rules and policies, with optional properties for their members.
 - `relations` names both query directions for each relationship. Each pair of files connected by a relation's `rules` forms a link with a source and a target.
+- `statuses` maps each task status name to a description shared by the policies that use it.
 - `policies` defines how to process the links of a relation. A task tracks one policy applied to specific versions of a link's source and target.
 
 This release of Depmesh accepts `version = 3`. The number identifies the configuration format, independently of the package version. A release that requires edits to valid configurations or changes their meaning incompatibly increments this number once and provides a migration step. For an existing file in an older format, run `depmesh -p llm skill migrations`.
@@ -242,19 +243,22 @@ With `python_files = "@/src/**/*.py | @/src/app.py"`, the exact path lets the se
 
 ## Define Policies
 
-Several policies can use the same relation. Add these policies to the opening configuration to distinguish newly introduced inconsistencies from a full review. On the first scan, each link gets two independent tasks, one per policy.
+Several policies can use the same relation. Add these status definitions and policies to the opening configuration to distinguish newly introduced inconsistencies from a full review. On the first scan, each link gets two independent tasks, one per policy.
 
 ```toml
+[statuses]
+pending = "The task has no result yet."
+inconsistent = "A reviewer confirmed a contradiction within the policy's scope."
+consistent = "No contradiction was confirmed within the policy's scope."
+suspected = "A possible contradiction needs independent review."
+needs_decision = "A maintainer must resolve conflicting requirements."
+passed = "The assessed files meet the policy's requirements."
+failed = "The assessed files violate the policy's requirements."
+
 [policies.incremental_consistency]
 relation = "governed_by"
 description = "Check for inconsistencies introduced by the current changes."
-
-[policies.incremental_consistency.statuses]
-inconsistent = "A reviewer confirmed a new contradiction."
-pending = "The task has no result yet."
-consistent = "The changes introduced no confirmed contradiction."
-suspected = "A possible new contradiction needs independent review."
-needs_decision = "A maintainer must resolve conflicting requirements."
+statuses = ["inconsistent", "pending", "consistent", "suspected", "needs_decision"]
 
 [policies.incremental_consistency.processors.assess]
 kind = "action_request"
@@ -277,11 +281,7 @@ Report from the previous assessment
 [policies.strict_consistency]
 relation = "governs"
 description = "Check for all inconsistencies between an artifact and its specification."
-
-[policies.strict_consistency.statuses]
-passed = "The artifact follows the specification."
-failed = "The artifact contradicts the specification."
-pending = "The task has no result yet."
+statuses = ["passed", "failed", "pending"]
 
 [policies.strict_consistency.processors.assess]
 kind = "action_request"
@@ -294,13 +294,11 @@ Set `relation` to the canonical ID or the reverse ID to specify processing order
 
 Use `depmesh -p llm tasks query --status pending --frontier` to apply this precedence and any prerequisites to pending work. An ordinary query returns all matches in processing order.
 
-If you include `description`, supply a nonempty string explaining what the policy does.
+Describe each status once in the top-level `[statuses]` table. Give it a nonempty name and a nonempty description. Depmesh preserves case and whitespace. Quote keys containing spaces or dots. Put the scope of each check in the policy's optional `description`, which must be nonempty when supplied.
 
-Every policy needs a `statuses` table with `pending` and at least one result status. Exactly one processor must accept `pending`. A declared status with no accepting processor ends processing for the task. In `strict_consistency` both `passed` and `failed` end processing.
+In each policy's `statuses` array, list the exact names it allows, without repeats. Include `pending` in any position and at least one result status. A project can define statuses that no policy uses. The order in each policy's array determines the default order for mixed results. Current pending tasks alone follow queue order.
 
-Give every status a nonempty name and description. Depmesh preserves case and whitespace. Quote keys containing spaces or dots. The order of the status table determines the default order for mixed results. Current pending tasks alone follow queue order.
-
-Include `pending` in any position. It is the only status without a result. A result can still need work. For example, `suspected` can carry a report for a reviewer. In `incremental_consistency`, `inconsistent` asks the caller to resolve a finding.
+`pending` is the only status without a result. Exactly one processor must accept it. A result can still need work. In `incremental_consistency`, `inconsistent` asks the caller to resolve a finding. An allowed status with no accepting processor ends processing for the task. In `strict_consistency` both `passed` and `failed` end processing.
 
 Scans reuse tasks by policy name, canonical source and target paths, and both file versions. Changing descriptions, processors, file selections or the direction of the same relation preserves matching tasks. Removing a policy hides its tasks until you restore its name.
 
@@ -323,16 +321,17 @@ Use `constant`, `command` or `codex_cli` for built-in automatic processing. A sh
 
 Use only trusted configurations and modules. Depmesh imports every configured Python processor when it loads the project, even for `dependencies` and `tasks scan`. Python runs module initialization code on import. Use `depmesh -p llm relations` to validate settings without accessing tasks. Both `tasks process` and automatic continuation after `complete-action-request` can call the batch operation.
 
-For a separate debugging example, add this policy to the opening configuration. It advances tasks in batches without assessing files or starting an external program.
+For a separate debugging example, start with the opening configuration and add the following definitions. If you already have a `[statuses]` table, add only the missing names to it. This policy advances tasks in batches without assessing files or starting an external program.
 
 ```toml
-[policies.bootstrap]
-relation = "governs"
-
-[policies.bootstrap.statuses]
+[statuses]
 pending = "The task has no result yet."
 ready = "The task is ready for the second step."
 skipped = "The test run skipped the assessment."
+
+[policies.bootstrap]
+relation = "governs"
+statuses = ["pending", "ready", "skipped"]
 
 [policies.bootstrap.processors.prepare]
 kind = "constant"
@@ -372,9 +371,9 @@ Choose names within each policy. Use only the settings for the selected kind.
 
 For `command` and `codex_cli`, `timeout` limits each batch separately. Set it to a positive duration such as `"5m"`, up to and including `"24d"`. Omit `timeout` for unlimited time. On timeout, Depmesh stops the process it started. If the executable launches child processes, they may continue running.
 
-Each `input` and `output` list needs at least one declared status, with no repeats. The example assigns `pending` to `validate` and `suspected` to `review`. Each input has at most one processor. Both processors can produce `consistent`. A result of `inconsistent` or `needs_decision` pauses for `resolve`.
+Each `input` and `output` list must be nonempty and contain only distinct names from that policy's `statuses` array. The example assigns `pending` to `validate` and `suspected` to `review`. Each input has at most one processor. Both processors can produce `consistent`. A result of `inconsistent` or `needs_decision` pauses for `resolve`.
 
-Every input can lead to any output of its processor, including a return to the same status. Cycles are allowed. Use `--max-dispatches` or `--launch-window` if an automatic cycle could keep running. Manual `tasks mark` updates can assign any status declared by the policy.
+Every input can lead to any output of its processor, including a return to the same status. Cycles are allowed. Use `--max-dispatches` or `--launch-window` if an automatic cycle could keep running. Manual `tasks mark` updates can assign any status the policy lists, even one that no processor produces.
 
 Batch settings apply only to automatic processors. By default, `batch_by = "pair"` means one task. Within the same policy and processor on one frontier, `source` or `target` groups tasks by that canonical endpoint. Use `frontier` to group without a shared endpoint. An optional positive integer `max_batch_size` caps each batch. Each task keeps its own result.
 
@@ -461,7 +460,7 @@ branch introduced the contradiction. Explain the evidence or identify the decisi
 
 Make sure an authenticated `codex` is on `PATH` where Depmesh runs. Each batch starts a fresh ephemeral `codex exec` session in the configuration root. Depmesh asks Codex to leave files unchanged. Codex controls the session's permissions. Set `model` and `reasoning_effort` to values supported by your Codex CLI, or omit either to use its default.
 
-Give each processor a nonempty `prompt`. Depmesh passes it literally and adds the policy and canonical relation descriptions, task IDs, paths, file states, current statuses, prior reports and descriptions of current and allowed output statuses. Use this information directly. Nested task commands can time out on the parent's cache lock.
+Give each processor a nonempty `prompt`. Depmesh passes it literally and adds the policy and canonical relation descriptions, task IDs, paths, file states, current statuses and prior reports. It includes the shared descriptions from `[statuses]` for the batch's current statuses and, separately, for the processor's allowed outputs. Use this information directly. Nested task commands can time out on the parent's cache lock.
 
 Depmesh supplies a JSON Schema for each batch. Each Codex decision must use the exact `task_id` string from the prompt and an allowed status. Depmesh checks both against the batch. For large groups, use `max_batch_size` to keep the total number of IDs and output statuses within the [Structured Outputs enum limit](https://developers.openai.com/api/docs/guides/structured-outputs/#limitations-on-enum-size).
 
@@ -488,17 +487,14 @@ Scans reuse matching tasks before cleanup. They keep current tasks and all resul
 
 ### Declare Prerequisites
 
-Use `prerequisites` to declare which policies take precedence when two tasks share a file. This example uses the `tested_by` relation and the `strict_consistency` policy defined above.
+Use `prerequisites` to declare which policies take precedence when two tasks share a file. This example uses the `tested_by` relation and the `strict_consistency` policy defined above. Both policies use the same status descriptions, but `test_coverage` puts `pending` first.
 
 ```toml
 [policies.test_coverage]
 relation = "tested_by"
+description = "Check whether the tests cover the module's required behavior."
 prerequisites = ["strict_consistency"]
-
-[policies.test_coverage.statuses]
-passed = "The tests cover the module's required behavior."
-failed = "The tests omit required behavior."
-pending = "The task has no result yet."
+statuses = ["pending", "passed", "failed"]
 
 [policies.test_coverage.processors.assess]
 kind = "action_request"

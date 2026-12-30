@@ -7,7 +7,7 @@ from llm_tool_cli.paths import ProjectPathId
 
 from depmesh.discovery.entities import RelationPair
 from depmesh.policies.entities import PolicyName, TaskId
-from depmesh.policies.tests.make import STATUS_FIELDS
+from depmesh.policies.tests.make import STATUS_DEFINITIONS, STATUS_FIELDS
 from depmesh.tasks.frontier import _finish_order, _Node, _source_nodes, frontier_ids
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
@@ -46,6 +46,7 @@ class TestFrontierIds:
             {
                 "version": 3,
                 "relations": {"links": {"reverse_id": "linked_by"}},
+                "statuses": STATUS_DEFINITIONS,
                 "policies": {
                     "forward": {"relation": "links", **STATUS_FIELDS},
                     "reverse": {"relation": "linked_by", **STATUS_FIELDS},

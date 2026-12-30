@@ -22,6 +22,8 @@ from depmesh.policies.entities import (
     PolicyDefinition,
     PolicyName,
     ProcessorName,
+    StatusDescription,
+    TaskStatus,
 )
 from depmesh.processing.errors import (
     AssessmentFailed,
@@ -137,19 +139,19 @@ def codex_cli_workspace(workspace_scope: None) -> Iterator[None]:
         {
             "description": "Check the test coverage.",
             "relation": "tested_by",
-            "statuses": {
-                "pending": "No result.",
-                "review": "Check this candidate.",
-                "passed": "OK.",
-                "other": "Unused.",
-            },
+            "statuses": ["pending", "review", "passed", "other"],
             "processors": {
                 "prepare": {"kind": "constant", "input": ["pending"], "output": ["review"]},
                 NAME: PROCESSOR,
             },
         }
     )
-    with workspace.scope(active.replace(policies=policies)):
+    statuses = {
+        **active.statuses,
+        TaskStatus("review"): StatusDescription(" Check this candidate. "),
+        TaskStatus("other"): StatusDescription("Unused."),
+    }
+    with workspace.scope(active.replace(policies=policies, statuses=statuses)):
         yield
 
 
@@ -270,8 +272,8 @@ class TestPrompt:
             "policy_description": "Check the test coverage.",
             "relation": "tests",
             "relation_description": "Related tests.",
-            "current_statuses": {"review": "Check this candidate."},
-            "output_statuses": {"passed": "OK.", "pending": "No result."},
+            "current_statuses": {"review": " Check this candidate. "},
+            "output_statuses": {"passed": "Passed.", "pending": "No result yet."},
             "tasks": [
                 {
                     "task_id": task_id,

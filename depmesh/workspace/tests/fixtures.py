@@ -28,9 +28,14 @@ rules = [
 reverse_id = "docs_for"
 rules = ["code => readme"]
 
+[statuses]
+pending = "No result yet."
+passed = "Passed."
+failed = "Failed."
+
 [policies.documentation]
 relation = "docs"
-statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+statuses = ["passed", "failed", "pending"]
 processors.review.kind = "action_request"
 processors.review.input = ["pending"]
 processors.review.output = ["passed", "failed"]
@@ -38,7 +43,7 @@ processors.review.text = "Check {source} against {target}."
 
 [policies.review]
 relation = "docs_for"
-statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+statuses = ["passed", "failed", "pending"]
 processors.review.kind = "action_request"
 processors.review.input = ["pending"]
 processors.review.output = ["passed", "failed"]
@@ -48,7 +53,7 @@ match = "target"
 
 [policies.coverage]
 relation = "tests"
-statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+statuses = ["passed", "failed", "pending"]
 processors.review.kind = "action_request"
 processors.review.input = ["pending"]
 processors.review.output = ["passed", "failed"]

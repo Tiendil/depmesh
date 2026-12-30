@@ -40,7 +40,7 @@ from depmesh.policies.entities import (
     PolicyName,
     TaskContext,
 )
-from depmesh.policies.tests.make import STATUS_FIELDS, make_policy
+from depmesh.policies.tests.make import STATUS_DEFINITIONS, STATUS_FIELDS, make_policy
 from depmesh.workspace.entities import Config, RelationInput, Workspace
 
 
@@ -207,6 +207,7 @@ class TestConfig:
                 "version": 3,
                 "filesets": {"docs": {"files": "@/README.md", "properties": {"Doc_kind": "docs"}}},
                 "relations": {"Doc_links": {"reverse_id": "linked_by"}},
+                "statuses": STATUS_DEFINITIONS,
                 "policies": {"Doc_audit": {"relation": "linked_by", **STATUS_FIELDS}},
             }
         )
@@ -221,6 +222,38 @@ class TestConfig:
         assert isinstance(policy, PolicyName)
         assert isinstance(config.policies[policy].relation, RelationId)
         assert isinstance(prop, PropertyName)
+
+    def test_model_validate__preserves_exact_status_names_and_descriptions(self) -> None:
+        statuses = {"pending": "No result.", "Pending": " Pending ", " pending ": " \n ", " ": "Blank."}
+
+        config = Config.model_validate({"version": 3, "statuses": statuses})
+
+        assert config.statuses == statuses
+
+    @pytest.mark.parametrize("statuses", [None, "pending", ["pending", "done"]])
+    def test_model_validate__requires_a_table_of_status_definitions(self, statuses: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            Config.model_validate({"version": 3, "statuses": statuses})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("statuses",)
+
+    @pytest.mark.parametrize("name", ["", 42, b"passed"])
+    def test_model_validate__requires_nonempty_status_names(self, name: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            Config.model_validate({"version": 3, "statuses": {name: "Done."}})
+
+        (error,) = caught.value.errors()
+        assert error["loc"][0] == "statuses"
+        assert error["loc"][-1] == "[key]"
+
+    @pytest.mark.parametrize("description", ["", 42, b"raw"])
+    def test_model_validate__requires_nonempty_status_descriptions(self, description: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            Config.model_validate({"version": 3, "statuses": {"pending": description}})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("statuses", "pending")
 
     def test_model_validate__requires_explicit_version(self) -> None:
         with pytest.raises(pydantic.ValidationError):
@@ -548,6 +581,7 @@ class TestWorkspace:
                 make_relation("links", "linked_by"),
                 make_relation("owns", "owned_by"),
             ),
+            statuses=STATUS_DEFINITIONS,
             policies={
                 PolicyName("review"): make_policy(relation=RelationId("governed_by")).replace(
                     files=changes, match=EndpointMatch.source
@@ -580,6 +614,7 @@ class TestWorkspace:
             jobs=JobCount(1),
             obsolete_pending_retention=timedelta(days=1),
             relations=(relation,),
+            statuses=STATUS_DEFINITIONS,
             policies={
                 review: make_policy(relation=relation.reverse_id).replace(
                     description=PolicyDescription("Check coverage.")
@@ -673,6 +708,7 @@ class TestWorkspace:
         compiled = Workspace(
             catalog=make_catalog(),
             relations=(),
+            statuses={},
             policies={},
             jobs=JobCount(1),
             obsolete_pending_retention=timedelta(days=1),

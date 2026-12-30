@@ -36,6 +36,7 @@ from depmesh.policies.entities import (
     PolicyDefinitions,
     PolicyName,
     PositiveDuration,
+    StatusDefinitions,
     TaskContext,
 )
 from depmesh.policies.errors import UnknownPolicy, UnknownRelationFilter
@@ -122,6 +123,7 @@ class Config(BaseConfig[Literal[3]]):
         pydantic.ValidateAs(Mapping[FilesetName, FilesetInput], _compile_filesets),
     ] = pydantic.Field(default_factory=dict)
     relations: Mapping[RelationId, RelationInput] = pydantic.Field(default_factory=dict)
+    statuses: StatusDefinitions = pydantic.Field(default_factory=dict)
     policies: PolicyDefinitions = pydantic.Field(default_factory=dict)
 
     @cached_property
@@ -148,6 +150,7 @@ class Workspace(BaseEntity):
     relations: tuple[Relation, ...]
     jobs: JobCount
     obsolete_pending_retention: timedelta
+    statuses: StatusDefinitions
     policies: PolicyDefinitions
 
     @cached_property

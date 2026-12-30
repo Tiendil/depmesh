@@ -1,10 +1,10 @@
-from typing import Annotated, ClassVar
+from typing import ClassVar
 
-import pydantic
 from llm_tool_cli.core.entities import ExitCode
 
 from depmesh.core import errors as core_errors
-from depmesh.policies.entities import ActionRequestId, CheckedTaskId, JsonTaskId, PolicyName, TaskStatus
+from depmesh.policies.entities import ActionRequestId, CheckedTaskId, JsonTaskId, PolicyName
+from depmesh.policies.errors import DiagnosticStatus
 
 
 class EnvironmentError(core_errors.EnvironmentError):
@@ -52,22 +52,20 @@ class ActionRequestUnavailable(EnvironmentError):
     action_request_id: ActionRequestId
 
 
-_DiagnosticStatus = Annotated[TaskStatus, pydantic.PlainSerializer(core_errors.diagnostic_text, when_used="json")]
-
-
 class ActionRequestStatusNotAllowed(EnvironmentError):
     code: str = "action_request_status_not_allowed"
     message: str = "Action request {error.action_request_id} does not allow status {error.status!r}."
     ways_to_fix: list[str] = ["Choose a status from the current action request's completion commands."]
     action_request_id: ActionRequestId
-    status: _DiagnosticStatus
+    status: DiagnosticStatus
 
 
 class StatusNotAllowed(EnvironmentError):
     code: str = "status_not_allowed"
     message: str = "Policy `{error.policy}` does not allow status {error.status!r}."
     ways_to_fix: list[str] = [
-        "Choose a configured status. For a removed status, restore it or use `tasks mark` to update the task."
+        "Choose a status from the policy's statuses array. For a removed status, restore it or use `tasks mark` "
+        "to update the task."
     ]
     policy: PolicyName
-    status: _DiagnosticStatus
+    status: DiagnosticStatus

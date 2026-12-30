@@ -13,7 +13,7 @@ Command syntax and output formatting are out of scope.
 
 The caller MAY select policies by name and relation and override each policy's default files or endpoint matching mode independently.
 Depmesh MUST apply the [task selection](./tasks.md#task-selection) rules to visible current tasks.
-Depmesh MUST report `status_not_allowed` if a selected task has a status absent from its policy's [status table](./config.md#status-definitions).
+Depmesh MUST report `status_not_allowed` if a selected task has a status absent from its [policy's status list](./config.md#policy-statuses), even if the project still defines that status.
 A selected task counts as unresolved exactly when a [processor](./config.md#processor-definitions) accepts its status.
 Depmesh MUST return the [frontier](./tasks.md#frontier) of these tasks, once each, in the default [processing order](./tasks.md#processing-order).
 Each task MUST include its accepting processor, policy name, task ID and stored status.
@@ -231,7 +231,7 @@ Depmesh MUST send a UTF-8 prompt on standard input with the configured text unch
 It MUST include the following batch data as JSON.
 
 - The policy name, canonical relation ID and their respective descriptions, using `null` for absent descriptions.
-- The names and descriptions of the statuses present in the batch and, separately, those in the processor's `output`.
+- The names and [project-wide descriptions](./config.md#status-definitions) of the statuses present in the batch and, separately, those in the processor's `output`.
 - Each task in dispatch order with its ID, policy name, canonical paths, observed file states, current status and exact report or `null`.
 
 Depmesh MUST supply a JSON Schema for the batch through `--output-schema`.

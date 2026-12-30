@@ -316,11 +316,12 @@ depmesh --config /path/to/project/depmesh.toml relations
 
 Depmesh uses configuration version 3. To upgrade an existing file, run `depmesh skill migrations`.
 
-The configuration supports three tables.
+The configuration supports four top-level tables.
 
 - `filesets` names groups of project files, defines member properties and supplies files for rules and policies.
 - `relations` defines relations and the rules that connect files. The arrow in `source => target` points in the direction named by the table key.
-- `policies` defines how to process the links of a relation. A policy declares task statuses and processors. Exactly one processor accepts `pending`. A status with no processor ends processing for that task.
+- `statuses` gives each task status one description shared by all policies that use it.
+- `policies` defines how to process the links of a relation. Each policy lists its allowed status names in processing order and declares its processors. Exactly one processor accepts `pending`. A status with no processor ends processing for that task.
 
 A policy can name a fileset in `files` to limit processing by default. Its `match` setting says which endpoint of each link must match.
 For example, `match = "target"` selects tasks whose target belongs to that fileset. The default, `either`, accepts a match at either end.

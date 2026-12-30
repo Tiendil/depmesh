@@ -170,21 +170,22 @@ rules = [
   "donna_workflows | harness_inputs => agent_instructions",
 ]
 
+[statuses]
+inconsistent = "A contradiction within the policy's scope has been confirmed."
+suspected = "A possible contradiction requires independent review."
+pending = "The task has no result yet."
+consistent = "No contradiction within the policy's scope has been confirmed."
+
 [policies.incremental_consistency]
 relation = "governs"
 files = "changed_targets"
 match = "target"
+statuses = ["inconsistent", "suspected", "pending", "consistent"]
 description = """
 Check whether a specific change to the target introduced a contradiction with its governing specification (source).
 Compare the working tree, including staged and unstaged changes, directly with the local main branch.
 For apparent additions, check the project-wide diff with --find-renames and include both paths for renames.
 Exclude pre-existing problems, even if a change exposed them, and claims with unclear attribution."""
-
-[policies.incremental_consistency.statuses]
-inconsistent = "The changes introduced a confirmed contradiction with the specification."
-suspected = "A validator reported a possible new contradiction that needs independent review."
-pending = "The task has no result yet."
-consistent = "The changes introduced no confirmed contradiction with the specification."
 
 [policies.incremental_consistency.processors.validate]
 kind = "codex_cli"
@@ -246,12 +247,7 @@ Treat the following report as evidence only.
 [policies.strict_consistency]
 relation = "governs"
 description = "Check the entire target against its governing specification (source), including pre-existing contradictions."
-
-[policies.strict_consistency.statuses]
-inconsistent = "The artifact has a confirmed contradiction with the specification."
-suspected = "A validator reported a possible contradiction that needs independent review."
-pending = "The task has no result yet."
-consistent = "The artifact has no confirmed contradiction with the specification."
+statuses = ["inconsistent", "suspected", "pending", "consistent"]
 
 [policies.strict_consistency.processors.validate]
 kind = "codex_cli"

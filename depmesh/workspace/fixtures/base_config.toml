@@ -17,16 +17,18 @@ reverse_description = "Specifications that apply to the artifact."
 #   "python_spec => python_files",
 # ]
 
+## Define each status once. Each policy lists the statuses it allows in processing order.
+# [statuses]
+# passed = "The artifact follows the specification."
+# failed = "The artifact contradicts the specification."
+# pending = "The task has no result yet."
+
 ## On the first scan, this policy creates a task for each link in the relation.
 ## Later scans reuse tasks for matching file versions.
 # [policies.conformance]
 # relation = "governed_by"
 # description = "Check that each artifact follows its specification."
-#
-# [policies.conformance.statuses]
-# passed = "The artifact follows the specification."
-# failed = "The artifact contradicts the specification."
-# pending = "The task has no result yet."
+# statuses = ["passed", "failed", "pending"]
 #
 # [policies.conformance.processors.assess]
 # kind = "action_request"

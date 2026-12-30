@@ -953,7 +953,7 @@ The following modules are its direct children.
   These operations MUST remain independent of policies and their endpoint matching modes.
   These operations MUST share the invocation's fileset cache.
 - `depmesh.policies` owns policy definitions, including the default fileset and endpoint matching mode.
-  Each policy definition owns its [status definitions](../behavior/config.md#status-definitions) and named processors.
+  Each policy definition owns its [ordered list of allowed statuses](../behavior/config.md#policy-statuses) and named processors.
   It owns the shared processor configuration model and [processor kind resolution](../behavior/config.md#processor-definitions).
   It MUST resolve each configured module and use its model to validate the settings without invoking the processor.
   It MUST validate [processor transitions](../behavior/config.md#processor-transitions) and action request templates using only the definition.
@@ -964,7 +964,8 @@ The following modules are its direct children.
   It defines the positive duration type that the configuration schema MUST use for [obsolete pending retention](../behavior/config.md#obsolete-pending-retention) and [processor timeouts](../behavior/config.md#processor-definitions).
   The CLI MUST use the same type for [`--older-than`](../behavior/cli.md#task-filters) and [`--launch-window`](../behavior/cli.md#process-tasks).
   It defines the [query fields](../behavior/cli.md#query-fields) and their values for both ordering and projection.
-  It validates each policy's references to relations, other policies, and filesets.
+  It validates each policy's references to [project-wide status definitions](../behavior/config.md#status-definitions).
+  It also validates references to relations, other policies and filesets.
   It applies the endpoint matching mode to the canonical source and target paths.
   Pair matching MUST depend only on the resolved file selection and the two supplied paths.
 - `depmesh.expressions` owns the syntax of selection and rule expressions and parses them into typed selections from `depmesh.filesets`.
@@ -1190,7 +1191,8 @@ The workspace MUST use shared strict version validation.
 It MUST compile the validated configuration loaded from the active project.
 Compiled workspaces MUST contain relations with their compiled rules, independent of the input file shape and without copies of the active project path or root.
 Compiled workspaces MUST retain each policy definition by name, including the relation ID as declared.
-They MUST preserve the order of the status table and each named processor.
+They MUST supply the [project-wide status descriptions](../behavior/config.md#status-definitions).
+They MUST preserve the order of each policy's status list and named processors.
 Each configuration-dependent command MUST bind one compiled workspace through a shared context value.
 The workspace binding MUST remain active through command execution and output finalization.
 Runtime access to the compiled workspace and its catalog definitions MUST go through the active binding.

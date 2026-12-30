@@ -92,8 +92,8 @@ def _prompt(processor: Config, batch: Sequence[TaskDetails]) -> str:
         "policy_description": policy.description,
         "relation": relation.id,
         "relation_description": relation.description,
-        "current_statuses": {task.status: policy.statuses[task.status] for task in batch},
-        "output_statuses": {status: policy.statuses[status] for status in processor.output},
+        "current_statuses": {task.status: project.statuses[task.status] for task in batch},
+        "output_statuses": {status: project.statuses[status] for status in processor.output},
         "tasks": [task.model_dump(mode="json") for task in batch],
     }
     return f"""Project assessment instructions

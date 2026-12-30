@@ -381,34 +381,21 @@ class TestPolicyDescription:
 
 class TestTaskStatus:
     def test_model_validate__preserves_case_and_whitespace(self) -> None:
-        statuses = {"pending": "No result.", "Pending": " Pending ", " pending ": " \n ", " ": "Blank."}
+        statuses = ["pending", "Pending", " pending ", " "]
         processor = {**ACTION_REQUEST, "input": ["pending", " pending "], "output": ["Pending", " "]}
         policy = PolicyDefinition.model_validate({**POLICY, "statuses": statuses, "processors": {"review": processor}})
 
-        assert list(policy.statuses.items()) == list(statuses.items())
+        assert policy.statuses == tuple(statuses)
         assert policy.processor_for(TaskStatus("Pending")) is None
         assert policy.processor_for(TaskStatus("pending")) == policy.processors[ProcessorName("review")]
 
     @pytest.mark.parametrize("status", ["", 42, b"passed"])
     def test_model_validate__requires_nonempty_strings(self, status: object) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
-            PolicyDefinition.model_validate({**POLICY, "statuses": {"pending": "No result.", status: "Done."}})
+            PolicyDefinition.model_validate({**POLICY, "statuses": ["pending", status]})
 
         (error,) = caught.value.errors()
-        assert error["loc"][0] == "statuses"
-        assert error["loc"][-1] == "[key]"
-
-
-class TestStatusDescription:
-    @pytest.mark.parametrize("description", ["", 42, b"raw"])
-    def test_model_validate__requires_nonempty_strings(self, description: object) -> None:
-        with pytest.raises(pydantic.ValidationError) as caught:
-            PolicyDefinition.model_validate(
-                {**POLICY, "statuses": {"pending": description, "passed": "OK", "failed": "Error"}}
-            )
-
-        (error,) = caught.value.errors()
-        assert error["loc"] == ("statuses", "pending")
+        assert error["loc"] == ("statuses", 1)
 
 
 class TestValidateArray:
@@ -650,23 +637,25 @@ class TestPolicyDefinition:
         policy = PolicyDefinition.model_validate(
             {
                 **POLICY,
-                "statuses": dict.fromkeys(statuses, "Description"),
+                "statuses": list(statuses),
                 "processors": {
                     "review": {**ACTION_REQUEST, "output": [status for status in statuses if status != "pending"]}
                 },
             }
         )
 
-        assert tuple(policy.statuses) == statuses
+        assert policy.statuses == statuses
 
     @pytest.mark.parametrize(
         "statuses",
         [
-            ["pending", "passed", "failed"],
-            {},
-            {"pending": "Awaiting decision."},
-            {"passed": "OK", "failed": "Error"},
-            {"Pending": "Awaiting decision.", "passed": "OK", "failed": "Error"},
+            "pending",
+            {"pending": "Awaiting decision.", "passed": "OK", "failed": "Error"},
+            [],
+            ["pending"],
+            ["passed", "failed"],
+            ["pending", "passed", "failed", "passed"],
+            ["pending", "passed", "failed", "pending"],
         ],
     )
     def test_validate_statuses__rejects_invalid_declarations(self, statuses: object) -> None:
@@ -674,6 +663,14 @@ class TestPolicyDefinition:
             PolicyDefinition.model_validate({**POLICY, "statuses": statuses})
 
         assert caught.value.errors()[0]["loc"] == ("statuses",)
+
+    def test_validate_statuses__shows_the_supplied_spelling_when_pending_is_missing(self) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            PolicyDefinition.model_validate({**POLICY, "statuses": ["Pending", "passed", "failed"]})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("statuses",)
+        assert all(fragment in error["msg"] for fragment in ("pending", "Pending", "passed", "failed"))
 
     def test_model_validate__rejects_the_removed_final_statuses_field(self) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
@@ -712,12 +709,23 @@ class TestPolicyDefinition:
         (error,) = caught.value.errors()
         assert all(fragment in error["msg"] for fragment in ("review", status, field))
 
+    @pytest.mark.parametrize("field", ["input", "output"])
+    def test_validate_processor_statuses__shows_both_spellings_of_a_mismatched_status(self, field: str) -> None:
+        statuses = ["pending", "Suspected", "passed", "failed"]
+        processor = {**COMMAND, field: ["pending", "suspected"]}
+
+        with pytest.raises(pydantic.ValidationError) as caught:
+            PolicyDefinition.model_validate({**POLICY, "statuses": statuses, "processors": {"review": processor}})
+
+        (error,) = caught.value.errors()
+        assert all(fragment in error["msg"] for fragment in ("review", field, "suspected", "Suspected", "[statuses]"))
+
     def test_processor_for__accepts_shared_outputs_and_transitions_to_pending(self) -> None:
         processors = {
             "Review_2": {**COMMAND, "input": [" retry ", "Review"], "output": ["passed", "pending"]},
             "review_2": CODEX_CLI,
         }
-        statuses = dict.fromkeys(["pending", "Review", " retry ", "passed", "failed", "manual"], "Description")
+        statuses = ["pending", "Review", " retry ", "passed", "failed", "manual"]
         policy = PolicyDefinition.model_validate({**POLICY, "statuses": statuses, "processors": processors})
 
         retry = policy.processors[ProcessorName("Review_2")]
@@ -765,7 +773,7 @@ class TestPolicyDefinition:
         ids=["self", "second-input-and-output", "unreachable", "action-request"],
     )
     def test_model_validate__accepts_cycles(self, processors: dict[str, object]) -> None:
-        statuses = dict.fromkeys(["pending", "suspected", "manual", "retry", "passed", "failed"], "Description")
+        statuses = ["pending", "suspected", "manual", "retry", "passed", "failed"]
         policy = PolicyDefinition.model_validate({**POLICY, "statuses": statuses, "processors": processors})
 
         assert list(policy.processors) == list(processors)

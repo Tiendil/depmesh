@@ -35,7 +35,7 @@ from depmesh.policies.entities import (
     ProcessorName,
     TaskStatus,
 )
-from depmesh.policies.tests.make import STATUS_FIELDS, make_policy
+from depmesh.policies.tests.make import STATUS_DEFINITIONS, STATUS_FIELDS, make_policy
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
 
@@ -191,10 +191,31 @@ reverse_id = "links"
         assert validate_declarations(config).is_err(error_type)
 
     def test_rejects_policy_referencing_an_undeclared_relation(self) -> None:
-        config = Config.model_validate({"version": 3, "policies": {"audit": {"relation": "unknown", **STATUS_FIELDS}}})
+        config = Config.model_validate(
+            {
+                "version": 3,
+                "statuses": STATUS_DEFINITIONS,
+                "policies": {"audit": {"relation": "unknown", **STATUS_FIELDS}},
+            }
+        )
 
         assert validate_declarations(config).unwrap_err() == [
             policy_errors.UnknownRelation(scope=("policy `audit`",), relation=RelationId("unknown")),
+        ]
+
+    def test_rejects_an_undeclared_status_even_if_no_processor_uses_it(self) -> None:
+        policy = {"relation": "links", **STATUS_FIELDS, "statuses": ["passed", "failed", "pending", "manual"]}
+        config = Config.model_validate(
+            {
+                "version": 3,
+                "relations": {"links": {"reverse_id": "linked_by"}},
+                "statuses": STATUS_DEFINITIONS,
+                "policies": {"audit": policy},
+            }
+        )
+
+        assert validate_declarations(config).unwrap_err() == [
+            policy_errors.UnknownPolicyStatus(scope=("policy `audit`",), status=TaskStatus("manual")),
         ]
 
     def test_rejects_policy_referencing_an_undeclared_fileset(self) -> None:
@@ -202,6 +223,7 @@ reverse_id = "links"
             {
                 "version": 3,
                 "relations": {"links": {"reverse_id": "linked_by"}},
+                "statuses": STATUS_DEFINITIONS,
                 "policies": {"audit": {"relation": "links", "files": "changes", **STATUS_FIELDS}},
             }
         )
@@ -248,6 +270,7 @@ class TestConstructWorkspace:
 
         assert not compiled_workspace.relations
         assert not compiled_workspace.catalog.definitions
+        assert compiled_workspace.statuses == {}
         assert compiled_workspace.policies == {}
         assert compiled_workspace.obsolete_pending_retention == timedelta(days=1)
         assert compiled_workspace.jobs == 1
@@ -298,9 +321,14 @@ branch_changes2.command = ["./missing"]
 [relations.governs]
 reverse_id = "governed_by"
 
+[statuses]
+pending = "No result yet."
+passed = "Passed."
+failed = "Failed."
+
 [policies.incremental]
 relation = "governs"
-statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+statuses = ["passed", "failed", "pending"]
 processors.review.kind = "action_request"
 processors.review.input = ["pending"]
 processors.review.output = ["passed", "failed"]
@@ -310,7 +338,7 @@ match = "target"
 
 [policies.strict]
 relation = "governed_by"
-statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+statuses = ["passed", "failed", "pending"]
 processors.review.kind = "action_request"
 processors.review.input = ["pending"]
 processors.review.output = ["passed", "failed"]
@@ -338,9 +366,14 @@ command = ["./missing"]
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 3
+[statuses]
+pending = "No result yet."
+passed = "Passed."
+failed = "Failed."
+
 [policies.Review_docs2]
 relation = "Docs_links"
-statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+statuses = ["passed", "failed", "pending"]
 processors.review.kind = "action_request"
 processors.review.input = ["pending"]
 processors.review.output = ["passed", "failed"]
@@ -349,7 +382,7 @@ description = "Check changed lines."
 
 [policies.strict]
 relation = "Docs_links"
-statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+statuses = ["passed", "failed", "pending"]
 processors.review.kind = "action_request"
 processors.review.input = ["pending"]
 processors.review.output = ["passed", "failed"]
@@ -357,7 +390,7 @@ processors.review.text = "Check {source} against {target}."
 
 [policies.review_docs2]
 relation = "docs_links"
-statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+statuses = ["passed", "failed", "pending"]
 processors.review.kind = "action_request"
 processors.review.input = ["pending"]
 processors.review.output = ["passed", "failed"]
@@ -380,7 +413,9 @@ reverse_id = "Docs_links"
             PolicyName("review_docs2"): make_policy(relation=RelationId("docs_links")),
         }
 
-    def test_preserves_statuses_per_policy_on_the_same_relation(self, tmp_path: Path) -> None:
+    def test_shares_status_definitions_declared_after_independently_ordered_policy_subsets(
+        self, tmp_path: Path
+    ) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 3
@@ -389,7 +424,7 @@ reverse_id = "governed_by"
 
 [policies.incremental]
 relation = "governed_by"
-statuses = { inconsistent = "Conflict.", pending = "No result.", consistent = "No conflict." }
+statuses = ["inconsistent", "pending", "consistent"]
 processors.review.kind = "action_request"
 processors.review.input = ["pending"]
 processors.review.output = ["inconsistent", "consistent"]
@@ -397,21 +432,35 @@ processors.review.text = "Check {source} against {target}."
 
 [policies.strict]
 relation = "governed_by"
-statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+statuses = ["consistent", "inconsistent", "pending", "waived"]
 processors.review.kind = "action_request"
 processors.review.input = ["pending"]
-processors.review.output = ["passed", "failed"]
+processors.review.output = ["inconsistent", "consistent"]
 processors.review.text = "Check {source} against {target}."
+
+[statuses]
+pending = "No result."
+waived = "Manually waived."
+consistent = "No conflict."
+inconsistent = " Conflict. "
+unused = "Not selected."
 """,
             encoding="utf-8",
         )
 
         config = load_config(config_path, Config).unwrap()
         validate_declarations(config).unwrap()
-        policies = construct_workspace(config).policies
+        compiled = construct_workspace(config)
 
-        assert tuple(policies[PolicyName("incremental")].statuses) == ("inconsistent", "pending", "consistent")
-        assert tuple(policies[PolicyName("strict")].statuses) == ("passed", "failed", "pending")
+        assert compiled.statuses == {
+            "pending": "No result.",
+            "waived": "Manually waived.",
+            "consistent": "No conflict.",
+            "inconsistent": " Conflict. ",
+            "unused": "Not selected.",
+        }
+        assert compiled.policies[PolicyName("incremental")].statuses == ("inconsistent", "pending", "consistent")
+        assert compiled.policies[PolicyName("strict")].statuses == ("consistent", "inconsistent", "pending", "waived")
 
     def test_compiles_processors_without_executable_lookup_or_execution(self, tmp_path: Path) -> None:
         path = tmp_path / "depmesh.toml"
@@ -420,14 +469,15 @@ processors.review.text = "Check {source} against {target}."
 [relations.governs]
 reverse_id = "governed_by"
 
-[policies.review]
-relation = "governs"
-
-[policies.review.statuses]
+[statuses]
 inconsistent = "Confirmed conflict."
 suspected = "Needs review."
 pending = "No result yet."
 consistent = "No conflict."
+
+[policies.review]
+relation = "governs"
+statuses = ["inconsistent", "suspected", "pending", "consistent"]
 
 [policies.review.processors.validate]
 kind = "command"
@@ -557,9 +607,14 @@ reverse_id = "governed_by"
 [relations.tests]
 reverse_id = "tested_by"
 
+[statuses]
+pending = "No result yet."
+passed = "Passed."
+failed = "Failed."
+
 [policies.coverage]
 relation = "tested_by"
-statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+statuses = ["passed", "failed", "pending"]
 processors.review.kind = "action_request"
 processors.review.input = ["pending"]
 processors.review.output = ["passed", "failed"]
@@ -568,7 +623,7 @@ prerequisites = ["Review_docs2", "review_docs2"]
 
 [policies.review_docs2]
 relation = "governs"
-statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+statuses = ["passed", "failed", "pending"]
 processors.review.kind = "action_request"
 processors.review.input = ["pending"]
 processors.review.output = ["passed", "failed"]
@@ -576,7 +631,7 @@ processors.review.text = "Check {source} against {target}."
 
 [policies.Review_docs2]
 relation = "governed_by"
-statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
+statuses = ["passed", "failed", "pending"]
 processors.review.kind = "action_request"
 processors.review.input = ["pending"]
 processors.review.output = ["passed", "failed"]

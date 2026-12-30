@@ -31,6 +31,7 @@ _JobCount = NewType("_JobCount", int)
 PolicyDescription = Annotated[_PolicyDescription, pydantic.StringConstraints(strict=True, min_length=1)]
 TaskStatus = Annotated[_TaskStatus, pydantic.StringConstraints(strict=True, min_length=1)]
 StatusDescription = Annotated[_StatusDescription, pydantic.StringConstraints(strict=True, min_length=1)]
+StatusDefinitions = Mapping[TaskStatus, StatusDescription]
 BatchSize = Annotated[_BatchSize, pydantic.Field(strict=True, gt=0)]
 JobCount = Annotated[_JobCount, pydantic.Field(strict=True, gt=0)]
 
@@ -401,7 +402,7 @@ class PolicyDefinition(BaseEntity):
 
     relation: RelationId
     description: PolicyDescription | None = None
-    statuses: Mapping[TaskStatus, StatusDescription]
+    statuses: StatusList
     processors: Mapping[ProcessorName, ProcessorDefinition]
     prerequisites: Annotated[
         tuple[PolicyName, ...], pydantic.BeforeValidator(_validate_array), pydantic.AfterValidator(_validate_unique)
@@ -411,26 +412,29 @@ class PolicyDefinition(BaseEntity):
 
     @pydantic.field_validator("statuses")
     @classmethod
-    def validate_statuses(
-        cls, statuses: Mapping[TaskStatus, StatusDescription]
-    ) -> Mapping[TaskStatus, StatusDescription]:
+    def validate_statuses(cls, statuses: StatusList) -> StatusList:
         if PENDING not in statuses or len(statuses) < 2:
-            raise ValueError(f"policy statuses must include {PENDING!r} and at least one result status")
+            raise ValueError(
+                f"policy statuses must include {PENDING!r} and at least one result status. "
+                f"Received {list(statuses)!r}."
+            )
         return statuses
 
     @pydantic.model_validator(mode="after")
     def validate_processor_statuses(self) -> Self:
         owners: dict[TaskStatus, ProcessorName] = {}
         for name, processor in self.processors.items():
+            for field, statuses in (("input", processor.input), ("output", processor.output)):
+                for status in statuses:
+                    if status not in self.statuses:
+                        raise ValueError(
+                            f"processor {name!r} uses {field} status {status!r} outside the policy's statuses "
+                            f"{list(self.statuses)!r}. Check the names against the top-level [statuses] table."
+                        )
             for status in processor.input:
-                if status not in self.statuses:
-                    raise ValueError(f"processor {name!r} has unknown input status {status!r}")
                 if status in owners:
                     raise ValueError(f"processors {owners[status]!r} and {name!r} both accept status {status!r}")
                 owners[status] = name
-            for status in processor.output:
-                if status not in self.statuses:
-                    raise ValueError(f"processor {name!r} has unknown output status {status!r}")
         if PENDING not in owners:
             raise ValueError(f"a processor must accept status {PENDING!r}")
         return self

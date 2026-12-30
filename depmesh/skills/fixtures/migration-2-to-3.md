@@ -51,7 +51,7 @@ rules = ['readme => docs.guides[doc_kind="guide"]']
 
 ## Add Policies Separately
 
-Version 2 had no policy definitions. You can finish the migration without adding policies. To add a policy in version 3, run `depmesh -p llm skill configuration` for examples. Give each policy an ordered `statuses` table with a description for every status, including `pending`. Include at least one result status. Define exactly one processor for `pending`. Use an `action_request` processor if the caller should assess each pair.
+Version 2 had no policy definitions. You can finish the migration without adding policies. To add a policy in version 3, run `depmesh -p llm skill configuration` for examples. Describe each status once in the top-level `[statuses]` table. In each policy's `statuses` array, list the allowed names in processing order, including `pending` and at least one result status. Define exactly one processor for `pending`. Use an `action_request` processor if the caller should assess each pair.
 
 ## Verify the Result
 

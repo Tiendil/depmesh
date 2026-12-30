@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from depmesh.policies.entities import PolicyDefinition, PolicyName
+from depmesh.policies.entities import PolicyDefinition, PolicyName, StatusDescription, TaskStatus
 from depmesh.workspace import workspace
 
 
@@ -17,16 +17,16 @@ def processors(**definitions: object) -> Iterator[None]:
         policies[name] = PolicyDefinition.model_validate(
             {
                 "relation": policies[name].relation,
-                "statuses": {
-                    "pending": "No result.",
-                    "review": "Needs review.",
-                    "manual": "Needs a decision.",
-                    "passed": "OK.",
-                },
+                "statuses": ["pending", "review", "manual", "passed"],
                 "processors": definitions,
             }
         )
-    with workspace.scope(active.replace(policies=policies)):
+    statuses = {
+        **active.statuses,
+        TaskStatus("review"): StatusDescription("Needs review."),
+        TaskStatus("manual"): StatusDescription("Needs a decision."),
+    }
+    with workspace.scope(active.replace(policies=policies, statuses=statuses)):
         yield
 
 

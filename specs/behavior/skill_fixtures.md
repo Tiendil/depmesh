@@ -87,7 +87,8 @@ It MUST explain the following.
 - Named policy definitions and their choice of relation direction.
 - How to set the default number of concurrent batches with the [top-level `jobs` setting](./config.md#toml-structure).
 - The project-wide [retention period](./config.md#obsolete-pending-retention), its default, duration syntax and effect on late results.
-- How to describe statuses in declaration order, identify statuses with no accepting processor and distinguish `pending` from results that need further processing.
+- How to [describe statuses once per project](./config.md#status-definitions) and [choose and order them for each policy](./config.md#policy-statuses).
+- How to identify statuses with no accepting processor and distinguish `pending` from results that need further processing.
 - How to declare [processors](./config.md#processor-definitions) of each built-in kind, specify batching for automatic processors and configure action request templates and allowed transitions.
 - How to select a [Python processor module](./processing.md#python-processor-modules) by name, make it importable and supply its settings and batch operation.
   Explain when Python initialization runs and why the module must be trusted.

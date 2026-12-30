@@ -9,7 +9,8 @@
 - Allowed uppercase ASCII letters in relation IDs and property names and required each name to start with an ASCII letter or underscore.
 - Required fileset names to start with an ASCII letter or underscore and limited later characters to ASCII letters, digits, underscores, dots and hyphens.
 - Added optional named policies for processing links in either direction of a relation. Validated policies during configuration loading.
-- Required each policy to describe its task statuses and assign one processor to `pending`. Processing ended for a task when no processor accepted its declared status.
+- Added a top-level `[statuses]` table so policies shared status descriptions in Codex prompts. Each policy listed its allowed statuses in processing order.
+- Required one processor per policy to accept `pending`. Processing ended for a task when no processor accepted its allowed status.
 - Added named `constant`, `command`, `codex_cli` and `action_request` processors. Allowed transition cycles, including retries.
 - Added `tasks process` to advance selected tasks without a work limit by default and resume from saved batches. Added `--scan` to refresh tasks for all links before processing selected tasks.
 - Reported work counts, frontier size and a summary of all selected current tasks. Paused on the first action request after saving active batches.

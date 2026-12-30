@@ -29,6 +29,7 @@ The configuration MUST accept these top-level fields.
 - `obsolete_pending_retention` — the optional [retention period](#obsolete-pending-retention) for obsolete pending tasks, defaulting to `"1d"`.
 - `filesets` — a table of named fileset definitions, defaulting to an empty table.
 - `relations` — a table of relation declarations keyed by canonical ID, defaulting to an empty table.
+- `statuses` — a table of project-wide [status definitions](#status-definitions), defaulting to an empty table.
 - `policies` — a table of [policy definitions](#policy-definitions) keyed by name, defaulting to an empty table.
 
 Validation MUST reject unknown schema fields.
@@ -50,14 +51,15 @@ rules = [
   "python_spec => python_files",
 ]
 
+[statuses]
+pending = "The task has no result yet."
+approved = "The file follows the specification."
+needs_changes = "The file contradicts the specification."
+
 [policies.conformance]
 relation = "governed_by"
 description = "Check that each Python file follows its specification."
-
-[policies.conformance.statuses]
-needs_changes = "The file contradicts the specification."
-pending = "The task has no result yet."
-approved = "The file follows the specification."
+statuses = ["needs_changes", "pending", "approved"]
 
 [policies.conformance.processors.assess]
 kind = "action_request"
@@ -173,6 +175,14 @@ If a line contains invalid UTF-8 or an invalid path, Depmesh MUST reject the ent
 The diagnostic MUST identify the first invalid line, counting from one, and distinguish invalid encoding from an invalid path.
 For an invalid path, the diagnostic MUST include its original spelling.
 
+## Status definitions
+
+The top-level `statuses` table MUST map nonempty status names to nonempty text descriptions.
+Depmesh MUST preserve the exact text of names and descriptions, including case and surrounding whitespace.
+Every policy that uses a status MUST use the same description from this table.
+The table MAY contain statuses that no policy uses.
+Only `pending` denotes the absence of a [task result](./tasks.md#visibility-and-currency).
+
 ## Policy definitions
 
 Each entry in `policies` MUST name one policy definition.
@@ -199,20 +209,21 @@ For each unknown relation reference, the diagnostic MUST identify the policy nam
 For each unknown prerequisite or self-reference, the diagnostic MUST identify the declaring policy and the offending name.
 Declaring a policy MUST leave relation rules and dependency query results unchanged.
 
-### Status definitions
+### Policy statuses
 
-Every policy MUST declare a `statuses` table mapping nonempty status names to nonempty text descriptions.
-Depmesh MUST preserve declaration order and the exact text of names and descriptions, including case and surrounding whitespace.
-Status references MUST match names exactly.
-Each table MUST include `pending` in any position and at least one other status.
-Only `pending` denotes the absence of a [task result](./tasks.md#visibility-and-currency).
+Every policy MUST declare a `statuses` array of distinct names from the [top-level table](#status-definitions).
+The array MUST include `pending` in any position and at least one result status.
+Status references MUST match names exactly, even when the table appears later in the configuration.
+For each unknown status, the diagnostic MUST identify the policy and the supplied name.
+The array determines which statuses the policy allows and their order for [task processing](./tasks.md#processing-order) and [summaries](./cli.md#summarize-tasks).
+The order of the top-level table MUST have no effect on either.
 
 ### Processor definitions
 
 Each policy MUST declare a `processors` table keyed by names local to that policy.
 Processor names MUST follow the case-sensitive [identifier syntax](#identifier-syntax).
 Each processor MUST declare a case-sensitive `kind`.
-It MUST declare `input` and `output` as nonempty arrays of distinct status names from the policy's `statuses` table.
+It MUST declare `input` and `output` as nonempty arrays of distinct names from the [policy's statuses](#policy-statuses).
 
 The reserved kind `action_request` asks the caller to choose an output for one task.
 It MUST accept only the shared fields and a required `text` template containing at least one non-whitespace character.
@@ -273,7 +284,7 @@ Depmesh MUST validate declarations without looking up executables, calling a bat
 
 Within a policy, a status MUST occur in the input of at most one processor.
 Exactly one processor MUST accept `pending`.
-A declared status with no accepting processor ends processing for that task.
+A status allowed by the policy with no accepting processor ends processing for that task.
 Different processors MAY declare the same output status.
 A status MAY have no processor that produces it.
 Diagnostics MUST identify the policy and the offending declaration, including both processors and the status in an input conflict.
@@ -607,7 +618,8 @@ Configuration loading MUST enforce the declaration constraints in the following 
 - [Identifier syntax](#identifier-syntax).
 - [Relations](#relations), including distinct IDs in both directions.
 - [Fileset sources](#fileset-sources), including command arrays and Git settings.
-- [Policy definitions](#policy-definitions), including [status definitions](#status-definitions), [processor definitions](#processor-definitions) and [processor transitions](#processor-transitions).
+- [Status definitions](#status-definitions).
+- [Policy definitions](#policy-definitions), including [policy statuses](#policy-statuses), [processor definitions](#processor-definitions) and [processor transitions](#processor-transitions).
 - [Policy file selection](#policy-file-selection) and policy references to relations, prerequisite policies and filesets.
 - [Filesets](#filesets), including declared names and acyclic references.
 - [Selection and rule expressions](./expressions.md), including context restrictions and binding availability.

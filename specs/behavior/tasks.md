@@ -225,8 +225,8 @@ It MUST leave the tasks, reports and queue order unchanged.
 The default processing order depends on the tasks remaining after selection and any frontier restriction.
 When all remaining tasks are pending, the default MUST be [queue order](#matching-and-reuse) for current tasks and last update time, oldest first, for obsolete tasks.
 Depmesh MUST break ties by ascending task ID.
-This order MUST apply across policies regardless of the position of `pending` in each policy's status table.
-Otherwise, the default MUST order tasks by the declaration position of their status in their own policy's [status table](./config.md#status-definitions), earliest first.
+This order MUST apply across policies regardless of the position of `pending` in each policy's status list.
+Otherwise, the default MUST order tasks by the position of their status in their own [policy's status list](./config.md#policy-statuses), earliest first.
 All tasks with removed statuses MUST form a final group after every configured position.
 Within each position and within the final group, Depmesh MUST order tasks by time, earliest first, breaking ties by ascending task ID.
 It MUST use the most recent queue entry time for current pending tasks and the last update time for all other tasks.
@@ -271,7 +271,7 @@ An [automatic update](./processing.md#execution-and-resumption) MUST apply each 
 Decisions in one batch MAY assign different statuses and reports.
 Each batch is a separate update.
 
-For every update, each requested status MUST belong to the [configured statuses](./config.md#status-definitions) of the task's policy.
+For every update, each requested status MUST belong to the [status list](./config.md#policy-statuses) of the task's policy.
 A disallowed status MUST fail the entire update.
 When assigning a result, a supplied report MUST replace that task's report, including when the supplied text is empty.
 Omitting the report MUST preserve each task's own report, even when the status changes.

@@ -125,6 +125,7 @@ def workspace_scope(catalog: FilesetCatalog | None = None) -> Iterator[FilesetCa
     compiled_workspace = Workspace(
         catalog=make_catalog() if catalog is None else catalog,
         relations=(),
+        statuses={},
         policies={},
         jobs=JobCount(1),
         obsolete_pending_retention=timedelta(days=1),

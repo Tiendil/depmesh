@@ -1,10 +1,24 @@
 from llm_tool_cli.paths import ProjectConfigPath
 
 from depmesh.domain.entities import RelationId
-from depmesh.policies.entities import JobCount, PolicyDefinition, ProcessingLimits, ProcessingOptions, TaskSelection
+from depmesh.policies.entities import (
+    PENDING,
+    JobCount,
+    PolicyDefinition,
+    ProcessingLimits,
+    ProcessingOptions,
+    StatusDescription,
+    TaskSelection,
+    TaskStatus,
+)
 
+STATUS_DEFINITIONS = {
+    PENDING: StatusDescription("No result yet."),
+    TaskStatus("passed"): StatusDescription("Passed."),
+    TaskStatus("failed"): StatusDescription("Failed."),
+}
 STATUS_FIELDS = {
-    "statuses": {"passed": "Passed.", "failed": "Failed.", "pending": "No result yet."},
+    "statuses": ["passed", "failed", "pending"],
     "processors": {
         "review": {
             "kind": "action_request",

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import pytest
 from llm_tool_cli.core.entities import ExitCode
 
 from depmesh.domain.entities import FilesetName, RelationId
 from depmesh.policies import errors
-from depmesh.policies.entities import PolicyName
+from depmesh.policies.entities import PolicyName, TaskStatus
 
 
 class TestUnknownRelation:
@@ -19,6 +20,22 @@ class TestUnknownRelation:
             "relation": "tests",
             "scope": ["policy `coverage`"],
         }
+
+
+class TestUnknownPolicyStatus:
+    @pytest.mark.parametrize(("status", "metadata"), [(" Done ", " Done "), ("first\nsecond", '"first\\nsecond"')])
+    def test_as_record__identifies_the_policy_and_undeclared_status(self, status: str, metadata: str) -> None:
+        error = errors.UnknownPolicyStatus(scope=("policy `audit`",), status=TaskStatus(status))
+
+        assert error.cli_exit_code == ExitCode.configuration_error
+        record = error.as_record()
+        assert record["code"] == "unknown_policy_status"
+        assert record["scope"] == ["policy `audit`"]
+        assert record["status"] == metadata
+        assert error.status == status
+        assert repr(status) in error.format_message()
+        assert error.format_message().isprintable()
+        assert error.ways_to_fix
 
 
 class TestUnknownPrerequisite:

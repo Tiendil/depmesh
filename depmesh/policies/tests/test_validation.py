@@ -2,14 +2,14 @@ from __future__ import annotations
 
 from depmesh.domain.entities import FilesetName, RelationId
 from depmesh.policies import errors
-from depmesh.policies.entities import PolicyName
-from depmesh.policies.tests.make import make_policy
+from depmesh.policies.entities import PENDING, PolicyName, TaskStatus
+from depmesh.policies.tests.make import STATUS_DEFINITIONS, make_policy
 from depmesh.policies.validation import validate_policies
 
 
 class TestValidatePolicies:
     def test_accepts_empty_declarations(self) -> None:
-        assert validate_policies({}, set(), set()).unwrap() is None
+        assert validate_policies({}, set(), set(), set()).unwrap() is None
 
     def test_accepts_multiple_policies_for_one_direction(self) -> None:
         relation = RelationId("governed_by")
@@ -18,7 +18,7 @@ class TestValidatePolicies:
             PolicyName("strict"): make_policy(relation=relation),
         }
 
-        assert validate_policies(policies, {relation}, set()).unwrap() is None
+        assert validate_policies(policies, {relation}, set(), STATUS_DEFINITIONS.keys()).unwrap() is None
 
     def test_reports_only_unknown_relations_in_policy_declaration_order(self) -> None:
         policies = {
@@ -27,9 +27,19 @@ class TestValidatePolicies:
             PolicyName("a"): make_policy(relation=RelationId("absent")),
         }
 
-        assert validate_policies(policies, {RelationId("governs")}, set()).unwrap_err() == [
+        assert validate_policies(policies, {RelationId("governs")}, set(), STATUS_DEFINITIONS.keys()).unwrap_err() == [
             errors.UnknownRelation(scope=("policy `z`",), relation=RelationId("missing")),
             errors.UnknownRelation(scope=("policy `a`",), relation=RelationId("absent")),
+        ]
+
+    def test_reports_undeclared_statuses_in_policy_order_with_exact_names(self) -> None:
+        relation = RelationId("governs")
+        policies = {PolicyName("audit"): make_policy(relation=relation)}
+        statuses = {PENDING, TaskStatus("Passed"), TaskStatus("failed ")}
+
+        assert validate_policies(policies, {relation}, set(), statuses).unwrap_err() == [
+            errors.UnknownPolicyStatus(scope=("policy `audit`",), status=TaskStatus("passed")),
+            errors.UnknownPolicyStatus(scope=("policy `audit`",), status=TaskStatus("failed")),
         ]
 
     def test_accepts_a_declared_fileset(self) -> None:
@@ -37,7 +47,8 @@ class TestValidatePolicies:
         fileset = FilesetName("changes")
         policy = make_policy(relation=relation).replace(files=fileset)
 
-        assert validate_policies({PolicyName("audit"): policy}, {relation}, {fileset}).unwrap() is None
+        policies = {PolicyName("audit"): policy}
+        assert validate_policies(policies, {relation}, {fileset}, STATUS_DEFINITIONS.keys()).unwrap() is None
 
     def test_accepts_prerequisite_cycles_between_distinct_policies(self) -> None:
         relation = RelationId("governs")
@@ -47,14 +58,14 @@ class TestValidatePolicies:
             second: make_policy(relation=relation).replace(prerequisites=(first,)),
         }
 
-        assert validate_policies(policies, {relation}, set()).unwrap() is None
+        assert validate_policies(policies, {relation}, set(), STATUS_DEFINITIONS.keys()).unwrap() is None
 
     def test_rejects_self_reference(self) -> None:
         relation = RelationId("governs")
         name = PolicyName("review")
         policies = {name: make_policy(relation=relation).replace(prerequisites=(name,))}
 
-        assert validate_policies(policies, {relation}, set()).unwrap_err() == [
+        assert validate_policies(policies, {relation}, set(), STATUS_DEFINITIONS.keys()).unwrap_err() == [
             errors.SelfPrerequisite(scope=("policy `review`",)),
         ]
 
@@ -70,7 +81,7 @@ class TestValidatePolicies:
             review: make_policy(relation=relation).replace(files=fileset),
         }
 
-        result = validate_policies(policies, {relation}, {FilesetName("changes")})
+        result = validate_policies(policies, {relation}, {FilesetName("changes")}, STATUS_DEFINITIONS.keys())
 
         assert result.unwrap_err() == [
             errors.UnknownRelation(scope=("policy `coverage`",), relation=RelationId("missing")),

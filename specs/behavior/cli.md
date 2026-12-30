@@ -297,7 +297,7 @@ On success, the command MUST emit one `task_scan` cell with the following [scan 
 Only statuses with positive counts MUST appear.
 When no policies participate, the command MUST succeed with no per-policy entries, no statuses and all totals equal to zero.
 Human and LLM output MUST show a Markdown cell with the policy names, task counts and counts by status followed by the totals.
-Within each policy, text output MUST list statuses in [status table](./config.md#status-definitions) declaration order followed by any removed statuses in lexicographic order.
+Within each policy, text output MUST follow the order of the [policy's status list](./config.md#policy-statuses) followed by any removed statuses in lexicographic order.
 Totals MUST use the order in which the statuses first appear across those rows.
 Automation MUST emit one record with `type = task_scan`, null `content`, and the generated `id`.
 Its `policies` array MUST contain one object with `policy`, `tasks` and `statuses` per participating policy.
@@ -627,7 +627,8 @@ The generated TOML MUST contain the following.
 
 - The [required configuration version](./config.md#toml-structure).
 - A single relation declaration with canonical ID `governs` and reverse ID `governed_by`.
-- Commented examples of filesets, rules, and a [policy definition](./config.md#policy-definitions) with explicit statuses and an action request processor.
+- Commented examples of filesets, rules and [status definitions](./config.md#status-definitions).
+- A commented [policy definition](./config.md#policy-definitions) with an ordered list of statuses and an action request processor.
 
 Success MUST emit the shared creation acknowledgement with the created configuration path to stdout under the selected protocol.
 The command MUST accept no positional arguments or command-specific options.

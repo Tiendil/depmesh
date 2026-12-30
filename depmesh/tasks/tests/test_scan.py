@@ -19,7 +19,7 @@ from depmesh.domain.entities import FileDigest, RelationId
 from depmesh.filesets import FilesetCache, fileset_cache
 from depmesh.filesets.errors import FileReadFailed
 from depmesh.policies.entities import PolicyName, TaskCutoff, TaskFilters, TaskSelection
-from depmesh.policies.tests.make import STATUS_FIELDS
+from depmesh.policies.tests.make import STATUS_DEFINITIONS, STATUS_FIELDS
 from depmesh.storage.errors import TaskDatabaseError
 from depmesh.storage.tests.helpers import database_path, read_tasks, seed_completed_result, storage_scope
 from depmesh.tasks import resolve_task_selection, scan
@@ -427,6 +427,7 @@ class TestScan:
                 "version": 3,
                 "filesets": {"code": "@/src/a.py", "docs": "@/README.md"},
                 "relations": {"links": {"reverse_id": "linked_by", "rules": ["code => docs"]}},
+                "statuses": STATUS_DEFINITIONS,
                 "policies": {"audit": {"relation": "links", **STATUS_FIELDS}},
             }
         )
@@ -469,6 +470,7 @@ class TestScan:
             {
                 "version": 3,
                 "relations": {"docs": {"reverse_id": "docs_for"}},
+                "statuses": STATUS_DEFINITIONS,
                 "policies": {name: {"relation": "docs", **STATUS_FIELDS}},
             }
         )

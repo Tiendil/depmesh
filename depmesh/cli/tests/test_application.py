@@ -77,8 +77,14 @@ from depmesh.storage import Storage, known_pairs, storage
 from depmesh.tasks.errors import StatusNotAllowed, TaskNotCurrent
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
-STATUS_TABLE = 'statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }'
-POLICY_STATUSES = STATUS_TABLE + """
+STATUS_TABLE = """[statuses]
+pending = "No result yet."
+suspected = "Review needed."
+failed = "Failed."
+passed = "Passed."
+"""
+STATUS_LIST = 'statuses = ["passed", "failed", "pending"]'
+POLICY_STATUSES = STATUS_LIST + """
 processors.assess.kind = "action_request"
 processors.assess.input = ["pending"]
 processors.assess.output = ["passed", "failed"]
@@ -128,7 +134,7 @@ properties = { module = "{module}" }
 [filesets.tests]
 files = "@/tests/test_{*module}.py"
 properties = { module = "{module}" }
-""",
+""" + STATUS_TABLE,
         encoding="utf-8",
     )
 
@@ -1473,7 +1479,7 @@ target = 'glob("~/tests/*.py")'
                 "Invalid RelationId 'tested_by '",
             ),
             (
-                f'version = 3\n[policies.2_audit]\nrelation = "governs"\n{POLICY_STATUSES}\n',
+                f'version = 3\n{STATUS_TABLE}\n[policies.2_audit]\nrelation = "governs"\n{POLICY_STATUSES}\n',
                 "Invalid PolicyName '2_audit'",
             ),
             (
@@ -1485,33 +1491,35 @@ target = 'glob("~/tests/*.py")'
                 "nonempty executable name or path",
             ),
             (
-                f'version = 3\n[policies.audit]\nrelation = "governs"\n{POLICY_STATUSES}\n' 'match = "invalid"\n',
+                f'version = 3\n{STATUS_TABLE}\n[policies.audit]\nrelation = "governs"\n{POLICY_STATUSES}\n'
+                'match = "invalid"\n',
                 "policies.audit.match",
             ),
             (
-                f'version = 3\n[policies.audit]\nrelation = "governs"\n{POLICY_STATUSES}\n'
+                f'version = 3\n{STATUS_TABLE}\n[policies.audit]\nrelation = "governs"\n{POLICY_STATUSES}\n'
                 'modes.default = { match = "either" }\n',
                 "policies.audit.modes",
             ),
             (
-                'version = 3\n[relations.governs]\nreverse_id = "governed_by"\n'
-                '[policies.audit]\nrelation = "governs"\nstatuses = { passed = "OK", failed = "Error" }\n',
+                f'version = 3\n{STATUS_TABLE}\n[relations.governs]\nreverse_id = "governed_by"\n'
+                '[policies.audit]\nrelation = "governs"\nstatuses = ["passed", "failed"]\n'
+                'processors.check = { kind = "constant", input = ["pending"], output = ["passed"] }\n',
                 "policies.audit.statuses",
             ),
             (
-                f'version = 3\n[policies.audit]\nrelation = "governs"\n{POLICY_STATUSES}\n'
+                f'version = 3\n{STATUS_TABLE}\n[policies.audit]\nrelation = "governs"\n{POLICY_STATUSES}\n'
                 'final_statuses = ["passed", "failed"]\n',
                 "policies.audit.final_statuses",
             ),
             (
-                'version = 3\n[relations.governs]\nreverse_id = "governed_by"\n'
-                f'[policies.audit]\nrelation = "governs"\n{STATUS_TABLE}\n'
+                f'version = 3\n{STATUS_TABLE}\n[relations.governs]\nreverse_id = "governed_by"\n'
+                f'[policies.audit]\nrelation = "governs"\n{STATUS_LIST}\n'
                 '[policies.audit.processors.review]\nkind = "codex_cli"\ninput = ["pending"]\noutput = ["passed"]\n',
                 "policies.audit.processors.review.prompt",
             ),
             (
-                'version = 3\n[relations.governs]\nreverse_id = "governed_by"\n'
-                f'[policies.audit]\nrelation = "governs"\n{STATUS_TABLE}\n'
+                f'version = 3\n{STATUS_TABLE}\n[relations.governs]\nreverse_id = "governed_by"\n'
+                f'[policies.audit]\nrelation = "governs"\n{STATUS_LIST}\n'
                 '[policies.audit.processors.finish]\nkind = "constant"\ninput = ["pending"]\n'
                 'output = ["passed", "failed"]\n',
                 "policies.audit.processors.finish.output",
@@ -1562,21 +1570,29 @@ target = 'glob("~/tests/*.py")'
                 "Assign a unique id to every canonical and reverse relation direction.",
             ),
             (
-                'version = 3\n[relations.tests]\nreverse_id = "tested_by"\n'
+                'version = 3\n[statuses]\npending = "No result yet."\npassed = "Passed."\n'
+                '[relations.tests]\nreverse_id = "tested_by"\n'
+                f'[policies.coverage]\nrelation = "tested_by"\n{POLICY_STATUSES}\n',
+                {"code": "unknown_policy_status", "status": "failed"},
+                "policy `coverage`",
+                "Define the status in the top-level [statuses] table",
+            ),
+            (
+                f'version = 3\n{STATUS_TABLE}\n[relations.tests]\nreverse_id = "tested_by"\n'
                 f'[policies.coverage]\nrelation = "tested_by"\n{POLICY_STATUSES}\nprerequisites = ["review"]\n',
                 {"code": "unknown_policy_prerequisite", "prerequisite": "review"},
                 "policy `coverage`",
                 "Declare the referenced policy",
             ),
             (
-                'version = 3\n[relations.tests]\nreverse_id = "tested_by"\n'
+                f'version = 3\n{STATUS_TABLE}\n[relations.tests]\nreverse_id = "tested_by"\n'
                 f'[policies.coverage]\nrelation = "tested_by"\n{POLICY_STATUSES}\nprerequisites = ["coverage"]\n',
                 {"code": "policy_self_prerequisite"},
                 "policy `coverage`",
                 "Remove the policy's own name",
             ),
             (
-                'version = 3\n[relations.tests]\nreverse_id = "tested_by"\n'
+                f'version = 3\n{STATUS_TABLE}\n[relations.tests]\nreverse_id = "tested_by"\n'
                 f'[policies.coverage]\nrelation = "tested_by"\n{POLICY_STATUSES}\n'
                 'files = "changed"\nmatch = "source"\n',
                 {"code": "unknown_policy_fileset", "fileset": "changed"},
@@ -2398,7 +2414,10 @@ properties = { package = "{package}" }
 
 
 class TestScanTasks:
-    def test_undeclared_output_prevents_fileset_and_cache_access(self, cli: click.Command, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("output", ["unknown", "suspected"])
+    def test_output_outside_policy_prevents_fileset_and_cache_access(
+        self, cli: click.Command, tmp_path: Path, output: str
+    ) -> None:
         write_project(tmp_path)
         path = tmp_path / "depmesh.toml"
         marker = tmp_path / "command-ran"
@@ -2409,14 +2428,14 @@ class TestScanTasks:
 command = {json.dumps(command)}
 [policies.audit]
 relation = "tests"
-{STATUS_TABLE}
+{STATUS_LIST}
 files = "probe"
 match = "source"
 [policies.audit.processors.retry]
 kind = "command"
 command = ["./unused"]
 input = ["pending"]
-output = ["passed", "unknown"]
+output = ["passed", "{output}"]
 """)
         cache = tmp_path / "cache"
         options = ["--config", str(path), "--cache-dir", str(cache), "-p", "automation"]
@@ -2428,7 +2447,7 @@ output = ["passed", "unknown"]
         assert error["code"] == "config_validation_failed"
         reason = error["reason"]
         assert isinstance(reason, str)
-        assert all(fragment in reason for fragment in ("policies.audit", "retry", "unknown"))
+        assert all(fragment in reason for fragment in ("policies.audit", "retry", output))
         assert not marker.exists()
         assert not cache.exists()
 
@@ -2604,6 +2623,7 @@ files = "unused"
         path = tmp_path / "depmesh.toml"
         script = "from pathlib import Path\nPath('ran').touch(exist_ok=False)\nprint('src/gone.py')"
         path.write_text(f"""version = 3
+{STATUS_TABLE}
 [filesets]
 changes = {{ command = {json.dumps([sys.executable, "-c", script])} }}
 python = "@/src/*.py"
@@ -2751,7 +2771,7 @@ relation = "tested_by"
     def test_reports_policy_errors_before_relation_errors(self, cli: click.Command, tmp_path: Path) -> None:
         path = tmp_path / "depmesh.toml"
         path.write_text(
-            'version = 3\n[relations.tests]\nreverse_id = "tested_by"\n'
+            f'version = 3\n{STATUS_TABLE}\n[relations.tests]\nreverse_id = "tested_by"\n'
             f'[policies.audit]\nrelation = "tests"\n{POLICY_STATUSES}\n'
         )
         filters = ["--policy", "unknown", "--policy", "audit", "--relation", "missing"]
@@ -2777,7 +2797,7 @@ relation = "tested_by"
         path = tmp_path / "depmesh.toml"
         command = [sys.executable, "-c", "raise SystemExit(7)"]
         path.write_text(
-            f"version = 3\n[filesets.changes]\ncommand = {json.dumps(command)}\n"
+            f"version = 3\n{STATUS_TABLE}\n[filesets.changes]\ncommand = {json.dumps(command)}\n"
             f'[relations.tests]\nreverse_id = "tested_by"\n[policies.audit]\nrelation = "tests"\n{POLICY_STATUSES}\n'
             'files = "changes"\n'
         )
@@ -2974,7 +2994,7 @@ class TestTaskSelection:
 @pytest.fixture
 def action_policies(tmp_path: Path, scanned: list[str]) -> list[str]:
     path = tmp_path / "depmesh.toml"
-    custom = """statuses = { pending = "No result.", suspected = "Review needed.", passed = "OK.", failed = "Error." }
+    custom = """statuses = ["pending", "suspected", "passed", "failed"]
 processors.start.kind = "constant"
 processors.start.input = ["pending"]
 processors.start.output = ["suspected"]
@@ -2991,7 +3011,7 @@ class TestProcessTasks:
     @pytest.fixture
     def automatic_config(self, tmp_path: Path, configured_policies: list[str]) -> list[str]:
         path = tmp_path / "depmesh.toml"
-        custom = """statuses = { pending = "No result.", suspected = "Review needed.", passed = "OK." }
+        custom = """statuses = ["pending", "suspected", "passed"]
 processors.start = { kind = "constant", input = ["pending"], output = ["suspected"], batch_by = "frontier" }
 processors.finish = { kind = "constant", input = ["suspected"], output = ["passed"], batch_by = "frontier" }"""
         path.write_text(path.read_text().replace(POLICY_STATUSES, custom, 1))
@@ -3249,7 +3269,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
     ) -> None:
         path = tmp_path / "depmesh.toml"
         finish = 'processors.finish = {kind = "constant", input = ["pending"], output = ["passed"]}'
-        path.write_text(path.read_text().replace(POLICY_STATUSES, f"{STATUS_TABLE}\n{finish}"))
+        path.write_text(path.read_text().replace(POLICY_STATUSES, f"{STATUS_LIST}\n{finish}"))
         audit_a, audit_b, review_a, review_b = task_payloads(cli, dependent_policies, "query")
 
         result, summary = task_payloads(cli, dependent_policies, "process", *options)
@@ -3280,13 +3300,14 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             assert (result["tasks_processed"], result["dispatches"], result["batches"]) == (1, 3, 3)
             assert summary["statuses"] == {status: 1}
 
-    def test_removed_status_fails_processing_but_remains_queryable(
+    def test_status_removed_from_policy_fails_processing_but_remains_queryable(
         self, cli: click.Command, scanned: list[str], tmp_path: Path
     ) -> None:
         task_payloads(cli, scanned, "mark", "failed", "--policy", "audit", "@/src/a.py")
         before = task_payloads(cli, scanned, "query", "--order-by", "task_id")
         path = tmp_path / "depmesh.toml"
-        path.write_text(path.read_text().replace(', failed = "Failed."', "").replace(', "failed"', ""))
+        audit = POLICY_STATUSES.replace(', "failed"', "")
+        path.write_text(path.read_text().replace(POLICY_STATUSES, audit, 1))
         options = [*scanned, "-p", "automation", "tasks", "process"]
 
         result = CliRunner().invoke(cli, options)
@@ -3435,7 +3456,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         path = tmp_path / "depmesh.toml"
         start = [sys.executable, "assess.py", "check $HOME", ""]
         finish = [sys.executable, "review.py"]
-        custom = f"""statuses = {{ pending = "No result.", suspected = "Review needed.", passed = "OK." }}
+        custom = f"""statuses = ["pending", "suspected", "passed"]
 processors.start.kind = "command"
 processors.start.command = {json.dumps(start)}
 processors.start.input = ["pending"]
@@ -3650,7 +3671,7 @@ Path("tests/test_b.py").write_text("changed")
     @pytest.fixture
     def codex_cli_processors(self, tmp_path: Path, scanned: list[str]) -> list[str]:
         path = tmp_path / "depmesh.toml"
-        custom = """statuses = { pending = "No result.", suspected = "Review needed.", passed = "OK." }
+        custom = """statuses = ["pending", "suspected", "passed"]
 processors.validate.kind = "codex_cli"
 processors.validate.input = ["pending"]
 processors.validate.output = ["passed", "suspected"]
@@ -4622,10 +4643,11 @@ class TestQueryTasks:
         status = " needs REVIEW "
         report = "Check the first line.\nSee the second line."
         custom = (
-            f'statuses = {{ pending = "No result.", "{status}" = "Needs review." }}\n'
+            f'statuses = ["pending", "{status}"]\n'
             f'processors.start = {{ kind = "constant", input = ["pending"], output = ["{status}"] }}'
         )
-        path.write_text(original.replace(POLICY_STATUSES, custom, 1))
+        config = original.replace("[statuses]", f'[statuses]\n"{status}" = "Needs review."')
+        path.write_text(config.replace(POLICY_STATUSES, custom, 1))
         (first,) = task_payloads(cli, scanned, "query", "--policy", "audit", "--limit", "1")
         task_payloads(cli, scanned, "mark", status, "--task", str(first["task_id"]), "--report", report)
         path.write_text(original)
@@ -4798,7 +4820,7 @@ class TestMarkTasks:
         self, cli: click.Command, tmp_path: Path, scanned: list[str], mocker: MockerFixture
     ) -> None:
         path = tmp_path / "depmesh.toml"
-        custom = """statuses = { pending = "No result.", suspected = "Review needed.", passed = "OK." }
+        custom = """statuses = ["pending", "suspected", "passed"]
 processors.start = { kind = "constant", input = ["pending"], output = ["suspected"] }
 processors.review = { kind = "command", command = ["./unused"], input = ["suspected"], output = ["passed"] }"""
         path.write_text(path.read_text().replace(POLICY_STATUSES, custom, 1))
@@ -5951,6 +5973,7 @@ class TestInit:
         assert config.startswith("version = 3\n")
         assert "[relations.governs]" in config
         assert 'reverse_id = "governed_by"' in config
+        assert "# [statuses]" in config.splitlines()
         assert "# [policies.conformance]" in config.splitlines()
 
     def test_uses_global_config_path(

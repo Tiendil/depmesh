@@ -23,6 +23,7 @@ from depmesh.policies.entities import (
     PolicyDescription,
     PolicyFileSelection,
     PolicyName,
+    StatusDescription,
     TaskDirectory,
     TaskField,
     TaskFilters,
@@ -33,7 +34,7 @@ from depmesh.policies.entities import (
     TaskStatus,
 )
 from depmesh.policies.errors import UnknownPolicy, UnknownRelationFilter
-from depmesh.policies.tests.make import STATUS_FIELDS
+from depmesh.policies.tests.make import STATUS_DEFINITIONS, STATUS_FIELDS
 from depmesh.storage.errors import TaskDatabaseError
 from depmesh.storage.tests.helpers import deactivate_tasks, read_tasks, seed_completed_result, storage_scope
 from depmesh.tasks import processing_frontier, resolve_task_selection
@@ -63,11 +64,12 @@ def status_order(workspace_scope: None) -> Iterator[None]:
         {
             "version": 3,
             "relations": {"docs": {"reverse_id": "docs_for"}},
+            "statuses": {**STATUS_DEFINITIONS, "waived": "Skipped."},
             "policies": {
                 "review": {"relation": "docs_for", **STATUS_FIELDS},
                 "audit": {
                     "relation": "docs",
-                    "statuses": {"pending": "No result.", "failed": "Error.", "passed": "OK.", "waived": "Skipped."},
+                    "statuses": ["pending", "failed", "passed", "waived"],
                     "processors": STATUS_FIELDS["processors"],
                 },
             },
@@ -195,6 +197,7 @@ class TestResolveTaskSelection:
                 "version": 3,
                 "filesets": {"all": {"files": "@/{**package}/api.py", "properties": {"package": "{package}"}}},
                 "relations": {"docs": {"reverse_id": "docs_for"}},
+                "statuses": STATUS_DEFINITIONS,
                 "policies": {"review": {"relation": "docs", "files": "all", **STATUS_FIELDS}},
             }
         )
@@ -223,6 +226,7 @@ class TestResolveTaskSelection:
                     for name, code in (("unused", "0"), ("later", "0"), ("failed", "7"), ("first", "0"))
                 },
                 "relations": {"docs": {"reverse_id": "docs_for"}},
+                "statuses": STATUS_DEFINITIONS,
                 "policies": {
                     name: {"relation": "docs", "files": name, **STATUS_FIELDS} for name in ("first", "failed", "later")
                 },
@@ -888,12 +892,7 @@ class TestProcessingFrontier:
         policies[PolicyName("documentation")] = PolicyDefinition.model_validate(
             {
                 "relation": "docs",
-                "statuses": {
-                    "failed": "Needs review.",
-                    "pending": "No result.",
-                    "decision": "Needs a decision.",
-                    "passed": "OK.",
-                },
+                "statuses": ["failed", "pending", "decision", "passed"],
                 "processors": {
                     "review": {
                         "kind": "command",
@@ -910,7 +909,8 @@ class TestProcessingFrontier:
                 },
             }
         )
-        with workspace.scope(active.replace(policies=policies)):
+        statuses = {**active.statuses, TaskStatus("decision"): StatusDescription("Needs a decision.")}
+        with workspace.scope(active.replace(policies=policies, statuses=statuses)):
             yield marker
 
     def test_action_request_blocks_successors_but_keeps_independent_work_on_the_frontier(
@@ -956,6 +956,16 @@ class TestProcessingFrontier:
             (first.id, "pending", None),
             (removed.id, " Old ", "Retained."),
         ]
+        assert read_tasks() == before
+
+    def test_status_available_only_to_another_policy_prevents_processing(self) -> None:
+        (task,) = queue(("review", "@/a", "@/b"))
+        seed_completed_result(task.id, "decision", "Retained.")
+        before = read_tasks()
+
+        errors = processing_frontier(selection=unrestricted_selection()).unwrap_err()
+
+        assert errors == [StatusNotAllowed(policy=PolicyName("review"), status=TaskStatus("decision"))]
         assert read_tasks() == before
 
     def test_removed_status_outside_the_selection_does_not_prevent_processing(self) -> None:

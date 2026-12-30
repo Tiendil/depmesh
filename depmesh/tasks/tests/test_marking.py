@@ -20,6 +20,7 @@ from depmesh.policies.entities import (
     PolicyDefinition,
     PolicyName,
     ProcessingOptions,
+    StatusDescription,
     TaskDetails,
     TaskFilters,
     TaskId,
@@ -319,11 +320,12 @@ class TestMarkTasks:
         restricted = PolicyDefinition.model_validate(
             {
                 "relation": active.policies[policy].relation,
-                "statuses": {"pending": "No result.", "Passed": "OK."},
+                "statuses": ["pending", "Passed"],
                 "processors": {"accept": {"kind": "constant", "input": ["pending"], "output": ["Passed"]}},
             }
         )
-        with workspace.scope(active.replace(policies={**active.policies, policy: restricted})):
+        statuses = {**active.statuses, TaskStatus("Passed"): StatusDescription("OK.")}
+        with workspace.scope(active.replace(policies={**active.policies, policy: restricted}, statuses=statuses)):
             result = mark_tasks(
                 TaskStatus("passed"), report=None, if_current=if_current, **ALL_POLICIES, filters=filters
             )
@@ -499,12 +501,7 @@ class TestCompleteActionRequest:
             {
                 "relation": active.policies[policy].relation,
                 "files": "changes",
-                "statuses": {
-                    "pending": "No result.",
-                    "suspected": "Awaiting review.",
-                    "failed": "Needs a decision.",
-                    "passed": "OK.",
-                },
+                "statuses": ["pending", "suspected", "failed", "passed"],
                 "processors": {
                     "assess": {"kind": "constant", "input": ["pending"], "output": ["failed"]},
                     "resolve": {
@@ -516,7 +513,8 @@ class TestCompleteActionRequest:
                 },
             }
         )
-        with workspace.scope(active.replace(policies={**active.policies, policy: definition})):
+        statuses = {**active.statuses, TaskStatus("suspected"): StatusDescription("Awaiting review.")}
+        with workspace.scope(active.replace(policies={**active.policies, policy: definition}, statuses=statuses)):
             yield
 
     @pytest.mark.parametrize(
@@ -660,7 +658,7 @@ class TestCompleteActionRequest:
             elif case == "removed":
                 del data["processors"]["resolve"]
                 data["processors"]["assess"]["output"] = ["passed"]
-                del data["statuses"]["failed"]
+                data["statuses"].remove("failed")
             elif case == "instructions":
                 processor["text"] = "Review {report}"
             elif case == "order":
