@@ -42,6 +42,7 @@ from depmesh.cli.application import (
     _report_value,
     _single_option,
     _task_fields,
+    _task_filters,
     _task_selection,
     _validate_config,
     _validate_report,
@@ -66,6 +67,7 @@ from depmesh.policies.entities import (
     FilesetExpression,
     PolicyName,
     TaskField,
+    TaskFilters,
     TaskId,
     TaskSelection,
     TaskStatus,
@@ -430,8 +432,8 @@ reverse_id = "linked_by"
         else:
             assert "Configuration created." not in result.stdout
             assert "operation_succeeded" not in result.stdout
-            assert "relation: " not in result.stdout
-            assert "kind=relation" not in result.stdout
+            assert "Canonical" not in result.stdout
+            assert "kind=relations" not in result.stdout
             marker = "Error: " if protocol == "human" else "kind=error\n"
             _, first_text, second_text = result.stdout.split(marker)
             assert "unknown_fileset" in first_text
@@ -498,8 +500,8 @@ reverse_id = "linked_by"
 
         assert result.exit_code == 0
         assert not result.stderr
-        assert result.stdout.startswith("relation: tested_by\n")
-        assert "relation: tests" in result.stdout
+        assert "Canonical" in result.stdout
+        assert "tests" in result.stdout and "tested_by" in result.stdout
 
     def test_protocol_defaults_are_selected_for_each_invocation(self, cli: click.Command) -> None:
         invocations = [
@@ -734,7 +736,7 @@ class TestApp:
         for name, description in [
             ("init", "configuration"),
             ("dependencies", "artifacts"),
-            ("relations", "directions"),
+            ("relations", "canonical"),
             ("policies", "processor"),
         ]:
             assert any(name in line.split() and description in line for line in commands.splitlines())
@@ -1446,7 +1448,7 @@ target = 'glob("~/tests/*.py")'
         assert f"Invalid RelationId {relation_filter!r}" in result.stderr
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
-    def test_unknown_relation_filter_is_a_query_error(
+    def test_reports_each_unknown_relation_once_in_request_order_without_dependencies(
         self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol: str
     ) -> None:
         write_project(tmp_path)
@@ -1456,16 +1458,23 @@ target = 'glob("~/tests/*.py")'
         )
 
         with workspace.scope(previous):
-            result = CliRunner().invoke(cli, ["-p", protocol, "dependencies", "--relation", "Tests", "./src/a.py"])
+            filters = ["--relation", "Tests", "-r", "tests", "-r", "Absent", "-r", "Tests"]
+            result = CliRunner().invoke(cli, ["-p", protocol, "dependencies", *filters, "./src/a.py"])
             assert workspace.get() is previous
 
-        assert result.exit_code == 3
-        if protocol == "automation":
-            (error,) = cell_payloads(json_lines(result.stdout))
-            assert (error["type"], error["code"], error["relation"]) == ("error", "unknown_relation", "Tests")
-        assert "unknown relation `Tests`" in result.stdout
-        assert "depmesh relations" in result.stdout
+        assert result.exit_code == 1
         assert not result.stderr
+        if protocol == "automation":
+            errors = cell_payloads(json_lines(result.stdout))
+            assert [(error["type"], error["code"], error["relation"]) for error in errors] == [
+                ("error", "unknown_relation", "Tests"),
+                ("error", "unknown_relation", "Absent"),
+            ]
+        assert result.stdout.count("unknown relation `Tests`") == 1
+        assert result.stdout.count("unknown relation `Absent`") == 1
+        assert result.stdout.index("unknown relation `Tests`") < result.stdout.index("unknown relation `Absent`")
+        assert "depmesh relations" in result.stdout
+        assert "@/tests/test_a.py" not in result.stdout
 
     def test_automation_error_is_stdout_json(self, cli: click.Command, tmp_path: Path) -> None:
         config_path = tmp_path / "missing.toml"
@@ -1874,7 +1883,7 @@ docs = "@/guide.md | @/./README.md"
         assert content.count("Expose capture-derived values as properties") == 1
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
-    def test_absent_description_omits_content_and_media_type(
+    def test_omitted_descriptions_leave_the_pair_in_the_listing(
         self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol: str
     ) -> None:
         (tmp_path / "depmesh.toml").write_text(
@@ -1889,18 +1898,28 @@ docs = "@/guide.md | @/./README.md"
         assert not result.stderr
         if protocol == "automation":
             assert cell_payloads(json_lines(result.stdout)) == [
-                {"type": "relation", "relation": "imported_by", "content": None},
-                {"type": "relation", "relation": "imports", "content": None},
+                {
+                    "type": "relation",
+                    "relation": "imports",
+                    "reverse_id": "imported_by",
+                    "description": None,
+                    "reverse_description": None,
+                    "content": None,
+                }
             ]
-        elif protocol == "llm":
-            assert normalize_cell_ids(result.stdout) == (
-                "--DEPMESH-CELL <id> BEGIN--\nkind=relation\nrelation=imported_by\ntype=relation\n"
-                "--DEPMESH-CELL <id> END--\n"
-                "--DEPMESH-CELL <id> BEGIN--\nkind=relation\nrelation=imports\ntype=relation\n"
-                "--DEPMESH-CELL <id> END--\n"
-            )
         else:
-            assert result.stdout == "relation: imported_by\n\nrelation: imports\n\n"
+            assert "Canonical" in result.stdout and "Reverse" in result.stdout
+            assert result.stdout.count("imports") == result.stdout.count("imported_by") == 1
+
+    @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
+    def test_no_relations_emit_nothing(self, cli: click.Command, tmp_path: Path, protocol: str) -> None:
+        path = tmp_path / "depmesh.toml"
+        path.write_text("version = 3\n")
+
+        result = CliRunner().invoke(cli, ["--config", str(path), "-p", protocol, "relations"])
+
+        assert result.exit_code == 0
+        assert not result.output
 
     def test_discovers_nearest_config(
         self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1918,7 +1937,7 @@ docs = "@/guide.md | @/./README.md"
         result = CliRunner().invoke(cli, ["relations"])
 
         assert result.exit_code == 0
-        assert result.stdout == "relation: nearest\n\nrelation: rev_nearest\n\n"
+        assert result.stdout.split() == ["Canonical", "Reverse", "nearest", "rev_nearest"]
 
     @pytest.mark.parametrize("config_path", ["home/depmesh.toml", "~/depmesh.toml"])
     def test_explicit_relative_and_home_paths(
@@ -1937,7 +1956,7 @@ docs = "@/guide.md | @/./README.md"
         result = CliRunner().invoke(cli, ["--config", config_path, "relations"])
 
         assert result.exit_code == 0
-        assert result.stdout == "relation: selected\n\nrelation: selects\n\n"
+        assert result.stdout.split() == ["Canonical", "Reverse", "selected", "selects"]
 
     def test_missing_discovered_config_uses_shared_error(
         self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1979,16 +1998,13 @@ docs = "@/guide.md | @/./README.md"
         result = CliRunner().invoke(cli, ["relations"])
 
         assert result.exit_code == 0
-        assert normalize_cell_ids(result.output) == (
-            "relation: tested_by\n"
-            "\n"
-            "Artifacts tested by the input artifacts.\n"
-            "\n"
-            "relation: tests\n"
-            "\n"
-            "Tests related to the input artifacts.\n"
-            "\n"
-        )
+        assert result.stdout.strip().splitlines() == [
+            "Canonical  Reverse",
+            "tests      tested_by",
+            "",
+            "tests — Tests related to the input artifacts.",
+            "tested_by — Artifacts tested by the input artifacts.",
+        ]
 
     def test_llm_output(self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         write_project(tmp_path)
@@ -1999,20 +2015,15 @@ docs = "@/guide.md | @/./README.md"
         assert result.exit_code == 0
         assert normalize_cell_ids(result.output) == (
             "--DEPMESH-CELL <id> BEGIN--\n"
-            "kind=relation\n"
+            "kind=relations\n"
             "media_type=text/markdown\n"
-            "relation=tested_by\n"
-            "type=relation\n"
+            "type=relations\n"
             "\n"
-            "Artifacts tested by the input artifacts.\n"
-            "--DEPMESH-CELL <id> END--\n"
-            "--DEPMESH-CELL <id> BEGIN--\n"
-            "kind=relation\n"
-            "media_type=text/markdown\n"
-            "relation=tests\n"
-            "type=relation\n"
+            "Canonical  Reverse\n"
+            "tests      tested_by\n"
             "\n"
-            "Tests related to the input artifacts.\n"
+            "tests — Tests related to the input artifacts.\n"
+            "tested_by — Artifacts tested by the input artifacts.\n"
             "--DEPMESH-CELL <id> END--\n"
         )
 
@@ -2020,7 +2031,8 @@ docs = "@/guide.md | @/./README.md"
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             'version = 3\n[relations.tests]\nreverse_id = "tested_by"\n'
-            'description = "  Tests related to the input artifacts.  "\nreverse_description = "  "\n',
+            'description = "  Tests related to the input artifacts.  "\nreverse_description = "  "\n'
+            '[relations.docs]\nreverse_id = "zzz"\n',
             encoding="utf-8",
         )
 
@@ -2030,13 +2042,19 @@ docs = "@/guide.md | @/./README.md"
         assert cell_payloads(json_lines(result.output)) == [
             {
                 "type": "relation",
-                "relation": "tested_by",
-                "content": "  ",
+                "relation": "docs",
+                "reverse_id": "zzz",
+                "description": None,
+                "reverse_description": None,
+                "content": None,
             },
             {
                 "type": "relation",
                 "relation": "tests",
-                "content": "  Tests related to the input artifacts.  ",
+                "reverse_id": "tested_by",
+                "description": "  Tests related to the input artifacts.  ",
+                "reverse_description": "  ",
+                "content": None,
             },
         ]
 
@@ -2168,13 +2186,18 @@ class TestFilesets:
         assert not result.stderr
         assert {"list", "inspect", "members"} <= set(result.stdout.partition("Commands")[2].split())
 
+    def test_members_help_identifies_the_expression_argument(self, cli: click.Command) -> None:
+        result = CliRunner().invoke(cli, ["filesets", "members", "--help"])
+
+        assert result.exit_code == 0
+        assert "members [OPTIONS] EXPR" in result.stdout
+        assert "--fileset EXPR" in result.stdout
+
     @pytest.mark.parametrize(
         ("arguments", "diagnostic"),
         [
-            (["members"], "NAME"),
+            (["members"], "EXPR"),
             (["members", "one", "two"], "two"),
-            (["members", "@/invalid"], "Invalid FilesetName"),
-            (["members", "two words"], "Invalid FilesetName"),
             (["inspect"], "ARTIFACT"),
             (["list", "@/extra.py"], "@/extra.py"),
         ],
@@ -2219,8 +2242,9 @@ properties = { package = "{package}", module = "{module}" }
             {"type": "fileset", "fileset": "unused", "properties": [], "content": None},
         ]
 
+    @pytest.mark.parametrize("expression", ["python", '("python")'])
     def test_members_resolve_properties_for_sorted_distinct_paths_and_skip_unused_commands(
-        self, cli: click.Command, tmp_path: Path
+        self, cli: click.Command, tmp_path: Path, expression: str
     ) -> None:
         path = tmp_path / "depmesh.toml"
         script = tmp_path / "changes.py"
@@ -2239,7 +2263,9 @@ files = "changes & @/src/{{*module}}.py"
 properties = {{ name = "{{module}}" }}
 """)
 
-        result = CliRunner().invoke(cli, ["--config", str(path), "-p", "automation", "filesets", "members", "python"])
+        result = CliRunner().invoke(
+            cli, ["--config", str(path), "-p", "automation", "filesets", "members", expression]
+        )
 
         assert result.exit_code == 0, (result.exception, result.stdout)
         assert not result.stderr
@@ -2262,42 +2288,99 @@ properties = {{ name = "{{module}}" }}
         self, cli: click.Command, tmp_path: Path, protocol: str
     ) -> None:
         path = tmp_path / "depmesh.toml"
-        path.write_text('version = 3\n[filesets]\n"v-2.docs" = "@/README.md"\n')
+        path.write_text('version = 3\n[filesets]\n"Tests.v-2" = "@/README.md"\n')
 
-        result = CliRunner().invoke(cli, ["--config", str(path), "-p", protocol, "filesets", "members", "v-2.docs"])
+        result = CliRunner().invoke(cli, ["--config", str(path), "-p", protocol, "filesets", "members", "Tests.v-2"])
 
         assert result.exit_code == 0, result.stderr
-        assert "v-2.docs" in result.stdout
+        assert "Tests.v-2" in result.stdout
         assert "@/README.md (missing)" in result.stdout
         if protocol == "llm":
             assert "type=fileset_members" in result.stdout.splitlines()
 
+    @pytest.mark.parametrize("protocol", ["human", "llm"])
+    def test_members_omit_fileset_name_and_properties_for_a_filtered_reference(
+        self, cli: click.Command, tmp_path: Path, protocol: str
+    ) -> None:
+        write_project(tmp_path)
+        args = ["--config", str(tmp_path / "depmesh.toml"), "-p", protocol, "filesets", "members"]
+
+        result = CliRunner().invoke(cli, [*args, 'sources[module="a"]'])
+
+        assert result.exit_code == 0, result.stdout
+        assert "- @/src/a.py" in result.stdout.splitlines()
+        assert "sources" not in result.stdout
+        assert "@/src/b.py" not in result.stdout
+
+    def test_members_preview_anonymous_selection_as_unique_paths_and_states(
+        self, cli: click.Command, configured_policies: list[str], tmp_path: Path
+    ) -> None:
+        args = [*configured_policies, "-p", "automation", "filesets", "members"]
+        expression = '(@/src/*.py & sources[module="b"]) | changes | @/src/absent.py'
+
+        result = CliRunner().invoke(cli, [*args, expression])
+
+        assert result.exit_code == 0, result.stdout
+        assert not result.stderr
+        assert not (tmp_path / "cache").exists()
+        assert cell_payloads(json_lines(result.stdout)) == [
+            {
+                "type": "fileset_member",
+                "fileset": None,
+                "artifact": path,
+                "state": state,
+                "properties": {},
+                "content": None,
+            }
+            for path, state in [("@/src/absent.py", "missing"), ("@/src/b.py", "present")]
+        ]
+
+    @pytest.mark.parametrize("expression", ["empty", "@/src/*.py"])
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
-    def test_members_emit_nothing_for_empty_filesets(self, cli: click.Command, tmp_path: Path, protocol: str) -> None:
+    def test_members_emit_nothing_for_empty_filesets(
+        self, cli: click.Command, tmp_path: Path, protocol: str, expression: str
+    ) -> None:
         path = tmp_path / "depmesh.toml"
         path.write_text('version = 3\n[filesets]\nempty = "[]"\n')
 
-        result = CliRunner().invoke(cli, ["--config", str(path), "-p", protocol, "filesets", "members", "empty"])
+        result = CliRunner().invoke(cli, ["--config", str(path), "-p", protocol, "filesets", "members", expression])
 
         assert result.exit_code == 0, result.stderr
         assert not result.stdout
         assert not result.stderr
 
-    def test_members_reject_an_undeclared_name_without_running_other_commands(
-        self, cli: click.Command, tmp_path: Path
+    @pytest.mark.parametrize(
+        ("expression", "code"),
+        [
+            ("Changes", "unknown_fileset_argument"),
+            ("changes | Changes", "unknown_fileset_argument"),
+            ("changes | )", "invalid_fileset_expression"),
+            ('changes | sources[unknown="x"]', "invalid_fileset_expression"),
+            ("two words", "invalid_fileset_expression"),
+            ("", "invalid_fileset_expression"),
+            ("-", "invalid_fileset_expression"),
+        ],
+    )
+    def test_members_reject_invalid_expressions_before_running_sources(
+        self, cli: click.Command, configured_policies: list[str], tmp_path: Path, expression: str, code: str
     ) -> None:
         path = tmp_path / "depmesh.toml"
-        path.write_text('version = 3\n[filesets.changes]\ncommand = ["./missing"]\n')
+        path.write_text(path.read_text().replace("print('src/b.py')", "from pathlib import Path; Path('ran').touch()"))
+        args = [*configured_policies, "-p", "automation", "filesets", "members", expression]
 
-        result = CliRunner().invoke(cli, ["--config", str(path), "-p", "automation", "filesets", "members", "Changes"])
+        result = CliRunner().invoke(cli, args, input=b"\xff")
 
         assert result.exit_code == 1
         assert not result.stderr
+        assert not (tmp_path / "ran").exists()
         (error,) = cell_payloads(json_lines(result.stdout))
-        expected = UnknownFilesetArgument(fileset=FilesetName("Changes"))
-        assert (error["type"], error["code"], error["fileset"]) == ("error", expected.code, "Changes")
-        assert expected.format_message() in str(error["content"])
-        assert "depmesh filesets list" in str(error["content"])
+        assert (error["type"], error["code"]) == ("error", code)
+        assert "filesets members" in str(error["content"])
+        if code == "unknown_fileset_argument":
+            expected = UnknownFilesetArgument(fileset=FilesetName("Changes"))
+            assert error["fileset"] == "Changes"
+            assert expected.format_message() in str(error["content"])
+            assert "depmesh filesets list" in str(error["content"])
 
     def test_inspection_reuses_one_command_for_all_matching_and_unmatched_paths(
         self, cli: click.Command, tmp_path: Path
@@ -3146,6 +3229,52 @@ class TestValidateUpdateScope:
         assert error["code"] == "invalid_arguments"
         assert "--all" in str(error["content"])
         assert "--task" in str(error["content"])
+        assert task_payloads(cli, scanned, "query") == before
+
+
+class TestTaskFilters:
+    def test_omitted_options_produce_unrestricted_filters(self, tmp_path: Path) -> None:
+        project = ProjectConfig(config_path=ProjectConfigPath(tmp_path / "depmesh.toml"))
+        with project_config.scope(project):
+            filters = _task_filters(PathInput(tmp_path), None, None, None, None, None)
+
+        assert filters.unwrap() == TaskFilters()
+
+    @pytest.mark.parametrize("endpoint", ["--source", "--target"])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            ["summary", "--fileset", "-"],
+            ["query", "--fileset", "-"],
+            ["mark", "passed", "--fileset", "-"],
+            ["mark", "passed", "--report", "-"],
+            ["delete", "--fileset", "-"],
+        ],
+    )
+    def test_invalid_endpoint_precedes_stdin_and_leaves_tasks_intact(
+        self, cli: click.Command, scanned: list[str], command: list[str], endpoint: str
+    ) -> None:
+        before = task_payloads(cli, scanned, "query")
+        args = [
+            *scanned,
+            "-p",
+            "automation",
+            "tasks",
+            *command,
+            "audit",
+            endpoint,
+            "@/src/a.py",
+            endpoint,
+            "@/../outside",
+        ]
+
+        result = CliRunner().invoke(cli, args, input=b"\xff")
+
+        assert result.exit_code == 1
+        assert not result.stderr
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert (error["type"], error["code"]) == ("error", "invalid_arguments")
+        assert error["reason"] == InvalidProjectPath(path="@/../outside").format_message()
         assert task_payloads(cli, scanned, "query") == before
 
 
@@ -5382,8 +5511,16 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
         ]
         assert task_payloads(cli, scanned, "query", "--status", "pending") == [rows[1], rows[3]]
 
-    def test_invalid_stdin_preserves_tasks_and_suppresses_summary(
-        self, cli: click.Command, scanned: list[str]
+    @pytest.mark.parametrize(
+        ("expression", "code"),
+        [
+            ("changes | )", "invalid_fileset_expression"),
+            ('changes | sources[unknown="x"]', "invalid_fileset_expression"),
+            ("changes | absent", "unknown_fileset_argument"),
+        ],
+    )
+    def test_invalid_expression_precedes_report_input(
+        self, cli: click.Command, scanned: list[str], expression: str, code: str
     ) -> None:
         before = task_payloads(cli, scanned, "query")
         args = [
@@ -5393,7 +5530,38 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
             "tasks",
             "mark",
             "failed",
+            "audit",
+            "--report",
+            "-",
+            "--fileset",
+            expression,
+        ]
+
+        result = CliRunner().invoke(cli, args, input=b"\xff")
+
+        assert result.exit_code == 1
+        assert not result.stderr
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert (error["type"], error["code"]) == ("error", code)
+        assert "--fileset" in str(error["content"])
+        assert task_payloads(cli, scanned, "query") == before
+
+    def test_invalid_report_input_preserves_tasks_without_evaluating_sources(
+        self, cli: click.Command, scanned: list[str], tmp_path: Path
+    ) -> None:
+        before = task_payloads(cli, scanned, "query")
+        path = tmp_path / "depmesh.toml"
+        path.write_text(path.read_text().replace("print('src/b.py')", "from pathlib import Path; Path('ran').touch()"))
+        args = [
+            *scanned,
+            "-p",
+            "automation",
+            "tasks",
+            "mark",
+            "failed",
             "--all",
+            "--fileset",
+            "changes & sources",
             "--report",
             "-",
         ]
@@ -5402,6 +5570,7 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
 
         assert result.exit_code == 3
         assert not result.stderr
+        assert not (tmp_path / "ran").exists()
         (error,) = json_lines(result.stdout)
         assert error["code"] == ReportReadFailed(reason="").code
         assert task_payloads(cli, scanned, "query") == before
@@ -5988,7 +6157,7 @@ class TestSkill:
         assert expected.startswith("# `depmesh` ")
         assert records[0]["content"] == expected
 
-    def test_usage_policy_examples_match_the_configuration_fixture(self, cli: click.Command, tmp_path: Path) -> None:
+    def test_usage_examples_match_the_configuration_fixture(self, cli: click.Command, tmp_path: Path) -> None:
         configuration = read_skill_fixture(SkillDocument.configuration)
         examples = re.findall(r"```toml\n(.*?)\n```", configuration, re.DOTALL)
         policies = next(example for example in examples if "[policies.strict_consistency]" in example)
@@ -6004,11 +6173,16 @@ class TestSkill:
 
         task_options = ["--config", str(path), "--cache-dir", str(tmp_path / "cache")]
         options = [*task_options, "-p", "automation"]
-        (expected_policy,) = [record for record in records if record["type"] == "policy"]
-        del expected_policy["id"]
-        listing = CliRunner().invoke(cli, [*options, "policies", "strict_consistency"])
-        assert listing.exit_code == 0, listing.stdout
-        assert cell_payloads(json_lines(listing.stdout)) == [expected_policy]
+        for kind, arguments in [
+            ("relation", ["relations"]),
+            ("fileset_member", ["filesets", "members", "production"]),
+            ("policy", ["policies", "strict_consistency"]),
+        ]:
+            (expected_listing,) = [record for record in records if record["type"] == kind]
+            del expected_listing["id"]
+            listing = CliRunner().invoke(cli, [*options, *arguments])
+            assert listing.exit_code == 0, listing.stdout
+            assert cell_payloads(json_lines(listing.stdout)) == [expected_listing]
 
         result = CliRunner().invoke(cli, [*options, "tasks", "scan", "strict_consistency"])
 

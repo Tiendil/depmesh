@@ -461,7 +461,7 @@ class TestMarkTasks:
             filters=TaskFilters(),
         )
 
-        assert result.unwrap_err() == [UnknownFilesetArgument(fileset=missing)]
+        assert result.unwrap_err() == [UnknownFilesetArgument(scope=("--fileset",), fileset=missing)]
         assert not runtime_config.get().cache_dir.exists()
 
     def test_propagates_fileset_failure_before_opening_storage(self, project: PathInput) -> None:

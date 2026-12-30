@@ -283,6 +283,17 @@ class TestFilesetCommandFailed:
         assert "reason" in error.format_message()
 
 
+class TestInvalidFilesetExpression:
+    def test_as_record__preserves_the_reason(self) -> None:
+        error = errors.InvalidFilesetExpression(reason="Expected an operand at line 2, column 1")
+
+        assert error.cli_exit_code == ExitCode.invalid_arguments
+        record = error.as_record()
+        assert (record["code"], record["reason"]) == ("invalid_fileset_expression", error.reason)
+        assert error.reason in error.format_message()
+        assert error.ways_to_fix
+
+
 class TestUnknownFilesetArgument:
     def test_as_record__identifies_the_requested_fileset(self) -> None:
         error = errors.UnknownFilesetArgument(fileset=FilesetName("Changes.v-2"))

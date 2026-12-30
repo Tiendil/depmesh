@@ -77,7 +77,7 @@ For example, a project can define relations such as:
 
 ## Quick Usage
 
-List available relations first:
+List the available relations to see each canonical ID alongside its reverse ID.
 
 ```bash
 depmesh relations
@@ -140,9 +140,11 @@ If this scan detects a change to the README, it also marks the old `incremental_
 To refresh both policies together, run `depmesh tasks scan strict_consistency incremental_consistency`. Use `depmesh tasks scan --all` to scan every configured policy.
 
 To list tasks for changed targets under `depmesh/`, combine the Git fileset with a glob.
+Preview the paths with `filesets members`, then use the same expression to filter stored tasks.
 Quote the expression so the shell passes it to Depmesh as one argument.
 
 ```bash
+depmesh filesets members 'changed_targets & @/depmesh/**'
 depmesh tasks query strict_consistency --fileset 'changed_targets & @/depmesh/**' --match target
 ```
 
@@ -369,7 +371,7 @@ depmesh dependencies -r governed_by @/src/app.py
 
 Relative configuration patterns use the configuration directory as their base.
 Relative paths in `dependencies`, `filesets inspect`, `--source` and `--target` use the current working directory.
-Start exact paths in `--fileset` expressions with `@/` to identify a file from the project root, as in `--fileset @/src/app.py`.
+Start exact paths in `filesets members` and `--fileset` expressions with `@/` to identify a file from the project root, as in `--fileset @/src/app.py`.
 
 To list changes to tracked Python files, add these entries to the example's `[filesets]` table in a Git repository with a local `main` branch.
 

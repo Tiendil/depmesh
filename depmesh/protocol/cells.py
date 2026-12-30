@@ -13,7 +13,7 @@ from llm_tool_cli.protocol.logic_cells.base import LogicCell
 from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutputCell, LLMOutputCell
 from llm_tool_cli.protocol.output_cells.base import OutputCell
 
-from depmesh.discovery.entities import QueryResult
+from depmesh.discovery.entities import QueryResult, Relation
 from depmesh.domain.entities import FileState, RelationDescription, RelationDirection, RelationId
 from depmesh.filesets import PropertyDefinitions
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
@@ -78,18 +78,49 @@ class DependenciesCell(LogicCell):
         ]
 
 
-def relation_cells(directions: tuple[RelationDirection, ...]) -> list[ContentCell]:
-    cells: list[ContentCell] = []
-    for direction in sorted(directions, key=lambda item: item.id):
-        cells.append(
-            ContentCell(
+class RelationsCell(LogicCell):
+    """Keep the two directions of each relation together in every protocol."""
+
+    is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
+    relations: tuple[Relation, ...]
+
+    def render_human(self) -> list[OutputCell]:
+        return self._render_text(HumanOutputCell)
+
+    def render_llm(self) -> list[OutputCell]:
+        return self._render_text(LLMOutputCell)
+
+    def _render_text(self, cell_type: type[OutputCell]) -> list[OutputCell]:
+        if not self.relations:
+            return []
+        width = max(len("Canonical"), max(len(relation.id) for relation in self.relations))
+        lines = [f"{'Canonical':<{width}}  Reverse"]
+        lines.extend(f"{relation.id:<{width}}  {relation.reverse_id}" for relation in self.relations)
+        for relation in self.relations:
+            descriptions = [
+                f"{name} — {_display_detail(description)}"
+                for name, description in (
+                    (relation.id, relation.description),
+                    (relation.reverse_id, relation.reverse_description),
+                )
+                if description is not None
+            ]
+            if descriptions:
+                lines.extend(["", *descriptions])
+        return [cell_type.build_markdown(kind="relations", type="relations", content="\n".join(lines))]
+
+    def render_automation(self) -> list[OutputCell]:
+        return [
+            AutomationOutputCell.build_meta(
                 kind="relation",
-                media_type="text/markdown" if direction.description is not None else None,
-                content=direction.description,
-                meta={"type": "relation", "relation": direction.id},
+                type="relation",
+                relation=relation.id,
+                reverse_id=relation.reverse_id,
+                description=relation.description,
+                reverse_description=relation.reverse_description,
             )
-        )
-    return cells
+            for relation in self.relations
+        ]
 
 
 class PolicyCell(LogicCell):
@@ -170,7 +201,7 @@ def fileset_cell(fileset: FilesetName, properties: PropertyDefinitions) -> Conte
 
 class FilesetMembersCell(LogicCell):
     is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
-    fileset: FilesetName
+    fileset: FilesetName | None
     members: Mapping[ProjectPathId, tuple[FileState, ResolvedProperties]]
 
     def render_human(self) -> list[OutputCell]:
@@ -189,8 +220,8 @@ class FilesetMembersCell(LogicCell):
             cell_type.build_markdown(
                 kind="fileset_members",
                 type="fileset_members",
-                fileset=self.fileset,
                 content="\n".join(lines),
+                **({"fileset": self.fileset} if self.fileset is not None else {}),
             )
         ]
 

@@ -3,6 +3,8 @@
 
 - Run `depmesh skill migration-2-to-3` to upgrade a version 2 configuration. Rename relation IDs and property names that start with a digit. Rename filesets that violate the new naming rules and update all references. Set `version = 3` even if no names changed.
 - For older files, run `depmesh skill migrations` and follow each step in order.
+- Update scripts that read `depmesh -p automation relations` to handle one record per relation. Use `relation` and `reverse_id` for the two IDs and `description` and `reverse_description` for their descriptions.
+- Handle `unknown_relation` errors from `dependencies` under exit status `1`.
 
 ### Changes
 
@@ -30,7 +32,7 @@
 - Checked missing and non-text artifacts and compared tracked targets directly with local `main` with the incremental policy. Saved suspected inconsistencies for independent review across runs and presented confirmed findings as action requests.
 - Added optional `prerequisites` to policy definitions and validated references to other policies during configuration loading.
 - Added filesets backed by commands, Git diffs and untracked files. These filesets supported the same set operations, properties and relation rules as other filesets.
-- Added `filesets members NAME` to list a fileset's paths, file states and resolved properties.
+- Added `filesets members EXPR` to preview the paths and file states selected by a fileset expression. A single named fileset also showed its resolved properties.
 - Added optional `files` and `match` settings to each policy. Processing used all files by default and matched either endpoint when a file selection had no explicit `match` setting.
 - Added `--fileset EXPR` to select tasks by exact path, glob, named fileset or other fileset expression. Added `--fileset -` to read paths from standard input. Processing kept each policy's matching mode. Queries, summaries, manual updates and deletions accepted `--match` with `--fileset`.
 - Ran command and Git sources on first use and reused each named fileset's paths or failure for the rest of the invocation.
@@ -58,4 +60,6 @@
 - Added `--fields` and `--order-by` to `tasks query` so callers can sort tasks before limiting the results and show only the fields they need.
 - Changed `tasks query` to read only the reports needed for sorting or output.
 - Added help descriptions for `init`, `dependencies` and `relations`. Displayed `ARTIFACT...` for commands that accepted multiple artifacts.
+- Paired canonical and reverse IDs in `relations` and kept both descriptions. Reported each distinct unknown relation ID once in argument order and changed the exit status from `3` to `1`.
+- Checked `--source` and `--target` before reading paths or reports from standard input. Checked fileset expression syntax and references before reading a report.
 - Shortened processing help, clarified frontier and result age filters, and updated guidance for unknown relations and failed path input. Displayed resolved properties consistently in `filesets inspect` and `filesets members`.

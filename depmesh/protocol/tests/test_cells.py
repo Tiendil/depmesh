@@ -13,6 +13,7 @@ from llm_tool_cli.protocol.output_cells.base import OutputCell, RenderContext
 from llm_tool_cli.protocol.tests.helpers import cell_payloads
 
 from depmesh.discovery.entities import QueryResult
+from depmesh.discovery.tests.make import make_relation
 from depmesh.domain.entities import (
     ArtifactId,
     Dependency,
@@ -47,6 +48,7 @@ from depmesh.protocol.cells import (
     FilesetMembersCell,
     FilesetMembershipsCell,
     PolicyCell,
+    RelationsCell,
     TaskProcessCell,
     TaskScanCell,
     TasksCell,
@@ -59,7 +61,6 @@ from depmesh.protocol.cells import (
     _display_statuses,
     _display_task_value,
     fileset_cell,
-    relation_cells,
     task_delete_cell,
     task_mark_cell,
 )
@@ -884,27 +885,78 @@ class TestTasksCell:
         ]
 
 
-class TestRelationCells:
-    def test_sorted_cells_use_description_as_content_and_preserve_direction_ids(self) -> None:
-        cells = relation_cells((direction("tests", "Tests for café."), direction("imports", None)))
+class TestRelationsCell:
+    @pytest.fixture
+    def cell(self) -> RelationsCell:
+        return RelationsCell(
+            relations=(
+                make_relation("documents", "documented_by").replace(
+                    reverse_description=RelationDescription("Documentation.\nMore details.")
+                ),
+                make_relation("verified_by", "verifies").replace(description=RelationDescription("Tests for café.")),
+            )
+        )
 
-        assert [cell.model_dump() for cell in cells] == [
-            {
-                "kind": "relation",
-                "media_type": None,
-                "content": None,
-                "meta": {"type": "relation", "relation": "imports"},
-            },
-            {
-                "kind": "relation",
-                "media_type": "text/markdown",
-                "content": "Tests for café.",
-                "meta": {"type": "relation", "relation": "tests"},
-            },
+    def test_model_validate__rejects_journal_delivery(self, cell: RelationsCell) -> None:
+        assert not cell.is_journal
+        with pytest.raises(pydantic.ValidationError, match="is_journal"):
+            RelationsCell.model_validate({**cell.model_dump(), "is_journal": True})
+
+    @pytest.mark.parametrize("protocol", list(Protocol))
+    def test_render__empty_listing_has_no_output(self, protocol: Protocol) -> None:
+        assert RelationsCell(relations=()).render(protocol) == []
+
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__pairs_ids_in_one_table_and_labels_available_descriptions(
+        self, cell: RelationsCell, protocol: Protocol
+    ) -> None:
+        (output,) = cell.render(protocol)
+
+        assert output.kind == "relations"
+        assert output.media_type == "text/markdown"
+        assert output.model_dump()["meta"] == {"type": "relations"}
+        assert output.content is not None
+        lines = output.content.splitlines()
+        assert [line.split() for line in lines[:3]] == [
+            ["Canonical", "Reverse"],
+            ["documents", "documented_by"],
+            ["verified_by", "verifies"],
+        ]
+        assert [line for line in lines[3:] if line] == [
+            "documented_by — Documentation.",
+            "    More details.",
+            "verified_by — Tests for café.",
         ]
 
-    def test_empty(self) -> None:
-        assert relation_cells(()) == []
+    def test_render__automation_preserves_each_pair_and_its_optional_descriptions(self, cell: RelationsCell) -> None:
+        outputs = cell.render(Protocol.automation)
+        assert len({output.id for output in outputs}) == 2
+
+        records = cell_payloads(
+            [
+                json.loads(output.render(RenderContext(index=i, total=len(outputs), tool_name=ToolName("depmesh"))))
+                for i, output in enumerate(outputs)
+            ]
+        )
+
+        assert records == [
+            {
+                "type": "relation",
+                "relation": "documents",
+                "reverse_id": "documented_by",
+                "description": None,
+                "reverse_description": "Documentation.\nMore details.",
+                "content": None,
+            },
+            {
+                "type": "relation",
+                "relation": "verified_by",
+                "reverse_id": "verifies",
+                "description": "Tests for café.",
+                "reverse_description": None,
+                "content": None,
+            },
+        ]
 
 
 class TestDisplayStatusNames:
@@ -1070,6 +1122,29 @@ class TestFilesetCell:
 
 
 class TestFilesetMembersCell:
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__omits_fileset_metadata_for_an_anonymous_selection(self, protocol: Protocol) -> None:
+        cell = FilesetMembersCell(fileset=None, members={ProjectPathId("@/doc"): (FileState.missing, {})})
+
+        (output,) = cell.render(protocol)
+
+        assert output.model_dump()["meta"] == {"type": "fileset_members"}
+        assert output.content == "- @/doc (missing)"
+
+    def test_render__automation_uses_null_for_an_anonymous_selection(self) -> None:
+        cell = FilesetMembersCell(fileset=None, members={ProjectPathId("@/doc"): (FileState.present, {})})
+
+        (record,) = cell_payloads([json.loads(render_one(cell, Protocol.automation))])
+
+        assert record == {
+            "type": "fileset_member",
+            "fileset": None,
+            "artifact": "@/doc",
+            "state": "present",
+            "properties": {},
+            "content": None,
+        }
+
     @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
     def test_render__quotes_a_path_containing_the_property_separator(self, protocol: Protocol) -> None:
         cell = FilesetMembersCell(

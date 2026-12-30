@@ -31,7 +31,9 @@ from depmesh.filesets.entities import (
     SelectionOwner,
     fileset_owner,
 )
+from depmesh.filesets.errors import InvalidFilesetExpression, UnknownFileset, UnknownFilesetArgument
 from depmesh.policies.entities import (
+    FilesetExpression,
     JobCount,
     PolicyDefinitions,
     PolicyName,
@@ -40,6 +42,8 @@ from depmesh.policies.entities import (
     TaskContext,
 )
 from depmesh.policies.errors import UnknownPolicy
+
+_selection_input: pydantic.TypeAdapter[SelectionExpression] = pydantic.TypeAdapter(SelectionInput)
 
 
 class RuleEndpoint(StrEnum):
@@ -152,6 +156,23 @@ class Workspace(BaseEntity):
     obsolete_pending_retention: timedelta
     statuses: StatusDefinitions
     policies: PolicyDefinitions
+
+    def parse_fileset_expression(self, text: FilesetExpression) -> Result[SelectionExpression]:
+        """Check syntax and catalog references without running any fileset sources."""
+        try:
+            expression = _selection_input.validate_python(text)
+        except pydantic.ValidationError as error:
+            reason = error.errors()[0]["msg"].removeprefix("Value error, ")
+            return Err([InvalidFilesetExpression(reason=reason).with_cause(error)])
+
+        validation = expression.validate_in_context(self.catalog.validation_context(in_fileset=True))
+        if validation.is_err():
+            problem = validation.unwrap_err()[0]
+            # An unknown reference has its own argument diagnostic with the fileset name.
+            if isinstance(problem, UnknownFileset):
+                return Err([UnknownFilesetArgument(fileset=problem.fileset)])
+            return Err([InvalidFilesetExpression(reason=problem.format_message())])
+        return Ok(expression)
 
     @cached_property
     def _relations_by_id(self) -> dict[RelationId, Relation]:

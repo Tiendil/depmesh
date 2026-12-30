@@ -31,10 +31,12 @@ from depmesh.filesets.entities import (
     VariableConstraint,
     fileset_owner,
 )
+from depmesh.filesets.errors import InvalidFilesetExpression, UnknownFilesetArgument
 from depmesh.filesets.tests.make import define, exact, make_catalog, reference
 from depmesh.policies import errors as policy_errors
 from depmesh.policies.entities import (
     EndpointMatch,
+    FilesetExpression,
     JobCount,
     PolicyDescription,
     PolicyName,
@@ -594,6 +596,24 @@ class TestWorkspace:
                 PolicyName("strict"): make_policy(relation=RelationId("governed_by")),
             },
         )
+
+    def test_parse_fileset_expression__preserves_a_grouped_reference(self, compiled: Workspace) -> None:
+        selection = compiled.parse_fileset_expression(FilesetExpression(' ("changes") '))
+
+        assert selection.unwrap() == reference("changes")
+
+    def test_parse_fileset_expression__identifies_an_unknown_reference(self, compiled: Workspace) -> None:
+        selection = compiled.parse_fileset_expression(FilesetExpression("changes | absent"))
+
+        assert selection.unwrap_err() == [UnknownFilesetArgument(fileset=FilesetName("absent"))]
+
+    @pytest.mark.parametrize("text", ["changes | )", 'changes[unknown="x"]'])
+    def test_parse_fileset_expression__rejects_invalid_syntax_and_properties(
+        self, compiled: Workspace, text: str
+    ) -> None:
+        selection = compiled.parse_fileset_expression(FilesetExpression(text))
+
+        assert selection.is_err(InvalidFilesetExpression)
 
     def test_get_relation__resolves_both_ids_to_the_canonical_relation(self, compiled: Workspace) -> None:
         for relation in compiled.relations:

@@ -12,15 +12,6 @@ class EnvironmentError(core_errors.EnvironmentError):
     code: str = "task_error"
 
 
-class InvalidFilesetExpression(EnvironmentError):
-    code: str = "invalid_fileset_expression"
-    message: str = "Invalid --fileset expression ({error.reason})."
-    ways_to_fix: list[str] = [
-        "Use a fileset name or a selection expression such as '@/src/**'. See `depmesh skill configuration`."
-    ]
-    reason: core_errors.DiagnosticText
-
-
 class _TaskError(EnvironmentError):
     task_id: JsonTaskId
 

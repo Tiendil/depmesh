@@ -979,6 +979,7 @@ The following modules are its direct children.
 - `depmesh.workspace` owns the configuration schema, workspace compilation, and the starter configuration under `depmesh/workspace/fixtures/`.
   The compiled workspace MUST supply the project's [default job count](../behavior/config.md#toml-structure) and [retention period](../behavior/config.md#obsolete-pending-retention).
   It [selects policies by name](../behavior/config.md#selecting-policies-by-name) using the compiled workspace's policy definitions.
+  It MUST validate [member listing](../behavior/cli.md#list-members) and [direct selection](../behavior/cli.md#direct-file-selection) expressions against the same catalog without evaluating fileset sources.
   The compiled workspace MUST resolve either configured ID to the canonical relation without exposing its lookup table.
   It MUST supply each requested policy's description and canonical relation direction for task queries.
   It MUST expose both directions and their optional descriptions as a read-only mapping keyed by relation ID.
@@ -986,7 +987,7 @@ The following modules are its direct children.
   It combines policy selection from `depmesh.workspace` with member discovery from `depmesh.filesets` independently of pair discovery.
   It MUST share the immutable path set across policies using the same fileset.
   Unrestricted selection MUST work without an active fileset cache.
-  For [direct file selection](../behavior/tasks.md#direct-file-selection), it validates fileset expressions against the active catalog and applies any file and matching overrides independently to each participating policy.
+  For [direct file selection](../behavior/tasks.md#direct-file-selection), it uses the workspace to validate fileset expressions and applies any file and matching overrides independently to each participating policy.
   It MUST resolve selections before requesting tasks from `depmesh.storage`.
   Only the [incremental scan](../behavior/tasks.md) discovers pairs and reconciles stored file versions.
   The scan determines which stored pairs and additional paths to examine.
@@ -1060,6 +1061,7 @@ The following modules are its direct children.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.
 - `depmesh.cli` owns argument parsing, reading reports or file lists from standard input, runtime invocation, and integration with shared output and error handling.
   It MUST check supplied policy names against the compiled workspace before reading standard input.
+  It MUST obtain normalized endpoint filters from `depmesh.runtime` before reading standard input and check any fileset expression against the workspace before reading a report.
   It MUST validate field lists for ordering and projection before consuming selection input.
   It MUST validate [processing bounds and the job count](../behavior/cli.md#process-tasks) before consuming selection input.
   It MUST validate the choice of input before reading standard input and use the path list parser from `depmesh.filesets`.
@@ -1181,8 +1183,8 @@ Internal discovery, task and workspace APIs MAY return typed data.
 CLI code MUST NOT query rules, aggregate results, inspect cell payloads or warning storage, or assemble domain payloads.
 
 Logic cells MUST carry projection data without runtime-state reads or output writes.
-Prepared content with identical payloads across protocols, including relation cells, MUST use shared content cells that prohibit journaling.
-Dependency-result and task cells MUST prohibit journal delivery in their types and construction and MUST NOT implement journal record conversion.
+Prepared content with identical payloads across protocols MUST use shared content cells that prohibit journaling.
+Dependency-result, relation and task cells MUST prohibit journal delivery in their types and construction and MUST NOT implement journal record conversion.
 Only `depmesh.protocol` and `depmesh.cli` MAY depend on protocol-specific formatter implementations; constructing typed logic cells is not such formatting.
 
 Tests of output-producing domain code MUST use a fresh function-scoped collecting emitter and restore the previous emitter scope.

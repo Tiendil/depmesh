@@ -13,7 +13,7 @@ from pytest_mock import MockerFixture
 from depmesh import storage
 from depmesh.domain.entities import FilesetName, FileState
 from depmesh.filesets import FilesetCache, fileset_cache
-from depmesh.filesets.errors import FilesetCommandFailed, UnknownFilesetArgument
+from depmesh.filesets.errors import FilesetCommandFailed, InvalidFilesetExpression, UnknownFilesetArgument
 from depmesh.policies.entities import (
     PENDING,
     ActionRequestConfig,
@@ -38,7 +38,7 @@ from depmesh.policies.tests.make import STATUS_DEFINITIONS, STATUS_FIELDS
 from depmesh.storage.errors import TaskDatabaseError
 from depmesh.storage.tests.helpers import deactivate_tasks, read_tasks, seed_completed_result, storage_scope
 from depmesh.tasks import processing_frontier, resolve_task_selection
-from depmesh.tasks.errors import InvalidFilesetExpression, StatusNotAllowed
+from depmesh.tasks.errors import StatusNotAllowed
 from depmesh.tasks.listing import (
     _order_tasks,
     _restrict_to_frontier,
@@ -278,7 +278,7 @@ class TestResolveTaskSelection:
 
         result = resolve_task_selection(selection=request, policy_names=())
 
-        assert result.unwrap_err() == [UnknownFilesetArgument(fileset=FilesetName("unknown"))]
+        assert result.unwrap_err() == [UnknownFilesetArgument(scope=("--fileset",), fileset=FilesetName("unknown"))]
         assert not runtime_config.get().cache_dir.exists()
 
 
@@ -866,7 +866,7 @@ class TestQueryTasks:
             **FULL_OUTPUT,
         )
 
-        assert result.unwrap_err() == [UnknownFilesetArgument(fileset=missing)]
+        assert result.unwrap_err() == [UnknownFilesetArgument(scope=("--fileset",), fileset=missing)]
         assert not runtime_config.get().cache_dir.exists()
 
     def test_fileset_failure_precedes_opening_storage(self, project: PathInput) -> None:

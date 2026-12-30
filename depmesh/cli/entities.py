@@ -7,7 +7,7 @@ import pydantic
 import typer
 from llm_tool_cli.core.entities import Identifier
 
-from depmesh.domain.entities import ArtifactId, FilesetName, RelationId
+from depmesh.domain.entities import ArtifactId, RelationId
 from depmesh.policies.entities import (
     ActionRequestId,
     CheckedTaskId,
@@ -66,11 +66,6 @@ def _parse_identifier[T: Identifier](kind: type[T], value: str) -> T:
     return result.unwrap()
 
 
-def fileset_name(value: str) -> FilesetName:
-    """Typer uses the parser's name as the argument type in help for filesets members."""
-    return _parse_identifier(FilesetName, value)
-
-
 ArtifactsArgument = Annotated[
     list[ArtifactId],
     typer.Argument(
@@ -121,12 +116,11 @@ ScanOption = Annotated[
     ),
 ]
 
-FilesetArgument = Annotated[
-    FilesetName,
+FilesetExpressionArgument = Annotated[
+    str,
     typer.Argument(
-        metavar="NAME",
-        parser=fileset_name,
-        help="Exact name from filesets list.",
+        metavar="EXPR",
+        help="A fileset name or a selection expression as in --fileset EXPR.",
     ),
 ]
 

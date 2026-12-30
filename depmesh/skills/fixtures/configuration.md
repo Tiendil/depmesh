@@ -57,7 +57,7 @@ A **rule** connects files selected on the left of `=>` (sources) to files select
 A bare fileset name selects its members without binding values. Add constraints in square brackets to filter members or bind property values to variables.
 
 The table shows selections inside TOML strings and uses the `named_tests` fileset defined below. “Both” means fileset definitions and rule endpoints.
-The `--fileset` option on task commands accepts the same expressions as fileset definitions. Refer to a command or Git source by its configured name.
+Both `filesets members EXPR` and the `--fileset` option on task commands accept the same expressions as fileset definitions. Refer to a command or Git source by its configured name.
 
 | Selection | What it matches | Where allowed |
 |---|---|---|
@@ -147,7 +147,7 @@ Send diagnostics to standard error. Depmesh ignores standard error on success. A
 
 ### When Commands Run
 
-Use only trusted configurations. Loading a configuration validates the declarations without running fileset commands or checking executable availability. `filesets list` shows declarations. `filesets members NAME`, dependency queries and task commands can run the commands or Git operations needed by their selections and rules. `filesets inspect` checks all memberships and can run every source.
+Use only trusted configurations. Loading a configuration validates the declarations without running fileset commands or checking executable availability. `filesets list` shows declarations. `filesets members EXPR`, dependency queries and task commands can run the commands or Git operations needed by their selections and rules. `filesets inspect` checks all memberships and can run every source.
 
 Depmesh runs each requested source once per invocation and shares its paths or failure across all uses of that fileset. Two names for the same command run independently. A later invocation evaluates the selection again.
 
@@ -564,13 +564,14 @@ Depmesh validates policy definitions when it loads the configuration. Loading do
 
 ## Check the Configuration
 
-Run `relations` to validate the configuration, including filesets and policies. On success it lists the relation IDs. If you have declared no relations, the command exits with status `0` and prints nothing.
+Run `relations` to validate the configuration, including filesets and policies. On success it pairs each canonical ID with its reverse ID. If you have declared no relations, the command exits with status `0` and prints nothing.
 
-Use `filesets members` to enumerate one fileset. Use `filesets inspect` to see which filesets match each path and how their properties resolve.
+Use `filesets members` to enumerate a named fileset or try an expression before adding it to the configuration. Use `filesets inspect` to see which filesets match each path and how their properties resolve.
 
 ```bash
 depmesh -p llm relations
 depmesh -p llm filesets members production
+depmesh -p llm filesets members 'production & @/src/library/**'
 depmesh -p llm filesets inspect @/src/app.py @/src/tests/test_app.py
 ```
 

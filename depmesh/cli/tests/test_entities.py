@@ -2,10 +2,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-import click
 import pytest
 import typer
-from click.testing import CliRunner
 from llm_tool_cli.core.entities import Identifier
 
 from depmesh.cli.entities import (
@@ -15,9 +13,8 @@ from depmesh.cli.entities import (
     _parse_identifier,
     _parse_status,
     _parse_task_id,
-    fileset_name,
 )
-from depmesh.domain.entities import ArtifactId, FilesetName, RelationId
+from depmesh.domain.entities import ArtifactId, RelationId
 from depmesh.policies.entities import ActionRequestId, PolicyName
 
 
@@ -104,24 +101,3 @@ class TestParseIdentifier:
         assert f"Invalid {kind.__name__} {value!r}" in failure.value.message
         assert "Start with an ASCII letter or underscore" in failure.value.message
         assert "`_`" in failure.value.message
-
-
-class TestFilesetName:
-    def test_preserves_case_dots_and_hyphens(self) -> None:
-        name = fileset_name("Tests.v-2")
-
-        assert isinstance(name, FilesetName)
-        assert name == "Tests.v-2"
-
-    @pytest.mark.parametrize("value", ["", "2.tests", " name ", "Δ", "@/source"])
-    def test_rejects_malformed_fileset_names(self, value: str) -> None:
-        with pytest.raises(typer.BadParameter) as failure:
-            fileset_name(value)
-
-        assert f"Invalid FilesetName {value!r}" in failure.value.message
-
-    def test_members_help_identifies_the_argument_type(self, cli: click.Command) -> None:
-        result = CliRunner().invoke(cli, ["filesets", "members", "--help"])
-
-        assert result.exit_code == 0
-        assert "FILESET_NAME" in result.stdout

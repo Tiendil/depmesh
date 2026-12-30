@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import timedelta
 from pathlib import Path
 
 import pydantic
@@ -27,7 +28,7 @@ from depmesh.cli.entities import (
     AllPoliciesOption,
     ArtifactsArgument,
     FieldsOption,
-    FilesetArgument,
+    FilesetExpressionArgument,
     FilesetOption,
     FrontierOption,
     JobsOption,
@@ -51,6 +52,7 @@ from depmesh.cli.entities import (
     TaskOption,
 )
 from depmesh.cli.errors import FileListReadFailed, ReportReadFailed
+from depmesh.domain.entities import ArtifactId
 from depmesh.filesets import FilesetCache, fileset_cache, parse_selected_paths
 from depmesh.policies.entities import (
     PENDING,
@@ -61,6 +63,7 @@ from depmesh.policies.entities import (
     PolicyName,
     ProcessingLimits,
     TaskField,
+    TaskFilters,
     TaskId,
     TaskLimit,
     TaskQueryScope,
@@ -161,10 +164,15 @@ def list_filesets(context: typer.Context) -> None:
 
 
 @filesets_app.command("members")
-def list_fileset_members(context: typer.Context, name: FilesetArgument) -> None:
-    """List paths and resolved properties for one fileset. Runs any sources it uses."""
+def list_fileset_members(context: typer.Context, expression: FilesetExpressionArgument) -> None:
+    """Preview paths selected by a fileset name or expression. Runs the sources it uses.
+
+    Use a name from filesets list to include its resolved properties.
+    Quote expressions as in depmesh filesets members 'changes & @/src/**'.
+    Expressions follow the same rules as --fileset EXPR on task commands.
+    """
     with _workspace_command_context(context):
-        commands.list_fileset_members(name).unwrap()
+        commands.list_fileset_members(FilesetExpression(expression)).unwrap()
 
 
 @filesets_app.command("inspect")
@@ -179,7 +187,7 @@ def inspect_filesets(context: typer.Context, artifacts: ArtifactsArgument) -> No
 
 @app.command("relations")
 def relations(context: typer.Context) -> None:
-    """List both directions of each configured relation and their descriptions."""
+    """Pair each canonical relation ID with its reverse ID and show both descriptions."""
     with _workspace_command_context(context):
         commands.relations().unwrap()
 
@@ -298,17 +306,12 @@ def summarize_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each
     Use --status pending to count all pending work, including tasks waiting on other policies.
     """
     with _workspace_command_context(context) as cwd:
-        result_age = _single_option("--older-than", older_than).unwrap()
+        filters = _task_filters(cwd, source, target, status, task, older_than).unwrap()
         selection = _task_selection(policies=policies, fileset=fileset, match=match).unwrap()
         commands.summarize_tasks(
-            cwd=cwd,
+            filters=filters,
             selection=selection,
             policy_names=policies or (),
-            statuses=[TaskStatus(name) for name in status or ()],
-            sources=source or (),
-            targets=target or (),
-            task_ids=task or (),
-            older_than=result_age,
         ).unwrap()
 
 
@@ -346,7 +349,7 @@ def query_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
             Err([cli_errors.InvalidArguments(reason="--obsolete and --frontier cannot be used together.")]).unwrap()
         selected_fields = _task_fields("--fields", fields).unwrap()
         ordering = _task_fields("--order-by", order_by).unwrap()
-        result_age = _single_option("--older-than", older_than).unwrap()
+        filters = _task_filters(cwd, source, target, status, task, older_than).unwrap()
         task_limit = _single_option("--limit", limit).unwrap()
         scope = TaskQueryScope.current
         if obsolete:
@@ -355,14 +358,9 @@ def query_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
             scope = TaskQueryScope.frontier
         selection = _task_selection(policies=policies, fileset=fileset, match=match).unwrap()
         commands.query_tasks(
-            cwd=cwd,
+            filters=filters,
             selection=selection,
             policy_names=policies or (),
-            statuses=[TaskStatus(name) for name in status or ()],
-            sources=source or (),
-            targets=target or (),
-            task_ids=task or (),
-            older_than=result_age,
             scope=scope,
             fields=selected_fields,
             order_by=ordering,
@@ -428,22 +426,17 @@ def mark_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each opti
             reason = "--allow-late requires a --task ID and a new status other than pending."
             Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
         _validate_report(report, status=new_status).unwrap()
-        result_age = _single_option("--older-than", older_than).unwrap()
+        filters = _task_filters(cwd, source, target, status, task, older_than).unwrap()
         selection = _task_selection(
             policies=policies, fileset=fileset, match=match, report_from_stdin=report == ["-"]
         ).unwrap()
         commands.mark_tasks(
             TaskStatus(new_status),
-            cwd=cwd,
+            filters=filters,
             report=_report_value(report).unwrap(),
             allow_late=allow_late,
             selection=selection,
             policy_names=policies or (),
-            statuses=[TaskStatus(name) for name in status or ()],
-            sources=source or (),
-            targets=target or (),
-            task_ids=task or (),
-            older_than=result_age,
         ).unwrap()
 
 
@@ -474,17 +467,12 @@ def delete_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
     """
     with _workspace_command_context(context) as cwd:
         _validate_update_scope(policies=policies, task_ids=task, all_policies=all_policies).unwrap()
-        result_age = _single_option("--older-than", older_than).unwrap()
+        filters = _task_filters(cwd, source, target, status, task, older_than).unwrap()
         selection = _task_selection(policies=policies, fileset=fileset, match=match).unwrap()
         commands.delete_tasks(
-            cwd=cwd,
+            filters=filters,
             selection=selection,
             policy_names=policies or (),
-            statuses=[TaskStatus(name) for name in status or ()],
-            sources=source or (),
-            targets=target or (),
-            task_ids=task or (),
-            older_than=result_age,
             obsolete=obsolete,
         ).unwrap()
 
@@ -523,6 +511,26 @@ def _validate_update_scope(
 
 
 @unwrap_to_error
+def _task_filters(
+    cwd: PathInput,
+    sources: list[ArtifactId] | None,
+    targets: list[ArtifactId] | None,
+    statuses: list[str] | None,
+    task_ids: list[TaskId] | None,
+    older_than: list[timedelta] | None,
+) -> Result[TaskFilters]:
+    """Normalize the shared filters before a path list or report can consume stdin."""
+    return commands.normalize_task_filters(
+        cwd=cwd,
+        sources=sources or (),
+        targets=targets or (),
+        statuses=[TaskStatus(name) for name in statuses or ()],
+        task_ids=task_ids or (),
+        older_than=_single_option("--older-than", older_than).unwrap(),
+    )
+
+
+@unwrap_to_error
 def _task_selection(
     *,
     policies: list[PolicyName] | None,
@@ -542,7 +550,12 @@ def _task_selection(
         workspace.get().select_policies(policy_names=policies).unwrap()
     if expression is None:
         return Ok(None)
-    files = _read_file_list().unwrap() if expression == "-" else FilesetExpression(expression)
+    if expression == "-":
+        return Ok(TaskSelection(files=_read_file_list().unwrap(), match=mode))
+    files = FilesetExpression(expression)
+    if report_from_stdin:
+        with error_scope("--fileset", environment=True):
+            workspace.get().parse_fileset_expression(files).unwrap()
     return Ok(TaskSelection(files=files, match=mode))
 
 

@@ -6,14 +6,14 @@ This document describes how Depmesh expressions select files, bind values, and d
 
 ## Scope
 
-This specification applies to expressions in fileset definitions, direct task selections and relation rules.
+This specification applies to expressions in fileset definitions, member listings, direct task selections and relation rules.
 It covers expression validation and selection matching.
 File discovery, property templates and the conditions for connecting two rule endpoints are out of scope.
 
 ## Expression forms
 
 In [fileset definitions](./config.md#filesets), a selection expression MUST be a TOML string, either on its own or in the `files` field of a descriptor.
-An expression supplied for [direct file selection](./cli.md#direct-file-selection) MUST follow the same syntax, binding rules and restrictions as the decoded `files` string of a fileset without property templates.
+An expression supplied for [member listing](./cli.md#list-members) or [direct file selection](./cli.md#direct-file-selection) MUST follow the same syntax, binding rules and restrictions as the decoded `files` string of a fileset without property templates.
 It MUST use the active configuration's fileset and property names without declaring a new fileset.
 For a given path, a successful match MUST produce one unambiguous binding assignment.
 Depmesh MUST compare selections in their normalized forms.

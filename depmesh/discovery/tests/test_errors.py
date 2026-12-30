@@ -11,6 +11,7 @@ class TestUnknownRelationFilter:
     def test_as_record__uses_stable_code_and_relation_detail(self) -> None:
         error = errors.UnknownRelationFilter(relation=RelationId("missing"))
 
+        assert error.cli_exit_code == ExitCode.invalid_arguments
         assert "depmesh relations" in " ".join(error.ways_to_fix)
 
         assert error.as_record() == {

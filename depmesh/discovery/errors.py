@@ -14,6 +14,7 @@ class EnvironmentError(core_errors.EnvironmentError):
 
 
 class UnknownRelationFilter(EnvironmentError):
+    cli_exit_code: ClassVar[ExitCode] = ExitCode.invalid_arguments
     code: str = "unknown_relation"
     message: str = "unknown relation `{error.relation}`"
     ways_to_fix: list[str] = ["Run `depmesh relations` to list relation IDs and directions."]

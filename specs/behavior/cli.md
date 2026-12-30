@@ -38,10 +38,10 @@ The CLI MUST support the following forms, with optional global options before co
 Each command MUST have a single accepted name.
 
 - `dependencies [OPTIONS] ARTIFACT...` — Query one or more artifacts.
-- `relations` — List both directions of each configured relation.
+- `relations` — List each canonical relation ID alongside its reverse ID.
 - `policies [POLICY...]` — Describe configured policies and their processors.
 - `filesets list` — List fileset names and their property definitions.
-- `filesets members NAME` — List one fileset's members, states and resolved properties.
+- `filesets members EXPR` — List selected paths, file states and any properties of a named fileset.
 - `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
 - `tasks scan (POLICY... | --all)` — Create or reuse tasks for the selected policies.
 - `tasks process [OPTIONS] POLICY...` — Advance current tasks for the named policies through configured processors.
@@ -177,7 +177,8 @@ Each filter MUST name the canonical or reverse ID of a configured relation.
 The option MAY repeat.
 Output MUST include matches for every selected direction.
 Omitting the filter MUST query both directions of every relation.
-For an unknown relation ID, the diagnostic MUST direct the caller to `depmesh relations`.
+If any ID is unknown, the command MUST fail as an argument error before querying dependencies.
+It MUST report each distinct unknown ID once in order of first occurrence and direct the caller to `depmesh relations`.
 
 For example, `depmesh dependencies -r governed_by -r tested_by @/src/main.py` selects both named directions.
 
@@ -220,18 +221,17 @@ The automation protocol reports the missing state in its own field.
 
 ## Relations Command
 
-`relations` MUST list the canonical and reverse IDs of every relation, sorted by ID.
+`relations` MUST pair the canonical and reverse IDs of each [declared relation](./config.md#relations), sorted by canonical ID.
 The command MUST accept no artifact or query arguments and MUST work regardless of whether filesets have members.
-Every protocol MUST emit one `relation` cell per direction with `type = relation`.
-The cell MUST carry the direction's ID in `relation` metadata.
-The optional description MUST appear only in Markdown content.
-A cell for an ID without a description MUST omit content and media type.
-Automation MUST represent absent content as null.
+For a nonempty listing, human and LLM output MUST show one `relations` cell with a table headed `Canonical` and `Reverse`.
+The cell MUST identify each available description by its direction's ID.
+Automation MUST emit one `relation` record per pair with the canonical ID in `relation` and the reverse ID in `reverse_id`.
+It MUST include `description` and `reverse_description` for the respective directions, using null for absent descriptions and for `content`.
 
-An automation record for a reverse direction can look like this.
+An automation record for a relation with only a reverse description can look like this.
 
 ```jsonl
-{"content":"Artifacts verified by the test.","id":"<id-1>","relation":"tests","type":"relation"}
+{"content":null,"description":null,"id":"<id-1>","relation":"tested_by","reverse_description":"Artifacts verified by the test.","reverse_id":"tests","type":"relation"}
 ```
 
 ## Policies Command
@@ -273,15 +273,21 @@ A fileset with no property declarations MUST use an empty array.
 
 ### List members
 
-`filesets members NAME` MUST discover the [members](./config.md#file-existence) of one declared fileset and resolve their properties.
-It MUST evaluate only that fileset and the definitions it needs.
-An undeclared name MUST fail as an argument error.
-An empty fileset MUST produce no cells.
+`filesets members EXPR` MUST discover the [members](./config.md#file-existence) of one [selection expression](./expressions.md#expression-forms) using the same rules as `--fileset EXPR`.
+It MUST reject malformed expressions and invalid references as argument errors before evaluating any sources.
+It MUST evaluate only the definitions needed by the expression.
+The `-` shortcut for standard input MUST NOT be accepted.
+When the expression is a single fileset reference, including a quoted or parenthesized name, the command MUST resolve that fileset's properties.
+Other expressions MUST return only paths and file states, even if they select members of just one fileset.
+An empty selection MUST produce no cells.
 Each member MUST appear once, sorted by normalized path.
 
-Human and LLM output MUST use one `fileset_members` Markdown cell identifying the fileset.
+Human and LLM output MUST use one `fileset_members` Markdown cell with `fileset` metadata only for a single fileset reference.
 Each line MUST show the path with a ` (missing)` suffix for absent files, then any resolved properties in name order.
 Automation MUST emit one `fileset_member` record per path with `fileset`, `artifact`, `state`, a `properties` object, `id` and null `content`.
+For an anonymous expression, `fileset` MUST be null and `properties` MUST be empty.
+
+**Example:** `depmesh filesets members 'changes & @/src/**'` lists the paths selected by `--fileset 'changes & @/src/**'` before any task or endpoint filters apply.
 
 ### Inspect memberships
 
@@ -378,6 +384,7 @@ Each command MUST accept the following repeatable filters.
 - `--status STATUS` matches a nonempty stored status.
 - `--task TASK_ID` matches the task identified by the full checked ID.
 
+The command MUST validate all `--source` and `--target` paths before reading a file list or report from standard input.
 These commands MUST ignore configured file restrictions and apply only the requested filters.
 
 Each command MUST accept an optional `--older-than DURATION` to filter by [result age](./tasks.md#result-age).
@@ -409,6 +416,8 @@ The command MUST reject positional artifact arguments and repeated `--fileset` o
 The command MUST reject `--match` without `--fileset`.
 The command MUST report these invalid combinations as argument errors.
 Unknown matching modes, malformed expressions and invalid references MUST also be argument errors.
+The command MUST validate the expression and its references before reading a report from standard input.
+When standard input is required, the command MUST read it successfully before evaluating fileset sources.
 The command MUST reject `--directory` and `--files-from`.
 The command MUST reject conflicting input sources before reading standard input or evaluating a fileset.
 

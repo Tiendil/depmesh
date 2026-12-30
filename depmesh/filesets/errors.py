@@ -65,6 +65,16 @@ class UnknownFilesetArgument(UnknownFileset):
     ways_to_fix: list[str] = ["Choose a name listed by `depmesh filesets list`."]
 
 
+class InvalidFilesetExpression(EnvironmentError):
+    cli_exit_code: ClassVar[ExitCode] = ExitCode.invalid_arguments
+    code: str = "invalid_fileset_expression"
+    message: str = "Invalid fileset expression ({error.reason})."
+    ways_to_fix: list[str] = [
+        "Use a fileset name or a selection expression such as '@/src/**'. See `depmesh skill configuration`."
+    ]
+    reason: core_errors.DiagnosticText
+
+
 class CircularFilesetReference(EnvironmentError):
     code: str = "circular_fileset_reference"
     message: str = "circular fileset reference: {error.cycle}"

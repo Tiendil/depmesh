@@ -26,17 +26,12 @@ A fileset can run a command or Git to obtain paths. A dependency query, task com
 depmesh -p llm relations
 ```
 
-`relations` lists each direction's ID and optional description in a separate cell. This example shows the `governs` direction.
+`relations` pairs each canonical ID with its reverse ID in the `Canonical` and `Reverse` columns, sorted by canonical ID. Each description identifies the direction it describes. With no relations, the command prints nothing.
 
-```text
---DEPMESH-CELL <id> BEGIN--
-kind=relation
-media_type=text/markdown
-relation=governs
-type=relation
+`depmesh -p automation relations` returns one record per pair. The `relation` field holds the canonical ID. An absent description is null.
 
-Artifacts governed by the specification.
---DEPMESH-CELL <id> END--
+```jsonl
+{"content":null,"description":"Artifacts governed by the specification.","id":"<id>","relation":"governs","reverse_description":"Specifications that apply to the artifact.","reverse_id":"governed_by","type":"relation"}
 ```
 
 ## Query Dependencies
@@ -63,7 +58,7 @@ Specifications that apply to the artifact.
 --DEPMESH-CELL <id> END--
 ```
 
-Omit `-r` to query all directions, or repeat it to select several.
+Omit `-r` to query all directions, or repeat it to select several. If any ID is unknown, the command reports each distinct unknown ID once in the order you first supplied it, returns no dependencies and exits with status `1`.
 
 ```bash
 depmesh -p llm dependencies @/src/app.py
@@ -79,18 +74,23 @@ You can query a file before it exists, even if only a glob matches its path. To 
 ```bash
 depmesh -p llm filesets list
 depmesh -p llm filesets members production
+depmesh -p llm filesets members 'production & @/src/library/**'
 depmesh -p llm filesets inspect @/src/app.py
 ```
 
 - `list` shows names and property templates without running fileset commands.
-- `members NAME` lists the paths discovered for one fileset in path order. Each path shows its resolved properties as `name=value` pairs. A ` (missing)` suffix marks an absent file. An empty fileset prints nothing.
+- `members EXPR` lists each selected path once in path order. A ` (missing)` suffix marks an absent file. An empty selection prints nothing. The command can run the sources used by the expression.
 - `inspect` checks each supplied path against all filesets and can run every fileset command. It shows each matching artifact's file state and one line per membership with any resolved `name=value` pairs. A supplied missing path can match a glob that would omit it from `members`.
 
-Suppose `production` contains only `@/src/app.py` with no properties. Then `depmesh -p automation filesets members production` returns one record.
+Use `members` to preview a [task file selection](#select-tasks-by-file) without accessing tasks. It accepts the same expressions as `--fileset EXPR`. The example above limits `production` to files under `src/library/`. The `--fileset -` shortcut for reading paths from standard input is available only on task commands.
+
+A single fileset reference shows the fileset name and any resolved `name=value` pairs. Suppose `production` contains only `@/src/app.py` with no properties. Then `depmesh -p automation filesets members production` returns one record.
 
 ```jsonl
 {"artifact":"@/src/app.py","content":null,"fileset":"production","id":"<id>","properties":{},"state":"present","type":"fileset_member"}
 ```
+
+Other expressions show just paths and file states, even if a fileset in the expression defines properties. In automation, `fileset` is null and `properties` is `{}`.
 
 ## Tasks and the Cache
 
@@ -259,6 +259,8 @@ Use `--fileset` once to select files for every selected policy. When working wit
 
 - Use `--fileset EXPR` with a fileset name or a selection expression. Start paths and globs with `@/` for the project root. Combine paths with `|`, as in `--fileset '@/src/app.py | @/src/service.py'`. Quote the expression so the shell passes it as one argument. Refer to Git and command sources by their configured names.
 - Use `--fileset -` to read one UTF-8 path per line from standard input. Paths start at the configuration root, with or without `@/`. Spaces are literal. For `mark`, supply any report as text because `--report -` also needs standard input.
+
+Before reading paths or a report from standard input, Depmesh checks any `--source` and `--target` paths. With `--report -`, `tasks mark` also checks the syntax and references in `--fileset EXPR` first. Depmesh waits until it has read the input to run any fileset sources.
 
 For filenames containing glob characters, use `--fileset 'exact("@/src/[id].py")'` or pass the literal path through `--fileset -`. Even with shell quotes, `--fileset '@/src/[id].py'` matches `i.py` and `d.py` under `src/`.
 

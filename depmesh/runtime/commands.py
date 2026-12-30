@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import timedelta
 
 from llm_tool_cli.cli import errors as cli_errors
 from llm_tool_cli.config.project import project_config
 from llm_tool_cli.config.runtime import runtime_config
-from llm_tool_cli.core.errors import error_scope
+from llm_tool_cli.core.errors import EnvironmentErrors, error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.output import output
 from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, normalize_path, resolve_project_root
@@ -19,11 +19,11 @@ from depmesh.discovery.entities import DependencyMatches
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.discovery.query import collect_dependency_matches, resolve_dependency_matches
 from depmesh.domain.entities import ArtifactId, RelationDirection, RelationId
-from depmesh.filesets import fileset_cache
+from depmesh.filesets import FilesetSelection, fileset_cache
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
-from depmesh.filesets.errors import UnknownFilesetArgument
 from depmesh.policies.entities import (
     ActionRequestId,
+    FilesetExpression,
     PolicyName,
     ProcessingLimits,
     ProcessingOptions,
@@ -46,12 +46,12 @@ from depmesh.protocol.cells import (
     FilesetMembersCell,
     FilesetMembershipsCell,
     PolicyCell,
+    RelationsCell,
     TaskProcessCell,
     TaskScanCell,
     TasksCell,
     TaskSummaryCell,
     fileset_cell,
-    relation_cells,
     task_delete_cell,
     task_mark_cell,
 )
@@ -161,28 +161,13 @@ def complete_action_request(
 
 
 @unwrap_to_error
-def summarize_tasks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds TaskFilters.
+def summarize_tasks(
     *,
-    cwd: PathInput,
+    filters: TaskFilters,
     selection: TaskSelection | None,
     policy_names: Sequence[PolicyName],
-    sources: Sequence[ArtifactId],
-    targets: Sequence[ArtifactId],
-    statuses: Sequence[TaskStatus],
-    task_ids: Sequence[TaskId],
-    older_than: timedelta | None,
 ) -> Result[None]:
     """Present current task counts across scans, including an empty selection."""
-    _, root = _artifact_query_context().unwrap()
-    filters = normalize_task_filters(
-        root=root,
-        cwd=cwd,
-        sources=sources,
-        targets=targets,
-        statuses=statuses,
-        task_ids=task_ids,
-        older_than=older_than,
-    ).unwrap()
     resolved = tasks.resolve_task_selection(selection=selection, policy_names=policy_names).unwrap()
     counts = tasks.summarize_tasks(selection=resolved, filters=filters).unwrap()
     return output.get().emit([TaskSummaryCell(statuses_by_policy=_ordered_status_counts(counts))])
@@ -202,32 +187,17 @@ def _ordered_status_counts(
 
 
 @unwrap_to_error
-def query_tasks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds TaskFilters.
+def query_tasks(  # noqa: CFQ002 - Keep ordering, projection and scope separate from task filters.
     *,
-    cwd: PathInput,
+    filters: TaskFilters,
     selection: TaskSelection | None,
     policy_names: Sequence[PolicyName],
-    sources: Sequence[ArtifactId],
-    targets: Sequence[ArtifactId],
-    statuses: Sequence[TaskStatus],
-    task_ids: Sequence[TaskId],
-    older_than: timedelta | None,
     scope: TaskQueryScope,
     fields: tuple[TaskField, ...] | None,
     order_by: tuple[TaskField, ...] | None,
     limit: TaskLimit | None,
 ) -> Result[None]:
-    """Normalize endpoint filters and describe each stored task using the active configuration."""
-    project, root = _artifact_query_context().unwrap()
-    filters = normalize_task_filters(
-        root=root,
-        cwd=cwd,
-        sources=sources,
-        targets=targets,
-        statuses=statuses,
-        task_ids=task_ids,
-        older_than=older_than,
-    ).unwrap()
+    """Describe each stored task using the active configuration."""
     matches = tasks.query_tasks(
         selection=selection,
         policy_names=policy_names,
@@ -237,36 +207,21 @@ def query_tasks(  # noqa: CFQ002 - Keep raw options separate until endpoint norm
         order_by=order_by,
         limit=limit,
     ).unwrap()
-    policies = project.task_contexts(task.policy for task in matches)
+    policies = workspace.get().task_contexts(task.policy for task in matches)
     return output.get().emit([TasksCell(tasks=tuple(matches), policies=policies, fields=fields)])
 
 
 @unwrap_to_error
-def mark_tasks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds TaskFilters.
+def mark_tasks(
     status: TaskStatus,
     *,
-    cwd: PathInput,
+    filters: TaskFilters,
     report: TaskReport | None,
     allow_late: bool,
     selection: TaskSelection | None,
     policy_names: Sequence[PolicyName],
-    sources: Sequence[ArtifactId],
-    targets: Sequence[ArtifactId],
-    statuses: Sequence[TaskStatus],
-    task_ids: Sequence[TaskId],
-    older_than: timedelta | None,
 ) -> Result[None]:
     """Report only the changes committed for this selection."""
-    _, root = _artifact_query_context().unwrap()
-    filters = normalize_task_filters(
-        root=root,
-        cwd=cwd,
-        sources=sources,
-        targets=targets,
-        statuses=statuses,
-        task_ids=task_ids,
-        older_than=older_than,
-    ).unwrap()
     changed = tasks.mark_tasks(
         status,
         report=report,
@@ -279,29 +234,14 @@ def mark_tasks(  # noqa: CFQ002 - Keep raw options separate until endpoint norma
 
 
 @unwrap_to_error
-def delete_tasks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds TaskFilters.
+def delete_tasks(
     *,
-    cwd: PathInput,
+    filters: TaskFilters,
     selection: TaskSelection | None,
     policy_names: Sequence[PolicyName],
-    sources: Sequence[ArtifactId],
-    targets: Sequence[ArtifactId],
-    statuses: Sequence[TaskStatus],
-    task_ids: Sequence[TaskId],
-    older_than: timedelta | None,
     obsolete: bool,
 ) -> Result[None]:
     """Apply the same filters as the query preview and report committed deletions."""
-    _, root = _artifact_query_context().unwrap()
-    filters = normalize_task_filters(
-        root=root,
-        cwd=cwd,
-        sources=sources,
-        targets=targets,
-        statuses=statuses,
-        task_ids=task_ids,
-        older_than=older_than,
-    ).unwrap()
     removed = tasks.delete_tasks(
         selection=selection,
         policy_names=policy_names,
@@ -319,9 +259,8 @@ def delete_unconfigured_tasks() -> Result[None]:
 
 
 @unwrap_to_error
-def normalize_task_filters(  # noqa: CFQ002 - Path resolution needs both root and cwd alongside the five filters.
+def normalize_task_filters(
     *,
-    root: ProjectRootPath,
     cwd: PathInput,
     sources: Sequence[ArtifactId],
     targets: Sequence[ArtifactId],
@@ -330,6 +269,7 @@ def normalize_task_filters(  # noqa: CFQ002 - Path resolution needs both root an
     older_than: timedelta | None,
 ) -> Result[TaskFilters]:
     """Match stored values identically for all commands that filter tasks."""
+    root = resolve_project_root(project_config.get().project_dir).unwrap()
     updated_before = None
     if older_than is not None:
         age_us = older_than // timedelta(microseconds=1)
@@ -346,8 +286,8 @@ def normalize_task_filters(  # noqa: CFQ002 - Path resolution needs both root an
 
 
 def relations() -> Result[None]:
-    directions = tuple(workspace.get().directions_by_id.values())
-    return output.get().emit(list(relation_cells(directions)))
+    pairs = sorted(workspace.get().relations, key=lambda relation: relation.id)
+    return output.get().emit([RelationsCell(relations=tuple(pairs))] if pairs else [])
 
 
 @unwrap_to_error
@@ -363,17 +303,29 @@ def list_filesets() -> Result[None]:
 
 
 @unwrap_to_error
-def list_fileset_members(name: FilesetName) -> Result[None]:
-    """Enumerate only the requested fileset, with its own resolved properties."""
-    if name not in workspace.get().catalog.fileset_names:
-        return Err([UnknownFilesetArgument(fileset=name)])
+def list_fileset_members(expression: FilesetExpression) -> Result[None]:
+    """Only a single named fileset defines properties for the resulting paths."""
+    with error_scope("filesets members", environment=True):
+        selection = workspace.get().parse_fileset_expression(expression).unwrap()
     cache = fileset_cache.get()
+    entries: Iterable[tuple[ProjectPathId, ResolvedProperties]]
+    name: FilesetName | None
+    if isinstance(selection, FilesetSelection):
+        name = selection.fileset
+        partitions = cache.discover_fileset(name).unwrap()
+        entries = ((path, part.properties) for part in partitions for path in part.files)
+    else:
+        name = None
+        with error_scope("fileset expression", environment=True):
+            paths = selection.discover_matches(frozenset()).unwrap().paths
+        no_properties: ResolvedProperties = {}
+        entries = ((path, no_properties) for path in paths)
+
     members = {}
-    for partition in cache.discover_fileset(name).unwrap():
-        for path in partition.files:
-            state = cache.file_state(path).unwrap()
-            assert state is not None  # Discovery includes only eligible paths.
-            members[path] = (state, partition.properties)
+    for path, properties in entries:
+        state = cache.file_state(path).unwrap()
+        assert state is not None  # Discovery includes only eligible paths.
+        members[path] = (state, properties)
     return output.get().emit([FilesetMembersCell(fileset=name, members=dict(sorted(members.items())))])
 
 
@@ -436,10 +388,10 @@ def selected_relation_ids(
     if not relation_filters:
         return Ok(set(directions_by_id))
 
-    selected: set[RelationId] = set()
-    for relation_filter in relation_filters:
-        direction = directions_by_id.get(relation_filter)
-        if direction is None:
-            return Err([UnknownRelationFilter(relation=relation_filter)])
-        selected.add(direction.id)
-    return Ok(selected)
+    selected = dict.fromkeys(relation_filters)
+    problems: EnvironmentErrors = [
+        UnknownRelationFilter(relation=relation_id) for relation_id in selected if relation_id not in directions_by_id
+    ]
+    if problems:
+        return Err(problems)
+    return Ok(set(selected))
