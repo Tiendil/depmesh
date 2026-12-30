@@ -43,7 +43,5 @@ def make_processing_options(config_path: ProjectConfigPath) -> ProcessingOptions
         policy_names=(),
         relation_filters=(),
         scan=False,
-        limits=ProcessingLimits(
-            at_most=None, max_dispatches=None, frontier=False, jobs=JobCount(1), launch_window=None
-        ),
+        limits=ProcessingLimits(at_most=None, max_dispatches=None, jobs=JobCount(1), launch_window=None),
     )

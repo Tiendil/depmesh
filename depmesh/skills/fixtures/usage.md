@@ -317,13 +317,12 @@ By default, processing continues until the selection has no more work, a decisio
 - `--at-most N` counts distinct task IDs. An admitted task can advance several times.
 - `--max-dispatches N` counts each task once per batch. A second transition costs another dispatch.
 - `--launch-window DURATION` limits when new batches can start. For example, `--launch-window 5m` starts the clock at the first dispatch. After five minutes Depmesh waits for active batches to finish and saves their valid results. A review that has yet to start waits for the next invocation.
-- `--frontier` admits only IDs on the initial processing frontier, including through later transitions.
 
-Automatic cycles can run indefinitely, even with `--frontier` or `--at-most`. Use `--max-dispatches` or `--launch-window` to bound repeated transitions.
+Automatic cycles can run indefinitely, even with `--at-most`. Use `--max-dispatches` or `--launch-window` to bound repeated transitions.
 
 Use `--jobs N` to run up to N batches at once across all selected policies. It overrides the project's `jobs` setting, which defaults to one. Work counts against the bounds as soon as a batch starts.
 
-As batches finish, Depmesh saves their results and recalculates the frontier. Newly eligible tasks can start while unrelated batches are still running, unless `--frontier` excludes their IDs. Active tasks still block their dependents.
+As batches finish, Depmesh saves their results and recalculates the frontier. Newly eligible tasks can start while unrelated batches are still running. Active tasks still block their dependents.
 
 Choose policies with `--policy` and `--relation`. By default, each policy processes tasks according to its configured fileset and endpoint selection. A [direct file selection](#select-tasks-by-file) replaces the fileset and `--match` overrides the endpoint selection independently. Use `--directory @/` to include every file. Only `process` accepts `--match` without a file input. In that case a policy without a configured fileset still covers all files.
 

@@ -64,7 +64,7 @@ from depmesh.workspace.tests.fixtures import project, workspace_scope
 
 __all__ = ["custom_processor", "project", "runtime_settings", "storage_scope", "workspace_scope"]
 
-ALL = ProcessingLimits(at_most=None, max_dispatches=None, frontier=False, jobs=JobCount(1), launch_window=None)
+ALL = ProcessingLimits(at_most=None, max_dispatches=None, jobs=JobCount(1), launch_window=None)
 PARALLEL = ALL.replace(jobs=JobCount(2))
 FINISH = {"kind": "constant", "input": ["pending"], "output": ["passed"], "batch_by": "frontier"}
 COMMAND = {**FINISH, "kind": "command", "command": ["./assess"], "batch_by": "pair"}
@@ -222,16 +222,6 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
                 resumed = process(limits=limits, selection=unrestricted_selection()).unwrap()
                 assert (resumed.frontier_size, resumed.dispatches) == (0, 2)
                 assert statuses() == {task.id: "passed" for task in tasks}
-
-    def test_frontier_bound_allows_several_steps_but_excludes_newly_unblocked_tasks(self) -> None:
-        downstream, upstream = queue(("documentation", "@/b", "@/c"), ("documentation", "@/a", "@/b"))
-
-        with processors(review=REVIEW, decide=DECIDE):
-            result = process(limits=ALL.replace(frontier=True), selection=unrestricted_selection()).unwrap()
-
-        assert result.frontier_size == 1
-        assert (result.tasks_processed, result.dispatches, result.batches) == (1, 2, 2)
-        assert statuses() == {upstream.id: "passed", downstream.id: "pending"}
 
     def test_unbounded_run_advances_the_frontier_after_each_batch(self) -> None:
         downstream, upstream = queue(("documentation", "@/b", "@/c"), ("documentation", "@/a", "@/b"))
@@ -469,10 +459,10 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
             assert done.action_request is None
             assert statuses() == {first.id: "passed", next_task.id: "passed"}
 
-    def test_request_outside_initial_frontier_preempts_exhausted_limits(self) -> None:
+    def test_newly_unblocked_request_preempts_exhausted_limits(self) -> None:
         first, blocked = queue(("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"))
         seed_completed_result(blocked.id, "manual", "Decide.")
-        limits = ALL.replace(at_most=TaskLimit(1), max_dispatches=DispatchCount(1), frontier=True)
+        limits = ALL.replace(at_most=TaskLimit(1), max_dispatches=DispatchCount(1))
 
         with processors(finish=FINISH, resolve=REQUEST):
             result = process(limits=limits, selection=unrestricted_selection()).unwrap()
@@ -542,7 +532,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         self, processors_for_cycle: dict[str, object], status: str
     ) -> None:
         (task,) = queue(("documentation", "@/a", "@/b"))
-        limits = ALL.replace(at_most=TaskLimit(1), frontier=True, max_dispatches=DispatchCount(3))
+        limits = ALL.replace(at_most=TaskLimit(1), max_dispatches=DispatchCount(3))
 
         with processors(**processors_for_cycle):
             result = process(limits=limits, selection=unrestricted_selection()).unwrap()
@@ -835,7 +825,7 @@ class TestNextBatch:
         with processors(finish={**FINISH, "batch_by": batch_by, "max_batch_size": size}):
             selection = unrestricted_selection()
             ready = processing_frontier(selection=selection).unwrap()
-            selected = _next_batch(ready, None, set(), 0, ALL)
+            selected = _next_batch(ready, set(), 0, ALL)
 
         assert selected is not None
         processor, batch = selected
@@ -854,7 +844,7 @@ class TestNextBatch:
         with processors(start=REVIEW, finish=DECIDE):
             selection = unrestricted_selection()
             ready = processing_frontier(selection=selection).unwrap()
-            selected = _next_batch(ready, None, set(), 0, ALL)
+            selected = _next_batch(ready, set(), 0, ALL)
 
         assert selected is not None
         processor, batch = selected

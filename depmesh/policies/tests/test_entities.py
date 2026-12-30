@@ -160,7 +160,6 @@ class TestProcessingLimits:
             "at_most": None,
             "max_dispatches": None,
             "launch_window": None,
-            "frontier": False,
             "jobs": 1,
             name: value,
         }
@@ -174,9 +173,7 @@ class TestProcessingLimits:
     @pytest.mark.parametrize("extra", [{}, {"jobs": None}, {"jobs": True}, {"jobs": 1.0}, {"jobs": "1"}])
     def test_model_validate__requires_an_explicit_integer_job_count(self, extra: dict[str, object]) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
-            ProcessingLimits.model_validate(
-                {"at_most": None, "max_dispatches": None, "launch_window": None, "frontier": False, **extra}
-            )
+            ProcessingLimits.model_validate({"at_most": None, "max_dispatches": None, "launch_window": None, **extra})
 
         (error,) = caught.value.errors()
         assert error["loc"] == ("jobs",)
@@ -186,9 +183,7 @@ class TestProcessingLimits:
     )
     def test_model_validate__requires_a_positive_duration_or_explicit_none(self, extra: dict[str, object]) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
-            ProcessingLimits.model_validate(
-                {"at_most": None, "max_dispatches": None, "frontier": False, "jobs": 1, **extra}
-            )
+            ProcessingLimits.model_validate({"at_most": None, "max_dispatches": None, "jobs": 1, **extra})
 
         (error,) = caught.value.errors()
         assert error["loc"] == ("launch_window",)
@@ -214,7 +209,7 @@ class TestProcessingOptions:
             options.replace(relation_filters=(RelationId("docs"),)),
             options.replace(selection=options.selection.replace(files=FilesetName("changes"))),
             options.replace(scan=True),
-            options.replace(limits=options.limits.replace(frontier=True)),
+            options.replace(limits=options.limits.replace(launch_window=timedelta(seconds=1))),
         ],
         ids=["config", "policies", "relations", "selection", "scan", "limits"],
     )

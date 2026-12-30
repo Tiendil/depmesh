@@ -3040,6 +3040,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             ["--launch-window", "1"],
             ["--launch-window", "1ns"],
             ["--all"],
+            ["--frontier"],
             ["--stop-on", "passed"],
             ["--jobs", "0"],
             ["--jobs", "-1"],
@@ -3254,36 +3255,23 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             second,
         ]
 
-    @staticmethod
-    @pytest.mark.parametrize(
-        ("options", "audit_status", "remaining"),
-        [([], "passed", 0), (["--frontier", "--jobs", "2"], "pending", 2)],
-    )
-    def test_advances_past_the_initial_frontier_unless_restricted(
-        cli: click.Command,
-        dependent_policies: list[str],
-        tmp_path: Path,
-        options: list[str],
-        audit_status: str,
-        remaining: int,
+    def test_advances_dependent_tasks_as_prerequisites_finish(
+        self, cli: click.Command, dependent_policies: list[str], tmp_path: Path
     ) -> None:
         path = tmp_path / "depmesh.toml"
         finish = 'processors.finish = {kind = "constant", input = ["pending"], output = ["passed"]}'
         path.write_text(path.read_text().replace(POLICY_STATUSES, f"{STATUS_LIST}\n{finish}"))
-        audit_a, audit_b, review_a, review_b = task_payloads(cli, dependent_policies, "query")
+        before = task_payloads(cli, dependent_policies, "query", "--order-by", "task_id")
 
-        result, summary = task_payloads(cli, dependent_policies, "process", *options)
+        result, summary = task_payloads(cli, dependent_policies, "process")
 
-        assert result["frontier_size"] == remaining
+        assert (result["frontier_size"], result["tasks_processed"]) == (0, 4)
         assert summary["policies"] == [
-            {"policy": "audit", "tasks": 2, "statuses": {audit_status: 2}},
+            {"policy": "audit", "tasks": 2, "statuses": {"passed": 2}},
             {"policy": "review", "tasks": 2, "statuses": {"passed": 2}},
         ]
         assert task_payloads(cli, dependent_policies, "query", "--order-by", "task_id") == [
-            {**audit_a, "status": audit_status},
-            {**audit_b, "status": audit_status},
-            {**review_a, "status": "passed"},
-            {**review_b, "status": "passed"},
+            {**row, "status": "passed"} for row in before
         ]
 
     def test_dispatch_bound_allows_automatic_cycles_to_resume(
@@ -3327,7 +3315,6 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             "process",
             "--policy",
             "audit",
-            "--frontier",
             "--at-most",
             "1",
             "--max-dispatches",
@@ -3355,7 +3342,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
     ) -> None:
         before = task_payloads(cli, scanned, "query")
         first_id = before[0]["task_id"]
-        cells = task_payloads(cli, scanned, "process", "--frontier")
+        cells = task_payloads(cli, scanned, "process")
 
         result, summary, request = cells
         assert result == {
@@ -3373,7 +3360,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         assert ActionRequestId(str(request["action_request_id"])).number > 0
         assert request["content"] == f"Review audit {first_id} for @/src/a.py and @/tests/test_a.py."
         assert request["transitions"] == ["passed", "failed"]
-        assert task_payloads(cli, scanned, "process", "--frontier") == cells
+        assert task_payloads(cli, scanned, "process") == cells
         assert task_payloads(cli, scanned, "query") == before
 
     def test_equivalent_paths_filters_and_limits_reuse_the_request(
@@ -3424,7 +3411,6 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
     @pytest.mark.parametrize(
         "options",
         [
-            ["--frontier"],
             ["--at-most", "1"],
             ["--max-dispatches", "2"],
             ["--launch-window", "1m"],
@@ -3666,6 +3652,7 @@ Path("tests/test_b.py").write_text("changed")
         assert "--scan" in help_text
         assert "--jobs" in help_text
         assert "--all" not in help_text
+        assert "--frontier" not in help_text
         assert all(fragment in help_text for fragment in ("codex_cli", "ephemeral", "codex on PATH", "timeout"))
 
     @pytest.fixture
@@ -3899,7 +3886,6 @@ class TestCompleteActionRequest:
             "-",
             "--match",
             "target",
-            "--frontier",
             "--at-most",
             "1",
             "--max-dispatches",

@@ -92,7 +92,6 @@ For processing, a [fileset](./config.md#filesets) contains only changed targets 
 With two slots, `(a, b)` and `(x, y)` start in separate batches.
 The unselected pair `(b, c)` still carries precedence from `(a, b)` to `(c, d)`.
 If `(a, b)` receives a status with no processor while the launch window is open, `(c, d)` can start while `(x, y)` is still active.
-Restricting dispatch to the initial frontier leaves `(c, d)` for another invocation.
 
 In the absence of requests or failures, processing MUST continue until no batches are active and no further batch can start under the work bounds.
 Each successful invocation MUST return the counts of distinct task IDs processed, dispatches and batches.
@@ -114,14 +113,12 @@ The concurrency limit MUST NOT count as a work bound.
   Reaching it MUST leave previously dispatched IDs eligible for later transitions.
 - A positive dispatch limit MUST cap the total number of dispatches.
   Each task in each batch MUST count once, including subsequent transitions of the same task.
-- A restriction to the initial frontier MUST allow dispatch only for IDs on the first processing frontier.
-  The restriction MUST allow IDs on that frontier to advance through several processors.
 - A positive launch window MUST start with the first batch dispatch and measure elapsed time independently of wall clock adjustments.
   At or after expiry, Depmesh MUST NOT dispatch another batch, even for a task that has already advanced.
   Depmesh MUST let active batches finish and apply the usual result and failure rules.
   Without a launch window, elapsed time MUST NOT limit dispatch.
 
-**Warning:** An automatic cycle can run indefinitely with unbounded work, a task limit or an initial frontier restriction.
+**Warning:** An automatic cycle can run indefinitely with unbounded work or a task limit alone.
 A dispatch limit or launch window bounds new dispatches even when processors keep returning the same status.
 
 **Example:** A validator starts during a five-minute launch window and returns a suspected inconsistency after the window closes.

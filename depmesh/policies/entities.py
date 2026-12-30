@@ -166,7 +166,6 @@ class ProcessingLimits(BaseEntity):
     at_most: Annotated[TaskLimit, pydantic.Field(gt=0)] | None
     max_dispatches: Annotated[DispatchCount, pydantic.Field(gt=0)] | None
     launch_window: _PositiveTimedelta | None
-    frontier: bool
     jobs: JobCount
 
 

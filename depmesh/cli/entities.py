@@ -324,13 +324,6 @@ JobsOption = Annotated[
     ),
 ]
 
-ProcessFrontierOption = Annotated[
-    bool,
-    typer.Option(
-        "--frontier", help="Advance only IDs on the initial frontier, including through multiple processors."
-    ),
-]
-
 FieldsOption = Annotated[
     list[str] | None,
     typer.Option(

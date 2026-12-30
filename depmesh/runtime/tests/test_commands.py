@@ -279,9 +279,7 @@ class TestProcessTasks:
         selection = TaskSelection(files=frozenset({ProjectPathId("@/a")}), match=EndpointMatch.source)
 
         commands.process_tasks(
-            limits=ProcessingLimits(
-                at_most=None, max_dispatches=None, frontier=True, jobs=JobCount(1), launch_window=None
-            ),
+            limits=ProcessingLimits(at_most=None, max_dispatches=None, jobs=JobCount(1), launch_window=None),
             selection=selection,
             scan=False,
             policy_names=[PolicyName("review"), PolicyName("coverage")],
@@ -314,9 +312,7 @@ class TestProcessTasks:
         policy = PolicyName("coverage")
 
         commands.process_tasks(
-            limits=ProcessingLimits(
-                at_most=None, max_dispatches=None, frontier=False, jobs=JobCount(1), launch_window=None
-            ),
+            limits=ProcessingLimits(at_most=None, max_dispatches=None, jobs=JobCount(1), launch_window=None),
             selection=None,
             scan=True,
             policy_names=[policy],
@@ -337,7 +333,7 @@ class TestProcessTasks:
         assert isinstance(request, ActionRequestCell)
         assert request.request.task_id == rows[2].id
 
-    def test_summary_includes_completed_and_pending_matches_beyond_the_initial_frontier(
+    def test_summary_includes_completed_and_pending_matches_after_reaching_the_task_limit(
         self, collected_output: CollectingEmitter
     ) -> None:
         first, next_task, other = queue(
@@ -352,7 +348,7 @@ class TestProcessTasks:
         with processors(accept={"kind": "constant", "input": ["pending"], "output": ["passed"]}):
             commands.process_tasks(
                 limits=ProcessingLimits(
-                    at_most=None, max_dispatches=None, frontier=True, jobs=JobCount(1), launch_window=None
+                    at_most=TaskLimit(1), max_dispatches=None, jobs=JobCount(1), launch_window=None
                 ),
                 selection=selection,
                 scan=False,
@@ -376,9 +372,7 @@ class TestProcessTasks:
     def test_selection_failure_suppresses_output(self, collected_output: CollectingEmitter) -> None:
         missing = FilesetName("unknown")
         result = commands.process_tasks(
-            limits=ProcessingLimits(
-                at_most=TaskLimit(1), max_dispatches=None, frontier=False, jobs=JobCount(1), launch_window=None
-            ),
+            limits=ProcessingLimits(at_most=TaskLimit(1), max_dispatches=None, jobs=JobCount(1), launch_window=None),
             selection=TaskSelection(files=missing, match=None),
             scan=True,
             policy_names=[PolicyName("review")],
@@ -397,9 +391,7 @@ class TestProcessTasks:
 
         with processors(accept={"kind": "constant", "input": ["pending"], "output": ["passed"]}):
             result = commands.process_tasks(
-                limits=ProcessingLimits(
-                    at_most=None, max_dispatches=None, frontier=False, jobs=JobCount(1), launch_window=None
-                ),
+                limits=ProcessingLimits(at_most=None, max_dispatches=None, jobs=JobCount(1), launch_window=None),
                 selection=None,
                 scan=True,
                 policy_names=[PolicyName("documentation")],
@@ -422,9 +414,7 @@ class TestProcessTasks:
         mocker.patch(operation, return_value=Err([failure]))
 
         result = commands.process_tasks(
-            limits=ProcessingLimits(
-                at_most=None, max_dispatches=None, frontier=False, jobs=JobCount(1), launch_window=None
-            ),
+            limits=ProcessingLimits(at_most=None, max_dispatches=None, jobs=JobCount(1), launch_window=None),
             selection=None,
             scan=False,
             policy_names=[PolicyName("documentation")],

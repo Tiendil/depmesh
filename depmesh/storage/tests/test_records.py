@@ -462,7 +462,6 @@ class TestFindActionRequest:
             limits=ProcessingLimits(
                 at_most=TaskLimit(2),
                 max_dispatches=DispatchCount(5),
-                frontier=True,
                 jobs=JobCount(3),
                 launch_window=timedelta(days=2, microseconds=1),
             ),

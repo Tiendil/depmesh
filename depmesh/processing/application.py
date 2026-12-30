@@ -38,7 +38,6 @@ def process(
 ) -> Result[ProcessingResult]:
     """Keep task selection, work limits and commits on the coordinating thread."""
     admitted: set[TaskId] = set()
-    initial_ids: set[TaskId] | None = None
     deadline: float | None = None
     dispatches = batches = 0
     active: _ActiveBatches = {}
@@ -60,13 +59,11 @@ def process(
                     continue  # Choose the first request in frontier order after the last commit.
                 break
 
-            if limits.frontier and initial_ids is None:
-                initial_ids = {task.task_id for task, _ in frontier}
             # Active tasks still block their dependents. Exclude them only when forming batches.
             busy = {task.task_id for _, batch in active.values() for task in batch}
             while len(active) < limits.jobs:
                 available = (entry for entry in frontier if entry[0].task_id not in busy)
-                selected = _next_batch(available, initial_ids, admitted, dispatches, limits)
+                selected = _next_batch(available, admitted, dispatches, limits)
                 if selected is None or any(future.done() for future in active):
                     break
                 if limits.launch_window is not None:
@@ -128,7 +125,6 @@ def _finish_batches(active: _ActiveBatches, *, drain: bool) -> Result[None]:
 
 def _next_batch(
     ready: Iterable[tuple[TaskDetails, ProcessorDefinition]],
-    initial_ids: Set[TaskId] | None,
     admitted: Set[TaskId],
     dispatches: int,
     limits: ProcessingLimits,
@@ -140,8 +136,6 @@ def _next_batch(
     for task, candidate in ready:
         if limits.max_dispatches is not None and dispatches + len(batch) >= limits.max_dispatches:
             break
-        if initial_ids is not None and task.task_id not in initial_ids:
-            continue
         is_new = task.task_id not in admitted
         if is_new and limits.at_most is not None and distinct >= limits.at_most:
             continue

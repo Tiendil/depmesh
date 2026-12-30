@@ -378,7 +378,7 @@ A matching mode alone leaves a policy without configured files unrestricted.
 The optional flag `--scan` MUST [scan all pairs of the participating policies](./tasks.md#scan-scope) before processing, using the same resolved file selections.
 The command MUST omit the `task_scan` cell.
 Without `--scan`, the command MUST use stored tasks without a scan.
-The command MUST reject `--all` and other task filters and query options except for the processing bound `--frontier`.
+The command MUST reject `--all`, other task filters and query-only options.
 
 The command MUST use the [configured `jobs` value](./config.md#toml-structure) unless the caller supplies `--jobs N` to run up to N batches concurrently across the selection.
 `--jobs` MUST accept only positive integers.
@@ -389,7 +389,6 @@ The caller MAY combine any of the following [work bounds](./processing.md#work-b
 - `--at-most N` limits distinct task IDs.
 - `--max-dispatches N` limits the total number of dispatches.
 - `--launch-window DURATION` limits how long Depmesh can start new batches after the first dispatch.
-- `--frontier` limits dispatch to the initial processing frontier's task IDs.
 
 `--at-most` and `--max-dispatches` MUST accept only positive integers.
 `--launch-window` MUST accept positive durations using the [retention duration rules](./config.md#obsolete-pending-retention).
