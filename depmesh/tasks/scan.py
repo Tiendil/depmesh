@@ -8,7 +8,6 @@ from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
 from depmesh import storage
 from depmesh.policies.entities import (
     PENDING,
-    PolicyFileSelection,
     PolicyName,
     TaskCutoff,
     TaskId,
@@ -38,12 +37,7 @@ def scan(*, selection: ResolvedTaskSelection) -> Result[ScanResult]:
     project = workspace.get()
     remaining = project.policies.keys() - selections.keys()
     current = storage.current_tasks(selections.keys(), paths=None).unwrap()
-    selected = {
-        path
-        for files in selections.values()
-        if isinstance(files, PolicyFileSelection) and files.paths
-        for path in files.paths
-    }
+    selected = {path for files in selections.values() if files.paths for path in files.paths}
     if selected and remaining:
         current.update(storage.current_tasks(remaining, paths=selected).unwrap())
 

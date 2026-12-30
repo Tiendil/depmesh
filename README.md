@@ -132,12 +132,17 @@ depmesh tasks scan --policy strict_consistency
 If this scan detects a change to the README, it also marks the old `incremental_consistency` task obsolete and retires any request for it.
 Scan `incremental_consistency` to get its task for the new version.
 
-Optionally, use the Git fileset to list tasks whose targets differ from the local `main` branch.
-The query leaves all current tasks available when Depmesh determines processing order.
+To list tasks for changed targets under `depmesh/`, combine the Git fileset with a glob.
+Quote the expression so the shell passes it to Depmesh as one argument.
 
 ```bash
-depmesh tasks query --policy strict_consistency --fileset changed_targets --match target
+depmesh tasks query --policy strict_consistency --fileset 'changed_targets & @/depmesh/**' --match target
 ```
+
+The glob alone finds existing files. The Git diff can also supply deleted paths, but a query can only show tasks that a scan already stored.
+To include deletions on the first scan, run `depmesh tasks scan --policy incremental_consistency` and query that policy.
+Use `--fileset changed_targets` for the whole diff or `--fileset -` to read one project-relative path per line from standard input.
+The query leaves all current tasks available when Depmesh determines processing order.
 
 The following `tasks process` commands can start live Codex sessions.
 You need an authenticated `codex` on `PATH` with access to the configured models.

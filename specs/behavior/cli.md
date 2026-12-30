@@ -352,10 +352,11 @@ The caller MUST supply the selection in one of the following forms.
 
 - `ARTIFACT...` supplies one or more paths under the [artifact argument rules](#argument-artifact).
   For `tasks mark`, these paths MUST follow the new status.
-- `--directory PATH` selects descendants of a project directory.
-  The command MUST use the same path rules as for artifacts except that it MUST also accept trailing directory separators.
-- `--fileset NAME` selects the discovered paths of a declared [fileset](./config.md#filesets).
-- `--files-from -` reads standard input once in the [command output format](./config.md#command-output), including its rules for relative paths and diagnostics.
+- `--fileset EXPR` selects the paths discovered by a [fileset selection expression](./expressions.md#expression-forms).
+  The command MUST accept the expression as one argument without the outer TOML quotes.
+  A bare name references a declared fileset.
+  Command and Git sources MUST be referenced through declared filesets.
+- `--fileset -` reads standard input once in the [command output format](./config.md#command-output), including its rules for relative paths and diagnostics.
   An input read failure or invalid stream MUST be an environment error.
 
 A direct selection MUST satisfy the filter requirement for marking or deleting tasks.
@@ -363,8 +364,12 @@ Marking and deletion MUST also reject a direct selection with `--all`.
 The command MUST reject repeated or conflicting direct selection options and repeated `--match` options.
 The command MUST reject `--match` without a direct selection.
 The command MUST report these invalid combinations as argument errors.
-Unknown matching modes, undeclared filesets, and values other than `-` for `--files-from` MUST also be argument errors.
+Unknown matching modes, malformed expressions and invalid references MUST also be argument errors.
+The command MUST reject `--directory` and `--files-from`.
 The command MUST reject conflicting input sources before reading standard input or evaluating a fileset.
+
+**Example:** `depmesh tasks query --fileset 'changes & @/src/**'` restricts the configured `changes` fileset to paths under `@/src`.
+If `changes` includes a deleted file there, the intersection can select it even though the glob alone would omit it.
 
 ### Process tasks
 
@@ -420,7 +425,7 @@ A zero size means the selection has no remaining work.
 {"action_request_id":"AR-42-Q","content":"Review @/app.py against @/rules.md.","id":"<id-3>","transitions":["approved","pending"],"type":"action_request"}
 ```
 
-The [command and Codex exchanges](./processing.md#external-processors) MUST remain separate from CLI input and output, including when `--files-from -` supplies the selection.
+The [command and Codex exchanges](./processing.md#external-processors) MUST remain separate from CLI input and output, including when `--fileset -` supplies the selection.
 Processor failures MUST produce environment errors with `policy`, `processor` and the first `task_id` in the batch.
 Each error MUST include the following additional fields for its code.
 
@@ -550,7 +555,7 @@ The command MUST NOT accept `--limit`.
 
 `--report TEXT` MUST supply the same text to every matching task.
 `--report -` MUST read standard input once as UTF-8 and preserve the text, including line endings.
-The command MUST reject `--report -` with `--files-from -` as an argument error before reading standard input.
+The command MUST reject `--report -` with `--fileset -` as an argument error before reading standard input.
 The command MUST reject any report for `pending`.
 Invalid selections and disallowed status assignments MUST be argument errors.
 A report read or decoding failure MUST be an environment error.

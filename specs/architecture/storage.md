@@ -35,7 +35,6 @@ For a [result age](../behavior/tasks.md#result-age) filter, storage MUST select 
 Storage MUST support indexed lookups by task ID and by either canonical endpoint within a policy so that a narrow selection does not require scanning all of that policy's tasks.
 A supplied status or endpoint filter with no values in the [catalog](#catalog) MUST match no tasks.
 When the caller supplies [resolved file selections](../behavior/config.md#resolving-file-selections), storage MUST restrict the rows to matches for each policy's selection before counting, constructing task details or deleting tasks.
-For a directory selection, storage MUST determine membership from stored endpoint paths independently of their current filesystem state.
 It MUST include each matching task once, even when both endpoints match the `either` matching mode.
 For [task summaries](../behavior/tasks.md#task-summaries), storage MUST group counts by policy and stored status in the database without fetching individual task details or reports.
 Storage MUST retrieve task details without reading reports.

@@ -11,12 +11,14 @@ from pytest_mock import MockerFixture
 
 from depmesh import storage
 from depmesh.domain.entities import FilesetName, FileState, RelationId
+from depmesh.filesets import GlobSelection
 from depmesh.filesets.errors import FilesetCommandFailed, UnknownFilesetArgument
 from depmesh.policies.entities import (
     PENDING,
     ActionRequest,
     ActionRequestId,
     EndpointMatch,
+    FilesetExpression,
     PolicyDefinition,
     PolicyName,
     ProcessingOptions,
@@ -38,7 +40,13 @@ from depmesh.storage.tests.helpers import (
     seed_completed_result,
     storage_scope,
 )
-from depmesh.tasks import apply_decisions, complete_action_request, issue_action_request, query_tasks
+from depmesh.tasks import (
+    apply_decisions,
+    complete_action_request,
+    issue_action_request,
+    query_tasks,
+    resolve_task_selection,
+)
 from depmesh.tasks.errors import (
     ActionRequestStatusNotAllowed,
     ActionRequestUnavailable,
@@ -47,7 +55,7 @@ from depmesh.tasks.errors import (
     TaskNotCurrent,
 )
 from depmesh.tasks.marking import _calculate_result_changes, _resolve_mark_targets, mark_tasks
-from depmesh.tasks.tests.helpers import ALL_POLICIES, FULL_OUTPUT, queue
+from depmesh.tasks.tests.helpers import ALL_POLICIES, FULL_OUTPUT, queue, unrestricted_selection
 from depmesh.workspace import workspace
 from depmesh.workspace.tests.fixtures import project, workspace_scope
 
@@ -64,7 +72,7 @@ class TestMarkTasks:
     @pytest.mark.parametrize(
         "selection",
         [
-            TaskSelection(files=FilesetName("changes"), match=None),
+            TaskSelection(files=FilesetExpression("changes"), match=None),
             TaskSelection(files=frozenset({ProjectPathId("@/tests/a.py")}), match=EndpointMatch.target),
         ],
     )
@@ -144,6 +152,32 @@ class TestMarkTasks:
             other.id: (True, PENDING, None),
         }
 
+    def test_resolves_the_glob_once_for_current_and_obsolete_pending_ids(self, mocker: MockerFixture) -> None:
+        old, current, other_old, other_current = queue(
+            REVIEW, DOCUMENTATION, COVERAGE, ("coverage", "@/src/b.py", "@/tests/b.py")
+        )
+        deactivate_tasks(old.id, other_old.id)
+        before = {row.id: row for row in read_tasks()}
+        discover = mocker.spy(GlobSelection, "discover_matches")
+
+        changed = mark_tasks(
+            TaskStatus("passed"),
+            report=None,
+            if_current=False,
+            selection=TaskSelection(files=FilesetExpression("@/*.md"), match=EndpointMatch.target),
+            policy_names=(),
+            relation_filters=(),
+            filters=TaskFilters(task_ids=frozenset(TaskId(key) for key in before)),
+        ).unwrap()
+
+        discover.assert_called_once()
+        assert changed == 2
+        after = {row.id: row for row in read_tasks()}
+        assert (after[old.id].current, after[old.id].status) == (False, "passed")
+        assert (after[current.id].current, after[current.id].status) == (True, "passed")
+        assert after[other_old.id] == before[other_old.id]
+        assert after[other_current.id] == before[other_current.id]
+
     def test_if_current_skips_absent_hidden_and_obsolete_ids_when_replacing_a_result(self) -> None:
         current, hidden, pending, completed = queue(REVIEW, HIDDEN, COVERAGE, DOCUMENTATION)
         seed_completed_result(current.id, "failed", "original")
@@ -218,7 +252,7 @@ class TestMarkTasks:
             TaskStatus("passed"),
             report=None,
             if_current=False,
-            selection=TaskSelection(files=FilesetName("changes"), match=None),
+            selection=TaskSelection(files=FilesetExpression("changes"), match=None),
             policy_names=(),
             relation_filters=[RelationId("docs")],
             filters=filters,
@@ -240,7 +274,7 @@ class TestMarkTasks:
             TaskStatus("passed"),
             report=None,
             if_current=False,
-            selection=TaskSelection(files=FilesetName("changes"), match=None),
+            selection=TaskSelection(files=FilesetExpression("changes"), match=None),
             policy_names=(),
             relation_filters=(),
             filters=TaskFilters(),
@@ -302,7 +336,7 @@ class TestMarkTasks:
             TaskStatus("passed"),
             report=None,
             if_current=False,
-            selection=TaskSelection(files=FilesetName("changes"), match=None),
+            selection=TaskSelection(files=FilesetExpression("changes"), match=None),
             policy_names=(),
             relation_filters=(),
             filters=filters,
@@ -430,7 +464,7 @@ class TestMarkTasks:
             PENDING,
             report=None,
             if_current=False,
-            selection=TaskSelection(files=missing, match=None),
+            selection=TaskSelection(files=FilesetExpression(missing), match=None),
             policy_names=[PolicyName("review")],
             relation_filters=[RelationId("tests")],
             filters=TaskFilters(),
@@ -445,13 +479,15 @@ class TestMarkTasks:
             PENDING,
             report=None,
             if_current=False,
-            selection=TaskSelection(files=FilesetName("changes"), match=None),
+            selection=TaskSelection(files=FilesetExpression("changes"), match=None),
             policy_names=(),
             relation_filters=(),
             filters=TaskFilters(),
         )
 
-        assert result.unwrap_err() == [FilesetCommandFailed(scope=("fileset `changes`",), returncode=7, stderr="")]
+        assert result.unwrap_err() == [
+            FilesetCommandFailed(scope=("fileset expression", "fileset `changes`"), returncode=7, stderr="")
+        ]
         assert not runtime_config.get().cache_dir.exists()
 
     def test_report_read_failure_leaves_the_entire_batch_unchanged(self, mocker: MockerFixture) -> None:
@@ -712,15 +748,11 @@ class TestResolveMarkTargets:
         deactivate_tasks(old.id, excluded.id)
         before = read_tasks()
         selection = TaskSelection(files=frozenset({ProjectPathId("@/README.md")}), match=EndpointMatch.target)
+        resolved = resolve_task_selection(selection=selection, policy_names=(), relation_filters=()).unwrap()
         filters = TaskFilters(task_ids=frozenset(TaskId(row.id) for row in before))
 
         targets = _resolve_mark_targets(
-            TaskStatus("passed"),
-            if_current=False,
-            selection=selection,
-            policy_names=(),
-            relation_filters=(),
-            filters=filters,
+            TaskStatus("passed"), if_current=False, selection=resolved, filters=filters
         ).unwrap()
 
         assert len(targets) == 2
@@ -737,9 +769,7 @@ class TestResolveMarkTargets:
         filters = TaskFilters(task_ids=frozenset({TaskId(old.id), TaskId(hidden.id)}))
         invalid = TaskStatus("unknown")
 
-        result = _resolve_mark_targets(
-            invalid, if_current=False, selection=None, policy_names=(), relation_filters=(), filters=filters
-        )
+        result = _resolve_mark_targets(invalid, if_current=False, selection=unrestricted_selection(), filters=filters)
 
         assert result.unwrap_err() == [
             TaskNotCurrent(task_id=TaskId(hidden.id)),

@@ -121,16 +121,6 @@ TaskArtifactsArgument = Annotated[
     ),
 ]
 
-DirectoryOption = Annotated[
-    list[ArtifactId] | None,
-    typer.Option(
-        "--directory",
-        metavar="PATH",
-        parser=_parse_artifact,
-        help="Select stored paths below PATH, including missing files. Use @/ or the current directory.",
-    ),
-]
-
 FilesetArgument = Annotated[
     FilesetName,
     typer.Argument(
@@ -141,24 +131,15 @@ FilesetArgument = Annotated[
 ]
 
 FilesetOption = Annotated[
-    list[FilesetName] | None,
-    typer.Option(
-        "--fileset",
-        metavar="NAME",
-        parser=fileset_name,
-        help=(
-            "Select members of one fileset for all policies. See filesets list. "
-            "Only tasks process limits tasks to each policy's configured fileset by default."
-        ),
-    ),
-]
-
-FilesFromOption = Annotated[
     list[str] | None,
     typer.Option(
-        "--files-from",
-        metavar="-",
-        help="Read one UTF-8 path per line from stdin, relative to the configuration root.",
+        "--fileset",
+        metavar="EXPR",
+        help=(
+            "Select a named fileset or an expression such as '@/src/**' or 'changes & @/src/**'. "
+            "Globs alone find only existing files. "
+            "Use --fileset - to read one UTF-8 path per line from stdin, relative to the configuration root."
+        ),
     ),
 ]
 

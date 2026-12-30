@@ -5,10 +5,23 @@ from depmesh.policies.entities import ActionRequestId, PolicyName, TaskId, TaskS
 from depmesh.tasks.errors import (
     ActionRequestStatusNotAllowed,
     ActionRequestUnavailable,
+    InvalidFilesetExpression,
     StaleTask,
     StatusNotAllowed,
     TaskNotCurrent,
 )
+
+
+class TestInvalidFilesetExpression:
+    def test_as_record__identifies_the_option_and_preserves_the_reason(self) -> None:
+        error = InvalidFilesetExpression(reason="Expected an operand at line 2, column 1")
+
+        assert error.cli_exit_code == ExitCode.invalid_arguments
+        record = error.as_record()
+        assert (record["code"], record["reason"]) == ("invalid_fileset_expression", error.reason)
+        assert "--fileset" in error.format_message()
+        assert error.reason in error.format_message()
+        assert error.ways_to_fix
 
 
 class TestTaskNotCurrent:

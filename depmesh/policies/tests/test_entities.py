@@ -18,6 +18,7 @@ from depmesh.policies.entities import (
     BatchPolicy,
     CheckedTaskId,
     EndpointMatch,
+    FilesetExpression,
     JsonTaskId,
     PolicyDefinition,
     PolicyDescription,
@@ -205,7 +206,7 @@ class TestProcessingOptions:
         [
             options.replace(config_path=ProjectConfigPath(Path("/project/other.toml"))),
             options.replace(policy_names=(PolicyName("review"),)),
-            options.replace(files=FilesetName("changes")),
+            options.replace(files=FilesetExpression("changes & sources")),
             options.replace(scan=True),
             options.replace(limits=options.limits.replace(soft_stop_after=timedelta(seconds=1))),
         ],
@@ -213,6 +214,12 @@ class TestProcessingOptions:
     )
     def test_is_equivalent_to__distinguishes_each_processing_input(self, changed: ProcessingOptions) -> None:
         assert not self.options.is_equivalent_to(changed)
+
+    def test_is_equivalent_to__compares_expression_text_as_supplied(self) -> None:
+        original = self.options.replace(files=FilesetExpression("changes & sources"))
+        spaced = original.replace(files=FilesetExpression(" changes & sources "))
+
+        assert not original.is_equivalent_to(spaced)
 
 
 class TestDurationInput:

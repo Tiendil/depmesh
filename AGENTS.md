@@ -986,7 +986,7 @@ The following modules are its direct children.
   It combines policy selection from `depmesh.workspace` with member discovery from `depmesh.filesets` independently of pair discovery.
   It MUST share the immutable path set across policies using the same fileset.
   Unrestricted selection MUST work without an active fileset cache.
-  For [direct file selection](../behavior/tasks.md#direct-file-selection), it validates requested fileset names and applies any file and matching overrides independently to each participating policy.
+  For [direct file selection](../behavior/tasks.md#direct-file-selection), it validates fileset expressions against the active catalog and applies any file and matching overrides independently to each participating policy.
   It MUST resolve selections before requesting tasks from `depmesh.storage`.
   Only the [incremental scan](../behavior/tasks.md) discovers pairs and reconciles stored file versions.
   The scan determines which stored pairs and additional paths to examine.
@@ -1053,7 +1053,7 @@ The following modules are its direct children.
   It MUST use the same processing operation for initial calls and automatic continuation after a committed action request.
   For task queries it passes the requested ordering and field selection to `depmesh.tasks`.
   It supplies the returned tasks, their active policy and canonical relation descriptions and any field selection to `depmesh.protocol`.
-  It normalizes the shared task filters, including explicit artifact and directory arguments, and submits acknowledgements for result updates and deletions.
+  It normalizes the shared task filters, including explicit artifact arguments, and submits acknowledgements for result updates and deletions.
   It MUST NOT access storage directly.
   It MUST NOT parse CLI arguments, select the output protocol, or write output.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.

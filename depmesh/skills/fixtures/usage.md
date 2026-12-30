@@ -18,7 +18,7 @@ Use a trusted configuration. Loading it imports every configured Python processo
 
 A fileset can run a command or Git to obtain paths. A dependency query, task command or fileset inspection can run the sources needed to evaluate its filesets. Each named source runs at most once per invocation. A later invocation evaluates it again.
 
-`@/` anchors paths at the project root. Relative arguments start at the current directory. Place global options such as `-p llm` and `--config PATH` before the command.
+`@/` anchors paths at the project root. Relative artifact arguments start at the current directory. Place global options such as `-p llm` and `--config PATH` before the command.
 
 ## List Relations
 
@@ -230,32 +230,33 @@ Automation includes the requested fields plus `type`, `id` and null `content` in
 
 To filter by file, choose one input for `tasks summary`, `query`, `process`, `mark` or `delete`. It applies to every selected policy. Only `process` uses the policy's configured fileset by default. Supplying files replaces that default.
 
-- Pass one or more paths to select those files. For `mark`, put the new status first.
-- Use `--directory PATH` for all stored paths below a directory, including missing files. For example, `@/src` includes `@/src/lib/old.py` even after deletion and excludes `@/src2/old.py`.
-- Use `--fileset NAME` to select the paths discovered for any named fileset, including one based on commands or Git. A glob alone discovers existing files. An exact path, command or Git diff can also supply a missing path.
-- Use `--files-from -` to read one UTF-8 path per line from standard input. Supply a report as text if needed. Only one option can read standard input.
+- Pass one or more paths relative to the current directory or anchored with `@/`. For `mark`, put the new status first.
+- Use `--fileset EXPR` with a fileset name or a selection expression. Quote the expression so the shell passes it as one argument. Use `@/` for paths and globs. Refer to Git and command sources by their configured names.
+- Use `--fileset -` to read one UTF-8 path per line from standard input. Paths start at the configuration root, with or without `@/`. Spaces are literal. For `mark`, supply any report as text because `--report -` also needs standard input.
 
-Relative file and directory arguments start at the current directory. Paths from a fileset command or standard input start at the configuration root. All forms accept `@/` paths. In a path list, spaces are literal. An empty stream or empty fileset matches no tasks.
+An empty stream or empty fileset matches no tasks. A glob such as `@/src/**` discovers only existing files, even if a stored task refers to a deleted file. An exact path, a path list, a command or a Git diff can supply missing paths. Filtering leaves the file states recorded at scan time unchanged.
 
 Each policy specifies which endpoints must match. The default is `either`. Processing always uses each policy's matching mode. With a direct file selection, `tasks summary`, `query`, `mark` and `delete` accept `--match` to override the mode for all selected policies. Choose `source` or `target` to require that canonical endpoint, `both` to require both endpoints, or `either` to require at least one. Other filters still apply.
 
 ```bash
 depmesh -p llm tasks query --status pending @/src/app.py
-depmesh -p llm tasks summary --directory @/src --match target
+depmesh -p llm tasks summary --fileset '@/src/**' --match target
 depmesh -p llm tasks query --fileset production --match target
-printf 'specs/python.md\nsrc/app.py\n' | depmesh -p llm tasks query --files-from - --match both
+printf 'specs/python.md\nsrc/app.py\n' | depmesh -p llm tasks query --fileset - --match both
 ```
 
-Each command matches the pending task above when `production` contains `@/src/app.py`. The first uses the policy's default `either` setting. With only `src/app.py` on standard input, the last command matches nothing.
+Each command matches the pending task above when `@/src/app.py` exists and belongs to `production`. The first uses the policy's default `either` setting. With only `src/app.py` on standard input, the last command matches nothing.
 
-To keep dependencies through unchanged files, scan all links for the policy and filter the query by changed targets. With the `branch_changes` fileset and `strict_consistency` policy from `depmesh -p llm skill configuration`, these commands show which changed targets are ready for assessment.
+Use the fileset expressions described in “Expression Syntax” in `depmesh -p llm skill configuration`. For example, `production | @/README.md` adds the README, `production - @/src/legacy/**` excludes a directory and `named_tests[package="library"]` selects tests by property.
+
+To keep dependencies through unchanged files, scan all links for the policy and filter the query by changed targets. With the `branch_changes` fileset and `strict_consistency` policy from the configuration skill, these commands show which changed targets under `src/` are ready for assessment.
 
 ```bash
 depmesh -p llm tasks scan --policy strict_consistency
-depmesh -p llm tasks query --policy strict_consistency --status pending --frontier --fileset branch_changes --match target
+depmesh -p llm tasks query --policy strict_consistency --status pending --frontier --fileset 'branch_changes & @/src/**' --match target
 ```
 
-`--fileset` on a query only filters stored tasks. On the first scan for a policy, a glob alone cannot discover a deleted target. To include such targets, configure the Git fileset on the policy or supply it to `tasks process --scan`. Later scans can recheck the stored pair.
+The intersection includes deleted paths under `src/` supplied by Git. A query only filters stored tasks. To discover deleted targets on the first scan, configure the Git fileset on the policy or pass the expression to `tasks process --scan`. Later scans can recheck the stored pair.
 
 ### Find Tasks That Can Run First
 
@@ -325,9 +326,9 @@ As batches finish, Depmesh saves their results and recalculates the frontier. Ne
 
 Use `--policy NAME` to choose a policy. Repeat it to include several policies. Omitting it includes all configured policies. This selection also applies to `--scan`.
 
-Each policy uses its configured fileset by default, or all files if it has no fileset. A [direct file selection](#select-tasks-by-file) replaces the fileset. Each policy keeps its own matching mode. For example, a policy that matches targets skips a task if you supply only its source. Use `--directory @/` to include every file.
+Each policy uses its configured fileset by default, or all files if it has no fileset. A [direct file selection](#select-tasks-by-file) replaces the fileset. Each policy keeps its own matching mode. For example, a policy that matches targets skips a task if you supply only its source.
 
-With `--scan`, file paths from the processing selection help discover missing files. A directory filter supplies no paths. The scan still refreshes tasks for every link, even if the processing selection is empty. In the [summary example](#summarize-tasks), `--scan --fileset branch_changes` refreshes all 500 tasks. If the policy matches targets, processing and its summary cover the 20 matches.
+With `--scan`, file paths from the processing selection help discover missing files. The scan still refreshes tasks for every link, even if the processing selection is empty. In the [summary example](#summarize-tasks), `--scan --fileset branch_changes` refreshes all 500 tasks. If the policy matches targets, processing and its summary cover the 20 matches.
 
 Processing respects precedence among selected tasks with an accepting processor. If the policy allows a status and no processor accepts it, processing ends for that task. A status removed from the policy remains queryable but prevents processing if selected, even if another policy still uses it.
 
@@ -353,11 +354,13 @@ depmesh -p llm complete-action-request AR-42-Q consistent --report "The caller v
 
 Completion accepts only a status offered by the current request. It returns a `task_mark` cell with `tasks_changed`. Omit `--report` to preserve a report or use `--report -` to replace it from UTF-8 standard input. Choosing `pending` clears the report and takes no `--report`.
 
-After saving the decision, Depmesh automatically runs the original `tasks process` operation again. It keeps the original concurrency limit, resets work bounds, reevaluates named filesets and repeats the scan if you used `--scan`. It reuses explicit paths, including those read from `--files-from -`, and applies each policy's current matching mode. The usual `task_process` and `task_summary` cells follow `task_mark`. Handle any new `action_request` that follows them.
+After saving the decision, Depmesh automatically runs the original `tasks process` operation again. It keeps the original concurrency limit, resets work bounds and repeats the scan if you used `--scan`. It reevaluates fileset expressions and applies each policy's current matching mode. It reuses positional paths and paths read from `--fileset -` without reading standard input again. The usual `task_process` and `task_summary` cells follow `task_mark`. Handle any new `action_request` that follows them.
 
 Add `--no-continue` to the completion command when you want to stop after `task_mark`, for example when a workflow runs the next scan itself. If you fixed the files, rerun processing with `--scan` to check the new versions. Leave the old request unanswered.
 
 Each current task can have one outstanding request. Repeating processing for the same decision with the same effective options reuses its ID. For example, specifying `--jobs 2` keeps the ID if the project already uses two jobs. Reordering policy names or changing the output protocol keeps the ID.
+
+To reuse the ID with `--fileset EXPR`, keep the exact expression text, including spaces. For positional paths and `--fileset -`, only the set of normalized paths matters.
 
 Selecting a different configuration file or changing the processing options, instructions or ordered choices replaces the request when processing presents it again. Use the latest ID. Completion consumes it even when `tasks_changed` is zero. Changing the task's status or report, deleting it or making it obsolete also retires the ID.
 

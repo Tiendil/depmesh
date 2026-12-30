@@ -2,34 +2,55 @@
 
 from collections.abc import Sequence
 
+import pydantic
+from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
 from depmesh import storage
-from depmesh.domain.entities import FilesetName, RelationId
-from depmesh.filesets import fileset_cache
-from depmesh.filesets.errors import UnknownFilesetArgument
+from depmesh.domain.entities import RelationId
+from depmesh.expressions import SelectionInput
+from depmesh.filesets import FilesetCatalog, SelectionExpression, fileset_cache
+from depmesh.filesets.errors import UnknownFileset, UnknownFilesetArgument
 from depmesh.policies.entities import (
     PENDING,
-    DirectorySelection,
+    FilesetExpression,
     PolicyDefinitions,
     PolicyFileSelection,
     PolicyName,
     TaskCount,
     TaskCounts,
     TaskDetails,
-    TaskDirectory,
     TaskField,
     TaskFieldValue,
-    TaskFileSelection,
     TaskFilters,
     TaskLimit,
     TaskQueryScope,
     TaskSelection,
 )
 from depmesh.tasks.entities import FrontierListing, ResolvedTaskSelection
-from depmesh.tasks.errors import StatusNotAllowed
+from depmesh.tasks.errors import InvalidFilesetExpression, StatusNotAllowed
 from depmesh.tasks.frontier import frontier_ids
 from depmesh.workspace import workspace
+
+_selection_input: pydantic.TypeAdapter[SelectionExpression] = pydantic.TypeAdapter(SelectionInput)
+
+
+def _parse_fileset_expression(text: FilesetExpression, catalog: FilesetCatalog) -> Result[SelectionExpression]:
+    """Validate a direct selection like a fileset's files field, without running any sources."""
+    try:
+        expression = _selection_input.validate_python(text)
+    except pydantic.ValidationError as error:
+        reason = error.errors()[0]["msg"].removeprefix("Value error, ")
+        return Err([InvalidFilesetExpression(reason=reason).with_cause(error)])
+
+    validation = expression.validate_in_context(catalog.validation_context(in_fileset=True))
+    if validation.is_err():
+        problem = validation.unwrap_err()[0]
+        # An unknown reference has its own argument diagnostic with the fileset name.
+        if isinstance(problem, UnknownFileset):
+            return Err([UnknownFilesetArgument(fileset=problem.fileset)])
+        return Err([InvalidFilesetExpression(reason=problem.format_message())])
+    return Ok(expression)
 
 
 @unwrap_to_error
@@ -42,33 +63,25 @@ def resolve_task_selection(
     """Resolve overrides once per invocation. No selection leaves stored tasks unrestricted."""
     project = workspace.get()
     policies = project.select_policies(policy_names=policy_names, relation_filters=relation_filters).unwrap()
-    if selection is not None and isinstance(selection.files, FilesetName):
-        if selection.files not in project.catalog.fileset_names:
-            return Err([UnknownFilesetArgument(fileset=selection.files)])
+    files = selection.files if selection is not None else None
+    # Explicit paths are already resolved. Only expression text needs discovery.
+    if isinstance(files, str):
+        expression = _parse_fileset_expression(files, project.catalog).unwrap()
+        with error_scope("fileset expression", environment=True):
+            files = expression.discover_matches(frozenset()).unwrap().paths if policies else frozenset()
 
-    selections: dict[PolicyName, TaskFileSelection] = {}
+    selections: dict[PolicyName, PolicyFileSelection] = {}
     for name, policy in policies.items():
-        files = None
+        paths = files
         match = policy.match
         if selection is not None:
-            files = policy.files if selection.files is None else selection.files
+            if paths is None and policy.files is not None:
+                paths = fileset_cache.get().discover_fileset_matches(policy.files).unwrap().paths
             match = selection.match or match
-        if isinstance(files, TaskDirectory):
-            selections[name] = DirectorySelection(directory=files.directory, match=match)
-            continue
-        paths = (
-            fileset_cache.get().discover_fileset_matches(files).unwrap().paths
-            if isinstance(files, FilesetName)
-            else files
-        )
         # Share the cache's immutable set of validated paths across policies.
         selections[name] = PolicyFileSelection.model_construct(paths=paths, match=match)
 
-    candidates = [
-        name
-        for name, files in selections.items()
-        if isinstance(files, DirectorySelection) or files.paths is None or files.paths
-    ]
+    candidates = [name for name, resolved in selections.items() if resolved.paths is None or resolved.paths]
     return Ok((candidates, selections))
 
 
@@ -102,12 +115,28 @@ def query_tasks(  # noqa: CFQ002 - Keep query options separate from shared task 
 
     Passing None for fields requests full tasks. Otherwise only selected fields are guaranteed for output.
     """
-    frontier = scope == TaskQueryScope.frontier
     resolved = resolve_task_selection(
         selection=selection, policy_names=policy_names, relation_filters=relation_filters
     ).unwrap()
+    return query_selected_tasks(
+        selection=resolved, filters=filters, scope=scope, fields=fields, order_by=order_by, limit=limit
+    )
+
+
+@unwrap_to_error
+def query_selected_tasks(
+    *,
+    selection: ResolvedTaskSelection,
+    filters: TaskFilters,
+    scope: TaskQueryScope,
+    fields: tuple[TaskField, ...] | None,
+    order_by: tuple[TaskField, ...] | None,
+    limit: TaskLimit | None,
+) -> Result[list[TaskDetails]]:
+    """Query one scope without reevaluating file selections shared by several reads."""
+    frontier = scope == TaskQueryScope.frontier
     tasks = _select_tasks(
-        selection=resolved,
+        selection=selection,
         filters=filters,
         obsolete=scope == TaskQueryScope.obsolete,
         storage_limit=None if frontier or order_by else limit,
@@ -202,9 +231,7 @@ def _select_tasks(
         return Ok([])
 
     # Limit an unrestricted pending query in storage because its order is already final.
-    if filters.statuses != {PENDING} or any(
-        isinstance(files, DirectorySelection) or files.paths for files in selections.values()
-    ):
+    if filters.statuses != {PENDING} or any(files.paths for files in selections.values()):
         storage_limit = None
     return storage.task_details(
         policies, filters=filters, selections=selections, obsolete=obsolete, limit=storage_limit

@@ -43,8 +43,7 @@ A scan requested with processing MUST use the effective processing selection for
 
 The scan MUST [discover pairs](./config.md#discovering-pairs-for-a-policy) including previously stored pairs in scope and [observe their versions](./config.md#observing-policy-pairs).
 It MUST examine both endpoints of each previously current pair in scope, even if the pair no longer matches a rule.
-For explicit file lists and filesets, the scan MUST also examine selected paths referenced by any visible current task, even when the policy matches no pair.
-A directory filter MUST supply no additional paths for discovery or invalidation.
+For explicit file lists and fileset selections, the scan MUST also examine selected paths referenced by any visible current task, even when the policy matches no pair.
 It MUST NOT examine an out-of-scope counterpart solely to invalidate a task.
 
 ## Invalidation
@@ -151,17 +150,13 @@ Both matching endpoints or duplicate paths MUST NOT cause the same task to match
 
 Explicit file lists MUST match by normalized path, including missing paths.
 An empty list MUST match no tasks.
-For a named fileset, Depmesh MUST validate the name against the active configuration and [resolve the selection](./config.md#resolving-file-selections) only if at least one policy participates.
-It MUST match stored endpoints against these discovered paths without changing the recorded file states.
+Depmesh MUST validate a supplied [fileset expression](./expressions.md#expression-forms) against the active configuration even when no policy participates.
+It MUST [resolve the selection](./config.md#resolving-file-selections) once if at least one policy participates and skip discovery otherwise.
+It MUST match stored endpoints against the discovered paths without changing the recorded file states.
 Selection failure MUST leave tasks and queue order unchanged.
 
-A directory MUST match exactly the stored paths strictly below it at any depth, using literal, case-sensitive path components.
-Directory matching MUST include missing paths and work even when the directory no longer exists.
-It MUST NOT enumerate the filesystem.
-The project root selects every stored file path.
-
-**Example:** For a directory selection of `@/src` with `--match target`, a task targeting `@/src/lib/old.py` matches even after the file is deleted.
-Tasks targeting `@/src` or `@/src2/old.py` do not match.
+**Example:** After deletion, a stored target `@/src/lib/old.py` still matches that exact path.
+The glob `@/src/**` alone no longer discovers it.
 
 ### Result age
 

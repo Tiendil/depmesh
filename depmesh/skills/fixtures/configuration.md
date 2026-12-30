@@ -57,6 +57,7 @@ A **rule** connects files selected on the left of `=>` (sources) to files select
 A bare fileset name selects its members without binding values. Add constraints in square brackets to filter members or bind property values to variables.
 
 The table shows selections inside TOML strings and uses the `named_tests` fileset defined below. “Both” means fileset definitions and rule endpoints.
+The `--fileset` option on task commands accepts the same expressions as fileset definitions. Refer to a command or Git source by its configured name.
 
 | Selection | What it matches | Where allowed |
 |---|---|---|
@@ -551,7 +552,7 @@ depmesh -p llm tasks summary --policy incremental_consistency --fileset branch_c
 
 Suppose one specification governs ten modules and only the specification changed. The scan reports ten tasks. The first summary uses the policy's `match = "target"` and counts zero. The second overrides that setting and counts ten.
 
-Processing uses the configured fileset to restrict tasks by default. A direct file selection replaces it and keeps each policy's `match` setting. With `--scan`, the same selection supplies any additional discovery paths before processing. See `depmesh -p llm skill usage` for processing examples.
+Processing uses the configured fileset to restrict tasks by default. A direct file selection replaces it and keeps each policy's `match` setting. For example, `--fileset 'branch_changes & @/src/library/**'` limits this policy to changed targets under `src/library/`. With `--scan`, the same selection supplies any additional discovery paths before processing. See `depmesh -p llm skill usage` for processing examples.
 
 For `tasks summary`, `query`, `mark` and `delete`, a file restriction applies only when you supply one. Policies that share a fileset keep their own `match` settings unless you pass `--match`.
 

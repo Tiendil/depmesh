@@ -342,7 +342,8 @@ Policies using the same fileset MUST retain their own matching modes unless a [p
 With no participating policies, Depmesh MUST return an empty result without evaluating filesets.
 
 When neither the caller nor the policy supplies files, Depmesh MUST return an unrestricted selection without enumerating files.
-For a named fileset, Depmesh MUST use the normalized paths [discovered](#file-existence) by its selection, without rendering its own property templates.
+For a named fileset or a directly supplied expression, Depmesh MUST use the normalized paths [discovered](#file-existence) by its selection.
+Selecting a named fileset by name alone MUST NOT render its own property templates.
 An empty set MUST select no files.
 Resolving file selections MUST leave relation discovery and pair matching to separate operations.
 
@@ -363,7 +364,6 @@ Depmesh MUST discover all pairs from the [paths discovered for the relation](#di
 For a [resolved file selection](#resolving-file-selections) with explicit paths, Depmesh MUST also include [pairs discovered from those paths](#discovering-relation-pairs-from-supplied-paths).
 This can recover a deleted path that a glob alone cannot enumerate.
 An empty selection or an endpoint matching mode MUST NOT restrict discovery.
-A directory filter supplies no additional paths.
 
 When the caller supplies previously known pairs, Depmesh MUST also test each such pair against the relation with both paths supplied explicitly.
 It MUST include each pair that still satisfies a rule, even when glob enumeration omits one or both missing paths.

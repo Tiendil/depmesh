@@ -60,14 +60,10 @@ class EndpointMatch(StrEnum):
         assert_never(self)
 
 
-class TaskDirectory(BaseEntity):
-    """A directory supplied instead of a named fileset or an explicit set of paths."""
-
-    directory: ProjectPathId
-
-
-# Keep FilesetName last. Its string serializer would also accept the path set and directory.
-type TaskFiles = frozenset[ProjectPathId] | TaskDirectory | FilesetName
+FilesetExpression = NewType("FilesetExpression", str)
+type TaskFiles = frozenset[ProjectPathId] | Annotated[
+    FilesetExpression, pydantic.StringConstraints(strict=True, strip_whitespace=False)
+]
 
 
 class TaskSelection(BaseEntity):
@@ -88,15 +84,6 @@ class PolicyFileSelection(BaseEntity):
         if self.paths is None:
             return True
         return self.match.matches(source_selected=source in self.paths, target_selected=target in self.paths)
-
-
-class DirectorySelection(TaskDirectory):
-    """Match stored endpoints below a normalized project directory."""
-
-    match: EndpointMatch
-
-
-type TaskFileSelection = PolicyFileSelection | DirectorySelection
 
 
 class PolicyName(Identifier):

@@ -49,7 +49,7 @@ configuration_scope = '''
   | starter_config
   | @/depmesh/discovery/**/*.py
 '''
-expression_scope = "configuration_scope | @/depmesh/expressions/**/*.py"
+expression_scope = "configuration_scope | @/depmesh/expressions/**/*.py | tasks_python | cli_tests"
 programming_code_scope = '''
   project_python
   | @/bin/**/*.sh

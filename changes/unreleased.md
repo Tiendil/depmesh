@@ -29,7 +29,7 @@
 - Added filesets backed by commands, Git diffs and untracked files. These filesets supported the same set operations, properties and relation rules as other filesets.
 - Added `filesets members NAME` to list a fileset's paths, file states and resolved properties.
 - Added optional `files` and `match` settings to each policy. Processing used all files by default and matched either endpoint when a file selection had no explicit `match` setting.
-- Allowed direct file selections by path, directory, fileset or standard input on task commands. Processing kept each policy's matching mode. Queries, summaries, manual updates and deletions accepted `--match` with a direct selection.
+- Added direct file selection by positional paths, `--fileset EXPR` for fileset expressions and `--fileset -` for paths from standard input. Processing kept each policy's matching mode. Queries, summaries, manual updates and deletions accepted `--match` with a direct selection.
 - Ran command and Git sources on first use and reused each named fileset's paths or failure for the rest of the invocation.
 - Added repeatable `--policy` to select policies by name. Standalone scans, queries, summaries, manual updates and deletions also accepted `--relation` with either ID of a relation. Combining the filters preserved each policy's declared direction.
 - Added file selection for participating policies and preserved each policy's `match` setting when sharing a fileset.

@@ -25,7 +25,7 @@ from depmesh.policies.entities import (
     TaskStatus,
     TaskUpdate,
 )
-from depmesh.tasks.entities import ActionRequestCompletion
+from depmesh.tasks.entities import ActionRequestCompletion, ResolvedTaskSelection
 from depmesh.tasks.errors import (
     ActionRequestStatusNotAllowed,
     ActionRequestUnavailable,
@@ -33,7 +33,7 @@ from depmesh.tasks.errors import (
     StatusNotAllowed,
     TaskNotCurrent,
 )
-from depmesh.tasks.listing import query_tasks
+from depmesh.tasks.listing import query_selected_tasks, query_tasks, resolve_task_selection
 from depmesh.workspace import workspace
 
 
@@ -49,14 +49,10 @@ def mark_tasks(  # noqa: CFQ002 - Keep the handling of late results separate fro
     filters: TaskFilters,
 ) -> Result[TaskCount]:
     """Apply one status to all matches. With if_current, skip IDs outside the current selection."""
-    tasks = _resolve_mark_targets(
-        status,
-        if_current=if_current,
-        selection=selection,
-        policy_names=policy_names,
-        relation_filters=relation_filters,
-        filters=filters,
+    resolved = resolve_task_selection(
+        selection=selection, policy_names=policy_names, relation_filters=relation_filters
     ).unwrap()
+    tasks = _resolve_mark_targets(status, if_current=if_current, selection=resolved, filters=filters).unwrap()
     changes = _calculate_result_changes((task, (status, report)) for task in tasks)
     storage.update_results(changes).unwrap()
     return Ok(TaskCount(len(changes)))
@@ -128,16 +124,12 @@ def _resolve_mark_targets(
     status: TaskStatus,
     *,
     if_current: bool,
-    selection: TaskSelection | None,
-    policy_names: Sequence[PolicyName],
-    relation_filters: Sequence[RelationId],
+    selection: ResolvedTaskSelection,
     filters: TaskFilters,
 ) -> Result[list[TaskDetails]]:
     """Resolve matching tasks and report ineligible IDs and disallowed statuses together."""
-    tasks = query_tasks(
+    tasks = query_selected_tasks(
         selection=selection,
-        policy_names=policy_names,
-        relation_filters=relation_filters,
         filters=filters,
         scope=TaskQueryScope.current,
         fields=None,
@@ -163,10 +155,8 @@ def _resolve_mark_targets(
         late_ids = frozenset(task.task_id for task in retained)
         missing = missing.difference(late_ids)
         if late_ids:
-            late_tasks = query_tasks(
+            late_tasks = query_selected_tasks(
                 selection=selection,
-                policy_names=policy_names,
-                relation_filters=relation_filters,
                 filters=filters.model_copy(update={"task_ids": late_ids}),
                 scope=TaskQueryScope.obsolete,
                 fields=None,

@@ -6,13 +6,15 @@ This document describes how Depmesh expressions select files, bind values, and d
 
 ## Scope
 
-This specification applies to expressions in fileset definitions and relation rules.
-It covers validation during configuration loading and selection matching during dependency queries and fileset inspection.
+This specification applies to expressions in fileset definitions, direct task selections and relation rules.
+It covers expression validation and selection matching.
 File discovery, property templates and the conditions for connecting two rule endpoints are out of scope.
 
 ## Expression forms
 
 In [fileset definitions](./config.md#filesets), a selection expression MUST be a TOML string, either on its own or in the `files` field of a descriptor.
+An expression supplied for [direct file selection](./cli.md#direct-file-selection) MUST follow the same syntax, binding rules and restrictions as the decoded `files` string of a fileset without property templates.
+It MUST use the active configuration's fileset and property names without declaring a new fileset.
 For a given path, a successful match MUST produce one unambiguous binding assignment.
 Depmesh MUST compare selections in their normalized forms.
 
@@ -196,7 +198,7 @@ Names used only in an exclusion operand are unavailable to the enclosing express
 
 Validation MUST reject malformed expressions and trailing input.
 A table or array used as a selection MUST fail validation.
-A syntax error MUST identify the affected field and the line and column within the full decoded TOML string, counting from one.
+A syntax error MUST identify the affected field or option and the line and column within the full decoded string or argument, counting from one.
 A syntax error in a rule endpoint MUST also identify whether it affects the source or the target.
 
 Depmesh MAY detect an ambiguity that depends on a particular path when it matches that path.

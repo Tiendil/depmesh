@@ -17,14 +17,13 @@ from depmesh.policies.entities import (
     PENDING,
     ActionRequest,
     ActionRequestId,
-    DirectorySelection,
+    PolicyFileSelection,
     PolicyName,
     ProcessingOptions,
     TaskCount,
     TaskCounts,
     TaskCutoff,
     TaskDetails,
-    TaskFileSelection,
     TaskFilters,
     TaskId,
     TaskIdentity,
@@ -165,30 +164,17 @@ def current_task_pairs(policies: Collection[PolicyName]) -> Result[CurrentTaskPa
         return Err([TaskDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
 
 
-def _selection_parameters(selections: Mapping[PolicyName, TaskFileSelection] | None) -> dict[str, str | None]:
+def _selection_parameters(selections: Mapping[PolicyName, PolicyFileSelection] | None) -> dict[str, str | None]:
     """Bind path IDs per restricted policy and identify when a single endpoint suffices."""
     ids = get_catalog().ids
     paths: dict[int, list[int]] = {}
-    directories: dict[ProjectPathId, list[int]] = {}
     source_only = []
     target_only = []
     for name, selection in (selections or {}).items():
-        if name not in ids:
+        if name not in ids or selection.paths is None:
             continue
         policy = ids[name]
-        if isinstance(selection, DirectorySelection):
-            directory = selection.directory
-            if directory not in directories:
-                # Only endpoint IDs can match. Keep missing and obsolete paths, and treat glob characters literally.
-                prefix = directory.removesuffix("/") + "/"
-                directories[directory] = [
-                    key for path, key in ids.items() if path.startswith(prefix) and path != prefix
-                ]
-            paths[policy] = directories[directory]
-        elif selection.paths is None:
-            continue
-        else:
-            paths[policy] = [ids[path] for path in selection.paths if path in ids]
+        paths[policy] = [ids[path] for path in selection.paths if path in ids]
         if selection.match.matches(source_selected=True, target_selected=False):
             source_only.append(policy)
         if selection.match.matches(source_selected=False, target_selected=True):
@@ -203,7 +189,7 @@ def _selection_parameters(selections: Mapping[PolicyName, TaskFileSelection] | N
 def _matching_tasks(
     policies: Collection[PolicyName],
     filters: TaskFilters,
-    selections: Mapping[PolicyName, TaskFileSelection] | None,
+    selections: Mapping[PolicyName, PolicyFileSelection] | None,
     *,
     obsolete: bool,
     select: LiteralString,
@@ -276,7 +262,7 @@ def current_task_counts(
     policies: Collection[PolicyName],
     *,
     filters: TaskFilters,
-    selections: Mapping[PolicyName, TaskFileSelection] | None,
+    selections: Mapping[PolicyName, PolicyFileSelection] | None,
 ) -> Result[TaskCounts]:
     """Count matching current tasks by policy and stored status, omitting empty groups."""
     db = get_database().unwrap()
@@ -304,7 +290,7 @@ def task_details(
     policies: Collection[PolicyName],
     *,
     filters: TaskFilters,
-    selections: Mapping[PolicyName, TaskFileSelection] | None,
+    selections: Mapping[PolicyName, PolicyFileSelection] | None,
     obsolete: bool,
     limit: TaskLimit | None,
 ) -> Result[list[TaskDetails]]:
@@ -537,7 +523,7 @@ def delete_tasks(
     policies: Collection[PolicyName],
     *,
     filters: TaskFilters,
-    selections: Mapping[PolicyName, TaskFileSelection] | None,
+    selections: Mapping[PolicyName, PolicyFileSelection] | None,
     obsolete: bool,
 ) -> Result[TaskCount]:
     """Delete the matching versions and let their mappings and reports cascade."""

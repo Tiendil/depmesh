@@ -8,12 +8,12 @@ from llm_tool_cli.paths.errors import InvalidProjectPath
 from pytest_mock import MockerFixture
 
 from depmesh.discovery.entities import RelationPair
-from depmesh.domain.entities import FileDigest, FilesetName
+from depmesh.domain.entities import FileDigest
 from depmesh.filesets import FilesetCache, GlobSelection, fileset_cache
 from depmesh.filesets.errors import FileReadFailed
 from depmesh.policies.entities import (
-    DirectorySelection,
     EndpointMatch,
+    FilesetExpression,
     PolicyFileSelection,
     PolicyName,
     TaskIdentity,
@@ -58,19 +58,15 @@ class TestDiscoverPairsByPolicy:
                 {"@/src/a.py", "@/src/b.py"},
             ),
             (PolicyFileSelection(paths=frozenset(), match=EndpointMatch.both), {"@/src/a.py"}),
-            (
-                DirectorySelection(directory=ProjectPathId("@/tests"), match=EndpointMatch.source),
-                {"@/src/a.py"},
-            ),
         ],
-        ids=["unrestricted", "explicit-missing-path", "empty", "directory"],
+        ids=["unrestricted", "explicit-missing-path", "empty"],
     )
     def test_scans_the_relation_and_includes_explicit_missing_paths(
         self,
         project: PathInput,
         mocker: MockerFixture,
         collected_output: CollectingEmitter,
-        selection: PolicyFileSelection | DirectorySelection,
+        selection: PolicyFileSelection,
         expected_sources: set[str],
     ) -> None:
         (project / "src").mkdir()
@@ -184,7 +180,7 @@ class TestDiscoverPairsByPolicies:
         discover = mocker.spy(GlobSelection, "discover_matches")
         discover_pairs = mocker.spy(query, "discover_all_relation_pairs")
         review = PolicyName("review")
-        request = TaskSelection(files=FilesetName("code"), match=EndpointMatch.source)
+        request = TaskSelection(files=FilesetExpression("code"), match=EndpointMatch.source)
 
         _, resolved = resolve_task_selection(selection=request, policy_names=[review], relation_filters=()).unwrap()
         assert resolved == {review: PolicyFileSelection(paths=frozenset(), match=EndpointMatch.source)}

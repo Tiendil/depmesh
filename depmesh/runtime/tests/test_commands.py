@@ -31,11 +31,11 @@ from depmesh.policies.entities import (
     ActionRequestId,
     DispatchCount,
     EndpointMatch,
+    FilesetExpression,
     JobCount,
     PolicyName,
     ProcessingLimits,
     TaskCutoff,
-    TaskDirectory,
     TaskField,
     TaskFilters,
     TaskId,
@@ -99,9 +99,7 @@ class TestNormalizeInputArtifacts:
             ArtifactId("b.py"),
         ]
 
-        assert commands.normalize_input_artifacts(
-            artifacts, root, cwd=cwd, allow_trailing_separator=False
-        ).unwrap() == [
+        assert commands.normalize_input_artifacts(artifacts, root, cwd=cwd).unwrap() == [
             ProjectPathId("@/src/a.py"),
             ProjectPathId("@/src/b.py"),
         ]
@@ -110,43 +108,24 @@ class TestNormalizeInputArtifacts:
     def test_rejects_empty_path_with_shared_diagnostic(self, root: ProjectRootPath, base: str | None) -> None:
         cwd = None if base is None else PathInput(root / base)
 
-        result = commands.normalize_input_artifacts([ArtifactId("")], root, cwd=cwd, allow_trailing_separator=False)
+        result = commands.normalize_input_artifacts([ArtifactId("")], root, cwd=cwd)
 
         assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path="").format_message())]
 
     def test_dot_identifies_explicit_non_root_base(self, root: ProjectRootPath) -> None:
-        result = commands.normalize_input_artifacts(
-            [ArtifactId(".")],
-            root,
-            cwd=PathInput(root / "nested"),
-            allow_trailing_separator=False,
-        )
+        result = commands.normalize_input_artifacts([ArtifactId(".")], root, cwd=PathInput(root / "nested"))
 
         assert result.unwrap() == [ProjectPathId("@/nested")]
 
     def test_file_paths_reject_trailing_separators(self, root: ProjectRootPath) -> None:
-        result = commands.normalize_input_artifacts(
-            [ArtifactId("@/src//")], root, cwd=None, allow_trailing_separator=False
-        )
+        invalid = ArtifactId("@/src//")
 
-        assert result.is_err(InvalidArguments)
-
-    def test_directory_paths_accept_trailing_separators(self, root: ProjectRootPath) -> None:
-        result = commands.normalize_input_artifacts(
-            [ArtifactId("@/src//")], root, cwd=None, allow_trailing_separator=True
-        )
-
-        assert result.unwrap() == [ProjectPathId("@/src")]
-
-    def test_directory_error_preserves_trailing_separators(self, root: ProjectRootPath) -> None:
-        invalid = ArtifactId("@/../")
-
-        result = commands.normalize_input_artifacts([invalid], root, cwd=None, allow_trailing_separator=True)
+        result = commands.normalize_input_artifacts([invalid], root, cwd=None)
 
         assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path=invalid).format_message())]
 
     def test_empty_input(self, root: ProjectRootPath) -> None:
-        assert commands.normalize_input_artifacts([], root, cwd=None, allow_trailing_separator=False).unwrap() == []
+        assert commands.normalize_input_artifacts([], root, cwd=None).unwrap() == []
 
 
 @pytest.mark.usefixtures("workspace_scope")
@@ -394,7 +373,7 @@ class TestProcessTasks:
         missing = FilesetName("unknown")
         result = commands.process_tasks(
             limits=ProcessingLimits(max_dispatches=None, jobs=JobCount(1), soft_stop_after=None),
-            files=missing,
+            files=FilesetExpression(missing),
             scan=True,
             policy_names=[PolicyName("review")],
         )
@@ -454,7 +433,7 @@ class TestCompleteActionRequest:
         )
         options = make_processing_options(project_config.get().config_path).replace(
             policy_names=(PolicyName("review"),),
-            files=FilesetName("changes"),
+            files=FilesetExpression("changes"),
         )
         return issue_action_request(request, options).unwrap()
 
@@ -539,7 +518,7 @@ class TestCompleteActionRequest:
         result = commands.complete_action_request(request_id, TaskStatus("passed"), report=None, no_continue=False)
 
         assert result.unwrap_err() == [
-            FilesetCommandFailed(scope=("fileset `changes`",), returncode=7, stderr=""),
+            FilesetCommandFailed(scope=("fileset expression", "fileset `changes`"), returncode=7, stderr=""),
             ActionRequestContinuationFailed(action_request_id=request_id),
         ]
         (saved,) = read_tasks()
@@ -633,7 +612,7 @@ class TestSummarizeTasks:
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         missing, policy = FilesetName("missing"), PolicyName("review")
-        command_filters["selection"] = TaskSelection(files=missing, match=None)
+        command_filters["selection"] = TaskSelection(files=FilesetExpression(missing), match=None)
         command_filters["policy_names"] = [policy]
 
         result = commands.summarize_tasks(cwd=project, **command_filters)
@@ -820,7 +799,7 @@ class TestQueryTasks:
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         missing, policy = FilesetName("missing"), PolicyName("review")
-        command_filters["selection"] = TaskSelection(files=missing, match=None)
+        command_filters["selection"] = TaskSelection(files=FilesetExpression(missing), match=None)
         command_filters["policy_names"] = [policy]
 
         result = commands.query_tasks(
@@ -883,36 +862,6 @@ class TestNormalizeTaskArtifacts:
         )
 
         assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path=invalid).format_message())]
-
-
-@pytest.mark.usefixtures("workspace_scope")
-class TestNormalizeTaskDirectory:
-    @pytest.mark.parametrize(
-        ("directory", "expected"),
-        [(".", "@/tests"), ("../src/", "@/src"), ("@/src//", "@/src"), ("@/tests/../src/", "@/src"), ("@/", "@/")],
-    )
-    @pytest.mark.parametrize("match", [None, EndpointMatch.target])
-    def test_normalizes_existing_and_missing_directories(
-        self, project: PathInput, directory: str, expected: str, match: EndpointMatch | None
-    ) -> None:
-        selection = commands.normalize_task_directory(
-            ArtifactId(directory), match=match, cwd=PathInput(project / "tests")
-        ).unwrap()
-
-        assert selection == TaskSelection(files=TaskDirectory(directory=ProjectPathId(expected)), match=match)
-
-    @pytest.mark.parametrize("invalid", ["", "@/../outside", "../outside", "/"])
-    def test_rejects_empty_or_outside_paths(self, project: PathInput, invalid: str) -> None:
-        result = commands.normalize_task_directory(ArtifactId(invalid), match=EndpointMatch.source, cwd=project)
-
-        assert result.is_err(InvalidArguments)
-
-    def test_rejects_a_symlink_in_the_project(self, project: PathInput) -> None:
-        (project / "link").symlink_to(project / "tests")
-
-        result = commands.normalize_task_directory(ArtifactId("link"), match=EndpointMatch.target, cwd=project)
-
-        assert result.is_err(InvalidArguments)
 
 
 class TestNormalizeTaskFilters:
@@ -1034,7 +983,7 @@ class TestMarkTasks:
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         missing, policy = FilesetName("missing"), PolicyName("review")
-        command_filters["selection"] = TaskSelection(files=missing, match=None)
+        command_filters["selection"] = TaskSelection(files=FilesetExpression(missing), match=None)
         command_filters["policy_names"] = [policy]
 
         result = commands.mark_tasks(PENDING, cwd=project, report=None, if_current=False, **command_filters)
@@ -1079,7 +1028,7 @@ class TestDeleteTasks:
         missing, policy = FilesetName("missing"), PolicyName("review")
         before = queue((policy, "@/a", "@/doc"))
 
-        command_filters["selection"] = TaskSelection(files=missing, match=None)
+        command_filters["selection"] = TaskSelection(files=FilesetExpression(missing), match=None)
         command_filters["policy_names"] = [policy]
 
         result = commands.delete_tasks(cwd=project, obsolete=False, **command_filters)

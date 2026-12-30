@@ -7,12 +7,12 @@ from llm_tool_cli.paths import ProjectPathId
 from depmesh.discovery.entities import RelationPair
 from depmesh.domain.entities import FileDigest, RelationId
 from depmesh.policies.entities import (
+    PolicyFileSelection,
     PolicyName,
     ProcessingOptions,
     ProcessorDefinition,
     TaskCount,
     TaskDetails,
-    TaskFileSelection,
     TaskIdentity,
     TaskStatus,
 )
@@ -20,7 +20,7 @@ from depmesh.policies.entities import (
 type PairsByPolicy = dict[PolicyName, frozenset[RelationPair]]
 type PairsBySelection = dict[tuple[RelationId, frozenset[ProjectPathId] | None], frozenset[RelationPair]]
 # Candidate policies for storage reads and the full set of participating policies, including empty selections.
-type ResolvedTaskSelection = tuple[Collection[PolicyName], Mapping[PolicyName, TaskFileSelection]]
+type ResolvedTaskSelection = tuple[Collection[PolicyName], Mapping[PolicyName, PolicyFileSelection]]
 FileCount = NewType("FileCount", int)
 
 

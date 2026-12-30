@@ -29,7 +29,6 @@ from depmesh.policies.entities import (
     ProcessingLimits,
     ProcessingOptions,
     TaskCutoff,
-    TaskDirectory,
     TaskField,
     TaskFiles,
     TaskFilters,
@@ -68,7 +67,7 @@ def dependencies(
 ) -> Result[None]:
     compiled_workspace, root = _artifact_query_context().unwrap()
     relation_ids = selected_relation_ids(compiled_workspace.directions_by_id, relation_filters).unwrap()
-    identities = normalize_input_artifacts(artifacts, root, cwd=cwd, allow_trailing_separator=False).unwrap()
+    identities = normalize_input_artifacts(artifacts, root, cwd=cwd).unwrap()
 
     matches: DependencyMatches = {}
     for identity in identities:
@@ -337,18 +336,8 @@ def normalize_task_artifacts(
 ) -> Result[TaskSelection]:
     """Resolve explicit file arguments relative to the invocation directory."""
     _, root = _artifact_query_context().unwrap()
-    paths = normalize_input_artifacts(artifacts, root, cwd=cwd, allow_trailing_separator=False).unwrap()
+    paths = normalize_input_artifacts(artifacts, root, cwd=cwd).unwrap()
     return Ok(TaskSelection(files=frozenset(paths), match=match))
-
-
-@unwrap_to_error
-def normalize_task_directory(
-    directory: ArtifactId, *, match: EndpointMatch | None, cwd: PathInput
-) -> Result[TaskSelection]:
-    """Allow a trailing directory separator without requiring the directory to exist."""
-    _, root = _artifact_query_context().unwrap()
-    (path,) = normalize_input_artifacts([directory], root, cwd=cwd, allow_trailing_separator=True).unwrap()
-    return Ok(TaskSelection(files=TaskDirectory(directory=path), match=match))
 
 
 @unwrap_to_error
@@ -369,12 +358,8 @@ def normalize_task_filters(  # noqa: CFQ002 - Path resolution needs both root an
         updated_before = TaskCutoff(time.time_ns() // 1000 - age_us)
     return Ok(
         TaskFilters(
-            sources=frozenset(
-                normalize_input_artifacts(sources, root, cwd=cwd, allow_trailing_separator=False).unwrap()
-            ),
-            targets=frozenset(
-                normalize_input_artifacts(targets, root, cwd=cwd, allow_trailing_separator=False).unwrap()
-            ),
+            sources=frozenset(normalize_input_artifacts(sources, root, cwd=cwd).unwrap()),
+            targets=frozenset(normalize_input_artifacts(targets, root, cwd=cwd).unwrap()),
             statuses=frozenset(statuses),
             task_ids=frozenset(task_ids),
             updated_before=updated_before,
@@ -410,7 +395,7 @@ def list_fileset_members(name: FilesetName) -> Result[None]:
 @unwrap_to_error
 def inspect_fileset_memberships(artifacts: list[ArtifactId], *, cwd: PathInput) -> Result[None]:
     compiled_workspace, root = _artifact_query_context().unwrap()
-    identities = normalize_input_artifacts(artifacts, root, cwd=cwd, allow_trailing_separator=False).unwrap()
+    identities = normalize_input_artifacts(artifacts, root, cwd=cwd).unwrap()
     fileset_names = sorted(compiled_workspace.catalog.fileset_names)
     cache = fileset_cache.get()
     cells: list[LogicCell] = []
@@ -445,20 +430,14 @@ def normalize_input_artifacts(
     root: ProjectRootPath,
     *,
     cwd: PathInput | None,
-    allow_trailing_separator: bool,
 ) -> Result[list[ProjectPathId]]:
     """Resolve command arguments to distinct, sorted project identities."""
     identities: set[ProjectPathId] = set()
     for artifact in artifacts:
-        candidate = artifact
-        if allow_trailing_separator and artifact.startswith("@/"):
-            candidate = ArtifactId("@/" + artifact.removeprefix("@/").rstrip("/"))
-        normalized = normalize_path(candidate, root, cwd=cwd)
+        normalized = normalize_path(artifact, root, cwd=cwd)
         if normalized.is_err(InvalidProjectPath):
             (error,) = normalized.unwrap_err()
             assert isinstance(error, InvalidProjectPath)
-            if candidate != artifact and error.path == candidate:
-                error = InvalidProjectPath(path=artifact)
             return Err([cli_errors.InvalidArguments(reason=error.format_message())])
         identities.add(normalized.unwrap())
     return Ok(sorted(identities))

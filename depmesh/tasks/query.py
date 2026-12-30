@@ -9,14 +9,14 @@ from depmesh.discovery.entities import Relation, RelationPair
 from depmesh.discovery.query import discover_all_relation_pairs, discover_relation_pairs, matches_relation_pair
 from depmesh.filesets import read_file_digests
 from depmesh.filesets.errors import FileReadFailed
-from depmesh.policies.entities import PolicyFileSelection, PolicyName, TaskFileSelection
+from depmesh.policies.entities import PolicyFileSelection, PolicyName
 from depmesh.tasks.entities import PairsByPolicy, PairsBySelection, ScanObservations
 from depmesh.workspace import workspace
 
 
 @unwrap_to_error
 def discover_pairs_by_policies(
-    selections: Mapping[PolicyName, TaskFileSelection],
+    selections: Mapping[PolicyName, PolicyFileSelection],
     *,
     known_pairs: PairsByPolicy,
 ) -> Result[PairsByPolicy]:
@@ -35,7 +35,7 @@ def discover_pairs_by_policies(
 @unwrap_to_error
 def discover_pairs_by_policy(
     relation: Relation,
-    selection: TaskFileSelection,
+    selection: PolicyFileSelection,
     *,
     known_pairs: frozenset[RelationPair],
     cache: PairsBySelection,
@@ -45,7 +45,7 @@ def discover_pairs_by_policy(
     if full not in cache:
         cache[full] = discover_all_relation_pairs(relation).unwrap()
     pairs = cache[full]
-    if isinstance(selection, PolicyFileSelection) and selection.paths:
+    if selection.paths:
         key = (relation.id, selection.paths)
         if key not in cache:
             cache[key] = pairs | discover_relation_pairs(relation, selection.paths).unwrap()

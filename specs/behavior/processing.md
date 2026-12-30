@@ -40,7 +40,7 @@ Depmesh MUST compare the following inputs.
 
 - The selected configuration file.
 - Policy names, ignoring duplicates and order.
-- The file selection override, retaining named filesets by name and explicit paths as a set of normalized identities, including paths read from standard input.
+- The file selection override, retaining a fileset expression by its supplied text and explicit paths as a set of normalized identities, including paths read from standard input.
 - The scan flag, concurrency and [work bounds](#work-bounds) with defaults applied.
 
 The output protocol MUST NOT affect request identity.
@@ -58,6 +58,7 @@ A rejected decision MUST leave the request and tasks unchanged.
 
 By default, after committing the decision Depmesh MUST start a fresh processing invocation with the saved options.
 It MUST resolve the selection again, repeat the scan only if requested and start with fresh work bounds.
+It MUST reevaluate any saved expression against the active configuration and reuse explicit paths without reading standard input again.
 Failure during continuation MUST preserve the completed decision and any subsequent committed work.
 When the caller disables continuation, completion MUST stop after the decision without evaluating filesets, scanning or scheduling.
 

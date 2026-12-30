@@ -16,14 +16,14 @@ from pytest_mock import MockerFixture
 from sqlite_utils import Database
 
 from depmesh.discovery.entities import RelationPair
-from depmesh.domain.entities import FileDigest, FilesetName, FileState
+from depmesh.domain.entities import FileDigest, FileState
 from depmesh.policies.entities import (
     PENDING,
     ActionRequest,
     ActionRequestId,
-    DirectorySelection,
     DispatchCount,
     EndpointMatch,
+    FilesetExpression,
     JobCount,
     PolicyFileSelection,
     PolicyName,
@@ -31,7 +31,6 @@ from depmesh.policies.entities import (
     ProcessingOptions,
     TaskCutoff,
     TaskDetails,
-    TaskDirectory,
     TaskFiles,
     TaskFilters,
     TaskId,
@@ -341,25 +340,6 @@ class TestSelectionParameters:
         assert json.loads(parameters["source_only"] or "null") == [ids[AUDIT]]
         assert json.loads(parameters["target_only"] or "null") == [ids[REVIEW]]
 
-    def test_shared_directories_preserve_the_match_mode_per_policy(self) -> None:
-        nested = ProjectPathId("@/src/sub/a.py")
-        queue(FIRST.replace(source=nested), SECOND.replace(policy=AUDIT, target=nested))
-        ids = get_catalog().ids
-        directory = ProjectPathId("@/src")
-        selections = {
-            REVIEW: DirectorySelection(directory=directory, match=EndpointMatch.source),
-            AUDIT: DirectorySelection(directory=directory, match=EndpointMatch.target),
-        }
-
-        parameters = _selection_parameters(selections)
-
-        assert json.loads(parameters["paths_by_policy"] or "null") == {
-            str(ids[REVIEW]): [ids[nested]],
-            str(ids[AUDIT]): [ids[nested]],
-        }
-        assert json.loads(parameters["source_only"] or "null") == [ids[REVIEW]]
-        assert json.loads(parameters["target_only"] or "null") == [ids[AUDIT]]
-
 
 class TestMatchingTasks:
     def test_only_completed_results_strictly_before_the_cutoff_match(self, mocker: MockerFixture) -> None:
@@ -445,11 +425,11 @@ class TestFindActionRequest:
         "files",
         [
             None,
-            FilesetName("changes"),
-            TaskDirectory(directory=ProjectPathId("@/")),
+            FilesetExpression("changes"),
+            FilesetExpression(" changes & @/src/**/*.py "),
             frozenset({FIRST.source, FIRST.target}),
         ],
-        ids=["configured", "named-fileset", "directory", "paths"],
+        ids=["configured", "named-fileset", "expression", "paths"],
     )
     def test_round_trips_processing_options_across_invocations(
         self, files: TaskFiles | None, options: ProcessingOptions
@@ -542,41 +522,6 @@ class TestCurrentTaskCounts:
 
 
 class TestTaskDetails:
-    @pytest.mark.parametrize(
-        ("match", "indices"),
-        [
-            (EndpointMatch.source, [0, 1]),
-            (EndpointMatch.target, [0, 2]),
-            (EndpointMatch.both, [0]),
-            (EndpointMatch.either, [0, 1, 2]),
-        ],
-    )
-    def test_directory_selects_only_literal_stored_descendants_including_missing_files(
-        self, match: EndpointMatch, indices: list[int]
-    ) -> None:
-        directory = ProjectPathId("@/src_%[a]")
-        source = ProjectPathId("@/src_%[a]/sub/module")
-        target = ProjectPathId("@/src_%[a]/test")
-        queue(
-            SECOND.replace(source=source, target=target),
-            SECOND.replace(source=source),
-            SECOND.replace(target=target),
-            SECOND.replace(source=directory),
-            SECOND.replace(source=ProjectPathId("@/src_%[a]2/module")),
-            SECOND.replace(source=ProjectPathId("@/SRC_%[a]/module")),
-            SECOND.replace(source=ProjectPathId("@/src_X[a]/module")),
-            SECOND.replace(source=ProjectPathId("@/src_%a/module")),
-        )
-        before = read_tasks()
-        selection = DirectorySelection(directory=directory, match=match)
-
-        rows = task_details(
-            [REVIEW], filters=TaskFilters(), selections={REVIEW: selection}, obsolete=False, limit=None
-        ).unwrap()
-
-        assert [row.task_id for row in rows] == [before[i].id for i in indices]
-        assert read_tasks() == before
-
     @pytest.mark.parametrize("obsolete", [False, True])
     @pytest.mark.parametrize("lookup", ["task", "source", "target"])
     def test_selective_lookup_skips_unrelated_pairs_in_the_same_policy(self, lookup: str, obsolete: bool) -> None:

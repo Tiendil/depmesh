@@ -55,7 +55,7 @@ Usage MUST describe:
 - how to summarize current tasks across scans, narrow the counts with task filters and interpret zero counts.
 - how to query current tasks across scans and request a limited batch in queue order.
 - how to [select and order query fields](./cli.md#query-fields), including how to order by an omitted field and interpret a limited result in each protocol.
-- how to [select stored tasks directly](./cli.md#direct-file-selection) by paths, directory, named fileset or standard input and which commands allow a matching mode override.
+- how to [select stored tasks directly](./cli.md#direct-file-selection) by paths, fileset expressions or standard input and which commands allow a matching mode override.
 - which base directory applies to each input, how missing paths and empty file lists affect matches, and when standard input can supply a report.
 - how to request the [frontier](./tasks.md#frontier), choose which tasks count as unresolved and interpret dependencies through nonmatching tasks.
 - how a caller can save a configured result for a pair with a missing file and how the status filter affects the next frontier.

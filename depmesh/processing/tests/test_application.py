@@ -14,13 +14,14 @@ from llm_tool_cli.paths import PathInput, ProjectPathId
 from pytest_mock import MockerFixture
 
 from depmesh import storage
-from depmesh.domain.entities import FilesetName, FileState
+from depmesh.domain.entities import FileState
 from depmesh.filesets import FilesetCache, fileset_cache
 from depmesh.policies.entities import (
     ActionRequest,
     BatchPolicy,
     CheckedTaskId,
     DispatchCount,
+    FilesetExpression,
     JobCount,
     PolicyName,
     ProcessingLimits,
@@ -102,7 +103,7 @@ class TestProcess:
         restored.touch()
         scan(selection=resolve_policies(PolicyName("documentation"))).unwrap()
         restored.unlink()
-        selection = TaskSelection(files=FilesetName("code"), match=None)
+        selection = TaskSelection(files=FilesetExpression("@/src/**/*.py"), match=None)
         script = """import json
 import sys
 from pathlib import Path
