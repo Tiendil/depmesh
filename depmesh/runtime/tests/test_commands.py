@@ -63,7 +63,7 @@ from depmesh.storage.errors import TaskDatabaseError
 from depmesh.storage.tests.helpers import read_tasks, seed_completed_result, storage_scope
 from depmesh.tasks import issue_action_request, mark_tasks, scan
 from depmesh.tasks.entities import FileCount, ResolvedTaskSelection, ScanResult
-from depmesh.tasks.errors import ActionRequestStatusNotAllowed
+from depmesh.tasks.errors import ActionRequestStatusNotAllowed, TaskNotCurrent
 from depmesh.tasks.tests.helpers import queue, resolve_policies
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 from depmesh.workspace.tests.fixtures import project, workspace_scope
@@ -159,7 +159,7 @@ class TestScanTasks:
         (project / "src/a.py").touch()
         (project / "changes.py").write_text("print('src/a.py')")
 
-        commands.scan_tasks(policy_names=(), relation_filters=()).unwrap()
+        commands.scan_tasks(policy_names=()).unwrap()
 
         (cell,) = collected_output.cells
         assert isinstance(cell, TaskScanCell)
@@ -198,7 +198,7 @@ class TestScanTasks:
         )
         mocker.patch("depmesh.tasks.scan", return_value=Ok(result))
 
-        commands.scan_tasks(policy_names=[policy], relation_filters=()).unwrap()
+        commands.scan_tasks(policy_names=[policy]).unwrap()
 
         (cell,) = collected_output.cells
         assert isinstance(cell, TaskScanCell)
@@ -216,7 +216,7 @@ class TestScanTasks:
     def test_unknown_policy_suppresses_summary(self, collected_output: CollectingEmitter) -> None:
         policy = PolicyName("unknown")
 
-        result = commands.scan_tasks(policy_names=[policy], relation_filters=())
+        result = commands.scan_tasks(policy_names=[policy])
 
         assert result.unwrap_err() == [UnknownPolicy(policy=policy)]
         assert collected_output.cells == []
@@ -226,7 +226,7 @@ class TestScanTasks:
     ) -> None:
         (project / "changes.py").write_text("raise SystemExit(7)")
 
-        result = commands.scan_tasks(policy_names=(), relation_filters=())
+        result = commands.scan_tasks(policy_names=())
 
         assert result.unwrap_err() == [FilesetCommandFailed(scope=("fileset `changes`",), returncode=7, stderr="")]
         assert not runtime_config.get().cache_dir.exists()
@@ -237,7 +237,7 @@ class TestScanTasks:
     ) -> None:
         (project / "src").symlink_to(project / "tests")
 
-        result = commands.scan_tasks(policy_names=[PolicyName("documentation")], relation_filters=())
+        result = commands.scan_tasks(policy_names=[PolicyName("documentation")])
 
         assert result.is_err(InvalidProjectPath)
         assert collected_output.cells == []
@@ -586,7 +586,6 @@ class TestOrderedStatusCounts:
 class CommandFilters(TypedDict):
     selection: TaskSelection | None
     policy_names: Sequence[PolicyName]
-    relation_filters: Sequence[RelationId]
     sources: Sequence[ArtifactId]
     targets: Sequence[ArtifactId]
     statuses: Sequence[TaskStatus]
@@ -599,7 +598,6 @@ def command_filters() -> CommandFilters:
     return CommandFilters(
         selection=None,
         policy_names=(),
-        relation_filters=(),
         sources=(),
         targets=(),
         statuses=(),
@@ -615,7 +613,7 @@ class TestSummarizeTasks:
     ) -> None:
         queue(("coverage", "@/src/a.py", "@/tests/a.py"), ("coverage", "@/src/a.py", "@/tests/b.py"))
 
-        command_filters["relation_filters"] = [RelationId("tested_by")]
+        command_filters["policy_names"] = [PolicyName("coverage")]
         command_filters["sources"] = [ArtifactId("../src/a.py")]
         command_filters["targets"] = [ArtifactId("./a.py"), ArtifactId("@/tests/a.py")]
 
@@ -688,10 +686,9 @@ class TestQueryTasks:
         mark_tasks(
             TaskStatus("failed"),
             report=TaskReport("details"),
-            if_current=False,
+            allow_late=False,
             selection=None,
             policy_names=(),
-            relation_filters=(),
             filters=TaskFilters(),
         ).unwrap()
         source.write_text("changed")
@@ -718,7 +715,7 @@ class TestQueryTasks:
     ) -> None:
         _, ready = queue(("review", "@/a", "@/b"), ("review", "@/b", "@/c"))
 
-        command_filters["relation_filters"] = [RelationId("docs")]
+        command_filters["policy_names"] = [PolicyName("review")]
 
         commands.query_tasks(
             cwd=project,
@@ -748,7 +745,6 @@ class TestQueryTasks:
         first, second = read_tasks()
 
         command_filters["policy_names"] = [policy]
-        command_filters["relation_filters"] = [RelationId("tested_by")]
         command_filters["sources"] = [ArtifactId("a.py"), ArtifactId("@/src/./a.py")]
         command_filters["targets"] = [ArtifactId("../tests/shared.py")]
         command_filters["statuses"] = [PENDING]
@@ -931,7 +927,6 @@ class TestMarkTasks:
         scan(selection=resolve_policies(policy)).unwrap()
 
         command_filters["policy_names"] = [policy]
-        command_filters["relation_filters"] = [RelationId("docs_for")]
         command_filters["sources"] = [ArtifactId("b.py")]
         command_filters["targets"] = [ArtifactId("../README.md")]
         command_filters["statuses"] = [PENDING]
@@ -940,7 +935,7 @@ class TestMarkTasks:
             TaskStatus("failed"),
             cwd=PathInput(source),
             report=TaskReport("details"),
-            if_current=False,
+            allow_late=False,
             **command_filters,
         ).unwrap()
 
@@ -951,20 +946,33 @@ class TestMarkTasks:
             ("@/src/b.py", "failed", "details"),
         ]
 
-    @pytest.mark.parametrize("if_current", [False, True])
-    def test_no_matches_emit_a_zero_count(
+    @pytest.mark.parametrize("task_ids", [[], [TaskId(17)]])
+    def test_no_current_matches_emit_a_zero_count(
         self,
         project: PathInput,
         collected_output: CollectingEmitter,
-        if_current: bool,
+        task_ids: list[TaskId],
         command_filters: CommandFilters,
     ) -> None:
-        command_filters["task_ids"] = [TaskId(17)] if if_current else []
+        command_filters["task_ids"] = task_ids
 
-        commands.mark_tasks(PENDING, cwd=project, report=None, if_current=if_current, **command_filters).unwrap()
+        commands.mark_tasks(PENDING, cwd=project, report=None, allow_late=False, **command_filters).unwrap()
 
         (cell,) = collected_output.cells
         assert cell.model_dump()["meta"] == {"type": "task_mark", "tasks_changed": 0}
+
+    def test_allow_late_rejects_an_absent_id_without_emitting_a_count(
+        self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
+    ) -> None:
+        missing = TaskId(17)
+        command_filters["task_ids"] = [missing]
+
+        result = commands.mark_tasks(
+            TaskStatus("passed"), cwd=project, report=None, allow_late=True, **command_filters
+        )
+
+        assert result.unwrap_err() == [TaskNotCurrent(task_id=missing)]
+        assert not collected_output.cells
 
     def test_invalid_filter_suppresses_summary(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
@@ -972,7 +980,7 @@ class TestMarkTasks:
         invalid = ArtifactId("@/../outside")
         command_filters["targets"] = [invalid]
 
-        result = commands.mark_tasks(PENDING, cwd=project, report=None, if_current=False, **command_filters)
+        result = commands.mark_tasks(PENDING, cwd=project, report=None, allow_late=False, **command_filters)
 
         assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path=invalid).format_message())]
         assert not collected_output.cells
@@ -984,7 +992,7 @@ class TestMarkTasks:
         command_filters["selection"] = TaskSelection(files=FilesetExpression(missing), match=None)
         command_filters["policy_names"] = [policy]
 
-        result = commands.mark_tasks(PENDING, cwd=project, report=None, if_current=False, **command_filters)
+        result = commands.mark_tasks(PENDING, cwd=project, report=None, allow_late=False, **command_filters)
 
         assert result.unwrap_err() == [UnknownFilesetArgument(fileset=missing)]
         assert not collected_output.cells
@@ -999,7 +1007,7 @@ class TestDeleteTasks:
 
         command_filters["sources"] = [ArtifactId("../src/a.py")]
         command_filters["targets"] = [ArtifactId("a.py"), ArtifactId("@/tests/a.py")]
-        command_filters["relation_filters"] = [RelationId("tested_by")]
+        command_filters["policy_names"] = [PolicyName("coverage")]
 
         commands.delete_tasks(cwd=PathInput(project / "tests"), obsolete=False, **command_filters).unwrap()
 

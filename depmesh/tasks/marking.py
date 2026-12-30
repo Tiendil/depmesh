@@ -7,7 +7,6 @@ from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import ProjectConfigPath
 
 from depmesh import storage
-from depmesh.domain.entities import RelationId
 from depmesh.filesets import read_file_digests
 from depmesh.policies.entities import (
     PENDING,
@@ -38,21 +37,18 @@ from depmesh.workspace import workspace
 
 
 @unwrap_to_error
-def mark_tasks(  # noqa: CFQ002 - Keep the handling of late results separate from shared task filters.
+def mark_tasks(
     status: TaskStatus,
     *,
     report: TaskReport | None,
-    if_current: bool,
+    allow_late: bool,
     selection: TaskSelection | None,
     policy_names: Sequence[PolicyName],
-    relation_filters: Sequence[RelationId],
     filters: TaskFilters,
 ) -> Result[TaskCount]:
-    """Apply one status to all matches. With if_current, skip IDs outside the current selection."""
-    resolved = resolve_task_selection(
-        selection=selection, policy_names=policy_names, relation_filters=relation_filters
-    ).unwrap()
-    tasks = _resolve_mark_targets(status, if_current=if_current, selection=resolved, filters=filters).unwrap()
+    """Apply one status to current matches and any explicitly allowed late results."""
+    resolved = resolve_task_selection(selection=selection, policy_names=policy_names).unwrap()
+    tasks = _resolve_mark_targets(status, allow_late=allow_late, selection=resolved, filters=filters).unwrap()
     changes = _calculate_result_changes((task, (status, report)) for task in tasks)
     storage.update_results(changes).unwrap()
     return Ok(TaskCount(len(changes)))
@@ -74,7 +70,6 @@ def complete_action_request(
     tasks = query_tasks(
         selection=None,
         policy_names=(),
-        relation_filters=(),
         filters=TaskFilters(task_ids=frozenset({request.task_id})),
         scope=TaskQueryScope.current,
         fields=None,
@@ -123,7 +118,7 @@ def apply_decisions(
 def _resolve_mark_targets(
     status: TaskStatus,
     *,
-    if_current: bool,
+    allow_late: bool,
     selection: ResolvedTaskSelection,
     filters: TaskFilters,
 ) -> Result[list[TaskDetails]]:
@@ -139,7 +134,7 @@ def _resolve_mark_targets(
     policies = workspace.get().policies
 
     missing: frozenset[TaskId] = frozenset()
-    if not if_current:
+    if allow_late:
         # A current task may have been excluded by another filter, such as --status pending on a retry.
         missing = filters.task_ids.difference(task.task_id for task in tasks)
     if missing and policies:

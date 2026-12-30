@@ -655,66 +655,36 @@ class TestWorkspace:
         assert copied.directions_by_id == directions
 
     @pytest.mark.parametrize(
-        ("names", "relations", "expected"),
+        ("names", "expected"),
         [
-            ([], [], ["review", "coverage", "audit", "links", "strict"]),
-            (["strict", "review", "strict"], [], ["review", "strict"]),
-            ([], ["governs"], ["review", "audit", "strict"]),
-            ([], ["governed_by"], ["review", "audit", "strict"]),
-            ([], ["tests", "governs", "governed_by", "tests"], ["review", "coverage", "audit", "strict"]),
-            ([], ["owned_by"], []),
-            (["strict", "links", "coverage", "review"], ["tests", "governs"], ["review", "coverage", "strict"]),
-            (["coverage"], ["governs"], []),
+            ([], ["review", "coverage", "audit", "links", "strict"]),
+            (["coverage"], ["coverage"]),
+            (["strict", "review", "strict"], ["review", "strict"]),
         ],
     )
-    def test_select_policies__intersects_names_and_relations_in_policy_declaration_order(
-        self, compiled: Workspace, names: list[str], relations: list[str], expected: list[str]
+    def test_select_policies__returns_each_requested_policy_in_declaration_order(
+        self, compiled: Workspace, names: list[str], expected: list[str]
     ) -> None:
         expected_policies = [(PolicyName(name), compiled.policies[PolicyName(name)]) for name in expected]
 
-        selected = compiled.select_policies(
-            policy_names=[PolicyName(name) for name in names],
-            relation_filters=[RelationId(value) for value in relations],
-        ).unwrap()
+        selected = compiled.select_policies(policy_names=[PolicyName(name) for name in names]).unwrap()
 
         assert list(selected.items()) == expected_policies
 
-    def test_select_policies__rejects_unknown_names_without_relation_filters(self, compiled: Workspace) -> None:
-        missing = PolicyName("missing")
-
-        assert compiled.select_policies(policy_names=[missing], relation_filters=()).unwrap_err() == [
-            policy_errors.UnknownPolicy(policy=missing)
-        ]
-
-    def test_select_policies__reports_distinct_unknown_names_then_relations_in_request_order(
-        self, compiled: Workspace
-    ) -> None:
+    def test_select_policies__reports_distinct_unknown_names_in_request_order(self, compiled: Workspace) -> None:
         missing, wrong_name = PolicyName("missing"), PolicyName("Review")
-        unknown, wrong_id = RelationId("unknown"), RelationId("Governs")
 
-        result = compiled.select_policies(
-            policy_names=[missing, PolicyName("coverage"), wrong_name, missing],
-            relation_filters=[unknown, RelationId("tests"), wrong_id, unknown],
-        )
+        result = compiled.select_policies(policy_names=[missing, PolicyName("coverage"), wrong_name, missing])
 
         assert result.unwrap_err() == [
             policy_errors.UnknownPolicy(policy=missing),
             policy_errors.UnknownPolicy(policy=wrong_name),
-            policy_errors.UnknownRelationFilter(relation=unknown),
-            policy_errors.UnknownRelationFilter(relation=wrong_id),
         ]
 
-    def test_select_policies__rejects_unknown_relation_ids_even_without_policies(self) -> None:
-        compiled = Workspace(
-            catalog=make_catalog(),
-            relations=(),
-            statuses={},
-            policies={},
-            jobs=JobCount(1),
-            obsolete_pending_retention=timedelta(days=1),
-        )
-        unknown = RelationId("unknown")
+    def test_select_policies__empty_configuration_rejects_explicit_names(self, compiled: Workspace) -> None:
+        empty = compiled.replace(policies={})
+        missing = PolicyName("review")
 
-        assert compiled.select_policies(policy_names=(), relation_filters=[unknown]).unwrap_err() == [
-            policy_errors.UnknownRelationFilter(relation=unknown)
+        assert empty.select_policies(policy_names=[missing]).unwrap_err() == [
+            policy_errors.UnknownPolicy(policy=missing)
         ]

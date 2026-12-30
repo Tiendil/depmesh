@@ -23,23 +23,23 @@ from llm_tool_cli.paths import PathInput, ProjectPathId
 
 from depmesh.cli.entities import (
     ActionRequestIdArgument,
-    AllTasksOption,
+    AllowLateOption,
+    AllPoliciesOption,
     ArtifactsArgument,
     FieldsOption,
     FilesetArgument,
     FilesetOption,
     FrontierOption,
-    IfCurrentOption,
     JobsOption,
     LimitOption,
     MatchOption,
     MaxDispatchesOption,
     NoContinueOption,
+    ObsoleteOption,
     OlderThanOption,
+    OptionalPoliciesArgument,
     OrderByOption,
-    OutdatedOption,
     PoliciesArgument,
-    PolicyOption,
     RelationOption,
     ReportOption,
     ScanOption,
@@ -59,8 +59,10 @@ from depmesh.policies.entities import (
     EndpointMatch,
     FilesetExpression,
     JobCount,
+    PolicyName,
     ProcessingLimits,
     TaskField,
+    TaskId,
     TaskLimit,
     TaskQueryScope,
     TaskReport,
@@ -78,7 +80,7 @@ filesets_app = typer.Typer(
 )
 app.add_typer(filesets_app, name="filesets")
 tasks_app = typer.Typer(
-    help="Manage tasks in the project cache. Each task applies one policy to specific versions of two related files.",
+    help="Manage tasks in the project cache. Use tasks summary to list configured policies and task counts.",
     no_args_is_help=True,
 )
 app.add_typer(tasks_app, name="tasks")
@@ -94,7 +96,13 @@ register_cache_clean_command(
 )
 register_skill_command(app, package="depmesh.skills", documents=SkillDocument)
 register_version_command(app, distribution="depmesh")
-register_init_command(app, config_class=Config, package="depmesh.workspace", template="base_config.toml")
+register_init_command(
+    app,
+    config_class=Config,
+    package="depmesh.workspace",
+    template="base_config.toml",
+    help="Create a starter configuration without overwriting an existing file.",
+)
 
 
 def _validate_config(config: pydantic.BaseModel) -> Result[None]:
@@ -136,6 +144,11 @@ def dependencies(
     artifacts: ArtifactsArgument,
     relation: RelationOption = None,
 ) -> None:
+    """Find dependencies of one or more artifacts in the selected relation directions.
+
+    Use paths relative to the current directory or start with @/ for the project root.
+    Omit -r to query both directions of every relation.
+    """
     with _workspace_command_context(context) as cwd:
         commands.dependencies(artifacts, relation or [], cwd=cwd).unwrap()
 
@@ -156,13 +169,17 @@ def list_fileset_members(context: typer.Context, name: FilesetArgument) -> None:
 
 @filesets_app.command("inspect")
 def inspect_filesets(context: typer.Context, artifacts: ArtifactsArgument) -> None:
-    """Show memberships and resolved properties for artifact paths. May run every fileset command and Git source."""
+    """Show memberships and resolved properties for artifact paths. May run every fileset command and Git source.
+
+    Use paths relative to the current directory or start with @/ for the project root.
+    """
     with _workspace_command_context(context) as cwd:
         commands.inspect_fileset_memberships(artifacts, cwd=cwd).unwrap()
 
 
 @app.command("relations")
 def relations(context: typer.Context) -> None:
+    """List both directions of each configured relation and their descriptions."""
     with _workspace_command_context(context):
         commands.relations().unwrap()
 
@@ -170,22 +187,25 @@ def relations(context: typer.Context) -> None:
 @tasks_app.command("scan")
 def scan_tasks(
     context: typer.Context,
-    policy: PolicyOption = None,
-    relation: RelationOption = None,
+    policies: OptionalPoliciesArgument = None,
+    all_policies: AllPoliciesOption = False,
 ) -> None:
     """Create or reuse tasks for the selected policies without running processors.
 
+    Name one or more policies or use --all to scan every configured policy.
     Scan finds every related pair and queues a pending task for each new combination of file versions.
     Observed file changes invalidate stale tasks and retire their requests across all configured policies.
     Only selected policies get replacement tasks.
     Invalidated pending tasks leave the queue and can receive late results until deletion.
     After matching, the scan cleans up obsolete pending tasks across all configured policies.
     By default, it deletes tasks last updated more than one day ago, even if they just left the queue.
-    By default, the scan includes every policy. Either relation ID selects the same policies.
     Configured filesets can add missing paths to discovery. They do not limit which pairs are refreshed.
     """
     with _workspace_command_context(context):
-        commands.scan_tasks(policy_names=policy or (), relation_filters=relation or ()).unwrap()
+        if bool(policies) == all_policies:
+            reason = "For tasks scan, supply policy names or --all, but not both."
+            Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
+        commands.scan_tasks(policy_names=policies or ()).unwrap()
 
 
 @tasks_app.command("process")
@@ -232,8 +252,8 @@ def process_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
         )
         if fileset == ["-"]:
             # Report unknown names before waiting for a path list on stdin.
-            workspace.get().select_policies(policy_names=policies, relation_filters=()).unwrap()
-        selection = _task_selection(fileset=fileset, match=None, all_tasks=False).unwrap()
+            workspace.get().select_policies(policy_names=policies).unwrap()
+        selection = _task_selection(fileset=fileset, match=None).unwrap()
         commands.process_tasks(
             scan=scan,
             limits=limits,
@@ -257,8 +277,7 @@ def complete_action_request(
     Follow any new request in the output. Use --no-continue to stop after saving the decision.
     """
     with _workspace_command_context(context):
-        if status == PENDING and report:
-            Err([cli_errors.InvalidArguments(reason="A pending task cannot have a report. Omit --report.")]).unwrap()
+        _validate_report(report, status=status).unwrap()
         commands.complete_action_request(
             action_request_id, TaskStatus(status), report=_report_value(report).unwrap(), no_continue=no_continue
         ).unwrap()
@@ -267,10 +286,9 @@ def complete_action_request(
 @tasks_app.command("summary")
 def summarize_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
     context: typer.Context,
+    policies: OptionalPoliciesArgument = None,
     fileset: FilesetOption = None,
     match: MatchOption = None,
-    policy: PolicyOption = None,
-    relation: RelationOption = None,
     status: StatusOption = None,
     source: SourceOption = None,
     target: TargetOption = None,
@@ -279,17 +297,17 @@ def summarize_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each
 ) -> None:
     """Count current tasks across scans by policy and status without changing the queue.
 
-    Use the same filters as a query of current tasks.
+    Omit policy names to include every configured policy.
+    Use the same filters as a query of current tasks. Configured filesets do not restrict the counts.
     Each selected policy appears in the summary, even when no tasks match.
     Use --status pending to count all pending work, including tasks waiting on other policies.
     """
     with _workspace_command_context(context) as cwd:
-        selection = _task_selection(fileset=fileset, match=match, all_tasks=False).unwrap()
+        selection = _task_selection(fileset=fileset, match=match).unwrap()
         commands.summarize_tasks(
             cwd=cwd,
             selection=selection,
-            policy_names=policy or (),
-            relation_filters=relation or (),
+            policy_names=policies or (),
             statuses=[TaskStatus(name) for name in status or ()],
             sources=source or (),
             targets=target or (),
@@ -301,16 +319,15 @@ def summarize_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each
 @tasks_app.command("query")
 def query_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
     context: typer.Context,
+    policies: OptionalPoliciesArgument = None,
     fileset: FilesetOption = None,
     match: MatchOption = None,
-    policy: PolicyOption = None,
-    relation: RelationOption = None,
     status: StatusOption = None,
     source: SourceOption = None,
     target: TargetOption = None,
     task: TaskOption = None,
     older_than: OlderThanOption = None,
-    outdated: OutdatedOption = False,
+    obsolete: ObsoleteOption = False,
     frontier: FrontierOption = False,
     fields: FieldsOption = None,
     order_by: OrderByOption = None,
@@ -318,30 +335,30 @@ def query_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
 ) -> None:
     """Show current or obsolete tasks of configured policies without changing the queue.
 
-    By default, show current tasks. Use --outdated to preview obsolete tasks before deletion.
+    Omit policy names to include every configured policy. Configured filesets do not restrict the results.
+    By default, show current tasks. Use --obsolete to preview obsolete tasks before deletion.
     File states reflect the scan that matched each task. Combine filters to narrow the results.
     A query with no matches succeeds and prints nothing.
     Use --status pending --limit 10 for the first ten current pending tasks in queue order.
-    Use --outdated --status pending to find IDs that can receive late results, oldest update first.
+    Use --obsolete --status pending to find IDs that can receive late results, oldest update first.
     Add --frontier for current tasks that can run first. Tasks in a cycle can run together.
     Use --order-by target --fields task_id,target for IDs and paths in target order.
     """
     with _workspace_command_context(context) as cwd:
-        if outdated and frontier:
-            Err([cli_errors.InvalidArguments(reason="--outdated and --frontier cannot be used together.")]).unwrap()
+        if obsolete and frontier:
+            Err([cli_errors.InvalidArguments(reason="--obsolete and --frontier cannot be used together.")]).unwrap()
         selected_fields = _task_fields("--fields", fields).unwrap()
         ordering = _task_fields("--order-by", order_by).unwrap()
         scope = TaskQueryScope.current
-        if outdated:
+        if obsolete:
             scope = TaskQueryScope.obsolete
         elif frontier:
             scope = TaskQueryScope.frontier
-        selection = _task_selection(fileset=fileset, match=match, all_tasks=False).unwrap()
+        selection = _task_selection(fileset=fileset, match=match).unwrap()
         commands.query_tasks(
             cwd=cwd,
             selection=selection,
-            policy_names=policy or (),
-            relation_filters=relation or (),
+            policy_names=policies or (),
             statuses=[TaskStatus(name) for name in status or ()],
             sources=source or (),
             targets=target or (),
@@ -381,50 +398,49 @@ def _task_fields(option: str, values: list[str] | None) -> Result[tuple[TaskFiel
 def mark_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
     context: typer.Context,
     new_status: StatusArgument,
+    policies: OptionalPoliciesArgument = None,
     fileset: FilesetOption = None,
     match: MatchOption = None,
-    policy: PolicyOption = None,
-    relation: RelationOption = None,
     status: StatusOption = None,
     source: SourceOption = None,
     target: TargetOption = None,
     task: TaskOption = None,
     older_than: OlderThanOption = None,
-    all_tasks: AllTasksOption = False,
-    if_current: IfCurrentOption = False,
+    all_policies: AllPoliciesOption = False,
+    allow_late: AllowLateOption = False,
     report: ReportOption = None,
 ) -> None:
     """Save a result or requeue current tasks without scanning files.
 
-    Supply a filter or --all. Preview current matches with tasks query using the same filters.
+    Name policies, supply --task IDs or use --all for every configured policy.
+    Use --all without policy names or IDs. Other filters still apply.
+    Preview current matches with tasks query using the same policies and filters, omitting --all.
+    Configured filesets do not restrict the update. Run tasks scan POLICY... first to detect file changes.
     Every matching policy must allow the new STATUS. --status filters by the previous status.
     Use pending to withdraw a result and its report.
-    Only current tasks can be requeued. Use --task ID to give an obsolete pending task a late result.
-    Preview these tasks with tasks query --outdated --status pending. They stay obsolete after marking.
-    Add --if-current --status pending to update only the IDs that are still current and pending.
+    By default, skip IDs outside the current selection. Add --status pending to protect existing results.
+    Use --task ID --allow-late to give an obsolete pending task a late result.
+    Preview these tasks with tasks query --obsolete --status pending. They stay obsolete after marking.
     All changes succeed or fail together.
     """
     with _workspace_command_context(context) as cwd:
-        if if_current and not task:
-            Err([cli_errors.InvalidArguments(reason="--if-current requires at least one --task ID.")]).unwrap()
-        if new_status == PENDING and report:
-            Err([cli_errors.InvalidArguments(reason="A pending task cannot have a report. Omit --report.")]).unwrap()
-        if fileset and "-" in fileset and report and "-" in report:
+        _validate_update_scope(policies=policies, task_ids=task, all_policies=all_policies).unwrap()
+        if allow_late and (not task or new_status == PENDING):
+            reason = "--allow-late requires a --task ID and a new status other than pending."
+            Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
+        _validate_report(report, status=new_status).unwrap()
+        if fileset == ["-"] and report == ["-"]:
             reason = "--report - and --fileset - cannot both read standard input."
             Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
 
-        selection = _task_selection(fileset=fileset, match=match, all_tasks=all_tasks).unwrap()
-        if not any((selection is not None, policy, relation, status, source, target, task, older_than, all_tasks)):
-            Err([cli_errors.InvalidArguments(reason="tasks mark requires a task filter or --all.")]).unwrap()
-
+        selection = _task_selection(fileset=fileset, match=match).unwrap()
         commands.mark_tasks(
             TaskStatus(new_status),
             cwd=cwd,
             report=_report_value(report).unwrap(),
-            if_current=if_current,
+            allow_late=allow_late,
             selection=selection,
-            policy_names=policy or (),
-            relation_filters=relation or (),
+            policy_names=policies or (),
             statuses=[TaskStatus(name) for name in status or ()],
             sources=source or (),
             targets=target or (),
@@ -436,65 +452,72 @@ def mark_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each opti
 @tasks_app.command("delete")
 def delete_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
     context: typer.Context,
+    policies: OptionalPoliciesArgument = None,
     fileset: FilesetOption = None,
     match: MatchOption = None,
-    policy: PolicyOption = None,
-    relation: RelationOption = None,
     status: StatusOption = None,
     source: SourceOption = None,
     target: TargetOption = None,
     task: TaskOption = None,
     older_than: OlderThanOption = None,
-    all_tasks: AllTasksOption = False,
-    outdated: OutdatedOption = False,
+    all_policies: AllPoliciesOption = False,
+    obsolete: ObsoleteOption = False,
     unconfigured: UnconfiguredOption = False,
 ) -> None:
     """Permanently delete tasks and their reports without confirmation.
 
-    For configured policies, preview with tasks query using the same filters, omitting --all.
+    Name policies, supply --task IDs or use --all for every configured policy.
+    Use --all without policy names or IDs. Other filters still apply.
+    Preview with tasks query using the same policies and filters, omitting --all.
+    Configured filesets do not restrict deletion.
     Repeat --task to delete just the IDs you reviewed. IDs outside the selection are skipped.
-    Use --all for all current tasks of configured policies or --outdated for all their obsolete tasks,
-    including those still awaiting a result. Deleted IDs cannot receive late results.
+    Use --all --obsolete to delete all visible obsolete tasks, including those still awaiting a result.
+    Deleted IDs cannot receive late results.
     Use --unconfigured without filters to delete all tasks of absent policies, even temporarily removed ones.
     These tasks are hidden from tasks query.
     If no policies are configured, --unconfigured deletes every task in the project's cache.
     """
     with _workspace_command_context(context) as cwd:
-        selected = any((policy, relation, status, source, target, task, older_than, all_tasks, outdated))
         if unconfigured:
-            if selected or fileset or match:
-                reason = "Use --unconfigured alone, without task filters or --all."
+            if any((policies, status, source, target, task, older_than, all_policies, obsolete, fileset, match)):
+                reason = "Use --unconfigured alone, without policy names, task filters or --all."
                 Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
             commands.delete_unconfigured_tasks().unwrap()
             return
 
-        selection = _task_selection(fileset=fileset, match=match, all_tasks=all_tasks).unwrap()
-        if not selected and selection is None:
-            reason = "tasks delete requires a task filter, --all or --unconfigured."
-            Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
+        _validate_update_scope(policies=policies, task_ids=task, all_policies=all_policies).unwrap()
+        selection = _task_selection(fileset=fileset, match=match).unwrap()
         commands.delete_tasks(
             cwd=cwd,
             selection=selection,
-            policy_names=policy or (),
-            relation_filters=relation or (),
+            policy_names=policies or (),
             statuses=[TaskStatus(name) for name in status or ()],
             sources=source or (),
             targets=target or (),
             task_ids=task or (),
             older_than=older_than,
-            obsolete=outdated,
+            obsolete=obsolete,
         ).unwrap()
+
+
+def _validate_update_scope(
+    *, policies: list[PolicyName] | None, task_ids: list[TaskId] | None, all_policies: bool
+) -> Result[None]:
+    """Require an explicit scope before using filters to narrow a mark or deletion."""
+    if all_policies and (policies or task_ids):
+        return Err([cli_errors.InvalidArguments(reason="Use --all without policy names or --task.")])
+    if not (policies or task_ids or all_policies):
+        reason = "Supply policy names, --task IDs or --all for every configured policy."
+        return Err([cli_errors.InvalidArguments(reason=reason)])
+    return Ok(None)
 
 
 def _task_selection(
     *,
     fileset: list[str] | None,
     match: list[EndpointMatch] | None,
-    all_tasks: bool,
 ) -> Result[TaskSelection | None]:
     """Validate the fileset options before reading standard input."""
-    if all_tasks and (fileset or match):
-        return Err([cli_errors.InvalidArguments(reason="Use --all without --fileset or --match.")])
     if fileset and len(fileset) > 1:
         return Err([cli_errors.InvalidArguments(reason="Supply --fileset at most once.")])
     if match and len(match) > 1:
@@ -524,11 +547,20 @@ def _read_file_list() -> Result[frozenset[ProjectPathId]]:
         return parse_selected_paths(data)
 
 
+def _validate_report(report: list[str] | None, *, status: str) -> Result[None]:
+    """Reject invalid report options before either input can consume stdin."""
+    if report and len(report) > 1:
+        return Err([cli_errors.InvalidArguments(reason="Supply --report at most once.")])
+    if report and status == PENDING:
+        return Err([cli_errors.InvalidArguments(reason="A pending task cannot have a report. Omit --report.")])
+    return Ok(None)
+
+
 def _report_value(report: list[str] | None) -> Result[TaskReport | None]:
-    """Use the last occurrence after checking for conflicting input sources."""
+    """Read the validated report after checking for conflicting input sources."""
     if not report:
         return Ok(None)
-    value = report[-1]
+    value = report[0]
     return _read_report() if value == "-" else Ok(TaskReport(value))
 
 

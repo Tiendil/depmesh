@@ -10,7 +10,7 @@ from llm_tool_cli.paths import PathInput, ProjectConfigPath, ProjectPathId
 from pytest_mock import MockerFixture
 
 from depmesh import storage
-from depmesh.domain.entities import FilesetName, FileState, RelationId
+from depmesh.domain.entities import FilesetName, FileState
 from depmesh.filesets import GlobSelection
 from depmesh.filesets.errors import FilesetCommandFailed, UnknownFilesetArgument
 from depmesh.policies.entities import (
@@ -91,10 +91,9 @@ class TestMarkTasks:
         result = mark_tasks(
             TaskStatus("passed"),
             report=None,
-            if_current=False,
+            allow_late=True,
             selection=selection,
             policy_names=(),
-            relation_filters=(),
             filters=filters,
         )
 
@@ -122,7 +121,7 @@ class TestMarkTasks:
             mark_tasks(
                 TaskStatus("failed"),
                 report=TaskReport("details"),
-                if_current=False,
+                allow_late=False,
                 **ALL_POLICIES,
                 filters=TaskFilters(),
             ).unwrap()
@@ -136,13 +135,13 @@ class TestMarkTasks:
         assert (stored[current.id].status, stored[current.id].report) == ("failed", "details")
         assert not collected_output.cells
 
-    def test_explicit_ids_can_complete_current_and_obsolete_pending_tasks_together(self) -> None:
+    def test_allow_late_can_complete_current_and_obsolete_pending_tasks_together(self) -> None:
         old, current, other = queue(REVIEW, DOCUMENTATION, COVERAGE)
         deactivate_tasks(old.id)
         filters = TaskFilters(task_ids=frozenset({TaskId(old.id), TaskId(current.id)}))
 
         changed = mark_tasks(
-            TaskStatus("failed"), report=TaskReport("details"), if_current=False, **ALL_POLICIES, filters=filters
+            TaskStatus("failed"), report=TaskReport("details"), allow_late=True, **ALL_POLICIES, filters=filters
         ).unwrap()
 
         assert changed == 2
@@ -163,10 +162,9 @@ class TestMarkTasks:
         changed = mark_tasks(
             TaskStatus("passed"),
             report=None,
-            if_current=False,
+            allow_late=True,
             selection=TaskSelection(files=FilesetExpression("@/*.md"), match=EndpointMatch.target),
             policy_names=(),
-            relation_filters=(),
             filters=TaskFilters(task_ids=frozenset(TaskId(key) for key in before)),
         ).unwrap()
 
@@ -178,7 +176,7 @@ class TestMarkTasks:
         assert after[other_old.id] == before[other_old.id]
         assert after[other_current.id] == before[other_current.id]
 
-    def test_if_current_skips_absent_hidden_and_obsolete_ids_when_replacing_a_result(self) -> None:
+    def test_default_skips_absent_hidden_and_obsolete_ids_when_replacing_a_result(self) -> None:
         current, hidden, pending, completed = queue(REVIEW, HIDDEN, COVERAGE, DOCUMENTATION)
         seed_completed_result(current.id, "failed", "original")
         seed_completed_result(completed.id, "failed", "retained")
@@ -187,7 +185,7 @@ class TestMarkTasks:
         filters = TaskFilters(task_ids=frozenset(TaskId(key) for key in (*before, 10**30)))
 
         changed = mark_tasks(
-            TaskStatus("passed"), report=TaskReport("reviewed"), if_current=True, **ALL_POLICIES, filters=filters
+            TaskStatus("passed"), report=TaskReport("reviewed"), allow_late=False, **ALL_POLICIES, filters=filters
         ).unwrap()
 
         assert changed == 1
@@ -197,7 +195,7 @@ class TestMarkTasks:
         for row in (hidden, pending, completed):
             assert after[row.id] == before[row.id]
 
-    def test_unmatched_filters_skip_an_obsolete_pending_id(self) -> None:
+    def test_allow_late_respects_other_filters_on_obsolete_pending_ids(self) -> None:
         (old,) = queue(REVIEW)
         task = TaskId(old.id)
         deactivate_tasks(task)
@@ -209,7 +207,7 @@ class TestMarkTasks:
             mark_tasks(
                 failed,
                 report=None,
-                if_current=False,
+                allow_late=True,
                 **ALL_POLICIES,
                 filters=filters.replace(statuses=frozenset({failed})),
             ).unwrap()
@@ -219,27 +217,26 @@ class TestMarkTasks:
             mark_tasks(
                 failed,
                 report=None,
-                if_current=False,
+                allow_late=True,
                 selection=None,
                 policy_names=[PolicyName("documentation")],
-                relation_filters=(),
                 filters=filters,
             ).unwrap()
             == 0
         )
         assert read_tasks() == before
 
-    def test_cannot_requeue_an_obsolete_pending_id(self) -> None:
+    def test_requeue_skips_an_obsolete_pending_id(self) -> None:
         (old,) = queue(REVIEW)
         task = TaskId(old.id)
         deactivate_tasks(task)
         before = read_tasks()
 
         result = mark_tasks(
-            PENDING, report=None, if_current=False, **ALL_POLICIES, filters=TaskFilters(task_ids=frozenset({task}))
+            PENDING, report=None, allow_late=False, **ALL_POLICIES, filters=TaskFilters(task_ids=frozenset({task}))
         )
 
-        assert result.unwrap_err() == [TaskNotCurrent(task_id=task)]
+        assert result.unwrap() == 0
         assert read_tasks() == before
 
     def test_combines_policy_match_mode_with_canonical_endpoints_and_current_status(self, project: PathInput) -> None:
@@ -251,10 +248,9 @@ class TestMarkTasks:
         count = mark_tasks(
             TaskStatus("passed"),
             report=None,
-            if_current=False,
+            allow_late=False,
             selection=TaskSelection(files=FilesetExpression("changes"), match=None),
-            policy_names=(),
-            relation_filters=[RelationId("docs")],
+            policy_names=[PolicyName("documentation"), PolicyName("review")],
             filters=filters,
         ).unwrap()
 
@@ -273,10 +269,9 @@ class TestMarkTasks:
         count = mark_tasks(
             TaskStatus("passed"),
             report=None,
-            if_current=False,
+            allow_late=False,
             selection=TaskSelection(files=FilesetExpression("changes"), match=None),
             policy_names=(),
-            relation_filters=(),
             filters=TaskFilters(),
         ).unwrap()
 
@@ -288,7 +283,7 @@ class TestMarkTasks:
         }
 
     @pytest.mark.parametrize("kind", ["hidden", "obsolete", "missing"])
-    def test_rejects_an_ineligible_id_without_updating_its_valid_peer(self, kind: str) -> None:
+    def test_allow_late_rejects_an_ineligible_id_without_updating_its_valid_peer(self, kind: str) -> None:
         valid, hidden, obsolete = queue(REVIEW, HIDDEN, DOCUMENTATION)
         seed_completed_result(obsolete.id, "passed", "retained")
         deactivate_tasks(obsolete.id)
@@ -299,10 +294,9 @@ class TestMarkTasks:
         result = mark_tasks(
             TaskStatus("failed"),
             report=None,
-            if_current=False,
+            allow_late=True,
             selection=None,
             policy_names=[PolicyName("review")],
-            relation_filters=(),
             filters=filters,
         )
 
@@ -316,17 +310,16 @@ class TestMarkTasks:
         result = mark_tasks(
             TaskStatus("passed"),
             report=None,
-            if_current=False,
+            allow_late=True,
             selection=None,
             policy_names=[PolicyName("documentation")],
-            relation_filters=(),
             filters=filters,
         )
 
         assert result.unwrap() == 0
         assert read_tasks() == before
 
-    def test_enforces_id_eligibility_even_with_an_empty_fileset(self, project: PathInput) -> None:
+    def test_allow_late_enforces_id_eligibility_even_with_an_empty_fileset(self, project: PathInput) -> None:
         before = queue(COVERAGE)
         (project / "changes.py").touch()
         missing = TaskId(before[0].id + 1)
@@ -335,18 +328,17 @@ class TestMarkTasks:
         result = mark_tasks(
             TaskStatus("passed"),
             report=None,
-            if_current=False,
+            allow_late=True,
             selection=TaskSelection(files=FilesetExpression("changes"), match=None),
             policy_names=(),
-            relation_filters=(),
             filters=filters,
         )
 
         assert result.unwrap_err() == [TaskNotCurrent(task_id=missing)]
         assert read_tasks() == before
 
-    @pytest.mark.parametrize("if_current", [False, True])
-    def test_disallowed_status_on_one_matching_policy_rejects_the_entire_batch(self, if_current: bool) -> None:
+    @pytest.mark.parametrize("allow_late", [False, True])
+    def test_disallowed_status_on_one_matching_policy_rejects_the_entire_batch(self, allow_late: bool) -> None:
         before = queue(REVIEW, COVERAGE)
         filters = TaskFilters(task_ids=frozenset(TaskId(row.id) for row in before))
         policy = PolicyName("coverage")
@@ -361,7 +353,7 @@ class TestMarkTasks:
         statuses = {**active.statuses, TaskStatus("Passed"): StatusDescription("OK.")}
         with workspace.scope(active.replace(policies={**active.policies, policy: restricted}, statuses=statuses)):
             result = mark_tasks(
-                TaskStatus("passed"), report=None, if_current=if_current, **ALL_POLICIES, filters=filters
+                TaskStatus("passed"), report=None, allow_late=allow_late, **ALL_POLICIES, filters=filters
             )
 
         assert result.unwrap_err() == [StatusNotAllowed(policy=policy, status=TaskStatus("passed"))]
@@ -374,12 +366,12 @@ class TestMarkTasks:
         removed = TaskStatus(" old ")
         filters = TaskFilters(statuses=frozenset({removed}))
 
-        result = mark_tasks(removed, report=None, if_current=False, **ALL_POLICIES, filters=filters)
+        result = mark_tasks(removed, report=None, allow_late=False, **ALL_POLICIES, filters=filters)
 
         assert result.unwrap_err() == [StatusNotAllowed(policy=PolicyName("review"), status=removed)]
         assert read_tasks() == before
         assert (
-            mark_tasks(TaskStatus("passed"), report=None, if_current=False, **ALL_POLICIES, filters=filters).unwrap()
+            mark_tasks(TaskStatus("passed"), report=None, allow_late=False, **ALL_POLICIES, filters=filters).unwrap()
             == 1
         )
         (updated,) = read_tasks()
@@ -393,7 +385,7 @@ class TestMarkTasks:
 
         assert (
             mark_tasks(
-                TaskStatus("failed"), report=None, if_current=False, **ALL_POLICIES, filters=TaskFilters()
+                TaskStatus("failed"), report=None, allow_late=False, **ALL_POLICIES, filters=TaskFilters()
             ).unwrap()
             == 2
         )
@@ -416,7 +408,7 @@ class TestMarkTasks:
             mark_tasks(
                 TaskStatus("failed"),
                 report=TaskReport(report),
-                if_current=False,
+                allow_late=False,
                 **ALL_POLICIES,
                 filters=TaskFilters(),
             ).unwrap()
@@ -430,7 +422,7 @@ class TestMarkTasks:
             mark_tasks(
                 TaskStatus("failed"),
                 report=TaskReport(report),
-                if_current=False,
+                allow_late=False,
                 **ALL_POLICIES,
                 filters=TaskFilters(),
             ).unwrap()
@@ -443,7 +435,7 @@ class TestMarkTasks:
         seed_completed_result(second.id, "passed", None)
         seed_completed_result(first.id, "failed", "details")
 
-        assert mark_tasks(PENDING, report=None, if_current=False, **ALL_POLICIES, filters=TaskFilters()).unwrap() == 2
+        assert mark_tasks(PENDING, report=None, allow_late=False, **ALL_POLICIES, filters=TaskFilters()).unwrap() == 2
 
         after = read_tasks()
         assert survivor in after
@@ -455,18 +447,17 @@ class TestMarkTasks:
             (first.id, PENDING, None),
             (second.id, PENDING, None),
         ]
-        assert mark_tasks(PENDING, report=None, if_current=False, **ALL_POLICIES, filters=TaskFilters()).unwrap() == 0
+        assert mark_tasks(PENDING, report=None, allow_late=False, **ALL_POLICIES, filters=TaskFilters()).unwrap() == 0
         assert read_tasks() == after
 
-    def test_rejects_an_unknown_fileset_even_when_the_relation_filter_excludes_every_policy(self) -> None:
+    def test_rejects_an_unknown_fileset_before_opening_storage(self) -> None:
         missing = FilesetName("missing")
         result = mark_tasks(
             PENDING,
             report=None,
-            if_current=False,
+            allow_late=False,
             selection=TaskSelection(files=FilesetExpression(missing), match=None),
             policy_names=[PolicyName("review")],
-            relation_filters=[RelationId("tests")],
             filters=TaskFilters(),
         )
 
@@ -478,10 +469,9 @@ class TestMarkTasks:
         result = mark_tasks(
             PENDING,
             report=None,
-            if_current=False,
+            allow_late=False,
             selection=TaskSelection(files=FilesetExpression("changes"), match=None),
             policy_names=(),
-            relation_filters=(),
             filters=TaskFilters(),
         )
 
@@ -498,7 +488,7 @@ class TestMarkTasks:
         mocker.patch.object(storage, "task_reports", return_value=Err([error]))
 
         assert mark_tasks(
-            TaskStatus("passed"), report=None, if_current=False, **ALL_POLICIES, filters=TaskFilters()
+            TaskStatus("passed"), report=None, allow_late=False, **ALL_POLICIES, filters=TaskFilters()
         ).unwrap_err() == [error]
         assert read_tasks() == before
 
@@ -507,7 +497,7 @@ class TestMarkTasks:
         error = TaskDatabaseError(path=database_path(), reason="write failed")
         mocker.patch.object(storage, "update_results", return_value=Err([error]))
 
-        result = mark_tasks(TaskStatus("failed"), report=None, if_current=False, **ALL_POLICIES, filters=TaskFilters())
+        result = mark_tasks(TaskStatus("failed"), report=None, allow_late=False, **ALL_POLICIES, filters=TaskFilters())
 
         assert result.unwrap_err() == [error]
         assert read_tasks() == before
@@ -619,7 +609,7 @@ class TestCompleteActionRequest:
 
         assert (
             mark_tasks(
-                TaskStatus("suspected"), report=None, if_current=False, **ALL_POLICIES, filters=filters
+                TaskStatus("suspected"), report=None, allow_late=False, **ALL_POLICIES, filters=filters
             ).unwrap()
             == 1
         )
@@ -750,11 +740,11 @@ class TestResolveMarkTargets:
         deactivate_tasks(old.id, excluded.id)
         before = read_tasks()
         selection = TaskSelection(files=frozenset({ProjectPathId("@/README.md")}), match=EndpointMatch.target)
-        resolved = resolve_task_selection(selection=selection, policy_names=(), relation_filters=()).unwrap()
+        resolved = resolve_task_selection(selection=selection, policy_names=()).unwrap()
         filters = TaskFilters(task_ids=frozenset(TaskId(row.id) for row in before))
 
         targets = _resolve_mark_targets(
-            TaskStatus("passed"), if_current=False, selection=resolved, filters=filters
+            TaskStatus("passed"), allow_late=True, selection=resolved, filters=filters
         ).unwrap()
 
         assert len(targets) == 2
@@ -771,7 +761,7 @@ class TestResolveMarkTargets:
         filters = TaskFilters(task_ids=frozenset({TaskId(old.id), TaskId(hidden.id)}))
         invalid = TaskStatus("unknown")
 
-        result = _resolve_mark_targets(invalid, if_current=False, selection=unrestricted_selection(), filters=filters)
+        result = _resolve_mark_targets(invalid, allow_late=True, selection=unrestricted_selection(), filters=filters)
 
         assert result.unwrap_err() == [
             TaskNotCurrent(task_id=TaskId(hidden.id)),

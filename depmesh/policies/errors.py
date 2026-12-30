@@ -55,13 +55,5 @@ class UnknownPolicy(EnvironmentError):
     cli_exit_code: ClassVar[ExitCode] = ExitCode.invalid_arguments
     code: str = "unknown_policy"
     message: str = "unknown policy `{error.policy}`"
-    ways_to_fix: list[str] = ["Choose a policy declared in the `policies` table."]
+    ways_to_fix: list[str] = ["Run `depmesh tasks summary` to list configured policies."]
     policy: PolicyName
-
-
-class UnknownRelationFilter(EnvironmentError):
-    cli_exit_code: ClassVar[ExitCode] = ExitCode.invalid_arguments
-    code: str = "unknown_policy_relation_filter"
-    message: str = "unknown relation `{error.relation}` in policy filter"
-    ways_to_fix: list[str] = ["Choose either ID of a relation listed by `depmesh relations`."]
-    relation: RelationId

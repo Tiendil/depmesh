@@ -244,7 +244,7 @@ With `python_files = "@/src/**/*.py | @/src/app.py"`, the exact path lets the se
 
 ## Define Policies
 
-Several policies can use the same relation. Add these status definitions and policies to the opening configuration to distinguish newly introduced inconsistencies from a full review. On the first scan, each link gets two independent tasks, one per policy.
+Several policies can use the same relation. Add these status definitions and policies to the opening configuration to distinguish newly introduced inconsistencies from a full review. The first scan of both policies creates two independent tasks per link.
 
 ```toml
 [statuses]
@@ -303,7 +303,7 @@ In each policy's `statuses` array, list the exact names it allows, without repea
 
 Scans reuse tasks by policy name, canonical source and target paths, and both file versions. Changing descriptions, processors, file selections or the direction of the same relation preserves matching tasks. Removing a policy hides its tasks until you restore its name.
 
-Each policy keeps its own results. When a scan observes a change to either file, tasks for the old version become obsolete across all configured policies, even those outside the scan filters.
+Each policy keeps its own results. When a scan observes a change to either file, tasks for the old version become obsolete across all configured policies, even those outside the scan.
 
 ### Declare Processors
 
@@ -471,7 +471,7 @@ The reviewer receives the saved report in its own session. For the processing an
 
 ### Keep Pending Tasks for Late Results
 
-When a scan makes a pending task obsolete, the task leaves the queue. Until deletion, you can submit a result for those versions with `tasks mark` and the original `--task` ID.
+When a scan makes a pending task obsolete, the task leaves the queue. Until deletion, you can submit a result for those versions with the original ID, as in `depmesh -p llm tasks mark consistent --task T-17-r --allow-late --status pending`. The status filter protects an existing result if the task becomes current again.
 
 By default, scans delete obsolete pending tasks last updated more than one day (`"1d"`) ago. To change the age threshold for all policies, set `obsolete_pending_retention` next to `version`, before the first TOML table.
 
@@ -508,17 +508,19 @@ For `@/src/app.py`, checking the module against `@/specs/python.md` takes preced
 
 List each prerequisite once by its case-sensitive policy name. Omitting `prerequisites` means the policy has none. You can refer to policies declared later. Neither declaration order nor array order sets priority. Distinct policies can name each other, but a policy cannot name itself.
 
-### Filter Policies by Name and Relation
+### Select Policies by Name
 
-Use `depmesh -p llm tasks scan --relation governs` to scan both consistency policies in the example above. Filtering policies by `governed_by` selects the same policies. For `dependencies`, each ID selects a single query direction.
+Pass policy names as separate arguments. This command scans both consistency policies, even though they use opposite directions of the same relation.
 
-For `tasks scan`, `query`, `summary`, `mark` and `delete`, omit `--policy` or `--relation` to leave that filter unrestricted. With neither filter, a standalone scan includes every configured policy.
+```bash
+depmesh -p llm tasks scan incremental_consistency strict_consistency
+```
 
-Values within one filter are alternatives. When you supply both policy names and relation IDs, each policy must match both filters. For example, requesting `strict_consistency` and `test_coverage` with `governed_by` selects only `strict_consistency`.
+To scan every configured policy, including `test_coverage`, use `depmesh -p llm tasks scan --all` instead.
 
-Requesting only `test_coverage` with `governed_by` selects no policies because `test_coverage` assesses `tested_by`. An unknown policy name or relation ID fails the whole request.
+Depmesh selects each named policy once in declaration order. An unknown policy name fails the entire command. Use relation IDs with `dependencies -r` to select the query direction.
 
-For `tasks process`, supply one or more policy names as separate arguments. For example, `depmesh -p llm tasks process strict_consistency test_coverage --scan` scans and processes just those two policies. An unknown name stops the command before scanning or processing.
+For `tasks process`, supply one or more policy names. For example, `depmesh -p llm tasks process strict_consistency test_coverage --scan` scans and processes just those two policies. Include both to apply the prerequisite between them.
 
 ### Select Files for Processing
 
@@ -545,9 +547,9 @@ A scan refreshes tasks for **all links** of the selected policies. It follows th
 To compare the full scan with the selection for processing without running processors, use the same fileset with `tasks summary`.
 
 ```bash
-depmesh -p llm tasks scan --policy incremental_consistency
-depmesh -p llm tasks summary --policy incremental_consistency --fileset branch_changes
-depmesh -p llm tasks summary --policy incremental_consistency --fileset branch_changes --match either
+depmesh -p llm tasks scan incremental_consistency
+depmesh -p llm tasks summary incremental_consistency --fileset branch_changes
+depmesh -p llm tasks summary incremental_consistency --fileset branch_changes --match either
 ```
 
 Suppose one specification governs ten modules and only the specification changed. The scan reports ten tasks. The first summary uses the policy's `match = "target"` and counts zero. The second overrides that setting and counts ten.

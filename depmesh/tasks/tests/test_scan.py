@@ -15,14 +15,14 @@ from pytest_mock import MockerFixture
 
 from depmesh import storage
 from depmesh.discovery.entities import RelationPair
-from depmesh.domain.entities import FileDigest, RelationId
+from depmesh.domain.entities import FileDigest
 from depmesh.filesets import FilesetCache, fileset_cache
 from depmesh.filesets.errors import FileReadFailed
-from depmesh.policies.entities import PolicyName, TaskCutoff, TaskFilters, TaskSelection
+from depmesh.policies.entities import PolicyName, TaskCutoff, TaskFilters
 from depmesh.policies.tests.make import STATUS_DEFINITIONS, STATUS_FIELDS
 from depmesh.storage.errors import TaskDatabaseError
 from depmesh.storage.tests.helpers import database_path, read_tasks, seed_completed_result, storage_scope
-from depmesh.tasks import resolve_task_selection, scan
+from depmesh.tasks import scan
 from depmesh.tasks.entities import ScanObservations
 from depmesh.tasks.scan import _reconcile
 from depmesh.tasks.tests.helpers import resolve_policies
@@ -44,12 +44,7 @@ class TestScan:
         review = PolicyName("review")
         opened = mocker.spy(Path, "open")
 
-        selection = resolve_task_selection(
-            selection=TaskSelection(files=None, match=None),
-            policy_names=[review, PolicyName("coverage")],
-            relation_filters=[RelationId("docs")],
-        ).unwrap()
-        result = scan(selection=selection).unwrap()
+        result = scan(selection=resolve_policies(review)).unwrap()
 
         assert result.statuses_by_policy == {review: {"pending": 1}}
         assert result.files_examined == 2

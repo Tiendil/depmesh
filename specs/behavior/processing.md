@@ -12,7 +12,7 @@ Command syntax and output formatting are out of scope.
 ## Processing frontier
 
 Every processing invocation, including [continuation](#action-requests), MUST require at least one policy name.
-Processing MUST include only the named policies, once each in [declaration order](./config.md#filtering-policies-by-name-and-relation).
+Processing MUST include only the named policies, once each in [declaration order](./config.md#selecting-policies-by-name).
 The caller MAY override their default files.
 Processing MUST always use each policy's [endpoint matching mode](./config.md#policy-file-selection).
 Depmesh MUST apply the [task selection](./tasks.md#task-selection) rules to visible current tasks.

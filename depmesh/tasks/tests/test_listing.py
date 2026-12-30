@@ -11,7 +11,7 @@ from llm_tool_cli.paths import PathInput, ProjectPathId
 from pytest_mock import MockerFixture
 
 from depmesh import storage
-from depmesh.domain.entities import FilesetName, FileState, RelationId
+from depmesh.domain.entities import FilesetName, FileState
 from depmesh.filesets import FilesetCache, fileset_cache
 from depmesh.filesets.errors import FilesetCommandFailed, UnknownFilesetArgument
 from depmesh.policies.entities import (
@@ -33,7 +33,7 @@ from depmesh.policies.entities import (
     TaskSelection,
     TaskStatus,
 )
-from depmesh.policies.errors import UnknownPolicy, UnknownRelationFilter
+from depmesh.policies.errors import UnknownPolicy
 from depmesh.policies.tests.make import STATUS_DEFINITIONS, STATUS_FIELDS
 from depmesh.storage.errors import TaskDatabaseError
 from depmesh.storage.tests.helpers import deactivate_tasks, read_tasks, seed_completed_result, storage_scope
@@ -81,13 +81,18 @@ def status_order(workspace_scope: None) -> Iterator[None]:
         yield
 
 
+@pytest.fixture
+def no_policies(workspace_scope: None) -> Iterator[None]:
+    with workspace.scope(workspace.get().replace(policies={})):
+        yield
+
+
 class TestResolveTaskSelection:
-    def test_no_selection_intersects_policy_and_relation_filters_without_filesets(self, mocker: MockerFixture) -> None:
+    def test_no_selection_limits_policies_by_name_without_filesets(self, mocker: MockerFixture) -> None:
         cache = mocker.patch("depmesh.tasks.listing.fileset_cache")
         policies, selections = resolve_task_selection(
             selection=None,
-            policy_names=[PolicyName("coverage"), PolicyName("review")],
-            relation_filters=[RelationId("docs")],
+            policy_names=[PolicyName("review")],
         ).unwrap()
 
         assert list(policies) == ["review"]
@@ -97,7 +102,7 @@ class TestResolveTaskSelection:
     def test_empty_selections_participate_but_cannot_match(self, project: PathInput) -> None:
         (project / "changes.py").write_text("")
         policies, selections = resolve_task_selection(
-            selection=TaskSelection(files=None, match=None), policy_names=(), relation_filters=()
+            selection=TaskSelection(files=None, match=None), policy_names=()
         ).unwrap()
 
         assert list(policies) == ["documentation"]
@@ -117,9 +122,7 @@ class TestResolveTaskSelection:
         review, coverage = PolicyName("review"), PolicyName("coverage")
         request = TaskSelection(files=None, match=None)
 
-        policies, selections = resolve_task_selection(
-            selection=request, policy_names=[coverage, review], relation_filters=()
-        ).unwrap()
+        policies, selections = resolve_task_selection(selection=request, policy_names=[coverage, review]).unwrap()
 
         paths = frozenset({ProjectPathId("@/src/missing.py"), ProjectPathId("@/tests/a.py")})
         assert list(policies) == [review, coverage]
@@ -142,7 +145,7 @@ class TestResolveTaskSelection:
     ) -> None:
         request = TaskSelection(files=files, match=None)
         _, selections = resolve_task_selection(
-            selection=request, policy_names=[PolicyName("review"), PolicyName("coverage")], relation_filters=()
+            selection=request, policy_names=[PolicyName("review"), PolicyName("coverage")]
         ).unwrap()
 
         paths = frozenset({ProjectPathId("@/README.md")})
@@ -154,7 +157,7 @@ class TestResolveTaskSelection:
     def test_syntax_error_reports_the_position_in_the_original_expression(self) -> None:
         request = TaskSelection(files=FilesetExpression("\n  @/src/*.py | )"), match=None)
 
-        (error,) = resolve_task_selection(selection=request, policy_names=(), relation_filters=()).unwrap_err()
+        (error,) = resolve_task_selection(selection=request, policy_names=()).unwrap_err()
 
         assert isinstance(error, InvalidFilesetExpression)
         assert "line 2, column 16" in error.reason
@@ -170,17 +173,16 @@ class TestResolveTaskSelection:
             "@/../outside",
         ],
     )
+    @pytest.mark.usefixtures("no_policies")
     def test_validates_the_expression_even_without_participating_policies(self, expression: str) -> None:
         request = TaskSelection(files=FilesetExpression(expression), match=None)
 
-        result = resolve_task_selection(
-            selection=request, policy_names=[PolicyName("review")], relation_filters=[RelationId("tests")]
-        )
+        result = resolve_task_selection(selection=request, policy_names=())
 
         assert result.is_err(InvalidFilesetExpression)
         assert not runtime_config.get().cache_dir.exists()
 
-    def test_applies_both_filters_before_resolving_paths_without_discovering_pairs(
+    def test_selects_policies_by_name_before_resolving_paths_without_discovering_pairs(
         self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:
         (project / "changes.py").write_text("print('README.md')")
@@ -189,8 +191,7 @@ class TestResolveTaskSelection:
 
         policies, selections = resolve_task_selection(
             selection=TaskSelection(files=None, match=None),
-            policy_names=[review, PolicyName("coverage")],
-            relation_filters=[RelationId("docs")],
+            policy_names=[review],
         ).unwrap()
 
         assert list(policies) == [review]
@@ -213,7 +214,7 @@ class TestResolveTaskSelection:
 
         with workspace.scope(construct_workspace(config)), fileset_cache.scope(FilesetCache()):
             _, selected = resolve_task_selection(
-                selection=TaskSelection(files=None, match=None), policy_names=(), relation_filters=()
+                selection=TaskSelection(files=None, match=None), policy_names=()
             ).unwrap()
 
         assert selected == {
@@ -242,9 +243,7 @@ class TestResolveTaskSelection:
         )
         validate_declarations(config).unwrap()
         with workspace.scope(construct_workspace(config)), fileset_cache.scope(FilesetCache()):
-            result = resolve_task_selection(
-                selection=TaskSelection(files=None, match=None), policy_names=(), relation_filters=()
-            )
+            result = resolve_task_selection(selection=TaskSelection(files=None, match=None), policy_names=())
 
         assert result.unwrap_err() == [FilesetCommandFailed(scope=("fileset `failed`",), returncode=7, stderr="")]
         assert (project / "runs").read_text().splitlines() == ["first", "failed"]
@@ -255,7 +254,7 @@ class TestResolveTaskSelection:
         (project / "changes.py").write_text("from pathlib import Path\nPath('ran').touch(exist_ok=False)\nprint('a')")
         request = TaskSelection(files=FilesetExpression("changes & @/a"), match=EndpointMatch.both)
         policies, selections = resolve_task_selection(
-            selection=request, policy_names=(), relation_filters=[RelationId("docs_for")]
+            selection=request, policy_names=[PolicyName("documentation"), PolicyName("review")]
         ).unwrap()
 
         assert list(policies) == ["documentation", "review"]
@@ -263,23 +262,21 @@ class TestResolveTaskSelection:
         assert selections == {"documentation": expected, "review": expected}
         assert selections[PolicyName("documentation")].paths is selections[PolicyName("review")].paths
 
+    @pytest.mark.usefixtures("no_policies")
     def test_skips_the_declared_fileset_when_no_policies_participate(self) -> None:
         request = TaskSelection(files=FilesetExpression("changes | code"), match=EndpointMatch.source)
 
-        policies, selections = resolve_task_selection(
-            selection=request, policy_names=[PolicyName("review")], relation_filters=[RelationId("tests")]
-        ).unwrap()
+        policies, selections = resolve_task_selection(selection=request, policy_names=()).unwrap()
 
         assert not policies
         assert selections == {}
 
     @pytest.mark.parametrize("expression", ["unknown", "changes | unknown"])
+    @pytest.mark.usefixtures("no_policies")
     def test_fileset_must_be_declared_even_without_participating_policies(self, expression: str) -> None:
         request = TaskSelection(files=FilesetExpression(expression), match=EndpointMatch.source)
 
-        result = resolve_task_selection(
-            selection=request, policy_names=[PolicyName("review")], relation_filters=[RelationId("tests")]
-        )
+        result = resolve_task_selection(selection=request, policy_names=())
 
         assert result.unwrap_err() == [UnknownFilesetArgument(fileset=FilesetName("unknown"))]
         assert not runtime_config.get().cache_dir.exists()
@@ -316,7 +313,6 @@ class TestSummarizeTasks:
         selection = resolve_task_selection(
             selection=TaskSelection(files=None, match=None),
             policy_names=[PolicyName("coverage")],
-            relation_filters=(),
         ).unwrap()
 
         assert summarize_tasks(selection=selection, filters=TaskFilters()).unwrap() == {"coverage": {}}
@@ -412,7 +408,6 @@ class TestQuerySelectedTasks:
         selection = resolve_task_selection(
             selection=TaskSelection(files=FilesetExpression("@/*.md"), match=EndpointMatch.target),
             policy_names=(),
-            relation_filters=(),
         ).unwrap()
         (project / "README.md").rename(project / "other.md")
 
@@ -683,7 +678,6 @@ class TestQueryTasks:
         rows = query_tasks(
             selection=TaskSelection(files=FilesetExpression("changes"), match=None),
             policy_names=(),
-            relation_filters=(),
             filters=TaskFilters(),
             scope=TaskQueryScope.current,
             fields=None,
@@ -713,8 +707,7 @@ class TestQueryTasks:
         ] == [row.id for row in before[1:]]
         selected = query_tasks(
             selection=None,
-            policy_names=[PolicyName("coverage"), PolicyName("review")],
-            relation_filters=[RelationId("docs")],
+            policy_names=[PolicyName("review")],
             filters=TaskFilters(),
             scope=TaskQueryScope.current,
             **FULL_OUTPUT,
@@ -795,7 +788,6 @@ class TestQueryTasks:
         rows = query_tasks(
             selection=TaskSelection(files=FilesetExpression("changes"), match=None),
             policy_names=[PolicyName("coverage")],
-            relation_filters=(),
             filters=TaskFilters(),
             scope=TaskQueryScope.frontier,
             **FULL_OUTPUT,
@@ -815,7 +807,6 @@ class TestQueryTasks:
             rows = query_tasks(
                 selection=None,
                 policy_names=[docs, coverage],
-                relation_filters=(),
                 filters=TaskFilters(),
                 scope=TaskQueryScope.frontier,
                 **FULL_OUTPUT,
@@ -843,41 +834,33 @@ class TestQueryTasks:
         ).unwrap_err() == [failure]
         assert read_tasks() == before
 
+    @pytest.mark.usefixtures("no_policies")
     def test_empty_policy_selection_leaves_cache_untouched(self) -> None:
-        assert (
-            query_tasks(
-                selection=None,
-                policy_names=[PolicyName("coverage")],
-                relation_filters=[RelationId("docs")],
-                filters=TaskFilters(),
-                scope=TaskQueryScope.current,
-                **FULL_OUTPUT,
-            ).unwrap()
-            == []
-        )
+        tasks = query_tasks(
+            **ALL_POLICIES, filters=TaskFilters(), scope=TaskQueryScope.current, **FULL_OUTPUT
+        ).unwrap()
+
+        assert tasks == []
         assert not runtime_config.get().cache_dir.exists()
 
-    def test_invalid_policies_and_relation_fail_before_storage(self) -> None:
+    def test_unknown_policy_fails_before_storage(self) -> None:
         unknown = PolicyName("unknown")
-        relation = RelationId("invalid")
         errors = query_tasks(
             selection=None,
             policy_names=[unknown],
-            relation_filters=[relation],
             filters=TaskFilters(),
             scope=TaskQueryScope.current,
             **FULL_OUTPUT,
         ).unwrap_err()
 
-        assert errors == [UnknownPolicy(policy=unknown), UnknownRelationFilter(relation=relation)]
+        assert errors == [UnknownPolicy(policy=unknown)]
         assert not runtime_config.get().cache_dir.exists()
 
-    def test_rejects_an_undeclared_fileset_even_for_a_policy_excluded_by_relation(self) -> None:
+    def test_rejects_an_undeclared_fileset_before_storage(self) -> None:
         missing = FilesetName("missing")
         result = query_tasks(
             selection=TaskSelection(files=FilesetExpression(missing), match=None),
             policy_names=[PolicyName("review")],
-            relation_filters=[RelationId("tests")],
             filters=TaskFilters(),
             scope=TaskQueryScope.current,
             **FULL_OUTPUT,
@@ -891,7 +874,6 @@ class TestQueryTasks:
         result = query_tasks(
             selection=TaskSelection(files=FilesetExpression("changes"), match=None),
             policy_names=(),
-            relation_filters=(),
             filters=TaskFilters(),
             scope=TaskQueryScope.current,
             **FULL_OUTPUT,
@@ -1002,7 +984,6 @@ class TestProcessingFrontier:
         selection = resolve_task_selection(
             selection=TaskSelection(files=frozenset({ProjectPathId("@/a")}), match=None),
             policy_names=(),
-            relation_filters=(),
         ).unwrap()
 
         rows = processing_frontier(selection=selection).unwrap()
@@ -1045,7 +1026,7 @@ class TestProcessingFrontier:
         selection = TaskSelection(files=frozenset({ProjectPathId("@/b"), ProjectPathId("@/e")}), match=None)
 
         rows = processing_frontier(
-            selection=resolve_task_selection(selection=selection, policy_names=(), relation_filters=()).unwrap(),
+            selection=resolve_task_selection(selection=selection, policy_names=()).unwrap(),
         ).unwrap()
 
         assert [row.task_id for row, _ in rows] == [selected.id]
@@ -1063,8 +1044,7 @@ class TestProcessingFrontier:
         (project / "changes.py").write_text("print('a')\nprint('doc')")
         selection = resolve_task_selection(
             selection=TaskSelection(files=None, match=None),
-            policy_names=[PolicyName("coverage"), PolicyName("review")],
-            relation_filters=[RelationId("docs")],
+            policy_names=[PolicyName("review")],
         ).unwrap()
 
         rows = processing_frontier(selection=selection).unwrap()
@@ -1090,7 +1070,7 @@ class TestProcessingFrontier:
 
         assert (
             processing_frontier(
-                selection=resolve_task_selection(selection=selection, policy_names=(), relation_filters=()).unwrap(),
+                selection=resolve_task_selection(selection=selection, policy_names=()).unwrap(),
             ).unwrap()
             == []
         )
@@ -1146,8 +1126,7 @@ class TestDeleteTasks:
 
         count = delete_tasks(
             selection=TaskSelection(files=FilesetExpression("changes"), match=None),
-            policy_names=(),
-            relation_filters=[RelationId("docs_for")],
+            policy_names=[PolicyName("documentation"), PolicyName("review")],
             filters=filters,
             obsolete=False,
         ).unwrap()
@@ -1161,7 +1140,6 @@ class TestDeleteTasks:
             delete_tasks(
                 selection=TaskSelection(files=FilesetExpression("changes"), match=None),
                 policy_names=(),
-                relation_filters=(),
                 filters=TaskFilters(),
                 obsolete=False,
             ).unwrap()
@@ -1177,7 +1155,6 @@ class TestDeleteTasks:
         result = delete_tasks(
             selection=TaskSelection(files=FilesetExpression("changes"), match=None),
             policy_names=(),
-            relation_filters=(),
             filters=TaskFilters(),
             obsolete=False,
         )
@@ -1229,7 +1206,7 @@ class TestSelectTasks:
         )
 
         rows = _select_tasks(
-            selection=resolve_task_selection(selection=selection, policy_names=(), relation_filters=()).unwrap(),
+            selection=resolve_task_selection(selection=selection, policy_names=()).unwrap(),
             filters=TaskFilters(statuses=frozenset({PENDING})),
             storage_limit=TaskLimit(1),
             obsolete=False,
@@ -1274,7 +1251,7 @@ class TestSelectTasks:
 
         result = _select_tasks(
             selection=resolve_task_selection(
-                selection=TaskSelection(files=None, match=None), policy_names=(), relation_filters=()
+                selection=TaskSelection(files=None, match=None), policy_names=()
             ).unwrap(),
             filters=TaskFilters(statuses=frozenset({PENDING})),
             storage_limit=TaskLimit(1),
@@ -1295,7 +1272,6 @@ class TestSelectTasks:
         selection = resolve_task_selection(
             selection=request_selection,
             policy_names=[PolicyName("documentation")],
-            relation_filters=[RelationId("docs")],
         ).unwrap()
         rows = _select_tasks(selection=selection, filters=filters, storage_limit=TaskLimit(1), obsolete=False).unwrap()
 

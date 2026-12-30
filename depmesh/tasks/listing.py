@@ -7,7 +7,6 @@ from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
 from depmesh import storage
-from depmesh.domain.entities import RelationId
 from depmesh.expressions import SelectionInput
 from depmesh.filesets import FilesetCatalog, SelectionExpression, fileset_cache
 from depmesh.filesets.errors import UnknownFileset, UnknownFilesetArgument
@@ -58,11 +57,10 @@ def resolve_task_selection(
     *,
     selection: TaskSelection | None,
     policy_names: Sequence[PolicyName],
-    relation_filters: Sequence[RelationId],
 ) -> Result[ResolvedTaskSelection]:
     """Resolve overrides once per invocation. No selection leaves stored tasks unrestricted."""
     project = workspace.get()
-    policies = project.select_policies(policy_names=policy_names, relation_filters=relation_filters).unwrap()
+    policies = project.select_policies(policy_names=policy_names).unwrap()
     files = selection.files if selection is not None else None
     # Explicit paths are already resolved. Only expression text needs discovery.
     if isinstance(files, str):
@@ -104,7 +102,6 @@ def query_tasks(  # noqa: CFQ002 - Keep query options separate from shared task 
     *,
     selection: TaskSelection | None,
     policy_names: Sequence[PolicyName],
-    relation_filters: Sequence[RelationId],
     filters: TaskFilters,
     scope: TaskQueryScope,
     fields: tuple[TaskField, ...] | None,
@@ -115,9 +112,7 @@ def query_tasks(  # noqa: CFQ002 - Keep query options separate from shared task 
 
     Passing None for fields requests full tasks. Otherwise only selected fields are guaranteed for output.
     """
-    resolved = resolve_task_selection(
-        selection=selection, policy_names=policy_names, relation_filters=relation_filters
-    ).unwrap()
+    resolved = resolve_task_selection(selection=selection, policy_names=policy_names).unwrap()
     return query_selected_tasks(
         selection=resolved, filters=filters, scope=scope, fields=fields, order_by=order_by, limit=limit
     )
@@ -243,14 +238,11 @@ def delete_tasks(
     *,
     selection: TaskSelection | None,
     policy_names: Sequence[PolicyName],
-    relation_filters: Sequence[RelationId],
     filters: TaskFilters,
     obsolete: bool,
 ) -> Result[TaskCount]:
     """Remove exactly the visible matches, treating task IDs as ordinary filters."""
-    policies, selections = resolve_task_selection(
-        selection=selection, policy_names=policy_names, relation_filters=relation_filters
-    ).unwrap()
+    policies, selections = resolve_task_selection(selection=selection, policy_names=policy_names).unwrap()
     if not policies:
         return Ok(TaskCount(0))
     return storage.delete_tasks(policies, filters=filters, selections=selections, obsolete=obsolete)

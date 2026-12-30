@@ -114,12 +114,12 @@ A change between current and obsolete MUST NOT count as a removal or creation on
 
 Task filters MUST select each matching [visible task](#visibility-and-currency) once, including tasks from earlier scans.
 Summaries and [automatic processing](./processing.md#scheduling) MUST select only current tasks.
-Manual result updates MUST select current tasks and, by default, allow [late results by task ID](#recording-results).
+Manual result updates MUST select only current tasks unless the caller explicitly allows [late results by task ID](#recording-results).
 Queries and filtered deletions MUST select current tasks by default and only obsolete tasks when explicitly requested.
 An obsolete selection MAY match several tasks for the same policy and canonical pair, each with a different task identity.
 Selection MUST NOT discover relation pairs, observe file versions or run processors.
 
-Depmesh MUST [filter configured policies by name and relation](./config.md#filtering-policies-by-name-and-relation) and resolve any file selections before accessing tasks.
+Depmesh MUST [select configured policies by name](./config.md#selecting-policies-by-name) and resolve any file selections before accessing tasks.
 Automatic processing MUST use the [policy's configured fileset](./config.md#policy-file-selection) unless the caller supplies a direct file selection.
 Other task operations MUST leave files unrestricted unless the caller supplies a [direct file selection](#direct-file-selection).
 They MUST NOT evaluate a policy's default fileset or inherit a previous scan's file selection.
@@ -128,7 +128,7 @@ If selection or a database read fails, Depmesh MUST propagate the failure withou
 
 Each supplied filter MUST match.
 A repeated filter MUST match when any of its values matches.
-The source and target filters MUST compare normalized paths in canonical rule order, regardless of the requested or configured relation direction.
+The source and target filters MUST compare normalized paths in canonical rule order, regardless of the policy's relation direction.
 The task ID filter MUST match the database-assigned [task ID](./config.md#task-identity).
 The status filter MUST compare the exact stored status, including case and surrounding whitespace.
 Results with statuses removed from the policy definition MUST remain visible and filterable.
@@ -171,7 +171,7 @@ The passage of time MUST NOT change tasks or queue order.
 ## Task summaries
 
 A summary MUST count the [selected tasks](#task-selection) by policy and stored status, including statuses removed from the policy definition.
-It MUST include every policy selected by name and relation, even when its file selection is empty or no tasks match the other filters.
+It MUST include every participating policy, even when its file selection is empty or no tasks match the other filters.
 It MUST report the total number of matches and totals by status across policies.
 When several policies apply to the same link, each matching task MUST contribute separately to the totals.
 The summary MUST leave tasks, reports and queue order unchanged.
@@ -252,14 +252,15 @@ A manual result update MUST apply one requested status and any supplied report t
 It MUST determine the matches using the stored values before the update.
 An update MUST preserve whether each task is current or obsolete.
 
-By default, a manual update MUST consider an obsolete task only when the caller explicitly supplies its task ID, the task is pending and the requested status is a result.
-Every explicitly requested ID MUST identify a visible task eligible under these rules, even when other filters exclude it.
-An ineligible ID MUST fail the entire default update.
-
-The caller MAY restrict an update by ID to current tasks.
-In that case, the update MUST select exactly the tasks a query of current tasks with the same filters would return.
+By default, a manual update MUST select exactly the tasks a query of current tasks with the same filters would return.
 An absent, hidden or obsolete ID MUST match nothing without preventing other matches.
 The update MUST succeed with zero changes if no IDs match.
+
+When the caller allows late results, the update MUST also consider visible obsolete pending tasks explicitly identified by task ID.
+Each supplied ID MUST identify a visible current task or a visible obsolete pending task, even when other filters exclude it.
+An ineligible ID MUST fail the entire update.
+All filters MUST still apply to eligible tasks.
+Only current tasks MAY be requeued.
 
 Manual updates through `tasks mark` MUST remain independent of [processor transitions](./config.md#processor-transitions).
 [Action request completion](./processing.md#action-requests) MUST restrict the new status to the accepting processor's outputs.
@@ -286,9 +287,9 @@ If selection, validation or persistence fails, the tasks, reports and queue orde
 
 **Example:** A processor starts assessing task 17.
 A scan observes a new target version, retains task 17 as obsolete and queues task 18.
-By default, recording a result for 17 leaves 18 pending and removes 17 from consideration for automatic cleanup.
+By default, a manual update for 17 changes zero tasks and both remain pending.
+Allowing a late result for 17 leaves 18 pending and removes 17 from consideration for automatic cleanup.
 A scan that observes the original inputs again reuses 17 and its result.
-If the processor restricts the update for 17 to current tasks instead, the update changes zero tasks and both remain pending.
 
 **Example:** Tasks 1 and 2 have results and tasks 3 and 4 are pending in that order.
 Marking tasks 2, 3 and 1 as pending changes two tasks and produces the queue 3, 4, 1, 2.

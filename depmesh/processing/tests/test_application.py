@@ -115,9 +115,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
             with fileset_cache.scope(FilesetCache()):
                 first = process(
                     limits=ALL,
-                    selection=resolve_task_selection(
-                        selection=selection, policy_names=(), relation_filters=()
-                    ).unwrap(),
+                    selection=resolve_task_selection(selection=selection, policy_names=()).unwrap(),
                 ).unwrap()
 
             assert first.frontier_size == 0
@@ -131,9 +129,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
             with fileset_cache.scope(FilesetCache()):
                 second = process(
                     limits=ALL,
-                    selection=resolve_task_selection(
-                        selection=selection, policy_names=(), relation_filters=()
-                    ).unwrap(),
+                    selection=resolve_task_selection(selection=selection, policy_names=()).unwrap(),
                 ).unwrap()
 
         assert second.frontier_size == 0

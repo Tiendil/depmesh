@@ -37,7 +37,7 @@ Usage MUST describe:
 - command invocation/output and protocols.
 - canonical and reverse relation queries.
 - listing filesets, enumerating members and inspecting artifact memberships, including which commands can run external sources.
-- how to [scan all pairs of participating policies](./cli.md#scan-tasks), filter policies by name and relation and interpret the per-policy counts and totals.
+- how to [scan all pairs](./cli.md#scan-tasks) for named policies or use `--all` for every configured policy and interpret the per-policy counts and totals.
 - when a scan evaluates filesets, queues work and reuses results without running processors.
 - how to name one or more policies to [process current tasks](./cli.md#process-tasks) from earlier scans or refresh all pairs of those policies first with `--scan`.
 - how to override the files for processing while keeping each policy's matching mode.
@@ -54,17 +54,20 @@ Usage MUST describe:
 - how scans retain, reactivate and clean up obsolete pending tasks, including how to interpret the removal count.
 - how to summarize current tasks across scans, narrow the counts with task filters and interpret zero counts.
 - how to query current tasks across scans and request a limited batch in queue order.
+- how to restrict queries and summaries to named policies and when they include every configured policy.
 - how to [select and order query fields](./cli.md#query-fields), including how to order by an omitted field and interpret a limited result in each protocol.
-- how to [select stored tasks directly](./cli.md#direct-file-selection) with a fileset expression or paths from standard input and which commands allow a matching mode override.
+- which commands ignore configured file restrictions and how to [select stored tasks directly](./cli.md#direct-file-selection) with a fileset expression or paths from standard input.
+- which commands allow a matching mode override.
 - which base directory applies to each input, how missing paths and empty file lists affect matches, and when standard input can supply a report.
 - how to request the [frontier](./tasks.md#frontier), choose which tasks count as unresolved and interpret dependencies through nonmatching tasks.
 - how a caller can save a configured result for a pair with a missing file and how the status filter affects the next frontier.
 - how to interpret canonical endpoints, stored file states and task IDs in query results.
 - how to specify a duration for [result age](./tasks.md#result-age) and preview and delete obsolete results older than that duration.
+- how to scope manual updates and deletions with policy names, checked task IDs or `--all` and narrow that scope with filters.
 - how to preview a selection, mark results with optional reports, interpret the changed count and return tasks to the queue.
-- how to submit a late result by ID and inspect it separately from the current task.
-- how to use `--if-current` after a scan, combine it with a status filter and interpret skipped IDs in a batch.
-- how to preview and delete current or obsolete tasks, interpret the removal count and prevent reuse of a deleted result.
+- how marking current tasks by default works with a status filter after a scan and which IDs it skips in a batch.
+- when to use `--allow-late` to submit a result by ID, which IDs cause the update to fail and how to inspect a late result separately from the current task.
+- how to preview and delete current tasks or select obsolete tasks with `--obsolete`, interpret the removal count and prevent reuse of a deleted result.
 - which tasks `tasks delete --unconfigured` removes, including when a policy is temporarily absent.
 - how the project root and `--cache-dir` select the shared task database and queue.
 - what `cache clean` removes by default, with `--global` and with `--all`.

@@ -74,8 +74,9 @@ def fileset_name(value: str) -> FilesetName:
 ArtifactsArgument = Annotated[
     list[ArtifactId],
     typer.Argument(
-        metavar="ARTIFACT",
+        metavar="ARTIFACT...",
         parser=_parse_artifact,
+        help="One or more paths relative to the current directory or anchored at the project root with @/.",
     ),
 ]
 
@@ -99,13 +100,12 @@ PoliciesArgument = Annotated[
     ),
 ]
 
-PolicyOption = Annotated[
+OptionalPoliciesArgument = Annotated[
     list[PolicyName] | None,
-    typer.Option(
-        "--policy",
-        metavar="NAME",
+    typer.Argument(
+        metavar="[POLICY...]",
         parser=lambda value: _parse_identifier(PolicyName, value),
-        help="Include a named policy. Repeat to include multiple policies.",
+        help="Configured policy names separated by spaces. Use tasks summary to list them.",
     ),
 ]
 
@@ -176,36 +176,36 @@ ReportOption = Annotated[
         "--report",
         metavar="TEXT",
         help=(
-            "Supply text or use - for UTF-8 stdin. "
+            "Supply one report as text or use - for UTF-8 stdin. "
             "Omit to keep existing reports when recording a result. "
             "Marking pending clears reports and disallows this option."
         ),
     ),
 ]
 
-IfCurrentOption = Annotated[
+AllowLateOption = Annotated[
     bool,
     typer.Option(
-        "--if-current",
+        "--allow-late",
         help=(
-            "Requires --task. Update only matching current IDs and skip the rest without error. "
-            "Run tasks scan first to detect file changes."
+            "Also accept results for obsolete pending tasks. Requires --task and a status other than pending. "
+            "Every ID must identify a visible current task or an obsolete pending task."
         ),
     ),
 ]
 
-AllTasksOption = Annotated[
+AllPoliciesOption = Annotated[
     bool,
     typer.Option(
         "--all",
-        help="Select all visible tasks in this scope. Other filters apply. Omit --fileset and --match.",
+        help="Select all configured policies. Omit policy names.",
     ),
 ]
 
-OutdatedOption = Annotated[
+ObsoleteOption = Annotated[
     bool,
     typer.Option(
-        "--outdated",
+        "--obsolete",
         help="Select only obsolete tasks, including pending ones. Omit to select current tasks.",
     ),
 ]

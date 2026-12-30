@@ -978,7 +978,7 @@ The following modules are its direct children.
   It MUST remain independent of relation rules, workspace loading, and CLI and rendering concerns.
 - `depmesh.workspace` owns the configuration schema, workspace compilation, and the starter configuration under `depmesh/workspace/fixtures/`.
   The compiled workspace MUST supply the project's [default job count](../behavior/config.md#toml-structure) and [retention period](../behavior/config.md#obsolete-pending-retention).
-  It filters policies by name and relation using only the compiled workspace's relation and policy definitions.
+  It [selects policies by name](../behavior/config.md#selecting-policies-by-name) using the compiled workspace's policy definitions.
   The compiled workspace MUST resolve either configured ID to the canonical relation without exposing its lookup table.
   It MUST supply each requested policy's description and canonical relation direction for task queries.
   It MUST expose both directions and their optional descriptions as a read-only mapping keyed by relation ID.
@@ -1010,8 +1010,8 @@ The following modules are its direct children.
   Otherwise, it MUST request reports only for tasks with results remaining after ordering and any limit, and only when output includes `report`.
   It MUST request the needed reports in one batch and reuse them when ordering and output both need them.
   Manual [result updates](../behavior/tasks.md#recording-results) MUST share task selection with queries.
-  By default, the module MUST validate explicit task IDs and restrict late results to explicitly identified obsolete pending tasks.
-  When the caller requires current tasks, the module MUST treat IDs as ordinary filters on current tasks.
+  By default, the module MUST treat IDs as ordinary filters on current tasks.
+  When the caller allows late results, the module MUST validate explicit task IDs and restrict late results to explicitly identified obsolete pending tasks.
   For manual updates, the module MUST validate allowed statuses and return the changed task count only after success.
   For automatic updates, it MUST accept validated decisions for the current batch under the invocation's exclusive cache lock.
   It MUST [verify processor decisions](../behavior/processing.md#verifying-processor-decisions) using file digests from `depmesh.filesets` and stored identities from `depmesh.storage`.

@@ -39,7 +39,7 @@ from depmesh.policies.entities import (
     StatusDefinitions,
     TaskContext,
 )
-from depmesh.policies.errors import UnknownPolicy, UnknownRelationFilter
+from depmesh.policies.errors import UnknownPolicy
 
 
 class RuleEndpoint(StrEnum):
@@ -188,35 +188,13 @@ class Workspace(BaseEntity):
         # A cached mapping proxy would prevent deep copies of the workspace.
         return MappingProxyType(self._directions_by_id)
 
-    def select_policies(
-        self, *, policy_names: Sequence[PolicyName], relation_filters: Sequence[RelationId]
-    ) -> Result[PolicyDefinitions]:
-        """Select policies matching both filters, in declaration order. An empty filter imposes no restriction."""
-        if not policy_names and not relation_filters:
+    def select_policies(self, *, policy_names: Sequence[PolicyName]) -> Result[PolicyDefinitions]:
+        """Return named policies in declaration order, or all policies for an unrestricted selection."""
+        if not policy_names:
             return Ok(self.policies)
 
         names = dict.fromkeys(policy_names)
         problems: EnvironmentErrors = [UnknownPolicy(policy=name) for name in names if name not in self.policies]
-
-        matched_ids: set[RelationId] = set()
-        if relation_filters:
-            requested = dict.fromkeys(relation_filters)
-            for relation in self.relations:
-                if relation.id in requested or relation.reverse_id in requested:
-                    matched_ids.update((relation.id, relation.reverse_id))
-
-            problems.extend(
-                UnknownRelationFilter(relation=relation_id)
-                for relation_id in requested
-                if relation_id not in matched_ids
-            )
-
         if problems:
             return Err(problems)
-        return Ok(
-            {
-                name: policy
-                for name, policy in self.policies.items()
-                if (not names or name in names) and (not relation_filters or policy.relation in matched_ids)
-            }
-        )
+        return Ok({name: policy for name, policy in self.policies.items() if name in names})

@@ -126,21 +126,21 @@ For the working-tree CLI, replace `depmesh` at the start of each command with `m
 First, scan all links for this policy to create or reuse tasks without starting Codex.
 
 ```bash
-depmesh tasks scan --policy strict_consistency
+depmesh tasks scan strict_consistency
 ```
 
 If this scan detects a change to the README, it also marks the old `incremental_consistency` task obsolete and retires any request for it.
-Scan `incremental_consistency` to get its task for the new version.
+To refresh both policies together, run `depmesh tasks scan strict_consistency incremental_consistency`. Use `depmesh tasks scan --all` to scan every configured policy.
 
 To list tasks for changed targets under `depmesh/`, combine the Git fileset with a glob.
 Quote the expression so the shell passes it to Depmesh as one argument.
 
 ```bash
-depmesh tasks query --policy strict_consistency --fileset 'changed_targets & @/depmesh/**' --match target
+depmesh tasks query strict_consistency --fileset 'changed_targets & @/depmesh/**' --match target
 ```
 
 The glob alone finds existing files. The Git diff can also supply deleted paths, but a query can only show tasks that a scan already stored.
-To include deletions on the first scan, run `depmesh tasks scan --policy incremental_consistency` and query that policy.
+To include deletions on the first scan, run `depmesh tasks scan incremental_consistency` and query that policy.
 Use `--fileset changed_targets` for the whole diff or `--fileset -` to read one project-relative path per line from standard input.
 The query leaves all current tasks available when Depmesh determines processing order.
 
@@ -153,7 +153,7 @@ For a new task, pause before independent review to inspect the validator's resul
 ```bash
 depmesh tasks process strict_consistency \
     --max-dispatches 1 --fileset @/README.md
-depmesh tasks query --policy strict_consistency --target @/README.md
+depmesh tasks query strict_consistency --target @/README.md
 ```
 
 The first command allows one dispatch, so only the validator runs on a pending task.
@@ -178,7 +178,7 @@ Add `--no-continue` to save the decision and stop.
 
 A fix changes the files. Leave the old request unanswered and rescan.
 After editing either file, add `--scan` to the first `tasks process` command to refresh all tasks for `strict_consistency` before processing just the README.
-Use `tasks scan` separately if you need scan statistics.
+Use `depmesh tasks scan strict_consistency` separately if you need scan statistics.
 
 Depmesh reuses results for the same policy, paths and file versions.
 Changing a prompt or model alone leaves saved results in place.
@@ -206,12 +206,12 @@ To save a manual review, copy the full ID from `tasks query` into `--task`. Depm
 For example, after reviewing a pending task under `strict_consistency`, replace `T-42-Q` with its ID.
 
 ```bash
-depmesh tasks query --policy strict_consistency --status pending --limit 1
-depmesh tasks mark consistent --task T-42-Q --if-current --status pending
+depmesh tasks query strict_consistency --status pending --limit 1
+depmesh tasks mark consistent --task T-42-Q --status pending
 ```
 
-If a file changes during an assessment, you can still report a result for the versions you assessed. Use `tasks mark` with the original task ID before Depmesh deletes that obsolete pending task.
-If you read live files, rescan the link first. Add `--if-current --status pending` to update only a task that is still current and pending.
+If you read live files, rescan the policy before marking the original ID. By default, `tasks mark` skips missing and obsolete tasks. The `--status pending` filter also protects existing results.
+If you assessed the exact versions in an obsolete pending task, add `--allow-late` to record the result for that ID before deletion.
 By default, scans delete obsolete pending tasks last updated more than one day ago. This can happen in the scan that makes them obsolete.
 Set `obsolete_pending_retention` at the top of `depmesh.toml` to change the age threshold.
 
@@ -325,7 +325,8 @@ The configuration supports four top-level tables.
 
 A policy can name a fileset in `files` to limit processing by default. Its `match` setting says which endpoint of each link must match, even when you supply different files to `tasks process`.
 For example, `match = "target"` selects tasks whose target is among the selected files. The default, `either`, accepts a match at either end.
-Scans still refresh tasks for all links of the selected policies. Without filters, `tasks query` and `tasks summary` cover all current tasks of configured policies.
+Scans still refresh tasks for all links of the selected policies. The policy's configured fileset limits processing only. To restrict stored tasks by fileset when querying, summarizing, marking or deleting, supply `--fileset`.
+Without policy names, `tasks query` and `tasks summary` cover every configured policy. For `tasks mark` and `tasks delete`, select policies by name, supply task IDs with `--task` or use `--all` for every configured policy.
 
 In this example, the README specification governs the README, and `@/specs/python.md` governs every `.py` file. The `@/**/*.py` glob matches files in the project root and its subdirectories.
 

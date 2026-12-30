@@ -295,23 +295,13 @@ Depmesh MUST accept cycles, including self-transitions.
 **Example:** An automatic review can send a task to an action request.
 The caller can return it to `pending` to repeat the review.
 
-### Filtering policies by name and relation
+### Selecting policies by name
 
-Depmesh MUST accept policy names and relation IDs as independent filters on configured policies.
-An omitted or empty filter MUST impose no restriction.
-With neither filter, Depmesh MUST select all configured policies.
-Otherwise, a policy MUST match at least one value in each nonempty filter to be selected.
-The canonical and reverse IDs MUST match the same policies, regardless of which ID each policy declares.
-
-Depmesh MUST return each matching policy once in declaration order and preserve its declared relation ID.
-A declared relation with no policies MUST contribute no matches.
-When no policy satisfies all supplied filters, Depmesh MUST return an empty selection if the filters are valid.
-
-Depmesh MUST validate each filter against the full configuration, independently of the other filter.
-Depmesh MUST report unknown policy names first, followed by unknown relation IDs.
-Within each filter, Depmesh MUST report each distinct unknown value once in order of first occurrence.
-Any unknown value MUST fail the entire selection as an argument error without returning partial results.
-Filtering policies MUST NOT evaluate filesets.
+Depmesh MUST select the named policies or all configured policies when the [command's scope](./cli.md#policy-selection) permits an unrestricted policy selection.
+Depmesh MUST return each selected policy once in declaration order and preserve its declared relation ID.
+Depmesh MUST report each distinct unknown policy name once in order of first occurrence.
+Any unknown name MUST fail the entire selection as an argument error without returning partial results.
+Selecting policies MUST NOT evaluate filesets.
 
 ### Policy file selection
 
@@ -334,7 +324,7 @@ Discovering a related file MUST NOT add it to that selection.
 
 ### Resolving file selections
 
-Depmesh MUST [filter policies by name and relation](#filtering-policies-by-name-and-relation) before resolving their file selections.
+Depmesh MUST [select policies by name](#selecting-policies-by-name) before resolving their file selections.
 If filtering fails, Depmesh MUST return its diagnostics unchanged without evaluating filesets.
 Depmesh MUST resolve one file selection per participating policy in declaration order.
 A [direct file selection](./tasks.md#direct-file-selection) MUST replace the configured fileset for each participating policy.

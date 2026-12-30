@@ -35,7 +35,7 @@ class TaskNotCurrent(_TaskError):
     ways_to_fix: list[str] = [
         "Check the original ID in the same project and cache with "
         "`depmesh tasks query --task {error.checked_task_id}` "
-        "and `depmesh tasks query --outdated --task {error.checked_task_id}`.",
+        "and `depmesh tasks query --obsolete --task {error.checked_task_id}`.",
         "Keep the result tied to the ID you assessed. An obsolete task can receive a result only while pending.",
     ]
 

@@ -182,7 +182,7 @@ class TestDiscoverPairsByPolicies:
         review = PolicyName("review")
         request = TaskSelection(files=FilesetExpression("code"), match=EndpointMatch.source)
 
-        _, resolved = resolve_task_selection(selection=request, policy_names=[review], relation_filters=()).unwrap()
+        _, resolved = resolve_task_selection(selection=request, policy_names=[review]).unwrap()
         assert resolved == {review: PolicyFileSelection(paths=frozenset(), match=EndpointMatch.source)}
         (project / "src").mkdir()
         (project / "src/a.py").touch()

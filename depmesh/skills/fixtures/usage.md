@@ -100,22 +100,34 @@ A **link** is a source and target connected by a relation. A **policy** defines 
 
 For an independent run, use a fresh cache directory outside scanned filesets. Put `--cache-dir DIRECTORY` before the command and repeat it for every operation on those tasks. Task IDs are unique within one database.
 
+### Choose Policies
+
+Pass configured policy names as separate arguments, as in `depmesh -p llm tasks query strict_consistency test_coverage`. An unknown name fails the whole command.
+
+| Command | How to select policies |
+|---|---|
+| `tasks scan` | Name one or more policies or use `--all` for every configured policy. |
+| `tasks process` | Name one or more policies, including when using `--scan`. |
+| `tasks summary`, `tasks query` | Name policies or omit the names to include every configured policy. |
+| `tasks mark STATUS`, `tasks delete` | Name policies, supply checked IDs with `--task` or use `--all` for every configured policy. |
+
+For marking and deletion, you can narrow named policies with `--task`. Use `--all` without policy names or task IDs. Other filters, including `--fileset`, still narrow the selection. For example, `tasks delete --all --status pending` selects current pending tasks across configured policies.
+
 ## Scan for Tasks
 
-`tasks scan` refreshes tasks for all links of the selected policies. It examines both files of each link and updates the queue without running processors. Use `--policy` and `--relation` to choose which policies to scan. Use [file filters](#select-tasks-by-file) on task commands after the scan.
+`tasks scan` refreshes tasks for all links of the selected policies. It examines both files of each link and updates the queue without running processors. Use [file filters](#select-tasks-by-file) on task commands after the scan.
 
 ```bash
-depmesh -p llm tasks scan
-depmesh -p llm tasks scan --policy strict_consistency --relation governs
+depmesh -p llm tasks scan strict_consistency
 ```
 
-With no filters, the scan includes every configured policy. It evaluates the filesets needed by the rules and uses each policy's configured fileset for additional discovery paths. A Git diff can supply a deleted file that a glob alone would miss. If that diff is empty, the scan still refreshes every link.
+To scan every configured policy, use `depmesh -p llm tasks scan --all` instead.
 
-Repeat `--policy` or `--relation` to allow several values. Each policy must match both filters when you supply both. Either ID of a relation selects the same policies.
+The scan evaluates the filesets needed by the rules and uses each policy's configured fileset for additional discovery paths. A Git diff can supply a deleted file that a glob alone would miss. If that diff is empty, the scan still refreshes every link.
 
 Each new combination of policy name, ordered paths and file versions enters the queue as a `pending` task. A matching task keeps its ID. Work already in the queue keeps its position.
 
-When a scan observes a changed file, tasks for the old version become obsolete across all configured policies, even outside the scan filters. Pending tasks leave the queue and can receive a result by ID until deletion. Depmesh creates replacement tasks only for links that still match a rule of a participating policy's relation. Depmesh applies all task changes together. A fileset failure leaves tasks and queue order unchanged.
+When a scan observes a changed file, tasks for the old version become obsolete across all configured policies, even for policies outside the scan. Pending tasks leave the queue and can receive a result by ID until deletion. Depmesh creates replacement tasks only for links that still match a rule of a participating policy's relation. Depmesh applies all task changes together. A fileset failure leaves tasks and queue order unchanged.
 
 If a scan matches retained versions again, it reuses the result or returns the pending task to the end of the queue. After matching, the scan deletes obsolete pending tasks whose age exceeds the configured period (one day by default). Age starts at creation or when you reset a result to `pending`. Scans preserve that age, so a task can be deleted in the scan that makes it obsolete.
 
@@ -131,7 +143,7 @@ The task and status counts cover the current tasks matched by this scan, includi
 
 A policy listed with zero tasks participated in the scan but matched no links. If no policies participate, the scan succeeds with zero totals and no policy rows.
 
-Suppose the `strict_consistency` policy applies to one link connecting `@/specs/python.md` and `@/src/app.py`. Running the second command with `-p automation` on an empty cache gives this summary.
+Suppose the `strict_consistency` policy applies to one link connecting `@/specs/python.md` and `@/src/app.py`. Running `depmesh -p automation tasks scan strict_consistency` on an empty cache gives this summary.
 
 ```jsonl
 {"content":null,"files_examined":2,"id":"<id>","policies":[{"policy":"strict_consistency","statuses":{"pending":1},"tasks":1}],"statuses":{"pending":1},"tasks":1,"tasks_created":1,"tasks_removed":0,"type":"task_scan"}
@@ -146,7 +158,7 @@ Repeat the scan with unchanged inputs in the same cache. The task stays pending 
 ```bash
 depmesh -p llm tasks summary
 depmesh -p llm tasks summary --fileset branch_changes --match target
-depmesh -p llm tasks summary --policy strict_consistency --status pending
+depmesh -p llm tasks summary strict_consistency --status pending
 ```
 
 Suppose a scan queues 500 tasks and the `branch_changes` fileset includes the targets of 20 of them. The first summary counts all 500, even if processing is configured to cover only changed targets. The second evaluates the fileset and counts 20.
@@ -167,17 +179,17 @@ For the single pending task in the scan example, the last command with `-p autom
 
 ```bash
 depmesh -p llm tasks query --status pending --limit 10
-depmesh -p llm tasks query --policy strict_consistency --target @/src/app.py
+depmesh -p llm tasks query strict_consistency --target @/src/app.py
 depmesh -p llm tasks query --task T-1-b
 ```
 
-Combine filters to narrow the results. Repeat `--policy`, `--relation`, `--source`, `--target`, `--status` or `--task` to accept any of that filter's values. A query with no matches succeeds and prints nothing.
+Combine filters to narrow the results. Repeat `--source`, `--target`, `--status` or `--task` to accept any of that filter's values. A query with no matches succeeds and prints nothing.
 
-Both relation IDs select the same tasks. The `source` and `target` always follow the canonical rule, even when the policy uses the reverse ID.
+The `source` and `target` always follow the canonical rule, even when the policy uses the reverse ID.
 
 A query never discovers new links. Use a [file selection](#select-tasks-by-file) to restrict it to tasks involving specific files.
 
-By default, current pending tasks appear in queue order when all matches are pending. With `--outdated --status pending`, Depmesh orders tasks by last update, oldest first. When any match has a result, each status takes its position in its policy's declaration order. Removed statuses remain searchable and come last in this default order. The limit applies after ordering. With `--older-than`, a later query can return a different batch as more results cross the age threshold.
+By default, current pending tasks appear in queue order when all matches are pending. With `--obsolete --status pending`, Depmesh orders tasks by last update, oldest first. When any match has a result, each status takes its position in its policy's declaration order. Removed statuses remain searchable and come last in this default order. The limit applies after ordering. With `--older-than`, a later query can return a different batch as more results cross the age threshold.
 
 In `human` and `llm`, one `tasks` cell lists the matches in processing order. In the full output, each policy names its canonical relation above the table. Descriptions appear once per policy and relation. A ` (missing)` suffix marks a file that was missing at scan time. Each report appears indented below its row.
 
@@ -191,7 +203,7 @@ ID     Status   Policy              Source             Target
 T-1-b  pending  strict_consistency  @/specs/python.md  @/src/app.py
 ```
 
-Automation emits one `task` per match. For example, `depmesh -p automation tasks query --policy strict_consistency --status pending --limit 1` can return this task.
+Automation emits one `task` per match. For example, `depmesh -p automation tasks query strict_consistency --status pending --limit 1` can return this task.
 
 ```jsonl
 {"content":null,"id":"<id>","policy":"strict_consistency","policy_description":"Check for all inconsistencies between an artifact and its specification.","relation":"governs","relation_description":"Artifacts governed by the specification.","report":null,"source":"@/specs/python.md","source_state":"present","status":"pending","target":"@/src/app.py","target_state":"present","task_id":"T-1-b","type":"task"}
@@ -228,7 +240,7 @@ Automation includes the requested fields plus `type`, `id` and null `content` in
 
 ### Select Tasks by File
 
-Use `--fileset` once to select files for `tasks summary`, `query`, `process`, `mark` or `delete`. The selection applies to every selected policy. Only `process` uses the policy's configured fileset by default. Supplying `--fileset` replaces that default.
+Use `--fileset` once to select files for every selected policy. When working with stored tasks, `tasks summary`, `query`, `mark` and `delete` ignore configured file restrictions. Processing uses each policy's configured fileset by default. Supplying `--fileset` replaces that default.
 
 - Use `--fileset EXPR` with a fileset name or a selection expression. Start paths and globs with `@/` for the project root. Combine paths with `|`, as in `--fileset '@/src/app.py | @/src/service.py'`. Quote the expression so the shell passes it as one argument. Refer to Git and command sources by their configured names.
 - Use `--fileset -` to read one UTF-8 path per line from standard input. Paths start at the configuration root, with or without `@/`. Spaces are literal. For `mark`, supply any report as text because `--report -` also needs standard input.
@@ -253,8 +265,8 @@ Use the fileset expressions described in “Expression Syntax” in `depmesh -p 
 To keep dependencies through unchanged files, scan all links for the policy and filter the query by changed targets. With the `branch_changes` fileset and `strict_consistency` policy from the configuration skill, these commands show which changed targets under `src/` are ready for assessment.
 
 ```bash
-depmesh -p llm tasks scan --policy strict_consistency
-depmesh -p llm tasks query --policy strict_consistency --status pending --frontier --fileset 'branch_changes & @/src/**' --match target
+depmesh -p llm tasks scan strict_consistency
+depmesh -p llm tasks query strict_consistency --status pending --frontier --fileset 'branch_changes & @/src/**' --match target
 ```
 
 The intersection includes deleted paths under `src/` supplied by Git. A query only filters stored tasks. To discover deleted targets on the first scan, configure the Git fileset on the policy or pass the expression to `tasks process strict_consistency --scan` with `--fileset`. Later scans can recheck the stored pair.
@@ -279,7 +291,7 @@ Depmesh applies the requested or default order and the limit after finding the f
 Suppose a policy named `review` allows the custom status `skipped` and follows `rules.md → guide.md → app.py`. Both tasks are pending. The scan found `rules.md` missing.
 
 ```bash
-depmesh -p llm tasks query --policy review --status pending --frontier
+depmesh -p llm tasks query review --status pending --frontier
 ```
 
 Only the first task is ready. Its source appears as `@/rules.md (missing)`. Automation reports `source_state` as `missing`.
@@ -287,8 +299,8 @@ Only the first task is ready. Its source appears as `@/rules.md (missing)`. Auto
 If you can skip this task and its ID is `T-21-v`, record the reason and request the frontier again.
 
 ```bash
-depmesh -p llm tasks mark skipped --policy review --task T-21-v --status pending --report "The source file was missing."
-depmesh -p llm tasks query --policy review --status pending --frontier
+depmesh -p llm tasks mark skipped review --task T-21-v --status pending --report "The source file was missing."
+depmesh -p llm tasks query review --status pending --frontier
 ```
 
 The pending frontier now contains the task for `guide.md → app.py`. Adding `--status skipped` to that query would count the first task as unresolved again, so only that task would appear. If `rules.md` appears, scan again to check the new file versions.
@@ -297,7 +309,7 @@ The pending frontier now contains the task for `guide.md → app.py`. Adding `--
 
 `tasks process` advances current tasks from earlier scans. Give at least one configured policy name. Separate multiple names with spaces, as in `depmesh -p llm tasks process strict_consistency test_coverage`. Depmesh runs only the named policies. An unknown name stops the entire command before any scan or processing.
 
-Add `--scan` to refresh all links of the named policies once before processing. A scan failure prevents any processor from starting. Use `tasks scan` separately to see scan statistics.
+Add `--scan` to refresh all links of the named policies once before processing. A scan failure prevents any processor from starting. Use `tasks scan` with the same policy names separately to see scan statistics.
 
 A `constant` processor assigns a status without assessing the files. A `command` processor runs an external program. A `codex_cli` processor starts a fresh ephemeral session per batch and needs an authenticated `codex` on `PATH` where Depmesh runs. Both external processors can return a different status and report per task.
 
@@ -354,6 +366,7 @@ depmesh -p llm complete-action-request AR-42-Q consistent --report "The caller v
 ```
 
 Completion accepts only a status offered by the current request. It returns a `task_mark` cell with `tasks_changed`. Omit `--report` to preserve a report or use `--report -` to replace it from UTF-8 standard input. Choosing `pending` clears the report and takes no `--report`.
+Both `complete-action-request` and `tasks mark` reject repeated `--report` options before reading standard input.
 
 After saving the decision, Depmesh automatically runs the original `tasks process` operation again. It keeps the original concurrency limit, resets work bounds and repeats the scan if you used `--scan`. It reevaluates fileset expressions and applies each policy's current matching mode. It reuses paths from `--fileset -` without reading standard input again. The usual `task_process` and `task_summary` cells follow `task_mark`. Handle any new `action_request` that follows them.
 
@@ -373,7 +386,7 @@ For one newly queued target, limit the first invocation to one dispatch. Inspect
 
 ```bash
 depmesh -p llm tasks process incremental_consistency --scan --max-dispatches 1 --fileset @/src/app.py
-depmesh -p llm tasks query --policy incremental_consistency --target @/src/app.py
+depmesh -p llm tasks query incremental_consistency --target @/src/app.py
 depmesh -p llm tasks process incremental_consistency --fileset @/src/app.py
 ```
 
@@ -393,7 +406,7 @@ On `stale_task`, one or both files differed from the scan when Depmesh checked t
 
 ## Record a Result or Requeue Work
 
-Use `tasks mark` to record a result, including one that needs further review. You can assign any status allowed by the policy, independently of its processor transitions. Supply the new status after `mark`. Use `--status` to restrict the update to tasks with a particular previous status.
+Use `tasks mark` to record a result, including one that needs further review. You can assign any status allowed by the policy, independently of its processor transitions. Supply the new status after `mark`, followed by any [policy names](#choose-policies). Use `--status` to restrict the update to tasks with a particular previous status.
 
 For example, suppose you found missing validation for task `T-1-b` above and the policy allows `failed`. Preview the selection, then record the finding in the same project and cache.
 
@@ -416,9 +429,7 @@ Use the same filters as a query of current tasks. Marking does not accept `--fro
 depmesh -p llm tasks mark passed --task T-2-c --task T-3-d --status pending
 ```
 
-With `--status pending`, Depmesh skips current tasks that already have results. By default, every supplied ID must belong to a configured policy and identify a current task or an obsolete pending task eligible for a late result. With `--if-current`, Depmesh skips IDs outside the current selection. In both cases, every matching policy must allow the new status. A failed update leaves the entire batch unchanged.
-
-Supply at least one filter or use `--all` for all visible current tasks. A direct file selection counts as a filter and cannot be combined with `--all`. Other filters still narrow the selection. Marking uses stored file versions without scanning.
+By default, Depmesh updates only current tasks. It skips IDs that are missing, hidden, obsolete or outside the other filters. With `--status pending`, it also skips current tasks that already have results. Every matching policy must allow the new status. A failed update leaves the entire batch unchanged.
 
 One supplied report applies to every match. Use separate commands for different statuses or different new reports. When assigning a result, omit `--report` to keep each task's report, even when changing its status. Use `--report -` to read a UTF-8 report from standard input.
 
@@ -435,29 +446,29 @@ Requeued tasks go to the end of the queue in ascending task ID order. Already pe
 If you read live files, rescan before marking the original tasks by ID. This example submits results only if the scan succeeds.
 
 ```bash
-depmesh -p llm tasks scan &&
-    depmesh -p llm tasks mark passed --task T-16-q --task T-17-r --if-current --status pending
+depmesh -p llm tasks scan strict_consistency &&
+    depmesh -p llm tasks mark passed --task T-16-q --task T-17-r --status pending
 ```
 
 Suppose the scan replaced `T-17-r` with `T-18-s` and left `T-16-q` current and pending. Only `T-16-q` receives the result. Depmesh skips the obsolete task even if it is still pending and leaves its replacement untouched. If neither original ID matches, the command succeeds with zero changes.
 
-Use `--if-current` with one or more `--task` IDs. It uses stored tasks and cannot detect a file edit until a scan observes it. Keep `--status pending` to avoid replacing an existing result. A task with a result can still be current.
+Marking uses stored tasks and cannot detect a file edit until a scan observes it. Keep `--status pending` to avoid replacing an existing result. A task with a result can still be current.
 
 ### Record a Late Result
 
-Suppose you assessed the versions in task `T-17-r`. Before you report the result, a scan observes a change to `src/app.py`, retains the original task and queues `T-18-s`. Use the original ID in the same project and cache. The same `mark` command works whether `T-17-r` is still current or has become obsolete.
+Suppose you assessed the versions in task `T-17-r`. Before you report the result, a scan observes a change to `src/app.py`, retains the original task and queues `T-18-s`. Use `--allow-late` with the original ID in the same project and cache. This works whether `T-17-r` is still current or has become obsolete.
 
 ```bash
-depmesh -p llm tasks mark passed --task T-17-r --status pending
-depmesh -p llm tasks query --outdated --task T-17-r
+depmesh -p llm tasks mark passed --task T-17-r --allow-late --status pending
+depmesh -p llm tasks query --obsolete --task T-17-r
 depmesh -p llm tasks query --task T-18-s
 ```
 
 Task `T-17-r` stays obsolete with its result. Task `T-18-s` stays pending. A later scan that matches the original versions can reuse `T-17-r` and its result.
 
-Only an explicit `--task` without `--if-current` can give an obsolete pending task a result. Other filters still apply. The ID remains eligible until deletion, even after the retention period has elapsed. By default, Depmesh rejects attempts to mark an obsolete task that already has a result or to requeue an obsolete task.
+`--allow-late` requires at least one `--task` ID and a new status other than `pending`. Every supplied ID must identify a current task or an obsolete pending task under a configured policy. A missing ID, a hidden task or an obsolete task with a result fails the entire update, even if other filters would exclude it. If all IDs are eligible, Depmesh updates only tasks that match all filters. An obsolete pending task remains eligible until deletion, even after the retention period has elapsed.
 
-If a retry fails, inspect the original ID with `tasks query --task T-17-r` and `tasks query --outdated --task T-17-r`. The first update may already have succeeded. If neither query finds the ID, verify that you selected the same project and cache and that the policy is still configured. A scan may already have deleted the task. Never transfer its result to a replacement ID.
+If a retry fails, inspect the original ID with `tasks query --task T-17-r` and `tasks query --obsolete --task T-17-r`. The first update may already have succeeded. If neither query finds the ID, verify that you selected the same project and cache and that the policy is still configured. A scan may already have deleted the task. Never transfer its result to a replacement ID.
 
 ## Preview and Delete Tasks
 
@@ -465,20 +476,20 @@ If a retry fails, inspect the original ID with `tasks query --task T-17-r` and `
 
 To delete only reviewed tasks, repeat `--task` with their IDs. Depmesh skips missing, hidden or otherwise excluded IDs and still deletes every matching task. The query options `--limit` and `--frontier` cannot restrict a deletion.
 
-By default, both commands select current tasks of configured policies. To clear pending work for `strict_consistency` only, keep `--policy` on both commands. Omitting it here selects pending tasks across all configured policies.
+By default, both commands select current tasks of configured policies. To clear pending work for `strict_consistency` only, name it in both commands.
 
 ```bash
-depmesh -p llm tasks query --policy strict_consistency --status pending
-depmesh -p llm tasks delete --policy strict_consistency --status pending
+depmesh -p llm tasks query strict_consistency --status pending
+depmesh -p llm tasks delete strict_consistency --status pending
 ```
 
-Add `--outdated` to both commands to select only obsolete tasks, including those still awaiting results. A single link can have several tasks with different file versions and IDs. Summaries and the frontier cover only current tasks.
+Add `--obsolete` to both commands to select only obsolete tasks, including those still awaiting results. A single link can have several tasks with different file versions and IDs. Summaries and the frontier cover only current tasks.
 
 For a separate example, start with task `T-1-b` still marked `failed`. Edit `src/app.py` and scan again. The task becomes obsolete. Preview it and remove it while keeping its replacement.
 
 ```bash
-depmesh -p llm tasks query --outdated --task T-1-b
-depmesh -p automation tasks delete --outdated --task T-1-b
+depmesh -p llm tasks query --obsolete --task T-1-b
+depmesh -p automation tasks delete --obsolete --task T-1-b
 ```
 
 ```jsonl
@@ -487,13 +498,13 @@ depmesh -p automation tasks delete --outdated --task T-1-b
 
 `tasks_removed` counts deleted tasks. Repeating the deletion returns zero. If a later scan finds the deleted inputs again, it queues a fresh pending task with a new ID.
 
-To invalidate a policy's results after changing its processors, mark its current tasks pending and delete its obsolete tasks. Use the same `--policy` filter for both commands.
+To invalidate a policy's results after changing its processors, mark its current tasks pending and delete its obsolete tasks. Name the same policy in both commands, as in `tasks mark pending strict_consistency` and `tasks delete strict_consistency --obsolete`.
 
-Supply a filter or `--all`. A direct file selection counts as a filter and cannot be combined with `--all`. Use `--all` alone to remove all visible current tasks, or `--outdated` alone to remove all visible obsolete tasks. Deleted IDs cannot receive late results. If selection or deletion fails, the entire batch stays unchanged.
+Use `tasks delete --all` to remove every current task of configured policies or `tasks delete --all --obsolete` to remove all their obsolete tasks. Deleted IDs cannot receive late results. If selection or deletion fails, the entire batch stays unchanged.
 
 **Hidden tasks** belong to policies absent from the selected configuration. Ordinary queries and deletions skip them. Restoring a policy makes its retained tasks visible again.
 
-`depmesh -p llm tasks delete --unconfigured` removes every hidden task, including pending work and obsolete results, even for temporarily absent policies. Omit all task filters. With no policies configured, it deletes every task for the project in the selected cache.
+`depmesh -p llm tasks delete --unconfigured` removes every hidden task, including pending work and obsolete results, even for temporarily absent policies. Use `--unconfigured` alone. With no policies configured, it deletes every task for the project in the selected cache.
 
 ## Filter by Result Age
 
@@ -501,13 +512,13 @@ Use `--older-than DURATION` with `tasks summary`, `tasks query`, `tasks mark` or
 
 Supply a positive duration such as `30m`, `1.5h`, `1d12h`, `2w` or `3y`. Use `m` for minutes and `mm` for months. A day is 24 hours, a week is 7 days, a month is 30 days and a year is 365 days.
 
-Repeating an identical result or scanning again preserves its age. Suppose you recorded a result 40 days ago and a scan made it obsolete today. It already matches `--outdated --older-than 30d`.
+Repeating an identical result or scanning again preserves its age. Suppose you recorded a result 40 days ago and a scan made it obsolete today. It already matches `--obsolete --older-than 30d`.
 
-To preview and then delete obsolete results older than 30 days for `strict_consistency`, keep `--outdated` on both commands. Omitting it selects current results.
+To preview and then delete obsolete results older than 30 days for `strict_consistency`, keep `--obsolete` on both commands. Omitting it selects current results.
 
 ```bash
-depmesh -p llm tasks query --policy strict_consistency --outdated --older-than 30d
-depmesh -p llm tasks delete --policy strict_consistency --outdated --older-than 30d
+depmesh -p llm tasks query strict_consistency --obsolete --older-than 30d
+depmesh -p llm tasks delete strict_consistency --obsolete --older-than 30d
 ```
 
 Each command evaluates age independently. More results can cross the threshold after the preview. To delete only reviewed results, add their IDs with `--task` to the deletion command.

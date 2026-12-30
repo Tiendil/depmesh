@@ -81,14 +81,10 @@ def dependencies(
 
 
 @unwrap_to_error
-def scan_tasks(
-    *,
-    policy_names: Sequence[PolicyName],
-    relation_filters: Sequence[RelationId],
-) -> Result[None]:
+def scan_tasks(*, policy_names: Sequence[PolicyName]) -> Result[None]:
     """Present the committed scan statistics in configured status order."""
     selection = tasks.resolve_task_selection(
-        selection=TaskSelection(files=None, match=None), policy_names=policy_names, relation_filters=relation_filters
+        selection=TaskSelection(files=None, match=None), policy_names=policy_names
     ).unwrap()
     result = tasks.scan(selection=selection).unwrap()
     summary = TaskScanCell(
@@ -112,9 +108,7 @@ def process_tasks(
     if not policy_names:
         return Err([cli_errors.InvalidArguments(reason="tasks process requires at least one policy name.")])
     resolved = tasks.resolve_task_selection(
-        selection=TaskSelection(files=files, match=None),
-        policy_names=policy_names,
-        relation_filters=(),
+        selection=TaskSelection(files=files, match=None), policy_names=policy_names
     ).unwrap()
     result = process(limits=limits, selection=resolved, scan=scan).unwrap()
     counts = tasks.summarize_tasks(selection=resolved, filters=TaskFilters()).unwrap()
@@ -171,7 +165,6 @@ def summarize_tasks(  # noqa: CFQ002 - Keep raw options separate until endpoint 
     cwd: PathInput,
     selection: TaskSelection | None,
     policy_names: Sequence[PolicyName],
-    relation_filters: Sequence[RelationId],
     sources: Sequence[ArtifactId],
     targets: Sequence[ArtifactId],
     statuses: Sequence[TaskStatus],
@@ -189,9 +182,7 @@ def summarize_tasks(  # noqa: CFQ002 - Keep raw options separate until endpoint 
         task_ids=task_ids,
         older_than=older_than,
     ).unwrap()
-    resolved = tasks.resolve_task_selection(
-        selection=selection, policy_names=policy_names, relation_filters=relation_filters
-    ).unwrap()
+    resolved = tasks.resolve_task_selection(selection=selection, policy_names=policy_names).unwrap()
     counts = tasks.summarize_tasks(selection=resolved, filters=filters).unwrap()
     return output.get().emit([TaskSummaryCell(statuses_by_policy=_ordered_status_counts(counts))])
 
@@ -215,7 +206,6 @@ def query_tasks(  # noqa: CFQ002 - Keep raw options separate until endpoint norm
     cwd: PathInput,
     selection: TaskSelection | None,
     policy_names: Sequence[PolicyName],
-    relation_filters: Sequence[RelationId],
     sources: Sequence[ArtifactId],
     targets: Sequence[ArtifactId],
     statuses: Sequence[TaskStatus],
@@ -240,7 +230,6 @@ def query_tasks(  # noqa: CFQ002 - Keep raw options separate until endpoint norm
     matches = tasks.query_tasks(
         selection=selection,
         policy_names=policy_names,
-        relation_filters=relation_filters,
         filters=filters,
         scope=scope,
         fields=fields,
@@ -257,10 +246,9 @@ def mark_tasks(  # noqa: CFQ002 - Keep raw options separate until endpoint norma
     *,
     cwd: PathInput,
     report: TaskReport | None,
-    if_current: bool,
+    allow_late: bool,
     selection: TaskSelection | None,
     policy_names: Sequence[PolicyName],
-    relation_filters: Sequence[RelationId],
     sources: Sequence[ArtifactId],
     targets: Sequence[ArtifactId],
     statuses: Sequence[TaskStatus],
@@ -281,10 +269,9 @@ def mark_tasks(  # noqa: CFQ002 - Keep raw options separate until endpoint norma
     changed = tasks.mark_tasks(
         status,
         report=report,
-        if_current=if_current,
+        allow_late=allow_late,
         selection=selection,
         policy_names=policy_names,
-        relation_filters=relation_filters,
         filters=filters,
     ).unwrap()
     return output.get().emit([task_mark_cell(changed)])
@@ -296,7 +283,6 @@ def delete_tasks(  # noqa: CFQ002 - Keep raw options separate until endpoint nor
     cwd: PathInput,
     selection: TaskSelection | None,
     policy_names: Sequence[PolicyName],
-    relation_filters: Sequence[RelationId],
     sources: Sequence[ArtifactId],
     targets: Sequence[ArtifactId],
     statuses: Sequence[TaskStatus],
@@ -318,7 +304,6 @@ def delete_tasks(  # noqa: CFQ002 - Keep raw options separate until endpoint nor
     removed = tasks.delete_tasks(
         selection=selection,
         policy_names=policy_names,
-        relation_filters=relation_filters,
         filters=filters,
         obsolete=obsolete,
     ).unwrap()

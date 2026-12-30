@@ -42,12 +42,12 @@ Each command MUST have a single accepted name.
 - `filesets list` — List fileset names and their property definitions.
 - `filesets members NAME` — List one fileset's members, states and resolved properties.
 - `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
-- `tasks scan [--policy NAME]... [--relation ID]...` — Create or reuse tasks for the selected policies.
+- `tasks scan (POLICY... | --all)` — Create or reuse tasks for the selected policies.
 - `tasks process [OPTIONS] POLICY...` — Advance current tasks for the named policies through configured processors.
-- `tasks summary [OPTIONS]` — Count current tasks across scans by policy and status.
-- `tasks query [OPTIONS]` — Read current or obsolete tasks of configured policies across scans.
-- `tasks mark STATUS [OPTIONS]` — Save a result or return selected tasks to the queue.
-- `tasks delete [OPTIONS]` — Remove selected tasks or all tasks of unconfigured policies.
+- `tasks summary [OPTIONS] [POLICY...]` — Count current tasks across scans by policy and status.
+- `tasks query [OPTIONS] [POLICY...]` — Read current or obsolete tasks of configured policies across scans.
+- `tasks mark STATUS [POLICY...] [OPTIONS]` — Save a result or return selected tasks to the queue.
+- `tasks delete [OPTIONS] [POLICY...]` — Remove selected tasks or all tasks of unconfigured policies.
 - `complete-action-request ID STATUS [--report TEXT] [--no-continue]` — Apply an allowed status and continue processing by default.
 - `cache clean [--global | --all]` — Clear the current project's cache by default.
 - `skill [DOCUMENT]` — Read built-in documentation.
@@ -277,14 +277,36 @@ Each entry in `memberships` MUST be that fileset's resolved property map, includ
 
 ## Tasks Command
 
+### Policy selection
+
+Task commands MUST accept [configured policy names](./config.md#selecting-policies-by-name) as separate positional arguments.
+They MUST reject `--policy`, `--relation` and `-r`.
+The following rules apply to configured policies.
+
+| Command | Without policy names |
+|---|---|
+| `tasks process` | MUST reject the invocation |
+| `tasks scan` | MUST require `--all` |
+| `tasks summary` and `tasks query` | MUST include every configured policy |
+| `tasks mark` and `tasks delete` | MUST require at least one `--task` ID or `--all` |
+
+`tasks scan`, `tasks mark` and `tasks delete` MUST accept `--all`.
+All other task commands MUST reject it.
+`--all` MUST select all configured policies and allow the command's other filters to narrow the selection.
+The command MUST reject `--all` with policy names or `--task`.
+Callers MAY combine policy names with `--task` to restrict the supplied IDs to those policies.
+Invalid scope combinations MUST fail as argument errors before reading standard input, evaluating filesets or accessing tasks.
+Deleting [unconfigured policies' tasks](#delete-tasks) is a separate operation.
+
+**Example:** `depmesh tasks delete review --status pending` deletes current pending tasks of `review`.
+Use `depmesh tasks delete --all --status pending` to apply the same filter across all configured policies.
+
 ### Scan tasks
 
 `tasks scan` MUST refresh all pairs of the participating policies in the selected project.
-It MUST accept repeatable `--policy NAME` and `--relation ID` filters, with `-r` as an alias for `--relation`.
-It MUST reject positional arguments, direct file selections, `--all`, and endpoint matching mode overrides.
+It MUST reject direct file selections and endpoint matching mode overrides.
 
 The command MUST use each participating policy's configured fileset for [additional discovery paths](./tasks.md#scan-scope).
-Either ID of a relation MUST select the same policies.
 The command MUST apply the [task lifecycle](./tasks.md) to the selected cache without running processors.
 
 On success, the command MUST emit one `task_scan` cell with the following [scan statistics](./tasks.md#scan-statistics).
@@ -324,8 +346,6 @@ The following commands MUST apply the same [task filters](./tasks.md#task-select
 
 Each command MUST accept the following repeatable filters.
 
-- `--policy NAME` selects a configured policy.
-- `--relation ID` or `-r ID` selects policies for either direction of a configured relation.
 - `--source PATH` and `--target PATH` match the corresponding canonical endpoints using the [artifact argument rules](#argument-artifact).
 - `--status STATUS` matches a nonempty stored status.
 - `--task TASK_ID` matches the task identified by the full checked ID.
@@ -335,13 +355,12 @@ These commands MUST ignore configured file restrictions and apply only the reque
 Each command MUST accept `--older-than DURATION` to filter by [result age](./tasks.md#result-age).
 The duration MUST use the same syntax, units and precision as [obsolete pending retention](./config.md#obsolete-pending-retention).
 The command MUST report an argument error if the duration is invalid, out of range or nonpositive at microsecond precision.
-This option alone MUST satisfy the filter requirement for `tasks mark` and `tasks delete`.
 
-`tasks query` and `tasks delete` MUST accept `--outdated`.
+`tasks query` and `tasks delete` MUST accept `--obsolete`.
 By default, both commands MUST select visible current tasks.
-With `--outdated`, both commands MUST select only visible obsolete tasks, including pending tasks.
+With `--obsolete`, both commands MUST select only visible obsolete tasks, including pending tasks.
 The other filters MUST apply to the selected tasks in either case.
-`tasks summary` and `tasks mark` MUST reject `--outdated`.
+`tasks summary` and `tasks mark` MUST reject `--obsolete`.
 
 #### Direct file selection
 
@@ -357,8 +376,6 @@ The caller MUST supply a direct file selection through one `--fileset` option in
 - `--fileset -` reads standard input once in the [command output format](./config.md#command-output), including its rules for relative paths and diagnostics.
   An input read failure or invalid stream MUST be an environment error.
 
-A direct selection MUST satisfy the filter requirement for marking or deleting tasks.
-Marking and deletion MUST also reject a direct selection with `--all`.
 The command MUST reject positional artifact arguments and repeated `--fileset` or `--match` options.
 The command MUST reject `--match` without `--fileset`.
 The command MUST report these invalid combinations as argument errors.
@@ -374,7 +391,6 @@ If `changes` includes a deleted file there, the intersection can select it even 
 `tasks process` MUST apply the [scheduling rules](./processing.md#scheduling) to current tasks.
 It MUST require one or more configured policy names as separate positional arguments.
 It MUST reject missing, malformed or unknown policy names as argument errors before reading standard input, evaluating filesets or accessing tasks.
-It MUST reject `--policy`, `--relation` and `-r`, including with `--scan`.
 By default, it MUST use each policy's [configured fileset](./config.md#policy-file-selection).
 A [direct file selection](#direct-file-selection) MUST replace the configured files.
 The command MUST use each policy's matching mode for both configured and directly selected files.
@@ -464,9 +480,9 @@ When no policies participate, the summary MUST contain no policy entries, zero t
 `tasks query` MUST return [matching tasks](./tasks.md#task-queries) for the supplied [filters](#task-filters).
 For queries, `--frontier` MUST restrict matches to the [frontier](./tasks.md#frontier) before ordering and limiting them.
 It MUST apply the caller's filters independently of processor inputs.
-The command MUST reject `--frontier` with `--outdated` as an argument error.
+The command MUST reject `--frontier` with `--obsolete` as an argument error.
 Without `--frontier`, precedence MUST NOT restrict the results.
-The policy's declared relation ID MUST determine precedence within the policy regardless of which ID the caller uses to filter tasks.
+The policy's declared relation ID MUST determine precedence within the policy.
 The optional `--limit N` MUST accept a positive integer and apply after [processing order](./tasks.md#processing-order).
 
 **Example:** `depmesh tasks query --status pending --status failed --frontier --limit 10` treats pending and failed tasks as unresolved and returns up to ten tasks that can be processed first.
@@ -536,24 +552,21 @@ With `--fields task_id,target`, the same query returns only the two requested ta
 
 ### Mark tasks
 
-`tasks mark STATUS` MUST [update results](./tasks.md#recording-results) for visible current tasks.
-By default, the command MUST also accept late results for visible obsolete pending tasks by explicit `--task` ID.
-Without `--if-current`, the command MUST reject ineligible IDs, including attempts to update an obsolete result or requeue an obsolete task.
+`tasks mark STATUS` MUST [update results](./tasks.md#recording-results) for the [selected policies](#policy-selection).
+By default, the command MUST update only matching current tasks and skip all other IDs without error.
+Marking MUST NOT imply a status filter or trigger a scan.
 
-The mark-only flag `--if-current` MUST restrict the update to matching current tasks.
-The command MUST skip all other IDs, including obsolete pending tasks, without failing the batch.
-It MUST reject `--if-current` without at least one `--task` as an argument error before reading standard input or evaluating a fileset.
-The flag MUST NOT imply a status filter or trigger a scan.
+With `--allow-late`, the command MUST also accept results for explicitly identified visible obsolete pending tasks.
+It MUST reject the entire update if any supplied ID is ineligible for a current or late result.
+The command MUST reject `--allow-late` without a `--task` ID or with the new status `pending` as an argument error before reading standard input or evaluating a fileset.
 
 The positional `STATUS` MUST be a nonempty new status.
 The `--status` filter MUST match the stored status before the update.
-The command MUST require at least one [task filter](#task-filters) or `--all`.
-`--all` alone MUST select all visible current tasks.
-When combined with filters, `--all` MUST leave their selection unchanged and respect `--if-current`.
 The command MUST NOT accept `--limit`.
 
 `--report TEXT` MUST supply the same text to every matching task.
 `--report -` MUST read standard input once as UTF-8 and preserve the text, including line endings.
+The command MUST reject repeated `--report` options as an argument error before reading standard input.
 The command MUST reject `--report -` with `--fileset -` as an argument error before reading standard input.
 The command MUST reject any report for `pending`.
 Invalid selections and disallowed status assignments MUST be argument errors.
@@ -564,7 +577,8 @@ Its `tasks_changed` field MUST count the tasks whose status or report changed, i
 
 **Example:** If task `T-17-r` is current and pending and its policy allows `failed`, `depmesh -p automation tasks mark failed --task T-17-r --status pending --report "Missing validation"` returns the following acknowledgement.
 Repeating the command while the task is current returns `tasks_changed` equal to zero because the task is now failed.
-Adding `--if-current` to the original command also returns zero if a scan made task `T-17-r` obsolete before the first update.
+If a scan made `T-17-r` obsolete before the first update, the command changes zero tasks.
+Adding `--allow-late` saves the result if the obsolete task is still pending.
 
 ```jsonl
 {"content":null,"id":"<id-1>","tasks_changed":1,"type":"task_mark"}
@@ -573,13 +587,12 @@ Adding `--if-current` to the original command also returns zero if a scan made t
 ### Delete tasks
 
 `tasks delete` MUST [delete tasks](./tasks.md#deleting-tasks) from the selected project's cache without confirmation.
-For visible tasks, the command MUST require at least one [task filter](#task-filters) or `--all`.
-`--outdated` alone MUST count as a filter.
-`--all` MUST select all visible current tasks by default or all visible obsolete tasks with `--outdated`, subject to any other filters.
+For visible tasks, the command MUST apply the [task filters](#task-filters) within the [selected policies](#policy-selection).
+Deleting every visible obsolete task MUST require `--all --obsolete` when no policies or IDs are named.
 The command MUST reject query-only or mark-only options.
 
 `tasks delete --unconfigured` MUST delete all tasks whose policies are absent from the loaded configuration.
-The command MUST reject `--unconfigured` with any task filter or `--all`.
+The command MUST reject `--unconfigured` with policy names, any task filter or `--all`.
 Invalid selections MUST be argument errors.
 
 On success, every protocol MUST emit one metadata-only cell of kind and type `task_delete`.
