@@ -40,7 +40,7 @@ Depmesh MUST compare the following inputs.
 
 - The selected configuration file.
 - Policy names, ignoring duplicates and order.
-- The file selection override, retaining a fileset expression by its supplied text and explicit paths as a set of normalized identities, including paths read from standard input.
+- The file selection override, retaining a fileset expression by its supplied text and paths read from standard input as a set of normalized identities.
 - The scan flag, concurrency and [work bounds](#work-bounds) with defaults applied.
 
 The output protocol MUST NOT affect request identity.

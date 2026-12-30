@@ -24,7 +24,6 @@ from depmesh.filesets.entities import FilesetName, ResolvedProperties
 from depmesh.filesets.errors import UnknownFilesetArgument
 from depmesh.policies.entities import (
     ActionRequestId,
-    EndpointMatch,
     PolicyName,
     ProcessingLimits,
     ProcessingOptions,
@@ -328,16 +327,6 @@ def delete_unconfigured_tasks() -> Result[None]:
     """Report removals for policy names absent from the active configuration."""
     removed = tasks.delete_unconfigured_tasks().unwrap()
     return output.get().emit([task_delete_cell(removed)])
-
-
-@unwrap_to_error
-def normalize_task_artifacts(
-    artifacts: Sequence[ArtifactId], *, match: EndpointMatch | None, cwd: PathInput
-) -> Result[TaskSelection]:
-    """Resolve explicit file arguments relative to the invocation directory."""
-    _, root = _artifact_query_context().unwrap()
-    paths = normalize_input_artifacts(artifacts, root, cwd=cwd).unwrap()
-    return Ok(TaskSelection(files=frozenset(paths), match=match))
 
 
 @unwrap_to_error

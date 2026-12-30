@@ -30,7 +30,6 @@ from depmesh.policies.entities import (
     ActionRequest,
     ActionRequestId,
     DispatchCount,
-    EndpointMatch,
     FilesetExpression,
     JobCount,
     PolicyName,
@@ -833,35 +832,6 @@ class TestQueryTasks:
 
         assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path=invalid).format_message())]
         assert collected_output.cells == []
-
-
-@pytest.mark.usefixtures("workspace_scope")
-class TestNormalizeTaskArtifacts:
-    @pytest.mark.parametrize("match", [None, EndpointMatch.both])
-    def test_normalizes_and_deduplicates_paths_even_when_missing(
-        self, project: PathInput, match: EndpointMatch | None
-    ) -> None:
-        paths = [ArtifactId("../src/a.py"), ArtifactId("@/src/./a.py"), ArtifactId(str(project / "tests/a.py"))]
-
-        selection = commands.normalize_task_artifacts(paths, match=match, cwd=PathInput(project / "tests")).unwrap()
-
-        assert selection == TaskSelection(
-            files=frozenset({ProjectPathId("@/src/a.py"), ProjectPathId("@/tests/a.py")}), match=match
-        )
-
-    def test_empty_input_selects_no_files(self, project: PathInput) -> None:
-        selection = commands.normalize_task_artifacts([], match=EndpointMatch.source, cwd=project).unwrap()
-
-        assert selection.files == frozenset()
-
-    def test_invalid_path_rejects_the_whole_selection(self, project: PathInput) -> None:
-        invalid = ArtifactId("@/../outside")
-
-        result = commands.normalize_task_artifacts(
-            [ArtifactId("README.md"), invalid], match=EndpointMatch.either, cwd=project
-        )
-
-        assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path=invalid).format_message())]
 
 
 class TestNormalizeTaskFilters:

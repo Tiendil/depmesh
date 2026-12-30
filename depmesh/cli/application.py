@@ -47,12 +47,10 @@ from depmesh.cli.entities import (
     StatusArgument,
     StatusOption,
     TargetOption,
-    TaskArtifactsArgument,
     TaskOption,
     UnconfiguredOption,
 )
 from depmesh.cli.errors import FileListReadFailed, ReportReadFailed
-from depmesh.domain.entities import ArtifactId
 from depmesh.filesets import FilesetCache, fileset_cache, parse_selected_paths
 from depmesh.policies.entities import (
     PENDING,
@@ -192,7 +190,6 @@ def scan_tasks(
 @tasks_app.command("process")
 def process_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
     context: typer.Context,
-    artifacts: TaskArtifactsArgument = None,
     fileset: FilesetOption = None,
     scan: ScanOption = False,
     policy: PolicyOption = None,
@@ -204,7 +201,7 @@ def process_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
 
     By default, all configured policies participate. Repeat --policy NAME to select specific policies.
     Use --scan to refresh all pairs for the selected policies first or omit it to resume from stored tasks.
-    Use paths or --fileset to replace each policy's configured fileset.
+    Use --fileset to replace each policy's configured fileset.
     Each policy keeps its matching mode (source, target, both or either). The default is either.
     After processing, the summary counts all matching current tasks, including those outside the work bounds.
 
@@ -226,15 +223,13 @@ def process_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
     Repeating the same request reuses its ID. Changing processing options replaces the ID for that task.
     With no request, resume if the frontier size is positive.
     """
-    with _workspace_command_context(context) as cwd:
+    with _workspace_command_context(context):
         limits = ProcessingLimits(
             jobs=workspace.get().jobs if jobs is None else JobCount(jobs),
             max_dispatches=DispatchCount(max_dispatches) if max_dispatches is not None else None,
             soft_stop_after=soft_stop_after,
         )
-        selection = _task_selection(
-            cwd=cwd, artifacts=artifacts, fileset=fileset, match=None, all_tasks=False
-        ).unwrap()
+        selection = _task_selection(fileset=fileset, match=None, all_tasks=False).unwrap()
         commands.process_tasks(
             scan=scan,
             limits=limits,
@@ -268,7 +263,6 @@ def complete_action_request(
 @tasks_app.command("summary")
 def summarize_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
     context: typer.Context,
-    artifacts: TaskArtifactsArgument = None,
     fileset: FilesetOption = None,
     match: MatchOption = None,
     policy: PolicyOption = None,
@@ -286,9 +280,7 @@ def summarize_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each
     Use --status pending to count all pending work, including tasks waiting on other policies.
     """
     with _workspace_command_context(context) as cwd:
-        selection = _task_selection(
-            cwd=cwd, artifacts=artifacts, fileset=fileset, match=match, all_tasks=False
-        ).unwrap()
+        selection = _task_selection(fileset=fileset, match=match, all_tasks=False).unwrap()
         commands.summarize_tasks(
             cwd=cwd,
             selection=selection,
@@ -305,7 +297,6 @@ def summarize_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each
 @tasks_app.command("query")
 def query_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
     context: typer.Context,
-    artifacts: TaskArtifactsArgument = None,
     fileset: FilesetOption = None,
     match: MatchOption = None,
     policy: PolicyOption = None,
@@ -341,9 +332,7 @@ def query_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
             scope = TaskQueryScope.obsolete
         elif frontier:
             scope = TaskQueryScope.frontier
-        selection = _task_selection(
-            cwd=cwd, artifacts=artifacts, fileset=fileset, match=match, all_tasks=False
-        ).unwrap()
+        selection = _task_selection(fileset=fileset, match=match, all_tasks=False).unwrap()
         commands.query_tasks(
             cwd=cwd,
             selection=selection,
@@ -388,7 +377,6 @@ def _task_fields(option: str, values: list[str] | None) -> Result[tuple[TaskFiel
 def mark_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
     context: typer.Context,
     new_status: StatusArgument,
-    artifacts: TaskArtifactsArgument = None,
     fileset: FilesetOption = None,
     match: MatchOption = None,
     policy: PolicyOption = None,
@@ -421,9 +409,7 @@ def mark_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each opti
             reason = "--report - and --fileset - cannot both read standard input."
             Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
 
-        selection = _task_selection(
-            cwd=cwd, artifacts=artifacts, fileset=fileset, match=match, all_tasks=all_tasks
-        ).unwrap()
+        selection = _task_selection(fileset=fileset, match=match, all_tasks=all_tasks).unwrap()
         if not any((selection is not None, policy, relation, status, source, target, task, older_than, all_tasks)):
             Err([cli_errors.InvalidArguments(reason="tasks mark requires a task filter or --all.")]).unwrap()
 
@@ -446,7 +432,6 @@ def mark_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each opti
 @tasks_app.command("delete")
 def delete_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
     context: typer.Context,
-    artifacts: TaskArtifactsArgument = None,
     fileset: FilesetOption = None,
     match: MatchOption = None,
     policy: PolicyOption = None,
@@ -473,15 +458,13 @@ def delete_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
     with _workspace_command_context(context) as cwd:
         selected = any((policy, relation, status, source, target, task, older_than, all_tasks, outdated))
         if unconfigured:
-            if selected or any((artifacts, fileset, match)):
+            if selected or fileset or match:
                 reason = "Use --unconfigured alone, without task filters or --all."
                 Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
             commands.delete_unconfigured_tasks().unwrap()
             return
 
-        selection = _task_selection(
-            cwd=cwd, artifacts=artifacts, fileset=fileset, match=match, all_tasks=all_tasks
-        ).unwrap()
+        selection = _task_selection(fileset=fileset, match=match, all_tasks=all_tasks).unwrap()
         if not selected and selection is None:
             reason = "tasks delete requires a task filter, --all or --unconfigured."
             Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
@@ -501,26 +484,22 @@ def delete_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
 
 def _task_selection(
     *,
-    cwd: PathInput,
-    artifacts: list[ArtifactId] | None,
     fileset: list[str] | None,
     match: list[EndpointMatch] | None,
     all_tasks: bool,
 ) -> Result[TaskSelection | None]:
-    """Choose one file selection, rejecting conflicting options before reading standard input."""
-    if all_tasks and (artifacts or fileset or match):
-        return Err([cli_errors.InvalidArguments(reason="Use --all without a direct file selection or --match.")])
-    if fileset and (artifacts or len(fileset) > 1):
-        return Err([cli_errors.InvalidArguments(reason="Supply artifact paths or a single --fileset option.")])
+    """Validate the fileset options before reading standard input."""
+    if all_tasks and (fileset or match):
+        return Err([cli_errors.InvalidArguments(reason="Use --all without --fileset or --match.")])
+    if fileset and len(fileset) > 1:
+        return Err([cli_errors.InvalidArguments(reason="Supply --fileset at most once.")])
     if match and len(match) > 1:
         return Err([cli_errors.InvalidArguments(reason="Supply --match at most once.")])
-    mode = match[0] if match else None
-    if artifacts:
-        return commands.normalize_task_artifacts(artifacts, match=mode, cwd=cwd)
     if not fileset:
         if match:
-            return Err([cli_errors.InvalidArguments(reason="--match requires artifact paths or --fileset.")])
+            return Err([cli_errors.InvalidArguments(reason="--match requires --fileset.")])
         return Ok(None)
+    mode = match[0] if match else None
     if fileset[0] != "-":
         return Ok(TaskSelection(files=FilesetExpression(fileset[0]), match=mode))
     paths = _read_file_list()

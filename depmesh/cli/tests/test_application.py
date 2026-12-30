@@ -2908,6 +2908,23 @@ class TestReadFileList:
 
 class TestTaskSelection:
     @pytest.mark.parametrize(
+        "command",
+        [["process"], ["summary"], ["query"], ["query", "--fileset", "-"], ["mark", "passed"], ["delete"]],
+    )
+    def test_task_commands_reject_positional_paths(
+        self, cli: click.Command, scanned: list[str], command: list[str]
+    ) -> None:
+        before = task_payloads(cli, scanned, "query")
+        args = [*scanned, "-p", "automation", "tasks", *command, "@/src/a.py"]
+
+        result = CliRunner().invoke(cli, args, input=b"\xff")
+
+        assert result.exit_code == 2
+        assert not result.stdout
+        assert "@/src/a.py" in result.stderr
+        assert task_payloads(cli, scanned, "query") == before
+
+    @pytest.mark.parametrize(
         ("command", "expression"),
         [
             (["process", "--scan"], "sources | )"),
@@ -2949,53 +2966,29 @@ class TestTaskSelection:
         (deleted,) = task_payloads(cli, scanned, "delete", "--all")
         assert deleted["tasks_removed"] == 4
 
-    def test_omitting_inputs_leaves_the_selection_unspecified(self, tmp_path: Path) -> None:
-        selection = _task_selection(
-            cwd=PathInput(tmp_path),
-            artifacts=None,
-            fileset=None,
-            match=None,
-            all_tasks=False,
-        )
+    def test_omitting_inputs_leaves_the_selection_unspecified(self) -> None:
+        selection = _task_selection(fileset=None, match=None, all_tasks=False)
 
         assert selection.unwrap() is None
 
     @pytest.mark.parametrize("match", [None, EndpointMatch.target])
     def test_keeps_the_requested_fileset_and_optional_match_mode_for_resolution(
-        self, tmp_path: Path, match: EndpointMatch | None
+        self, match: EndpointMatch | None
     ) -> None:
         fileset = FilesetExpression("changes & sources")
-        selection = _task_selection(
-            cwd=PathInput(tmp_path),
-            artifacts=None,
-            fileset=[fileset],
-            match=None if match is None else [match],
-            all_tasks=False,
-        )
+        selection = _task_selection(fileset=[fileset], match=None if match is None else [match], all_tasks=False)
 
         assert selection.unwrap() == TaskSelection(files=fileset, match=match)
 
-    def test_match_requires_a_direct_selection(self, tmp_path: Path) -> None:
-        selection = _task_selection(
-            cwd=PathInput(tmp_path),
-            artifacts=None,
-            fileset=None,
-            match=[EndpointMatch.both],
-            all_tasks=False,
-        )
+    def test_match_requires_a_direct_selection(self) -> None:
+        selection = _task_selection(fileset=None, match=[EndpointMatch.both], all_tasks=False)
 
         assert selection.is_err(cli_errors.InvalidArguments)
 
-    def test_conflict_precedes_reading_stdin(self, tmp_path: Path, mocker: MockerFixture) -> None:
+    def test_conflict_precedes_reading_stdin(self, mocker: MockerFixture) -> None:
         stdin = mocker.patch.object(sys, "stdin")
 
-        result = _task_selection(
-            cwd=PathInput(tmp_path),
-            artifacts=None,
-            fileset=["changes", "-"],
-            match=[EndpointMatch.source],
-            all_tasks=False,
-        )
+        result = _task_selection(fileset=["changes", "-"], match=[EndpointMatch.source], all_tasks=False)
 
         assert result.is_err(cli_errors.InvalidArguments)
         stdin.buffer.read.assert_not_called()
@@ -3043,7 +3036,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         [
             ["--at-most", "1"],
             ["--match", "both"],
-            ["--match", "source", "@/src/a.py"],
+            ["--match", "source", "--fileset", "@/src/a.py"],
             ["--relation", "tests"],
             ["-r", "tested_by"],
             ["--relation", "tests", "--scan"],
@@ -3147,7 +3140,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             (["--fileset", "tests"], []),
             (["--fileset", "sources"], [0, 1]),
             (["--fileset", "-"], [0]),
-            (["@/src/a.py"], [0]),
+            (["--fileset", "@/src/a.py"], [0]),
             (["--fileset", "@/src/*.py - changes"], [0]),
         ],
     )
@@ -3173,7 +3166,6 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         ("selection", "uses_command"),
         [
             ([], True),
-            (["@/src/b.py"], False),
             (["--fileset", "changes"], True),
             (["--fileset", "@/src/b.py"], False),
             (["--fileset", "changes & sources"], True),
@@ -3224,7 +3216,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         ]
 
     def test_direct_files_use_the_matching_mode_of_each_policy(self, cli: click.Command, scanned: list[str]) -> None:
-        result, summary, request = task_payloads(cli, scanned, "process", "@/tests/test_b.py")
+        result, summary, request = task_payloads(cli, scanned, "process", "--fileset", "@/tests/test_b.py")
 
         assert result["frontier_size"] == 1
         assert summary["policies"] == [
@@ -3239,7 +3231,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
     ) -> None:
         args = [*automatic, "-p", protocol, "tasks", "process", "--policy", "audit"]
 
-        result = CliRunner().invoke(cli, [*args, "--scan", "@/src/a.py"])
+        result = CliRunner().invoke(cli, [*args, "--scan", "--fileset", "@/src/a.py"])
 
         assert result.exit_code == 0, result.stdout
         assert not result.stderr
@@ -3288,7 +3280,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
     ) -> None:
         path = tmp_path / "depmesh.toml"
         path.write_text(path.read_text().replace('output = ["passed"]', 'output = ["pending"]'))
-        args = ["process", "--policy", "audit", "@/src/a.py", "--max-dispatches", "3"]
+        args = ["process", "--policy", "audit", "--fileset", "@/src/a.py", "--max-dispatches", "3"]
 
         for status in ("suspected", "pending"):
             result, summary = task_payloads(cli, automatic, *args)
@@ -3300,7 +3292,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
     def test_status_removed_from_policy_fails_processing_but_remains_queryable(
         self, cli: click.Command, scanned: list[str], tmp_path: Path
     ) -> None:
-        task_payloads(cli, scanned, "mark", "failed", "--policy", "audit", "@/src/a.py")
+        task_payloads(cli, scanned, "mark", "failed", "--policy", "audit", "--fileset", "@/src/a.py")
         before = task_payloads(cli, scanned, "query", "--order-by", "task_id")
         path = tmp_path / "depmesh.toml"
         audit = POLICY_STATUSES.replace(', "failed"', "")
@@ -3370,7 +3362,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         assert task_payloads(cli, scanned, "process") == cells
         assert task_payloads(cli, scanned, "query") == before
 
-    def test_equivalent_paths_policies_and_limits_reuse_the_request(
+    def test_equivalent_stdin_paths_policies_and_limits_reuse_the_request(
         self, cli: click.Command, configured_policies: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         with (tmp_path / "depmesh.toml").open("a", encoding="utf-8") as config:
@@ -3387,9 +3379,9 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             "audit",
             "--soft-stop-after",
             "1m",
-            "b.py",
-            "./a.py",
-            "a.py",
+            "--fileset",
+            "-",
+            stdin=b"src/b.py\nsrc/./a.py\nsrc/a.py\n",
         )
 
         repeated = task_payloads(
@@ -3430,21 +3422,21 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             ["--policy", "audit"],
             ["--fileset", "sources"],
             ["--fileset", "sources | tests"],
-            ["@/src/a.py"],
+            ["--fileset", "@/src/a.py"],
         ],
     )
     def test_changed_arguments_replace_the_request_only_for_the_same_task(
         self, cli: click.Command, scanned: list[str], options: list[str]
     ) -> None:
         _, _, original = task_payloads(cli, scanned, "process")
-        other = task_payloads(cli, scanned, "process", "@/src/b.py")
+        other = task_payloads(cli, scanned, "process", "--fileset", "@/src/b.py")
 
         _, _, replacement = task_payloads(cli, scanned, "process", *options)
 
         assert replacement["content"] == original["content"]
         assert replacement["action_request_id"] != original["action_request_id"]
         assert task_payloads(cli, scanned, "process", *options)[-1] == replacement
-        assert task_payloads(cli, scanned, "process", "@/src/b.py") == other
+        assert task_payloads(cli, scanned, "process", "--fileset", "@/src/b.py") == other
 
     @pytest.fixture
     def command_processors(self, tmp_path: Path, scanned: list[str]) -> list[str]:
@@ -3824,7 +3816,7 @@ class TestCompleteActionRequest:
     ) -> None:
         args = ["--policy", "audit"]
         report = "Evidence for {target}\nRésumé"
-        task_payloads(cli, action_policies, "mark", "suspected", *args, "@/src/a.py", "--report", report)
+        task_payloads(cli, action_policies, "mark", "suspected", *args, "--fileset", "@/src/a.py", "--report", report)
         in_order = ["query", "--order-by", "task_id"]
         first, *others = task_payloads(cli, action_policies, *in_order)
         counts, _, request = task_payloads(cli, action_policies, "process", *args)
@@ -3849,7 +3841,7 @@ class TestCompleteActionRequest:
     ) -> None:
         before = task_payloads(cli, scanned, "query")
         _, _, original = task_payloads(cli, scanned, "process")
-        _, _, replacement = task_payloads(cli, scanned, "process", "--policy", "audit", "@/src/a.py")
+        _, _, replacement = task_payloads(cli, scanned, "process", "--policy", "audit", "--fileset", "@/src/a.py")
         options = [*scanned, "-p", "automation", "complete-action-request"]
 
         rejected = CliRunner().invoke(cli, [*options, str(original["action_request_id"]), "failed"])
@@ -4083,7 +4075,9 @@ class TestSummarizeTasks:
     ) -> None:
         (scan,) = task_payloads(cli, scanned, "scan", "--policy", "audit")
         assert scan["tasks"] == 2
-        task_payloads(cli, scanned, "mark", "failed", "--policy", "audit", "@/src/b.py", "--report", "details")
+        task_payloads(
+            cli, scanned, "mark", "failed", "--policy", "audit", "--fileset", "@/src/b.py", "--report", "details"
+        )
         before = task_payloads(cli, scanned, "query")
 
         assert task_payloads(cli, scanned, "summary") == [
@@ -4104,8 +4098,8 @@ class TestSummarizeTasks:
         ("filters", "policies"),
         [
             (["--fileset", "changes", "--policy", "audit"], ["audit"]),
-            (["@/tests/test_b.py"], ["audit", "review"]),
-            (["@/src/b.py", "--match", "source", "--status", "failed"], ["audit", "review"]),
+            (["--fileset", "@/tests/test_b.py"], ["audit", "review"]),
+            (["--fileset", "@/src/b.py", "--match", "source", "--status", "failed"], ["audit", "review"]),
             (["--fileset", "changes", "--match", "source"], ["audit", "review"]),
             (["--fileset", "changes | tests", "--match", "both"], ["audit", "review"]),
             (["--policy", "review", "-r", "tested_by"], ["review"]),
@@ -4119,7 +4113,7 @@ class TestSummarizeTasks:
     def test_counts_the_same_tasks_as_an_unlimited_query(
         self, cli: click.Command, scanned: list[str], filters: list[str], policies: list[str]
     ) -> None:
-        task_payloads(cli, scanned, "mark", "failed", "--policy", "audit", "@/src/b.py")
+        task_payloads(cli, scanned, "mark", "failed", "--policy", "audit", "--fileset", "@/src/b.py")
         rows = task_payloads(cli, scanned, "query", *filters)
         expected = []
         for policy in policies:
@@ -4274,6 +4268,7 @@ class TestQueryTasks:
             "target,task_id,policy",
             "--policy",
             "audit",
+            "--fileset",
             "@/src/b.py",
         ]
 
@@ -4340,18 +4335,13 @@ class TestQueryTasks:
         ("match", "indices"),
         [("source", [0, 2]), ("target", [1, 3]), ("either", [0, 1, 2, 3]), ("both", [])],
     )
-    def test_positional_artifacts_match_canonical_endpoints_in_queue_order(
-        cli: click.Command,
-        scanned: list[str],
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        match: str,
-        indices: list[int],
+    def test_exact_paths_match_canonical_endpoints_in_queue_order(
+        cli: click.Command, scanned: list[str], match: str, indices: list[int]
     ) -> None:
-        monkeypatch.chdir(tmp_path / "src")
         rows = task_payloads(cli, scanned, "query")
+        expression = "@/tests/test_b.py | @/src/a.py"
 
-        matches = task_payloads(cli, scanned, "query", "@/tests/test_b.py", "a.py", "./a.py", "--match", match)
+        matches = task_payloads(cli, scanned, "query", "--fileset", expression, "--match", match)
 
         assert matches == [rows[i] for i in indices]
 
@@ -4437,8 +4427,6 @@ class TestQueryTasks:
         [
             ["--match", "source"],
             ["--fileset", "-", "--match", "both", "--match", "source"],
-            ["@/src/a.py", "--fileset", "sources", "--match", "source"],
-            ["@/src/a.py", "--fileset", "-"],
             ["--fileset", "sources", "--fileset", "changes", "--match", "source"],
         ],
     )
@@ -4654,7 +4642,7 @@ class TestQueryTasks:
             ("review", "@/src/a.py"),
             ("review", "@/src/b.py"),
         ]
-        assert query("--policy", "audit", "@/src/b.py") == rows[1:2]
+        assert query("--policy", "audit", "--fileset", "@/src/b.py") == rows[1:2]
         assert query("--status", "pending", "--fileset", "changes", "--limit", "1") == rows[1:2]
         assert query("--status", "pending", "--limit", "1") == rows[:1]
         assert query("--status", "pending", "--limit", "2") == rows[:2]
@@ -4694,7 +4682,7 @@ class TestQueryTasks:
     @pytest.mark.parametrize("protocol", ["human", "llm"])
     def test_text_identifies_the_selected_task(self, cli: click.Command, scanned: list[str], protocol: str) -> None:
         result = CliRunner().invoke(
-            cli, [*scanned, "-p", protocol, "tasks", "query", "--policy", "audit", "@/src/b.py"]
+            cli, [*scanned, "-p", protocol, "tasks", "query", "--policy", "audit", "--fileset", "@/src/b.py"]
         )
 
         assert result.exit_code == 0, result.stdout
@@ -4737,18 +4725,12 @@ class TestQueryTasks:
         assert not result.stdout
         assert not result.stderr
 
-    @pytest.mark.parametrize(
-        ("options", "invalid"),
-        [
-            (["--source"], "@/src/../../outside.py"),
-            (["--target"], "@/src/../../outside.py"),
-            (["--match", "source"], "@/src/../../outside.py"),
-        ],
-    )
+    @pytest.mark.parametrize("option", ["--source", "--target"])
     def test_invalid_path_preserves_original_spelling(
-        self, cli: click.Command, scanned: list[str], options: list[str], invalid: str
+        self, cli: click.Command, scanned: list[str], option: str
     ) -> None:
-        result = CliRunner().invoke(cli, [*scanned, "-p", "automation", "tasks", "query", *options, invalid])
+        invalid = "@/src/../../outside.py"
+        result = CliRunner().invoke(cli, [*scanned, "-p", "automation", "tasks", "query", option, invalid])
 
         assert result.exit_code == 1
         assert not result.stderr
@@ -4760,7 +4742,7 @@ class TestQueryTasks:
     @pytest.mark.parametrize(
         ("arguments", "indices"),
         [
-            (["@/tests/test_b.py"], [3]),
+            (["--fileset", "@/tests/test_b.py"], [3]),
             (["--fileset", "tests"], [2, 3]),
             (["--fileset", 'tests[module="b"]'], [3]),
             (["--fileset", "-"], [3]),
@@ -4853,7 +4835,7 @@ class TestMarkTasks:
 processors.start = { kind = "constant", input = ["pending"], output = ["suspected"] }
 processors.review = { kind = "command", command = ["./unused"], input = ["suspected"], output = ["passed"] }"""
         path.write_text(path.read_text().replace(POLICY_STATUSES, custom, 1))
-        (original,) = task_payloads(cli, scanned, "query", "--policy", "audit", "@/src/b.py")
+        (original,) = task_payloads(cli, scanned, "query", "--policy", "audit", "--fileset", "@/src/b.py")
         task = ["--task", str(original["task_id"])]
         task_payloads(cli, scanned, "mark", "suspected", *task, "--report", "Check the example.")
         expected = {**original, "status": "suspected", "report": "Check the example."}
@@ -4893,7 +4875,7 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
     def test_late_result_stays_with_its_file_version_until_a_revert(
         self, cli: click.Command, scanned: list[str], tmp_path: Path, mocker: MockerFixture
     ) -> None:
-        selection = ["--policy", "audit", "@/src/b.py"]
+        selection = ["--policy", "audit", "--fileset", "@/src/b.py"]
         (original,) = task_payloads(cli, scanned, "query", *selection)
         task = ["--task", str(original["task_id"])]
         source = tmp_path / "src/b.py"
@@ -4981,9 +4963,8 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
             ["passed", "--if-current", "--all", "--report", "-"],
             ["passed", "--if-current", "--fileset", "-", "--match", "source"],
             ["passed", "--match", "target"],
-            ["passed", "--all", "extra"],
             ["passed", "--all", "--fileset", "sources | tests"],
-            ["passed", "--all", "extra", "--match", "source"],
+            ["passed", "--all", "--fileset", "-", "--match", "source"],
             ["passed", "--all", "--match", "target"],
             ["passed", "--fileset", "-", "--match", "either", "--report", "-"],
             ["passed", "--report", "-", "--report", "text", "--fileset", "-", "--match", "either"],
@@ -5027,9 +5008,9 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
             (["--all"], [0, 1, 2, 3]),
             (["--all", "--policy", "review"], [2, 3]),
             (["--status", "failed"], []),
-            (["../tests/test_b.py"], [3]),
+            (["--fileset", "@/tests/test_b.py"], [3]),
             (["--fileset", "changes"], [1, 3]),
-            (["a.py", "../tests/test_a.py", "--match", "both"], [0, 2]),
+            (["--fileset", "@/src/a.py | @/tests/test_a.py", "--match", "both"], [0, 2]),
             (["--fileset", "changes", "--match", "source"], [1, 3]),
             (["--fileset", "sources - changes", "--match", "source", "--policy", "review"], [2]),
             (["--policy", "audit"], [0, 1]),
@@ -5200,7 +5181,8 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
     def test_rescan_reuses_the_original_result_and_report_after_a_revert(
         self, cli: click.Command, scanned: list[str], tmp_path: Path, mocker: MockerFixture
     ) -> None:
-        (row,) = task_payloads(cli, scanned, "query", "--policy", "audit", "@/src/b.py")
+        selection = ["--policy", "audit", "--fileset", "@/src/b.py"]
+        (row,) = task_payloads(cli, scanned, "query", *selection)
         task = ["--task", str(row["task_id"])]
         task_payloads(cli, scanned, "mark", "failed", *task, "--report", "Review the implementation.")
         expected = {**row, "status": "failed", "report": "Review the implementation."}
@@ -5211,24 +5193,22 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
         source.write_text("changed")
         task_payloads(cli, scanned, "scan", "--policy", "audit")
         assert task_payloads(cli, scanned, "query", *task) == []
-        (replacement,) = task_payloads(cli, scanned, "query", "--policy", "audit", "@/src/b.py")
+        (replacement,) = task_payloads(cli, scanned, "query", *selection)
         assert replacement["task_id"] != row["task_id"]
         assert replacement["status"] == "pending"
         assert replacement["report"] is None
 
         source.write_text("")
         task_payloads(cli, scanned, "scan", "--policy", "audit")
-        assert task_payloads(cli, scanned, "query", "--policy", "audit", "@/src/b.py") == [expected]
-        assert task_payloads(cli, scanned, "query", "--policy", "audit", "@/src/b.py", "--older-than", "1d") == [
-            expected
-        ]
+        assert task_payloads(cli, scanned, "query", *selection) == [expected]
+        assert task_payloads(cli, scanned, "query", *selection, "--older-than", "1d") == [expected]
 
 
 class TestDeleteTasks:
     def test_deletes_only_outdated_pending_versions(
         self, cli: click.Command, scanned: list[str], tmp_path: Path
     ) -> None:
-        task_payloads(cli, scanned, "mark", "passed", "--policy", "audit", "@/src/b.py")
+        task_payloads(cli, scanned, "mark", "passed", "--policy", "audit", "--fileset", "@/src/b.py")
         completed, pending = task_payloads(cli, scanned, "query", "--source", "@/src/b.py")
         (tmp_path / "src/b.py").write_text("changed")
         task_payloads(cli, scanned, "scan")
@@ -5281,12 +5261,10 @@ class TestDeleteTasks:
             ["--all", "--fileset", "changes"],
             ["--all", "--fileset", "-"],
             ["--all", "--fileset", "changes", "--match", "source"],
-            ["--fileset", "sources", "@/src/a.py"],
             ["--fileset", "changes", "--fileset", "changes", "--match", "source"],
             ["--fileset", "-", "--fileset", "-", "--match", "source"],
-            ["@/src/a.py", "--match", "target", "--match", "either"],
+            ["--fileset", "@/src/a.py", "--match", "target", "--match", "either"],
             ["--all", "--match", "either"],
-            ["--unconfigured", "@/src/a.py", "--match", "source"],
             ["--unconfigured", "--fileset", "changes", "--match", "source"],
             ["--unconfigured", "--fileset", "-", "--match", "source"],
             ["--unconfigured", "--all"],
@@ -5325,9 +5303,9 @@ class TestDeleteTasks:
             (["--all"], [0, 1, 2, 3]),
             (["--all", "--policy", "review"], [2, 3]),
             (["--status", "failed"], []),
-            (["../tests/test_b.py"], [3]),
+            (["--fileset", "@/tests/test_b.py"], [3]),
             (["--fileset", "changes"], [1, 3]),
-            (["a.py", "--match", "source"], [0, 2]),
+            (["--fileset", "@/src/a.py", "--match", "source"], [0, 2]),
             (["--fileset", "changes", "--match", "target"], []),
             (["--fileset", "@/tests/**/*.py", "--match", "target", "--source", "b.py"], [1, 3]),
             (["--fileset", "-", "--match", "either"], []),
@@ -5413,7 +5391,7 @@ class TestDeleteTasks:
     @pytest.mark.parametrize(
         "selection",
         [
-            ["@/src/b.py", "--policy", "audit"],
+            ["--fileset", "@/src/b.py", "--policy", "audit"],
             ["--fileset", "sources & changes", "--match", "source", "--policy", "audit"],
         ],
     )

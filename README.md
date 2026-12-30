@@ -151,7 +151,7 @@ For a new task, pause before independent review to inspect the validator's resul
 
 ```bash
 depmesh tasks process --policy strict_consistency \
-    --max-dispatches 1 @/README.md
+    --max-dispatches 1 --fileset @/README.md
 depmesh tasks query --policy strict_consistency --target @/README.md
 ```
 
@@ -355,7 +355,9 @@ depmesh dependencies -r governs @/specs/python.md
 depmesh dependencies -r governed_by @/src/app.py
 ```
 
-Relative configuration patterns use the configuration directory as their base. Relative CLI artifact paths use the invocation's current working directory. Use paths such as `@/src/app.py` to refer to the same file from any directory within the project.
+Relative configuration patterns use the configuration directory as their base.
+Relative paths in `dependencies`, `filesets inspect`, `--source` and `--target` use the current working directory.
+Start exact paths in `--fileset` expressions with `@/` to identify a file from the project root, as in `--fileset @/src/app.py`.
 
 To list changes to tracked Python files, add these entries to the example's `[filesets]` table in a Git repository with a local `main` branch.
 

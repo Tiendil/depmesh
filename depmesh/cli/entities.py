@@ -112,15 +112,6 @@ ScanOption = Annotated[
     ),
 ]
 
-TaskArtifactsArgument = Annotated[
-    list[ArtifactId] | None,
-    typer.Argument(
-        metavar="[ARTIFACT]...",
-        parser=_parse_artifact,
-        help="Select paths relative to the current directory or starting with @/.",
-    ),
-]
-
 FilesetArgument = Annotated[
     FilesetName,
     typer.Argument(
@@ -136,7 +127,7 @@ FilesetOption = Annotated[
         "--fileset",
         metavar="EXPR",
         help=(
-            "Select a named fileset or an expression such as '@/src/**' or 'changes & @/src/**'. "
+            "Select a named fileset or an expression such as '@/src/app.py' or 'changes & @/src/**'. "
             "Globs alone find only existing files. "
             "Use --fileset - to read one UTF-8 path per line from stdin, relative to the configuration root."
         ),
@@ -149,7 +140,7 @@ MatchOption = Annotated[
         "--match",
         metavar="MODE",
         help=(
-            "Requires a file selection. Match the canonical source, target, both or either. "
+            "Requires --fileset. Match the canonical source, target, both or either. "
             "Defaults to each policy's matching mode (either if omitted)."
         ),
     ),
@@ -198,7 +189,7 @@ AllTasksOption = Annotated[
     bool,
     typer.Option(
         "--all",
-        help="Select all visible tasks in this scope. Other filters apply. Omit direct file selections.",
+        help="Select all visible tasks in this scope. Other filters apply. Omit --fileset and --match.",
     ),
 ]
 

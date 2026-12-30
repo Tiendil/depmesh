@@ -43,11 +43,11 @@ Each command MUST have a single accepted name.
 - `filesets members NAME` — List one fileset's members, states and resolved properties.
 - `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
 - `tasks scan [--policy NAME]... [--relation ID]...` — Create or reuse tasks for the selected policies.
-- `tasks process [--scan] [OPTIONS] [ARTIFACT]...` — Advance current tasks through configured processors.
-- `tasks summary [OPTIONS] [ARTIFACT]...` — Count current tasks across scans by policy and status.
-- `tasks query [OPTIONS] [ARTIFACT]...` — Read current or obsolete tasks of configured policies across scans.
-- `tasks mark STATUS [OPTIONS] [ARTIFACT]...` — Save a result or return selected tasks to the queue.
-- `tasks delete [OPTIONS] [ARTIFACT]...` — Remove selected tasks or all tasks of unconfigured policies.
+- `tasks process [--scan] [OPTIONS]` — Advance current tasks through configured processors.
+- `tasks summary [OPTIONS]` — Count current tasks across scans by policy and status.
+- `tasks query [OPTIONS]` — Read current or obsolete tasks of configured policies across scans.
+- `tasks mark STATUS [OPTIONS]` — Save a result or return selected tasks to the queue.
+- `tasks delete [OPTIONS]` — Remove selected tasks or all tasks of unconfigured policies.
 - `complete-action-request ID STATUS [--report TEXT] [--no-continue]` — Apply an allowed status and continue processing by default.
 - `cache clean [--global | --all]` — Clear the current project's cache by default.
 - `skill [DOCUMENT]` — Read built-in documentation.
@@ -348,10 +348,8 @@ The other filters MUST apply to the selected tasks in either case.
 Each command that accepts task filters MUST allow an optional [direct file selection](./tasks.md#direct-file-selection) with an optional `--match MODE`.
 The matching mode MUST be one of the [endpoint matching modes](./config.md#policy-file-selection).
 Omitting `--match` MUST use each policy's matching mode.
-The caller MUST supply the selection in one of the following forms.
+The caller MUST supply a direct file selection through one `--fileset` option in either of the following forms.
 
-- `ARTIFACT...` supplies one or more paths under the [artifact argument rules](#argument-artifact).
-  For `tasks mark`, these paths MUST follow the new status.
 - `--fileset EXPR` selects the paths discovered by a [fileset selection expression](./expressions.md#expression-forms).
   The command MUST accept the expression as one argument without the outer TOML quotes.
   A bare name references a declared fileset.
@@ -361,8 +359,8 @@ The caller MUST supply the selection in one of the following forms.
 
 A direct selection MUST satisfy the filter requirement for marking or deleting tasks.
 Marking and deletion MUST also reject a direct selection with `--all`.
-The command MUST reject repeated or conflicting direct selection options and repeated `--match` options.
-The command MUST reject `--match` without a direct selection.
+The command MUST reject positional artifact arguments and repeated `--fileset` or `--match` options.
+The command MUST reject `--match` without `--fileset`.
 The command MUST report these invalid combinations as argument errors.
 Unknown matching modes, malformed expressions and invalid references MUST also be argument errors.
 The command MUST reject `--directory` and `--files-from`.

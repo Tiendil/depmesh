@@ -1053,7 +1053,7 @@ The following modules are its direct children.
   It MUST use the same processing operation for initial calls and automatic continuation after a committed action request.
   For task queries it passes the requested ordering and field selection to `depmesh.tasks`.
   It supplies the returned tasks, their active policy and canonical relation descriptions and any field selection to `depmesh.protocol`.
-  It normalizes the shared task filters, including explicit artifact arguments, and submits acknowledgements for result updates and deletions.
+  It normalizes the shared task filters, including source and target paths, and submits acknowledgements for result updates and deletions.
   It MUST NOT access storage directly.
   It MUST NOT parse CLI arguments, select the output protocol, or write output.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.
