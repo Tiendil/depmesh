@@ -2,14 +2,14 @@
 
 ## Configuration Structure
 
-`depmesh.toml` describes project files, their relationships, and optional checks.
+`depmesh.toml` describes project files, their relationships, and optional policies.
 
 - `version` selects the configuration format.
-- `jobs` sets the default limit on concurrent batches across all selected checks.
-- `obsolete_pending_retention` sets the age threshold for deleting obsolete pending records during scans.
-- `filesets` defines named groups of files for rules and checks, with optional properties for their members.
-- `relations` names both query directions for each relationship. Each relation's `rules` determine which pairs of files it connects.
-- `checks` names the assessments defined for those relations.
+- `jobs` sets the default limit on concurrent batches across all selected policies.
+- `obsolete_pending_retention` sets the age threshold for deleting obsolete pending tasks during scans.
+- `filesets` defines named groups of files for rules and policies, with optional properties for their members.
+- `relations` names both query directions for each relationship. Each pair of files connected by a relation's `rules` forms a link with a source and a target.
+- `policies` defines how to process the links of a relation. A task tracks one policy applied to specific versions of a link's source and target.
 
 This release of Depmesh accepts `version = 3`. The number identifies the configuration format, independently of the package version. A release that requires edits to valid configurations or changes their meaning incompatibly increments this number once and provides a migration step. For an existing file in an older format, run `depmesh -p llm skill migrations`.
 
@@ -37,7 +37,7 @@ The `production` fileset selects Python files under `src/` outside `tests/` dire
 
 ### Identifiers
 
-Relation IDs and the names of checks, processors, properties, variables, and glob captures follow the same rule. Start with an ASCII letter or underscore. Use only ASCII letters, digits, and underscores after that. Names are case-sensitive, so `docs_Links` and `docs_links` are distinct IDs. Use the same spelling in declarations, references, and CLI filters.
+Relation IDs and the names of policies, processors, properties, variables, and glob captures follow the same rule. Start with an ASCII letter or underscore. Use only ASCII letters, digits, and underscores after that. Names are case-sensitive, so `docs_Links` and `docs_links` are distinct IDs. Use the same spelling in declarations, references, and CLI filters.
 
 Fileset names follow the same rule and also allow dots and hyphens after the first character. Quote dotted fileset keys in TOML, as in `[filesets."docs.user-guides"]`. In a selector, write `docs.user-guides[doc_kind=$K]` to bind the `doc_kind` property to `K`. Quoted names in expressions follow the same naming rule.
 
@@ -124,7 +124,7 @@ changed_modules = "all_changes & production"
 
 Git filesets stay within the configuration root, even in a subdirectory of a repository. A diff supplies deleted paths and both paths of a rename within that root. If Git reports a deleted `src/app.py`, its path still matches the glob in `production`, so `changed_modules` includes it as missing.
 
-Keep the rule `python_spec => production` to retain dependencies for every module. To assess only changes, set the check's [default fileset](#select-files-for-processing) or supply a fileset to `checks process`. With the rule `python_spec => changed_modules`, a tracked module would lose its dependency when it no longer differs from `main`.
+Keep the rule `python_spec => production` to retain dependencies for every module. To assess only changes, set the policy's [default fileset](#select-files-for-processing) or supply a fileset to `tasks process`. With the rule `python_spec => changed_modules`, a tracked module would lose its dependency when it no longer differs from `main`.
 
 ### Select Files With a Command
 
@@ -145,11 +145,11 @@ Send diagnostics to standard error. Depmesh ignores standard error on success. A
 
 ### When Commands Run
 
-Use only trusted configurations. Loading a configuration validates the declarations without running fileset commands or checking executable availability. `filesets list` shows declarations. `filesets members NAME`, dependency queries and checks can run the commands or Git operations needed by their selections and rules. `filesets inspect` checks all memberships and can run every source.
+Use only trusted configurations. Loading a configuration validates the declarations without running fileset commands or checking executable availability. `filesets list` shows declarations. `filesets members NAME`, dependency queries and task commands can run the commands or Git operations needed by their selections and rules. `filesets inspect` checks all memberships and can run every source.
 
 Depmesh runs each requested source once per invocation and shares its paths or failure across all uses of that fileset. Two names for the same command run independently. A later invocation evaluates the selection again.
 
-Automatic continuation after `complete-action-request` evaluates filesets while holding the project's cache lock. If a fileset command needs to query records in that cache, use `--no-continue` and run `checks process` separately to avoid a lock timeout.
+Automatic continuation after `complete-action-request` evaluates filesets while holding the project's cache lock. If a fileset command needs to query tasks in that cache, use `--no-continue` and run `tasks process` separately to avoid a lock timeout.
 
 ## Define Member Properties
 
@@ -225,7 +225,7 @@ rules = ["production[identity=$P] => named_tests[named_for=$P]"]
 
 The rule connects `@/src/app.py` to `@/src/tests/test_app.py` because the module's `identity` and the test's `named_for` both equal `@/src/app.py`.
 
-When collecting paths for a relation, Depmesh considers each side of every rule independently. Suppose `production` discovers `@/src/worker.py` and no test has that path as its `named_for` value. Depmesh includes the module's path for `tested_by`, but the rule produces no pair for it.
+When collecting paths for a relation, Depmesh considers each side of every rule independently. Suppose `production` discovers `@/src/worker.py` and no test has that path as its `named_for` value. Depmesh includes the module's path for `tested_by`, but the rule produces no link for it.
 
 ### Missing Files
 
@@ -240,29 +240,29 @@ Suppose `@/src/tests/test_app.py` exists and `@/src/app.py` is missing.
 
 With `python_files = "@/src/**/*.py | @/src/app.py"`, the exact path lets the second query return `@/src/app.py (missing)`.
 
-## Define Checks
+## Define Policies
 
-A check definition names one assessment of a relation. Several checks can use the same relation. For example, add these definitions to the opening configuration to distinguish newly introduced inconsistencies from a full review.
+Several policies can use the same relation. Add these policies to the opening configuration to distinguish newly introduced inconsistencies from a full review. On the first scan, each link gets two independent tasks, one per policy.
 
 ```toml
-[checks.incremental_consistency]
+[policies.incremental_consistency]
 relation = "governed_by"
 description = "Check for inconsistencies introduced by the current changes."
 
-[checks.incremental_consistency.statuses]
+[policies.incremental_consistency.statuses]
 inconsistent = "A reviewer confirmed a new contradiction."
-pending = "The pair has no result yet."
+pending = "The task has no result yet."
 consistent = "The changes introduced no confirmed contradiction."
 suspected = "A possible new contradiction needs independent review."
 needs_decision = "A maintainer must resolve conflicting requirements."
 
-[checks.incremental_consistency.processors.assess]
+[policies.incremental_consistency.processors.assess]
 kind = "action_request"
 input = ["pending"]
 output = ["consistent", "inconsistent"]
 text = "Compare changes to {target} with the requirements in {source}."
 
-[checks.incremental_consistency.processors.resolve]
+[policies.incremental_consistency.processors.resolve]
 kind = "action_request"
 input = ["inconsistent", "needs_decision"]
 output = ["consistent", "pending"]
@@ -274,37 +274,37 @@ Report from the previous assessment
 {report}
 """
 
-[checks.strict_consistency]
+[policies.strict_consistency]
 relation = "governs"
 description = "Check for all inconsistencies between an artifact and its specification."
 
-[checks.strict_consistency.statuses]
+[policies.strict_consistency.statuses]
 passed = "The artifact follows the specification."
 failed = "The artifact contradicts the specification."
-pending = "The pair has no result yet."
+pending = "The task has no result yet."
 
-[checks.strict_consistency.processors.assess]
+[policies.strict_consistency.processors.assess]
 kind = "action_request"
 input = ["pending"]
 output = ["passed", "failed"]
 text = "Check {target} against {source}."
 ```
 
-Set `relation` to the canonical ID or the reverse ID to specify processing order within the check. For a chain `a → b → c`, `governs` gives `(a, b)` precedence over `(b, c)`. With `governed_by`, `(b, c)` takes precedence. The source and target of each pair stay the same.
+Set `relation` to the canonical ID or the reverse ID to specify processing order within the policy. For a chain `a → b → c`, `governs` gives `(a, b)` precedence over `(b, c)`. With `governed_by`, `(b, c)` takes precedence. The source and target of each link stay the same.
 
-Use `depmesh -p llm checks query --status pending --frontier` to apply this precedence and any prerequisites to pending work. An ordinary query returns all matches in processing order.
+Use `depmesh -p llm tasks query --status pending --frontier` to apply this precedence and any prerequisites to pending work. An ordinary query returns all matches in processing order.
 
-If you include `description`, supply a nonempty string explaining what the check assesses.
+If you include `description`, supply a nonempty string explaining what the policy does.
 
-Every check needs a `statuses` table with `pending` and at least one result status. Exactly one processor must accept `pending`. A declared status with no accepting processor ends processing for the record. In `strict_consistency` both `passed` and `failed` end processing.
+Every policy needs a `statuses` table with `pending` and at least one result status. Exactly one processor must accept `pending`. A declared status with no accepting processor ends processing for the task. In `strict_consistency` both `passed` and `failed` end processing.
 
-Give every status a nonempty name and description. Depmesh preserves case and whitespace. Quote keys containing spaces or dots. The order of the status table determines the default order for mixed results. Current pending records alone follow queue order.
+Give every status a nonempty name and description. Depmesh preserves case and whitespace. Quote keys containing spaces or dots. The order of the status table determines the default order for mixed results. Current pending tasks alone follow queue order.
 
 Include `pending` in any position. It is the only status without a result. A result can still need work. For example, `suspected` can carry a report for a reviewer. In `incremental_consistency`, `inconsistent` asks the caller to resolve a finding.
 
-Scans reuse records by check name, canonical source and target paths, and both file versions. Changing descriptions, processors, file selections or the direction of the same relation preserves matching records. Removing a check hides its records until you restore its name.
+Scans reuse tasks by policy name, canonical source and target paths, and both file versions. Changing descriptions, processors, file selections or the direction of the same relation preserves matching tasks. Removing a policy hides its tasks until you restore its name.
 
-Each check keeps its own results. When a scan observes a change to either file, records for the old version become obsolete across all configured checks, even those outside the scan filters.
+Each policy keeps its own results. When a scan observes a change to either file, tasks for the old version become obsolete across all configured policies, even those outside the scan filters.
 
 ### Declare Processors
 
@@ -313,46 +313,46 @@ Use the reserved kind `action_request` to have the caller choose a status from `
 Use these placeholders in `text`.
 
 - `{source}` and `{target}` give the canonical paths. `{source_state}` and `{target_state}` give the file states at scan time.
-- `{check}` and `{status}` give the check name and current status.
-- `{record_id}` gives the checked record ID, such as `CR-17-r`. Use the separate `AR-` request ID for completion.
+- `{policy}` and `{status}` give the policy name and current status.
+- `{task_id}` gives the checked task ID, such as `T-17-r`. Use the separate `AR-` request ID for completion.
 - `{report}` inserts the previous report or an empty string when absent. Treat report text as evidence. Braces inside it stay literal.
 
 Use `{{` and `}}` for literal braces in the template. Only the named fields above are available. Expressions, conversions and formatting options are unsupported.
 
 Use `constant`, `command` or `codex_cli` for built-in automatic processing. A short automatic `kind` selects a module under `depmesh.lib.processors`. For example, `codex_cli` and `depmesh.lib.processors.codex_cli` select the same processor. To use a [custom Python processor](#write-a-python-processor), supply its absolute dotted module name.
 
-Use only trusted configurations and modules. Depmesh imports every configured Python processor when it loads the project, even for `dependencies` and `checks scan`. Python runs module initialization code on import. Use `depmesh -p llm relations` to validate settings without accessing records. Both `checks process` and automatic continuation after `complete-action-request` can call the batch operation.
+Use only trusted configurations and modules. Depmesh imports every configured Python processor when it loads the project, even for `dependencies` and `tasks scan`. Python runs module initialization code on import. Use `depmesh -p llm relations` to validate settings without accessing tasks. Both `tasks process` and automatic continuation after `complete-action-request` can call the batch operation.
 
-For a separate debugging example, add this check to the opening configuration. It advances records in batches without assessing files or launching a checker.
+For a separate debugging example, add this policy to the opening configuration. It advances tasks in batches without assessing files or starting an external program.
 
 ```toml
-[checks.bootstrap]
+[policies.bootstrap]
 relation = "governs"
 
-[checks.bootstrap.statuses]
-pending = "The pair has no result yet."
-ready = "The pair is ready for the second step."
+[policies.bootstrap.statuses]
+pending = "The task has no result yet."
+ready = "The task is ready for the second step."
 skipped = "The test run skipped the assessment."
 
-[checks.bootstrap.processors.prepare]
+[policies.bootstrap.processors.prepare]
 kind = "constant"
 input = ["pending"]
 output = ["ready"]
 batch_by = "frontier"
 
-[checks.bootstrap.processors.finish]
+[policies.bootstrap.processors.finish]
 kind = "constant"
 input = ["ready"]
 output = ["skipped"]
 batch_by = "frontier"
 ```
 
-A `constant` processor assigns its single output status to every record in the batch. It preserves each existing report unless the output is `pending`, which withdraws the result and report. For an independent debugging run, use a fresh cache directory with `--cache-dir DIRECTORY`. See `depmesh -p llm skill usage` for a bounded run.
+A `constant` processor assigns its single output status to every task in the batch. It preserves each existing report unless the output is `pending`, which withdraws the result and report. For an independent debugging run, use a fresh cache directory with `--cache-dir DIRECTORY`. See `depmesh -p llm skill usage` for a bounded run.
 
 To automate assessment and review, replace only `incremental_consistency.processors.assess` above with the two tables below. Keep `resolve` for the caller's decision. In this example the project supplies two executables. The first assesses up to five files against the same specification. The second reviews each suspected contradiction separately.
 
 ```toml
-[checks.incremental_consistency.processors.validate]
+[policies.incremental_consistency.processors.validate]
 kind = "command"
 command = ["./bin/check-changes"]
 timeout = "5m"
@@ -361,69 +361,69 @@ output = ["consistent", "suspected"]
 batch_by = "source"
 max_batch_size = 5
 
-[checks.incremental_consistency.processors.review]
+[policies.incremental_consistency.processors.review]
 kind = "command"
 command = ["./bin/review-changes"]
 input = ["suspected"]
 output = ["consistent", "inconsistent", "needs_decision"]
 ```
 
-Choose names within each check. Use only the settings for the selected kind.
+Choose names within each policy. Use only the settings for the selected kind.
 
 For `command` and `codex_cli`, `timeout` limits each batch separately. Set it to a positive duration such as `"5m"`, up to and including `"24d"`. Omit `timeout` for unlimited time. On timeout, Depmesh stops the process it started. If the executable launches child processes, they may continue running.
 
 Each `input` and `output` list needs at least one declared status, with no repeats. The example assigns `pending` to `validate` and `suspected` to `review`. Each input has at most one processor. Both processors can produce `consistent`. A result of `inconsistent` or `needs_decision` pauses for `resolve`.
 
-Every input can lead to any output of its processor, including a return to the same status. Cycles are allowed. Use `--max-dispatches` or `--launch-window` if an automatic cycle could keep running. Manual `checks mark` updates can assign any status declared by the check.
+Every input can lead to any output of its processor, including a return to the same status. Cycles are allowed. Use `--max-dispatches` or `--launch-window` if an automatic cycle could keep running. Manual `tasks mark` updates can assign any status declared by the policy.
 
-Batch settings apply only to automatic processors. By default, `batch_by = "pair"` means one record. Within a check and processor on one frontier, `source` or `target` groups records by that canonical endpoint. Use `frontier` to group without a shared endpoint. An optional positive integer `max_batch_size` caps each batch. Each record keeps its own result.
+Batch settings apply only to automatic processors. By default, `batch_by = "pair"` means one task. Within the same policy and processor on one frontier, `source` or `target` groups tasks by that canonical endpoint. Use `frontier` to group without a shared endpoint. An optional positive integer `max_batch_size` caps each batch. Each task keeps its own result.
 
-By default, Depmesh runs one batch at a time. To allow four concurrent batches, set `jobs = 4` next to `version`, before the first TOML table. Use a positive integer. For a single run, `checks process --jobs 2` overrides that setting and allows up to two concurrent batches.
+By default, Depmesh runs one batch at a time. To allow four concurrent batches, set `jobs = 4` next to `version`, before the first TOML table. Use a positive integer. For a single run, `tasks process --jobs 2` overrides that setting and allows up to two concurrent batches.
 
 ### Write a Python Processor
 
 Make the module importable in the Python environment that runs Depmesh. For example, if the module is `my_project/processors/review.py`, install the package in that environment or include the directory containing `my_project` on `PYTHONPATH` for each invocation. Depmesh does not add the project directory. Set `kind = "my_project.processors.review"`. The short name `review` searches only the built-ins.
 
-Export a `Config` model with your settings and a synchronous `run` function. For a debugging example, replace the `kind` of `bootstrap.processors.finish` above with the dotted name and add `note = "Bootstrap run"` to that processor table. The following module assigns the first output status and saves that note on each record.
+Export a `Config` model with your settings and a synchronous `run` function. For a debugging example, replace the `kind` of `bootstrap.processors.finish` above with the dotted name and add `note = "Bootstrap run"` to that processor table. The following module assigns the first output status and saves that note on each task.
 
 ```python
 from llm_tool_cli.core.result import Ok
 
-from depmesh.checks.entities import CheckReport, ProcessorConfig
+from depmesh.policies.entities import ProcessorConfig, TaskReport
 from depmesh.processing.entities import ProcessorDecision
 
 class Config(ProcessorConfig):
-    note: CheckReport
+    note: TaskReport
 
 def run(name, processor: Config, batch):
     return Ok([
-        ProcessorDecision(record_id=record.record_id, status=processor.output[0], report=processor.note)
-        for record in batch
+        ProcessorDecision(task_id=task.task_id, status=processor.output[0], report=processor.note)
+        for task in batch
     ])
 ```
 
-`name` is local to the check. The batch contains `RecordDetails` from `depmesh.checks.entities` in dispatch order. Keep imports and validation free of side effects. Batches can run concurrently. Leave project files, the record database and CLI streams untouched.
+`name` is local to the policy. The batch contains `TaskDetails` from `depmesh.policies.entities` in dispatch order. Keep imports and validation free of side effects. Batches can run concurrently. Leave project files, the task database and CLI streams untouched.
 
-Python processors receive integer record IDs. Return one decision per ID with an allowed output status. Use `report=None` to keep a report, or to clear it when returning to `pending`. For an expected failure, return `Err` from `llm_tool_cli.core.result` with a nonempty list of `depmesh.processing.errors.ProcessorError` instances for the check, processor and first record ID. Depmesh validates the whole response and checks current file versions before saving results.
+Python processors receive integer task IDs. Return one decision per ID with an allowed output status. Use `report=None` to keep a report, or to clear it when returning to `pending`. For an expected failure, return `Err` from `llm_tool_cli.core.result` with a nonempty list of `depmesh.processing.errors.ProcessorError` instances for the policy, processor and first task ID. Depmesh validates the whole response and checks current file versions before saving results.
 
 ### Write a Command Processor
 
 Put the executable name or path first in `command` and supply each argument as a separate string. Depmesh starts the program once per batch in the configuration root without a shell.
 
-Depmesh holds the cache lock while the command runs. Use the records from standard input. Nested record commands using the same cache can time out waiting for the lock.
+Depmesh holds the cache lock while the command runs. Use the tasks from standard input. Nested task commands using the same cache can time out waiting for the lock.
 
-Read UTF-8 JSON Lines from standard input until end of file. Each object describes one record. The relation ID and paths follow the canonical direction. Remove the `@/` prefix to open a path from the configuration root. File states reflect the scan. A missing report arrives as `null`.
+Read UTF-8 JSON Lines from standard input until end of file. Each object describes one task. The relation ID and paths follow the canonical direction. Remove the `@/` prefix to open a path from the configuration root. File states reflect the scan. A missing report arrives as `null`.
 
 ```jsonl
-{"record_id":"CR-17-r","check":"incremental_consistency","relation":"governs","source":"@/specs/python.md","source_state":"present","target":"@/src/app.py","target_state":"present","status":"pending","report":null}
-{"record_id":"CR-18-s","check":"incremental_consistency","relation":"governs","source":"@/specs/python.md","source_state":"present","target":"@/src/lib.py","target_state":"present","status":"pending","report":null}
+{"task_id": "T-17-r", "policy": "incremental_consistency", "source": "@/specs/python.md", "source_state": "present", "target": "@/src/app.py", "target_state": "present", "status": "pending", "report": null, "relation": "governs"}
+{"task_id": "T-18-s", "policy": "incremental_consistency", "source": "@/specs/python.md", "source_state": "present", "target": "@/src/lib.py", "target_state": "present", "status": "pending", "report": null, "relation": "governs"}
 ```
 
-Write one UTF-8 JSON object per line to standard output in any order. Send diagnostics to standard error. Return one decision per record. Copy its `record_id` string exactly and choose a `status` from `output`. The only optional field is `report`. Supply a string to replace the report or omit it to keep the current text. For `pending`, omit `report` and Depmesh clears it.
+Write one UTF-8 JSON object per line to standard output in any order. Send diagnostics to standard error. Return one decision per task. Copy its `task_id` string exactly and choose a `status` from `output`. The only optional field is `report`. Supply a string to replace the report or omit it to keep the current text. For `pending`, omit `report` and Depmesh clears it.
 
 ```jsonl
-{"record_id":"CR-18-s","status":"suspected","report":"Missing input validation."}
-{"record_id":"CR-17-r","status":"consistent"}
+{"task_id":"T-18-s","status":"suspected","report":"Missing input validation."}
+{"task_id":"T-17-r","status":"consistent"}
 ```
 
 Exit with code zero to submit the batch. Depmesh checks both files against the stored versions after receiving a valid response. Keep files stable during assessment. A change reverted before this check goes undetected.
@@ -433,7 +433,7 @@ Exit with code zero to submit the batch. Depmesh checks both files against the s
 To use Codex for both stages, replace the `validate` and `review` command processor tables with these. Keep `resolve` to present confirmed findings. This example assumes a Git project with `main` as the comparison branch.
 
 ```toml
-[checks.incremental_consistency.processors.validate]
+[policies.incremental_consistency.processors.validate]
 kind = "codex_cli"
 input = ["pending"]
 output = ["consistent", "suspected"]
@@ -446,7 +446,7 @@ directly with the local main branch, including staged and unstaged edits.
 Report each suspected new contradiction with the requirement and the changed lines.
 """
 
-[checks.incremental_consistency.processors.review]
+[policies.incremental_consistency.processors.review]
 kind = "codex_cli"
 input = ["suspected"]
 output = ["consistent", "inconsistent", "needs_decision"]
@@ -461,19 +461,19 @@ branch introduced the contradiction. Explain the evidence or identify the decisi
 
 Make sure an authenticated `codex` is on `PATH` where Depmesh runs. Each batch starts a fresh ephemeral `codex exec` session in the configuration root. Depmesh asks Codex to leave files unchanged. Codex controls the session's permissions. Set `model` and `reasoning_effort` to values supported by your Codex CLI, or omit either to use its default.
 
-Give each processor a nonempty `prompt`. Depmesh passes it literally and adds the check and canonical relation descriptions, record IDs, paths, file states, current statuses, prior reports and descriptions of current and allowed output statuses. Use this information directly. Nested record commands can time out on the parent's cache lock.
+Give each processor a nonempty `prompt`. Depmesh passes it literally and adds the policy and canonical relation descriptions, task IDs, paths, file states, current statuses, prior reports and descriptions of current and allowed output statuses. Use this information directly. Nested task commands can time out on the parent's cache lock.
 
-Depmesh supplies a JSON Schema for each batch. Each Codex decision must use the exact `record_id` string from the prompt and an allowed status. Depmesh checks both against the batch. For large groups, use `max_batch_size` to keep the total number of IDs and output statuses within the [Structured Outputs enum limit](https://developers.openai.com/api/docs/guides/structured-outputs/#limitations-on-enum-size).
+Depmesh supplies a JSON Schema for each batch. Each Codex decision must use the exact `task_id` string from the prompt and an allowed status. Depmesh checks both against the batch. For large groups, use `max_batch_size` to keep the total number of IDs and output statuses within the [Structured Outputs enum limit](https://developers.openai.com/api/docs/guides/structured-outputs/#limitations-on-enum-size).
 
-Each decision includes a report string to replace the saved text or `null` to preserve it. Returning to `pending` requires `null` and clears the report. An inability to assess even one pair leaves the whole batch unchanged.
+Each decision includes a report string to replace the saved text or `null` to preserve it. Returning to `pending` requires `null` and clears the report. If Codex cannot assess one task, the whole batch stays unchanged.
 
 The reviewer receives the saved report in its own session. For the processing and completion commands, see `depmesh -p llm skill usage`. Changing the comparison base or prompt alone preserves stored results. To keep those results and reassess the same files, use a separate cache directory.
 
-### Keep Pending Records for Late Results
+### Keep Pending Tasks for Late Results
 
-When a scan makes a pending record obsolete, the record leaves the queue. Until deletion, a checker that assessed those versions can record its result with `checks mark` and the original `--record` ID.
+When a scan makes a pending task obsolete, the task leaves the queue. Until deletion, you can submit a result for those versions with `tasks mark` and the original `--task` ID.
 
-By default, scans delete obsolete pending records last updated more than one day (`"1d"`) ago. To change the age threshold for all checks, set `obsolete_pending_retention` next to `version`, before the first TOML table.
+By default, scans delete obsolete pending tasks last updated more than one day (`"1d"`) ago. To change the age threshold for all policies, set `obsolete_pending_retention` next to `version`, before the first TOML table.
 
 ```toml
 version = 3
@@ -482,86 +482,86 @@ obsolete_pending_retention = "1d12h"
 
 Use a positive duration such as `30m`, `1.5h` or `2w`. A day is 24 hours and a week is 7 days. Use `m` for minutes, `mm` for 30-day months and `y` for 365-day years.
 
-Age starts at creation or when you reset a result to `pending`. Leaving or reentering the queue during a scan preserves that age. With the example setting, a record pending for more than 36 hours is deleted in the scan that makes it obsolete.
+Age starts at creation or when you reset a result to `pending`. Leaving or reentering the queue during a scan preserves that age. With the example setting, a task pending for more than 36 hours is deleted in the scan that makes it obsolete.
 
-Scans reuse matching records before cleanup. They keep current records and all results regardless of age.
+Scans reuse matching tasks before cleanup. They keep current tasks and all results regardless of age.
 
 ### Declare Prerequisites
 
-Use `prerequisites` to declare which checks should come first when two assessments share a file. This example uses the `tested_by` relation and the `strict_consistency` check defined above.
+Use `prerequisites` to declare which policies take precedence when two tasks share a file. This example uses the `tested_by` relation and the `strict_consistency` policy defined above.
 
 ```toml
-[checks.test_coverage]
+[policies.test_coverage]
 relation = "tested_by"
 prerequisites = ["strict_consistency"]
 
-[checks.test_coverage.statuses]
+[policies.test_coverage.statuses]
 passed = "The tests cover the module's required behavior."
 failed = "The tests omit required behavior."
-pending = "The pair has no result yet."
+pending = "The task has no result yet."
 
-[checks.test_coverage.processors.assess]
+[policies.test_coverage.processors.assess]
 kind = "action_request"
 input = ["pending"]
 output = ["passed", "failed"]
 text = "Check whether {target} covers the required behavior of {source}."
 ```
 
-For `@/src/app.py`, checking the module against `@/specs/python.md` takes precedence over checking its coverage in `@/src/tests/test_app.py`. A consistency check for `@/src/worker.py` shares no file with that coverage check.
+For `@/src/app.py`, checking the module against `@/specs/python.md` takes precedence over checking its coverage in `@/src/tests/test_app.py`. The consistency task for `@/src/worker.py` shares no file with that coverage task.
 
-List each prerequisite once by its case-sensitive check name. Omitting `prerequisites` means the check has none. You can refer to checks declared later. Neither declaration order nor array order sets priority. Distinct checks can name each other, but a check cannot name itself.
+List each prerequisite once by its case-sensitive policy name. Omitting `prerequisites` means the policy has none. You can refer to policies declared later. Neither declaration order nor array order sets priority. Distinct policies can name each other, but a policy cannot name itself.
 
-### Filter Checks by Name and Relation
+### Filter Policies by Name and Relation
 
-Use `depmesh -p llm checks scan --relation governs` to scan both consistency checks in the example above. Filtering checks by `governed_by` selects the same checks. For `dependencies`, each ID selects a single query direction.
+Use `depmesh -p llm tasks scan --relation governs` to scan both consistency policies in the example above. Filtering policies by `governed_by` selects the same policies. For `dependencies`, each ID selects a single query direction.
 
-Omit `--check` or `--relation` to leave that filter unrestricted. With neither filter, the scan includes every configured check.
+Omit `--policy` or `--relation` to leave that filter unrestricted. With neither filter, the scan includes every configured policy.
 
-Values within one filter are alternatives. When you supply both check names and relation IDs, each check must match both filters. For example, requesting `strict_consistency` and `test_coverage` with `governed_by` selects only `strict_consistency`.
+Values within one filter are alternatives. When you supply both policy names and relation IDs, each policy must match both filters. For example, requesting `strict_consistency` and `test_coverage` with `governed_by` selects only `strict_consistency`.
 
-Requesting only `test_coverage` with `governed_by` selects no checks because `test_coverage` assesses `tested_by`. An unknown check name or relation ID fails the whole request.
+Requesting only `test_coverage` with `governed_by` selects no policies because `test_coverage` assesses `tested_by`. An unknown policy name or relation ID fails the whole request.
 
 ### Select Files for Processing
 
-To process only changed targets by default, add these settings to the `[checks.incremental_consistency]` table above. This example uses the [`branch_changes` fileset](#select-files-with-git).
+To process only changed targets by default, add these settings to the `[policies.incremental_consistency]` table above. This example uses the [`branch_changes` fileset](#select-files-with-git).
 
 ```toml
 files = "branch_changes"
-policy = "target"
+match = "target"
 ```
 
-Set `files` to a declared fileset name. Omit it to process records without a file restriction by default. An empty fileset selects no records for processing.
+Set `files` to a declared fileset name. Omit it to process tasks without a file restriction by default. An empty fileset selects no tasks for processing.
 
-Set `policy` independently to choose which endpoints must belong to the file selection.
+Set `match` independently to choose which endpoints must belong to the file selection.
 
 - `either` (default) requires at least one endpoint.
 - `source` requires the source.
 - `target` requires the target.
 - `both` requires both endpoints.
 
-The rule `python_spec => production` makes the specification the source and the Python module the target, even though `incremental_consistency` uses `governed_by`. A change to the specification alone matches the source of each pair.
+The rule `python_spec => production` makes the specification the source and the Python module the target, even though `incremental_consistency` uses `governed_by`. A change to the specification alone matches the source of each link.
 
-A scan refreshes **all pairs** for the selected checks. It follows the relation's rules, rechecks stored pairs and uses paths from the check's fileset for additional discovery. For example, a Git diff can supply the path of a deleted module that a glob alone would miss. The scan refreshes unchanged modules too, even when the diff is empty.
+A scan refreshes tasks for **all links** of the selected policies. It follows the relation's rules, rechecks stored pairs and uses paths from each policy's fileset for additional discovery. For example, a Git diff can supply the path of a deleted module that a glob alone would miss. The scan refreshes unchanged modules too, even when the diff is empty.
 
-To compare the full scan with the selection for processing without running processors, use the same fileset with `checks summary`.
+To compare the full scan with the selection for processing without running processors, use the same fileset with `tasks summary`.
 
 ```bash
-depmesh -p llm checks scan --check incremental_consistency
-depmesh -p llm checks summary --check incremental_consistency --fileset branch_changes
-depmesh -p llm checks summary --check incremental_consistency --fileset branch_changes --match either
+depmesh -p llm tasks scan --policy incremental_consistency
+depmesh -p llm tasks summary --policy incremental_consistency --fileset branch_changes
+depmesh -p llm tasks summary --policy incremental_consistency --fileset branch_changes --match either
 ```
 
-Suppose one specification governs ten modules and only the specification changed. The scan reports ten pairs. The first summary uses the check's `target` policy and counts zero. The second overrides the policy and counts ten.
+Suppose one specification governs ten modules and only the specification changed. The scan reports ten tasks. The first summary uses the policy's `match = "target"` and counts zero. The second overrides that setting and counts ten.
 
-Processing uses the configured fileset to restrict records by default. A direct file selection replaces it. With `--scan`, the same selection supplies any additional discovery paths before processing. Use `--match` to override the policy with or without changing the files. See `depmesh -p llm skill usage` for processing examples.
+Processing uses the configured fileset to restrict tasks by default. A direct file selection replaces it. With `--scan`, the same selection supplies any additional discovery paths before processing. Use `--match` to override the endpoint selection with or without changing the files. See `depmesh -p llm skill usage` for processing examples.
 
-For `checks summary`, `query`, `mark` and `delete`, a file restriction applies only when you supply one. Checks that share a fileset keep their own policies unless you pass `--match`.
+For `tasks summary`, `query`, `mark` and `delete`, a file restriction applies only when you supply one. Policies that share a fileset keep their own `match` settings unless you pass `--match`.
 
-Depmesh validates check definitions when it loads the configuration. Loading does not run fileset commands or checks. Dependency queries return the same results with or without check definitions.
+Depmesh validates policy definitions when it loads the configuration. Loading does not run fileset commands or processors. Dependency queries return the same results with or without policy definitions.
 
 ## Check the Configuration
 
-Run `relations` to validate the configuration, including filesets and checks. On success it lists the relation IDs. If you have declared no relations, the command exits with status `0` and prints nothing.
+Run `relations` to validate the configuration, including filesets and policies. On success it lists the relation IDs. If you have declared no relations, the command exits with status `0` and prints nothing.
 
 Use `filesets members` to enumerate one fileset. Use `filesets inspect` to see which filesets match each path and how their properties resolve.
 

@@ -30,20 +30,21 @@ The following topics are out of scope:
 - `relation` — a configured dependency category that connects artifacts and supports queries in two directions.
 - `relation id` — the identifier used to query one direction of a configured relation.
 - `relation description` — optional text that describes the results of one query direction.
-- `check definition` — a named assessment of one relation, declared as a `check` in configuration.
-- `check record` — one named check applied to a canonical source and target with their observed file digests.
-- `record identity` — the combination of check name, ordered paths, and file digests used to match a check record.
-- `record ID` — the integer a database assigns to a stored check record.
-- `check result` — a status other than `pending` and an optional report for a check record.
-- `processor` — a named part of a check definition that accepts specified input statuses and declares the possible output statuses for each record.
-- `action request` — a processor's instructions for the caller to choose an allowed output status for one record.
+- `link` — a canonical source and target pair connected by a relation.
+- `policy` — a named definition of how to process the links of one relation.
+- `task` — one policy applied to specific versions of a link's source and target.
+- `task identity` — the combination of policy name, ordered paths, and file digests used to match a task.
+- `task ID` — the integer a database assigns to a stored task.
+- `task result` — a status other than `pending` and an optional report for a task.
+- `processor` — a named part of a policy definition that accepts specified input statuses and declares the possible output statuses for each task.
+- `action request` — a processor's instructions for the caller to choose an allowed output status for one task.
 - `automatic transition` — a change of status made by a processor without a caller decision.
-- `batch` — the check records supplied together to one processor in a single invocation.
-- `dispatch` — one record supplied to a processor as part of a batch.
-- `current record` — a record matched by a scan and still valid according to the observations made so far.
-- `obsolete record` — a record retained after invalidation, with or without a result.
-- `queue` — the current pending records of configured checks in the selected project's cache, in processing order.
-- `frontier` — the matching current records that can be processed first under the precedence rules for checks.
+- `batch` — the tasks supplied together to one processor in a single invocation.
+- `dispatch` — one task supplied to a processor as part of a batch.
+- `current task` — a task matched by a scan and still valid according to the observations made so far.
+- `obsolete task` — a task retained after invalidation, with or without a result.
+- `queue` — the current pending tasks of configured policies in the selected project's cache, in processing order.
+- `frontier` — the matching current tasks that can be processed first under the precedence rules for policies.
 - `rule` — a declaration that establishes a relation between artifacts selected by its source and target expressions.
 - `protocol` — a CLI output contract selected by `--protocol`.
 - `human protocol` — output protocol optimized for terminal users.

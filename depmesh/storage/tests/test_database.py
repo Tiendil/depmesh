@@ -11,7 +11,7 @@ from pytest_mock import MockerFixture
 from sqlite_utils import Database, Migrations
 
 from depmesh.storage.database import Storage, _acquire, connect, get_database, selected_cache, storage
-from depmesh.storage.errors import CheckDatabaseError
+from depmesh.storage.errors import TaskDatabaseError
 from depmesh.storage.migrations import migrations
 
 __all__ = ["runtime_settings"]
@@ -81,7 +81,7 @@ class TestConnect:
     def test_reports_database_open_failure(self, tmp_path: Path) -> None:
         (error,) = connect(tmp_path, migrations).unwrap_err()
 
-        assert isinstance(error, CheckDatabaseError)
+        assert isinstance(error, TaskDatabaseError)
         assert error.path == tmp_path
         assert error.reason
         assert isinstance(error.cause, sqlite3.DatabaseError)
@@ -103,7 +103,7 @@ class TestConnect:
 
         (error,) = connect(path, steps).unwrap_err()
 
-        assert isinstance(error, CheckDatabaseError)
+        assert isinstance(error, TaskDatabaseError)
         assert error.reason == "migration failed"
         assert error.path == path
         with pytest.raises(sqlite3.ProgrammingError):

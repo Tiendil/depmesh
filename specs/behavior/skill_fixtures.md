@@ -37,36 +37,36 @@ Usage MUST describe:
 - command invocation/output and protocols.
 - canonical and reverse relation queries.
 - listing filesets, enumerating members and inspecting artifact memberships, including which commands can run external sources.
-- how to [scan all pairs of participating checks](./cli.md#scan-check-pairs), filter checks by name and relation and interpret the per-check counts and totals.
-- when a scan evaluates filesets, queues work and reuses results without running checkers.
-- how to [process current records](./cli.md#process-check-records) from earlier scans or refresh all pairs first with `--scan`.
-- how to override the files and policy for processing independently.
+- how to [scan all pairs of participating policies](./cli.md#scan-tasks), filter policies by name and relation and interpret the per-policy counts and totals.
+- when a scan evaluates filesets, queues work and reuses results without running processors.
+- how to [process current tasks](./cli.md#process-tasks) from earlier scans or refresh all pairs first with `--scan`.
+- how to override the files and matching mode for processing independently.
 - when processing stops by default, how to combine [work bounds](./processing.md#work-bounds) and how to resume automatic cycles safely.
-- how `--jobs` overrides the project's limit on concurrent batches, when newly eligible records can start and how work bounds apply to active batches.
+- how `--jobs` overrides the project's limit on concurrent batches, when newly eligible tasks can start and how work bounds apply to active batches.
 - how `--launch-window` limits new batches, when it starts and how to resume work after it expires.
 - how completion order can affect work before a stop, which results are saved and how concurrent failures are reported.
-- how to interpret work counts and frontier size alongside the [record summary](./check_records.md#record-summaries) and resume from committed batches.
+- how to interpret work counts and frontier size alongside the [task summary](./tasks.md#task-summaries) and resume from committed batches.
 - when processing pauses for an action request and how to complete it with an allowed status and optional report.
 - when a request ID is reused or replaced, how completion continues processing, when to use `--no-continue` and how to retry a failed continuation.
 - how to resume independent Codex review with the stored report.
-- how to distinguish a rejected batch, including a Codex assessment failure, from skipped decisions for stale records and when to scan again.
-- how to distinguish scan scope from invalidation across configured checks.
-- how scans retain, reactivate and clean up obsolete pending records, including how to interpret the removal count.
-- how to summarize current records across scans, narrow the counts with record filters and interpret zero counts.
-- how to query current records across scans and request a limited batch in queue order.
+- how to distinguish a rejected batch, including a Codex assessment failure, from skipped decisions for stale tasks and when to scan again.
+- how to distinguish scan scope from invalidation across configured policies.
+- how scans retain, reactivate and clean up obsolete pending tasks, including how to interpret the removal count.
+- how to summarize current tasks across scans, narrow the counts with task filters and interpret zero counts.
+- how to query current tasks across scans and request a limited batch in queue order.
 - how to [select and order query fields](./cli.md#query-fields), including how to order by an omitted field and interpret a limited result in each protocol.
-- how to [select stored records directly](./cli.md#direct-file-selection) by paths, directory, named fileset or standard input and override each check's policy for matching canonical endpoints.
+- how to [select stored tasks directly](./cli.md#direct-file-selection) by paths, directory, named fileset or standard input and override each policy's endpoint matching mode.
 - which base directory applies to each input, how missing paths and empty file lists affect matches, and when standard input can supply a report.
-- how to request the [frontier](./check_records.md#frontier), choose which records count as unresolved and interpret dependencies through nonmatching records.
-- how a caller can record a configured result for a pair with a missing file and how the status filter affects the next frontier.
-- how to interpret canonical endpoints, stored file states and record IDs in query results.
-- how to specify a duration for [result age](./check_records.md#result-age) and preview and delete obsolete results older than that duration.
-- how to preview a selection, mark results with optional reports, interpret the changed count and return records to the queue.
-- how to record a late result by ID and inspect it separately from the current record.
+- how to request the [frontier](./tasks.md#frontier), choose which tasks count as unresolved and interpret dependencies through nonmatching tasks.
+- how a caller can save a configured result for a pair with a missing file and how the status filter affects the next frontier.
+- how to interpret canonical endpoints, stored file states and task IDs in query results.
+- how to specify a duration for [result age](./tasks.md#result-age) and preview and delete obsolete results older than that duration.
+- how to preview a selection, mark results with optional reports, interpret the changed count and return tasks to the queue.
+- how to submit a late result by ID and inspect it separately from the current task.
 - how to use `--if-current` after a scan, combine it with a status filter and interpret skipped IDs in a batch.
-- how to preview and delete current or obsolete records, interpret the removal count and prevent reuse of a deleted result.
-- which records `checks delete --unconfigured` removes, including when a check is temporarily absent.
-- how the project root and `--cache-dir` select the shared check database and queue.
+- how to preview and delete current or obsolete tasks, interpret the removal count and prevent reuse of a deleted result.
+- which tasks `tasks delete --unconfigured` removes, including when a policy is temporarily absent.
+- how the project root and `--cache-dir` select the shared task database and queue.
 - what `cache clean` removes by default, with `--global` and with `--all`.
 - missing dependency markers in text output and file state in automation records.
 - root discovery and `--config`.
@@ -74,7 +74,7 @@ Usage MUST describe:
 - root-anchored project artifact ids.
 - access to other skills.
 
-Usage MUST recommend repeating `--record` in one `checks mark` command to avoid repeated startup costs when reviewed records share a new status.
+Usage MUST recommend repeating `--task` in one `tasks mark` command to avoid repeated startup costs when reviewed tasks share a new status.
 It MUST explain that a supplied report applies to every match and that a failed manual update leaves the entire batch unchanged.
 
 ## Configuration fixture
@@ -84,21 +84,21 @@ It MUST explain the following.
 
 - Paired relation IDs and rules with shared variables.
 - How to declare and compose [command and Git filesets](./config.md#fileset-sources), which paths they supply and when Depmesh runs them.
-- Named check definitions and their choice of relation direction.
+- Named policy definitions and their choice of relation direction.
 - How to set the default number of concurrent batches with the [top-level `jobs` setting](./config.md#toml-structure).
 - The project-wide [retention period](./config.md#obsolete-pending-retention), its default, duration syntax and effect on late results.
-- How to describe statuses in declaration order, identify statuses with no accepting processor and distinguish `pending` from results that need further assessment.
+- How to describe statuses in declaration order, identify statuses with no accepting processor and distinguish `pending` from results that need further processing.
 - How to declare [processors](./config.md#processor-definitions) of each built-in kind, specify batching for automatic processors and configure action request templates and allowed transitions.
 - How to select a [Python processor module](./processing.md#python-processor-modules) by name, make it importable and supply its settings and batch operation.
   Explain when Python initialization runs and why the module must be trusted.
 - How a `constant` processor changes stored results and reports without assessing files.
 - How to set a timeout per batch for either external processor and exchange [command processor](./processing.md#command-processors) input and decisions, including report handling.
 - How to configure [`codex_cli` processors](./processing.md#codex-processors) for assessment and independent review, including execution requirements, prompt context, model and reasoning settings, schema enforcement and report handling.
-- How to name prerequisite checks and when a prerequisite declares precedence between assessments.
-- How to set a check's [default fileset and pair selection policy](./config.md#check-file-selection) and what happens when either setting is omitted.
-- How the policy refers to the canonical rule endpoints in either relation direction.
-- How the fileset supplies [additional discovery paths](./check_records.md#scan-scope) while the scan covers all pairs.
-- How to compare the records selected for processing with the full scan using CLI commands.
+- How to name prerequisite policies and when a prerequisite declares precedence between tasks.
+- How to set a policy's [default fileset and endpoint matching mode](./config.md#policy-file-selection) and what happens when either setting is omitted.
+- How the matching mode refers to the canonical rule endpoints in either relation direction.
+- How the fileset supplies [additional discovery paths](./tasks.md#scan-scope) while the scan covers all pairs.
+- How to compare the tasks selected for processing with the full scan using CLI commands.
 - The case-sensitive [identifier syntax](./config.md#identifier-syntax) and the separate rules for [fileset names](./config.md#filesets).
 - The selection expression language, fileset composition, and the forms permitted in fileset definitions and rule endpoints.
 - Unambiguous matching for overlapping selections.
@@ -120,7 +120,7 @@ Initialization MUST explain:
 - choosing semantic filesets before writing relation rules.
 
 It SHOULD help agents identify project-specific relations beyond the starter's `governs` relation.
-It SHOULD show how to choose which files a rule connects and check a representative pair in both query directions.
+It SHOULD show how to choose which files a rule connects and verify a representative pair in both query directions.
 Guidance on relation descriptions SHOULD focus on the returned files and the queried artifact's role.
 `artifact` SHOULD be the default term for the queried file.
 Use a more specific role for that file when the description calls the returned files artifacts.
@@ -153,4 +153,4 @@ It MUST address asymmetric directions, overlapping predicates, missing dependenc
 
 The version 2 to 3 step MUST explain which identifiers need renaming and when changing only the version is sufficient.
 It MUST show how to update declarations and references while preserving both query directions and property selection.
-It MUST explain that version 2 had no checks and that adding checks in version 3 is optional.
+It MUST explain that version 2 had no policies and that adding policies in version 3 is optional.

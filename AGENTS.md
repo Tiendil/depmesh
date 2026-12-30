@@ -275,13 +275,13 @@ This index lists the available specifications and their goals.
 
 - `specs/architecture/errors.md` — the architecture of failure handling.
 - `specs/architecture/modules_and_roles.md` — Depmesh's package layout, roles, and dependency rules.
-- `specs/architecture/storage.md` — the storage architecture for persistent check records.
-- `specs/behavior/check_records.md` — how Depmesh maintains check records and their results across scans.
+- `specs/architecture/storage.md` — the storage architecture for persistent tasks.
 - `specs/behavior/cli.md` — Depmesh's command-line interface.
 - `specs/behavior/config.md` — Depmesh configuration and the rules that establish relations between members of named filesets.
 - `specs/behavior/expressions.md` — how Depmesh expressions select files, bind values, and define rule endpoints.
-- `specs/behavior/processing.md` — how Depmesh selects and advances check records through configured processors.
+- `specs/behavior/processing.md` — how Depmesh selects and advances tasks through configured processors.
 - `specs/behavior/skill_fixtures.md` — packaged Markdown documentation printed by `depmesh skill`.
+- `specs/behavior/tasks.md` — how Depmesh maintains tasks and their results across scans.
 - `specs/dictionary.md` — project-specific terminology shared by multiple specifications.
 - `specs/documentation/changelog.md` — requirements for changelog documentation.
 - `specs/documentation/readme.md` — the root README's content, structure, and tone.
@@ -445,11 +445,11 @@ mise run depmesh:cli -- -p llm skill usage
 
 #### Inconsistency checks
 
-When the developer requests an inconsistency check, use `depmesh checks process --check incremental_consistency --scan`.
+When the developer requests an inconsistency check, use `depmesh tasks process --policy incremental_consistency --scan`.
 Run it from the working tree with the agent protocol.
 
 ```bash
-mise run depmesh:cli -- -p llm checks process --check incremental_consistency --scan
+mise run depmesh:cli -- -p llm tasks process --policy incremental_consistency --scan
 ```
 
 This checks tracked changes against local `main`, including staged and unstaged edits.
@@ -459,7 +459,7 @@ Use `--jobs N` to override the project default of 20 concurrent Codex sessions.
 
 Follow each Depmesh action request. In completion commands, replace `depmesh` with `mise run depmesh:cli --`.
 After a fix, rerun the check with `--scan` without completing the request for the old files.
-If all errors are `stale_record`, rerun the same check with `--scan`.
+If all errors are `stale_task`, rerun the same check with `--scan`.
 
 ### `ast-grep`
 
@@ -594,20 +594,21 @@ The following topics are out of scope:
 - `relation` — a configured dependency category that connects artifacts and supports queries in two directions.
 - `relation id` — the identifier used to query one direction of a configured relation.
 - `relation description` — optional text that describes the results of one query direction.
-- `check definition` — a named assessment of one relation, declared as a `check` in configuration.
-- `check record` — one named check applied to a canonical source and target with their observed file digests.
-- `record identity` — the combination of check name, ordered paths, and file digests used to match a check record.
-- `record ID` — the integer a database assigns to a stored check record.
-- `check result` — a status other than `pending` and an optional report for a check record.
-- `processor` — a named part of a check definition that accepts specified input statuses and declares the possible output statuses for each record.
-- `action request` — a processor's instructions for the caller to choose an allowed output status for one record.
+- `link` — a canonical source and target pair connected by a relation.
+- `policy` — a named definition of how to process the links of one relation.
+- `task` — one policy applied to specific versions of a link's source and target.
+- `task identity` — the combination of policy name, ordered paths, and file digests used to match a task.
+- `task ID` — the integer a database assigns to a stored task.
+- `task result` — a status other than `pending` and an optional report for a task.
+- `processor` — a named part of a policy definition that accepts specified input statuses and declares the possible output statuses for each task.
+- `action request` — a processor's instructions for the caller to choose an allowed output status for one task.
 - `automatic transition` — a change of status made by a processor without a caller decision.
-- `batch` — the check records supplied together to one processor in a single invocation.
-- `dispatch` — one record supplied to a processor as part of a batch.
-- `current record` — a record matched by a scan and still valid according to the observations made so far.
-- `obsolete record` — a record retained after invalidation, with or without a result.
-- `queue` — the current pending records of configured checks in the selected project's cache, in processing order.
-- `frontier` — the matching current records that can be processed first under the precedence rules for checks.
+- `batch` — the tasks supplied together to one processor in a single invocation.
+- `dispatch` — one task supplied to a processor as part of a batch.
+- `current task` — a task matched by a scan and still valid according to the observations made so far.
+- `obsolete task` — a task retained after invalidation, with or without a result.
+- `queue` — the current pending tasks of configured policies in the selected project's cache, in processing order.
+- `frontier` — the matching current tasks that can be processed first under the precedence rules for policies.
 - `rule` — a declaration that establishes a relation between artifacts selected by its source and target expressions.
 - `protocol` — a CLI output contract selected by `--protocol`.
 - `human protocol` — output protocol optimized for terminal users.
@@ -948,122 +949,122 @@ The following modules are its direct children.
   It MUST remain independent of subsystem rules, configuration and workspace specifics, and CLI and rendering concerns.
 - `depmesh.discovery` owns relations, their rules, and dependency queries.
   For one relation, it enumerates paths from rule endpoints and separately discovers canonical source and target pairs from supplied paths.
-  It also checks whether two explicitly supplied endpoints still match a rule.
-  These operations MUST remain independent of checks and their pair selection policies.
+  It also verifies whether two explicitly supplied endpoints still match a rule.
+  These operations MUST remain independent of policies and their endpoint matching modes.
   These operations MUST share the invocation's fileset cache.
-- `depmesh.checks` owns check definitions, including the default fileset and pair selection policy.
-  Each check definition owns its [status definitions](../behavior/config.md#status-definitions) and named processors.
+- `depmesh.policies` owns policy definitions, including the default fileset and endpoint matching mode.
+  Each policy definition owns its [status definitions](../behavior/config.md#status-definitions) and named processors.
   It owns the shared processor configuration model and [processor kind resolution](../behavior/config.md#processor-definitions).
   It MUST resolve each configured module and use its model to validate the settings without invoking the processor.
   It MUST validate [processor transitions](../behavior/config.md#processor-transitions) and action request templates using only the definition.
   It owns the checked action request ID, the decision presented to the caller and the processing options shared by scheduling and storage.
   For a given status it MUST return the processor accepting it, or no processor.
-  It MUST represent the immutable record identity and the integer record ID as distinct types.
-  It owns the shared types for record query scope, stored record details, per-record updates and filters on stored values.
+  It MUST represent the immutable task identity and the integer task ID as distinct types.
+  It owns the shared types for task query scope, stored task details, per-task updates and filters on stored values.
   It defines the positive duration type that the configuration schema MUST use for [obsolete pending retention](../behavior/config.md#obsolete-pending-retention) and [processor timeouts](../behavior/config.md#processor-definitions).
-  The CLI MUST use the same type for [`--older-than`](../behavior/cli.md#check-record-filters) and [`--launch-window`](../behavior/cli.md#process-check-records).
+  The CLI MUST use the same type for [`--older-than`](../behavior/cli.md#task-filters) and [`--launch-window`](../behavior/cli.md#process-tasks).
   It defines the [query fields](../behavior/cli.md#query-fields) and their values for both ordering and projection.
-  It validates each check's references to relations, other checks, and filesets.
-  It applies the pair selection policy to the canonical source and target paths.
+  It validates each policy's references to relations, other policies, and filesets.
+  It applies the endpoint matching mode to the canonical source and target paths.
   Pair matching MUST depend only on the resolved file selection and the two supplied paths.
 - `depmesh.expressions` owns the syntax of selection and rule expressions and parses them into typed selections from `depmesh.filesets`.
   It MUST remain independent of rule declarations, workspace loading, and filesystem access.
 - `depmesh.filesets` owns named filesets, selection expressions, bindings, property definitions and resolution, membership, and member discovery.
   It owns [command and Git sources](../behavior/config.md#fileset-sources), their execution and the shared fileset cache.
   It parses lists of paths using `llm_tool_cli.paths` for normalization.
-  It computes file digests for supplied project paths using the same eligibility rules as file state checks.
-  It MUST check file state without reading file contents.
+  It computes file digests for supplied project paths using the same eligibility rules as file state queries.
+  It MUST inspect file state without reading file contents.
   It MUST remain independent of relation rules, workspace loading, and CLI and rendering concerns.
 - `depmesh.workspace` owns the configuration schema, workspace compilation, and the starter configuration under `depmesh/workspace/fixtures/`.
   The compiled workspace MUST supply the project's [default job count](../behavior/config.md#toml-structure) and [retention period](../behavior/config.md#obsolete-pending-retention).
-  It filters checks by name and relation using only the compiled workspace's relation and check definitions.
+  It filters policies by name and relation using only the compiled workspace's relation and policy definitions.
   The compiled workspace MUST resolve either configured ID to the canonical relation without exposing its lookup table.
-  It MUST supply each requested check's description and canonical relation direction for record queries.
+  It MUST supply each requested policy's description and canonical relation direction for task queries.
   It MUST expose both directions and their optional descriptions as a read-only mapping keyed by relation ID.
-- `depmesh.check_records` owns the check record lifecycle in the active workspace.
-  It combines check selection from `depmesh.workspace` with member discovery from `depmesh.filesets` independently of pair discovery.
-  It MUST share the immutable path set across checks using the same fileset.
+- `depmesh.tasks` owns the task lifecycle in the active workspace.
+  It combines policy selection from `depmesh.workspace` with member discovery from `depmesh.filesets` independently of pair discovery.
+  It MUST share the immutable path set across policies using the same fileset.
   Unrestricted selection MUST work without an active fileset cache.
-  For [direct file selection](../behavior/check_records.md#direct-file-selection), it validates requested fileset names and applies any file and policy overrides independently to each participating check.
-  It MUST resolve selections before requesting records from `depmesh.storage`.
-  Only the [incremental scan](../behavior/check_records.md) discovers pairs and reconciles stored file versions.
+  For [direct file selection](../behavior/tasks.md#direct-file-selection), it validates requested fileset names and applies any file and matching overrides independently to each participating policy.
+  It MUST resolve selections before requesting tasks from `depmesh.storage`.
+  Only the [incremental scan](../behavior/tasks.md) discovers pairs and reconciles stored file versions.
   The scan determines which stored pairs and additional paths to examine.
-  For each participating check, it uses `depmesh.discovery` to discover the entire relation and any pairs found from additional selected paths.
-  It MUST reuse the invocation's fileset cache across file selection and pair discovery for all participating checks.
-  It coordinates file digest reads across checks and constructs record identities from canonical pairs.
+  For each participating policy, it uses `depmesh.discovery` to discover the entire relation and any pairs found from additional selected paths.
+  It MUST reuse the invocation's fileset cache across file selection and pair discovery for all participating policies.
+  It coordinates file digest reads across policies and constructs task identities from canonical pairs.
   Pair discovery and file observation MUST remain independent of persistence.
-  The scan decides which records to invalidate or reuse and which new records to queue in which order.
-  It MUST supply the configured check names and the [retention](../behavior/check_records.md#retention-of-obsolete-pending-records) cutoff to storage with the scan changes.
-  It MUST submit all record changes together and return typed [scan statistics](../behavior/check_records.md#scan-statistics) only after success.
-  [Record summaries](../behavior/check_records.md#record-summaries) MUST share record selection with queries of current records.
-  The module MUST preserve the participating checks in declaration order, including those with no matching records.
-  [Record queries](../behavior/check_records.md#record-queries) select visible records, apply any resolved pair selection and determine default or explicit processing order before limiting the results.
-  Frontier queries and the [processing frontier](../behavior/processing.md#processing-frontier) MUST share current record selection, [precedence](../behavior/check_records.md#frontier) and default ordering.
-  The module MUST derive precedence from the active check definitions and the endpoints of all visible current records.
-  It MUST restrict the unresolved records to the frontier before determining processing order.
-  For processing, it MUST use each check's definition to select unresolved records and return each with its accepting processor.
-  It MUST load reports only for records with results on the processing frontier.
-  For record queries, the caller's filters alone determine which records are unresolved.
+  The scan decides which tasks to invalidate or reuse and which new tasks to queue in which order.
+  It MUST supply the configured policy names and the [retention](../behavior/tasks.md#retention-of-obsolete-pending-tasks) cutoff to storage with the scan changes.
+  It MUST submit all task changes together and return typed [scan statistics](../behavior/tasks.md#scan-statistics) only after success.
+  [Task summaries](../behavior/tasks.md#task-summaries) MUST share task selection with queries of current tasks.
+  The module MUST preserve the participating policies in declaration order, including those with no matching tasks.
+  [Task queries](../behavior/tasks.md#task-queries) select visible tasks, apply any resolved pair selection and determine default or explicit processing order before limiting the results.
+  Frontier queries and the [processing frontier](../behavior/processing.md#processing-frontier) MUST share current task selection, [precedence](../behavior/tasks.md#frontier) and default ordering.
+  The module MUST derive precedence from the active policy definitions and the endpoints of all visible current tasks.
+  It MUST restrict the unresolved tasks to the frontier before determining processing order.
+  For processing, it MUST use each policy's definition to select unresolved tasks and return each with its accepting processor.
+  It MUST load reports only for tasks with results on the processing frontier.
+  For task queries, the caller's filters alone determine which tasks are unresolved.
   If ordering uses `report`, the module MUST request reports for matches with results after any frontier restriction and before ordering, even when output omits `report`.
-  Otherwise, it MUST request reports only for records with results remaining after ordering and any limit, and only when output includes `report`.
+  Otherwise, it MUST request reports only for tasks with results remaining after ordering and any limit, and only when output includes `report`.
   It MUST request the needed reports in one batch and reuse them when ordering and output both need them.
-  Manual [result updates](../behavior/check_records.md#recording-results) MUST share record selection with queries.
-  By default, the module MUST validate explicit record IDs and restrict late results to explicitly identified obsolete pending records.
-  When the caller requires current records, the module MUST treat IDs as ordinary filters on current records.
-  For manual updates, the module MUST validate allowed statuses and return the changed record count only after success.
+  Manual [result updates](../behavior/tasks.md#recording-results) MUST share task selection with queries.
+  By default, the module MUST validate explicit task IDs and restrict late results to explicitly identified obsolete pending tasks.
+  When the caller requires current tasks, the module MUST treat IDs as ordinary filters on current tasks.
+  For manual updates, the module MUST validate allowed statuses and return the changed task count only after success.
   For automatic updates, it MUST accept validated decisions for the current batch under the invocation's exclusive cache lock.
   It MUST [verify processor decisions](../behavior/processing.md#verifying-processor-decisions) using file digests from `depmesh.filesets` and stored identities from `depmesh.storage`.
   It MUST issue the selected [action request](../behavior/processing.md#action-requests) with its processing options.
-  For completion, it MUST select the request's record, validate the current processor and transition, and return the committed count and inputs for continuation.
+  For completion, it MUST select the request's task, validate the current processor and transition, and return the committed count and inputs for continuation.
   All update paths MUST share report handling and submit only changed results together.
-  [Filtered deletion](../behavior/check_records.md#deleting-records) MUST share record selection with queries and request the same current or obsolete records.
-  For deletion limited to hidden records, the module MUST supply the complete set of configured check names to preserve.
+  [Filtered deletion](../behavior/tasks.md#deleting-tasks) MUST share task selection with queries and request the same current or obsolete tasks.
+  For deletion limited to hidden tasks, the module MUST supply the complete set of configured policy names to preserve.
   The module MUST remain independent of command invocation, output and database representation.
 - `depmesh.lib` owns built-in implementations of the [processor module interface](../behavior/processing.md#python-processor-modules) under `depmesh.lib.processors`.
   Each built-in processor MUST define its configuration model and batch operation in its own Python module.
   These modules own the [command exchange](../behavior/processing.md#command-processors) and the [Codex prompt, batch schema and final message](../behavior/processing.md#codex-processors).
   The external processors MUST share subprocess execution and timeout handling.
 - `depmesh.processing` owns [scheduling](../behavior/processing.md#scheduling), work bounds, batch selection, processor execution and selection of the first action request.
-  It MUST use the active check definitions from `depmesh.workspace` and the processor definitions from `depmesh.checks`.
+  It MUST use the active policy definitions from `depmesh.workspace` and the processor definitions from `depmesh.policies`.
   It MUST dispatch all automatic processors through a single entry point in `depmesh.processing.processors` using the same module resolution as configuration loading.
-  It owns the shared decision model and MUST validate each complete response against the dispatched records and allowed outputs.
+  It owns the shared decision model and MUST validate each complete response against the dispatched tasks and allowed outputs.
   It MUST remain independent of storage, CLI invocation and output projection.
-  A single coordinator MUST enforce the concurrency limit and work bounds across all selected checks.
-  It MUST obtain the processing frontier and commit each batch through `depmesh.check_records`.
-  Concurrent processor calls MUST return decisions or failures to the coordinator without accessing the record database.
-- `depmesh.storage` owns the [check record database](./storage.md), including cache access and transactions.
+  A single coordinator MUST enforce the concurrency limit and work bounds across all selected policies.
+  It MUST obtain the processing frontier and commit each batch through `depmesh.tasks`.
+  Concurrent processor calls MUST return decisions or failures to the coordinator without accessing the task database.
+- `depmesh.storage` owns the [task database](./storage.md), including cache access and transactions.
   It resolves outstanding requests by ID for completion.
-  It reads stored pairs and records and applies the record changes requested by its caller.
-  It MUST apply different statuses and reports by record ID in a single transaction.
-  It cleans up obsolete pending records after applying the scan changes in the same transaction and returns the removal count.
-  It supplies reports separately by record ID.
-  It deletes matching records or records outside a supplied set of checks and returns the committed removal count.
-  It counts matching current records by check and status.
-  It supplies current record IDs and canonical endpoints by check without storing or computing precedence.
-  It MUST remain independent of `depmesh.check_records`, the active workspace, CLI and output.
-- `depmesh.protocol` owns dependency, relation, fileset and check cells and their application-specific projections.
-  It MUST apply any [field selection](../behavior/check_records.md#record-contents) when projecting query results in each protocol.
+  It reads stored pairs and tasks and applies the task changes requested by its caller.
+  It MUST apply different statuses and reports by task ID in a single transaction.
+  It cleans up obsolete pending tasks after applying the scan changes in the same transaction and returns the removal count.
+  It supplies reports separately by task ID.
+  It deletes matching tasks or tasks outside a supplied set of policies and returns the committed removal count.
+  It counts matching current tasks by policy and status.
+  It supplies current task IDs and canonical endpoints by policy without storing or computing precedence.
+  It MUST remain independent of `depmesh.tasks`, the active workspace, CLI and output.
+- `depmesh.protocol` owns dependency, relation, fileset and task cells and their application-specific projections.
+  It MUST apply any [field selection](../behavior/tasks.md#task-contents) when projecting query results in each protocol.
 - `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.
   It coordinates fileset listing, member discovery and inspection.
-  It invokes `depmesh.check_records` and orders statuses for both scan statistics and record summaries.
-  It MUST reuse one resolved selection for the optional scan, processing and the resulting record summary.
+  It invokes `depmesh.tasks` and orders statuses for both scan statistics and task summaries.
+  It MUST reuse one resolved selection for the optional scan, processing and the resulting task summary.
   It invokes `depmesh.processing` and supplies the processing result, summary and any action request to `depmesh.protocol`.
   It MUST use the same processing operation for initial calls and automatic continuation after a committed action request.
-  For record queries it passes the requested ordering and field selection to `depmesh.check_records`.
-  It supplies the returned records, their active check and canonical relation descriptions and any field selection to `depmesh.protocol`.
-  It normalizes the shared record filters, including explicit artifact and directory arguments, and submits acknowledgements for result updates and deletions.
+  For task queries it passes the requested ordering and field selection to `depmesh.tasks`.
+  It supplies the returned tasks, their active policy and canonical relation descriptions and any field selection to `depmesh.protocol`.
+  It normalizes the shared task filters, including explicit artifact and directory arguments, and submits acknowledgements for result updates and deletions.
   It MUST NOT access storage directly.
   It MUST NOT parse CLI arguments, select the output protocol, or write output.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.
 - `depmesh.cli` owns argument parsing, reading reports or file lists from standard input, runtime invocation, and integration with shared output and error handling.
   It MUST validate field lists for ordering and projection before consuming selection input.
-  It MUST validate [processing bounds and the job count](../behavior/cli.md#process-check-records) before consuming selection input.
+  It MUST validate [processing bounds and the job count](../behavior/cli.md#process-tasks) before consuming selection input.
   It MUST validate the choice of input before reading standard input and use the path list parser from `depmesh.filesets`.
 
 The `depmesh.filesets.selections` package is an internal component family owned directly by `depmesh.filesets`, not a separate architectural module.
 
 The `depmesh.processing.processors` and `depmesh.lib.processors` packages belong to their respective parent modules.
-Configured processor modules MUST be loaded by name without a registry or static imports of individual implementations by checks or scheduling code.
+Configured processor modules MUST be loaded by name without a registry or static imports of individual implementations by policies or scheduling code.
 
 ## Roles
 
@@ -1076,7 +1077,7 @@ Role placement paths are relative to the root of the most specific owning module
   Python modules directly under `depmesh.lib.processors` that implement the processor module interface also have this role and expose `Config` and `run`.
 - **Database Access** — `database.py`, `records.py`, and `migrations.py` in `depmesh.storage` own database setup, queries, writes and migrations.
   Only standalone functions in this role MAY execute SQL in production.
-  Record operations MUST obtain the database from the active context.
+  Task operations MUST obtain the database from the active context.
   Migration callbacks receive the database from `sqlite-utils`.
 - **Private** — All other Python files contain implementation or initialization code for their owning module.
 
@@ -1089,8 +1090,8 @@ Introducing a rich domain entity or converting a DTO into one MUST have explicit
 
 Every declared module MAY contain files with the Public, Private, and Tests roles.
 
-- `check_records`, `checks`, `cli`, `domain`, `discovery`, `filesets`, `processing`, `storage`, `workspace`, and `skills` MAY also use Entities.
-- `check_records`, `checks`, `cli`, `core`, `discovery`, `domain`, `filesets`, `processing`, and `storage` MAY also use Errors.
+- `policies`, `tasks`, `cli`, `domain`, `discovery`, `filesets`, `processing`, `storage`, `workspace`, and `skills` MAY also use Entities.
+- `policies`, `tasks`, `cli`, `core`, `discovery`, `domain`, `filesets`, `processing`, and `storage` MAY also use Errors.
 - `storage` MAY also use Database Access.
 
 ## Dependencies and public interfaces
@@ -1138,7 +1139,7 @@ The following kinds are ordered from the highest to the lowest dependency layer.
 - Edge — `depmesh.cli`.
 - Coordination — `depmesh.runtime`.
 - Projection — `depmesh.protocol`.
-- Domain-level — `depmesh.workspace`, `depmesh.processing`, `depmesh.lib`, `depmesh.check_records`, `depmesh.storage`, `depmesh.discovery`, `depmesh.checks`, `depmesh.expressions`, and `depmesh.filesets`.
+- Domain-level — `depmesh.workspace`, `depmesh.processing`, `depmesh.lib`, `depmesh.tasks`, `depmesh.storage`, `depmesh.discovery`, `depmesh.policies`, `depmesh.expressions`, and `depmesh.filesets`.
 - Foundational — `depmesh.domain`, `depmesh.skills`, and `depmesh.core`.
 
 The root startup module `depmesh` is outside the declared kinds and follows the explicit startup dependency rule below.
@@ -1173,12 +1174,12 @@ Storage MUST use the active project root to acquire its entry in the shared invo
 Depmesh supplies the identity, document definitions, schema, and template defined by its own specifications.
 
 Command-facing runtime operations MUST submit complete logic cells directly to shared output and return `Result[None]` when no other value is useful.
-Internal discovery, check record and workspace APIs MAY return typed data.
+Internal discovery, task and workspace APIs MAY return typed data.
 CLI code MUST NOT query rules, aggregate results, inspect cell payloads or warning storage, or assemble domain payloads.
 
 Logic cells MUST carry projection data without runtime-state reads or output writes.
 Prepared content with identical payloads across protocols, including relation cells, MUST use shared content cells that prohibit journaling.
-Dependency-result and check cells MUST prohibit journal delivery in their types and construction and MUST NOT implement journal record conversion.
+Dependency-result and task cells MUST prohibit journal delivery in their types and construction and MUST NOT implement journal record conversion.
 Only `depmesh.protocol` and `depmesh.cli` MAY depend on protocol-specific formatter implementations; constructing typed logic cells is not such formatting.
 
 Tests of output-producing domain code MUST use a fresh function-scoped collecting emitter and restore the previous emitter scope.
@@ -1188,7 +1189,7 @@ Tests SHOULD reuse the automation payload and error assertion helpers provided b
 The workspace MUST use shared strict version validation.
 It MUST compile the validated configuration loaded from the active project.
 Compiled workspaces MUST contain relations with their compiled rules, independent of the input file shape and without copies of the active project path or root.
-Compiled workspaces MUST retain each check definition by name, including the relation ID as declared.
+Compiled workspaces MUST retain each policy definition by name, including the relation ID as declared.
 They MUST preserve the order of the status table and each named processor.
 Each configuration-dependent command MUST bind one compiled workspace through a shared context value.
 The workspace binding MUST remain active through command execution and output finalization.

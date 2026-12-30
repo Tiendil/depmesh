@@ -7,16 +7,16 @@ import pydantic
 import typer
 from llm_tool_cli.core.entities import Identifier
 
-from depmesh.checks.entities import (
-    ActionRequestId,
-    CheckedRecordId,
-    CheckName,
-    PairSelectionPolicy,
-    PositiveDuration,
-    RecordField,
-    RecordId,
-)
 from depmesh.domain.entities import ArtifactId, FilesetName, RelationId
+from depmesh.policies.entities import (
+    ActionRequestId,
+    CheckedTaskId,
+    EndpointMatch,
+    PolicyName,
+    PositiveDuration,
+    TaskField,
+    TaskId,
+)
 
 _positive_duration = pydantic.TypeAdapter(PositiveDuration)
 _DURATION_HINT = "Use a positive duration such as 1d12h or 2w. The suffix m means minutes and mm means 30-day months."
@@ -33,13 +33,13 @@ def _parse_action_request_id(value: str) -> ActionRequestId:
         raise typer.BadParameter("Copy the full ID from the current action request, including its suffix.") from error
 
 
-def _parse_record_id(value: str) -> RecordId:
+def _parse_task_id(value: str) -> TaskId:
     try:
-        return CheckedRecordId.decode(value)
+        return CheckedTaskId.decode(value)
     except ValueError as error:
         raise typer.BadParameter(
-            f"Invalid record ID {value!r}. "
-            "Copy the full record ID from `checks query`, including its suffix (for example, CR-42-Q)."
+            f"Invalid task ID {value!r}. "
+            "Copy the full task ID from `tasks query`, including its suffix (for example, T-42-Q)."
         ) from error
 
 
@@ -90,13 +90,13 @@ RelationOption = Annotated[
     ),
 ]
 
-CheckOption = Annotated[
-    list[CheckName] | None,
+PolicyOption = Annotated[
+    list[PolicyName] | None,
     typer.Option(
-        "--check",
+        "--policy",
         metavar="NAME",
-        parser=lambda value: _parse_identifier(CheckName, value),
-        help="Include a named check. Repeat to include multiple checks.",
+        parser=lambda value: _parse_identifier(PolicyName, value),
+        help="Include a named policy. Repeat to include multiple policies.",
     ),
 ]
 
@@ -105,14 +105,14 @@ ScanOption = Annotated[
     typer.Option(
         "--scan",
         help=(
-            "Refresh all pairs of the selected checks before processing. "
-            "File changes can invalidate records and retire requests across checks. "
-            "Only selected checks get replacement records."
+            "Refresh all pairs of the selected policies before processing. "
+            "File changes can invalidate tasks and retire requests across policies. "
+            "Only selected policies get replacement tasks."
         ),
     ),
 ]
 
-RecordArtifactsArgument = Annotated[
+TaskArtifactsArgument = Annotated[
     list[ArtifactId] | None,
     typer.Argument(
         metavar="[ARTIFACT]...",
@@ -147,8 +147,8 @@ FilesetOption = Annotated[
         metavar="NAME",
         parser=fileset_name,
         help=(
-            "Select members of one fileset for all checks. See filesets list. "
-            "Only checks process limits records to each check's configured fileset by default."
+            "Select members of one fileset for all policies. See filesets list. "
+            "Only tasks process limits tasks to each policy's configured fileset by default."
         ),
     ),
 ]
@@ -163,13 +163,13 @@ FilesFromOption = Annotated[
 ]
 
 MatchOption = Annotated[
-    list[PairSelectionPolicy] | None,
+    list[EndpointMatch] | None,
     typer.Option(
         "--match",
-        metavar="POLICY",
+        metavar="MODE",
         help=(
             "Match selected files against the canonical source, target, both or either. "
-            "Defaults to each check's policy (either if omitted)."
+            "Defaults to each policy's matching mode (either if omitted)."
         ),
     ),
 ]
@@ -186,7 +186,7 @@ NoContinueOption = Annotated[
 
 StatusArgument = Annotated[
     str,
-    typer.Argument(metavar="STATUS", callback=_parse_status, help="New status for the record."),
+    typer.Argument(metavar="STATUS", callback=_parse_status, help="New status for the task."),
 ]
 
 ReportOption = Annotated[
@@ -207,17 +207,17 @@ IfCurrentOption = Annotated[
     typer.Option(
         "--if-current",
         help=(
-            "Requires --record. Update only matching current IDs and skip the rest without error. "
-            "Run checks scan first to detect file changes."
+            "Requires --task. Update only matching current IDs and skip the rest without error. "
+            "Run tasks scan first to detect file changes."
         ),
     ),
 ]
 
-AllRecordsOption = Annotated[
+AllTasksOption = Annotated[
     bool,
     typer.Option(
         "--all",
-        help="Select all visible records in this scope. Other filters apply. Omit direct file selections.",
+        help="Select all visible tasks in this scope. Other filters apply. Omit direct file selections.",
     ),
 ]
 
@@ -225,7 +225,7 @@ OutdatedOption = Annotated[
     bool,
     typer.Option(
         "--outdated",
-        help="Select only obsolete records, including pending ones. Omit to select current records.",
+        help="Select only obsolete tasks, including pending ones. Omit to select current tasks.",
     ),
 ]
 
@@ -233,7 +233,7 @@ UnconfiguredOption = Annotated[
     bool,
     typer.Option(
         "--unconfigured",
-        help="Delete records of absent checks, including pending work. Omit all record filters.",
+        help="Delete tasks of absent policies, including pending work. Omit all task filters.",
     ),
 ]
 
@@ -261,13 +261,13 @@ TargetOption = Annotated[
     ),
 ]
 
-RecordOption = Annotated[
-    list[RecordId] | None,
+TaskOption = Annotated[
+    list[TaskId] | None,
     typer.Option(
-        "--record",
-        metavar="RECORD_ID",
-        parser=_parse_record_id,
-        help="Match a full record ID from checks query, such as CR-42-Q. Repeat for alternatives.",
+        "--task",
+        metavar="TASK_ID",
+        parser=_parse_task_id,
+        help="Match a full task ID from tasks query, such as T-42-Q. Repeat for alternatives.",
     ),
 ]
 
@@ -291,7 +291,7 @@ FrontierOption = Annotated[
 
 AtMostOption = Annotated[
     int | None,
-    typer.Option("--at-most", metavar="N", min=1, help="Process at most N distinct record IDs across all batches."),
+    typer.Option("--at-most", metavar="N", min=1, help="Process at most N distinct task IDs across all batches."),
 ]
 
 MaxDispatchesOption = Annotated[
@@ -300,7 +300,7 @@ MaxDispatchesOption = Annotated[
         "--max-dispatches",
         metavar="N",
         min=1,
-        help="Allow at most N transitions. Count each record once per batch, including later transitions.",
+        help="Allow at most N transitions. Count each task once per batch, including later transitions.",
     ),
 ]
 
@@ -337,8 +337,8 @@ FieldsOption = Annotated[
         "--fields",
         metavar="FIELD,...",
         help=(
-            "Supply one comma-separated list of fields to show. Omit for full records. "
-            f"Choose from {', '.join(RecordField)}."
+            "Supply one comma-separated list of fields to show. Omit for full tasks. "
+            f"Choose from {', '.join(TaskField)}."
         ),
     ),
 ]
@@ -350,7 +350,7 @@ OrderByOption = Annotated[
         metavar="FIELD,...",
         help=(
             "Sort ascending before --limit. Use any fields listed under --fields, even if omitted from the output. "
-            "Earlier fields take priority. Record IDs sort numerically and other fields by exact text. "
+            "Earlier fields take priority. Task IDs sort numerically and other fields by exact text. "
             "Nulls come last. Ties keep the default order."
         ),
     ),
@@ -358,5 +358,5 @@ OrderByOption = Annotated[
 
 LimitOption = Annotated[
     int | None,
-    typer.Option("--limit", metavar="N", min=1, help="Return the first N records after selection and ordering."),
+    typer.Option("--limit", metavar="N", min=1, help="Return the first N tasks after selection and ordering."),
 ]

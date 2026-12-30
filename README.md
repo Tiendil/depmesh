@@ -1,13 +1,14 @@
 # depmesh
 
-`depmesh` is a CLI for discovering dependencies between project artifacts and running checks on related files.
+`depmesh` is a CLI for discovering dependencies between project artifacts and processing tasks for related files.
 
 When you change a command, its specification, tests and usage examples may live in different directories.
 Define those relationships once in `depmesh.toml` so developers and coding agents can find the affected files before editing.
 
-You can also configure a check to compare each file with its specification.
-For example, one Codex session can flag a possible contradiction and a second session can independently review the evidence.
-Depmesh saves the result for those file versions.
+A **link** connects a source and a target within a relation, such as a specification and a file it governs.
+A **policy** defines which processors handle the work for each link.
+Depmesh tracks that work as a **task** for one policy and specific versions of the two files.
+For example, one processor can ask Codex to flag a possible contradiction and another can review the evidence in a fresh session.
 
 ## Example
 
@@ -70,8 +71,8 @@ For example, a project can define relations such as:
 - **Unified queries** — One interface for discovering project dependencies.
 - **Configurable filesets** — Combine paths, globs, properties, Git changes and lists of files from commands.
 - **Reverse lookups** — Query either direction of a relation from the same rules.
-- **Incremental scans** — Queue new file versions for review and reuse matching check records across scans.
-- **Automated checks** — Run a command or Codex on related files and resume from saved reports.
+- **Incremental scans** — Queue tasks for new file versions and reuse matching results across scans.
+- **Policies** — Choose which processor handles each task status. Run a command, ask Codex or request a decision.
 - **Action requests** — Pause for a decision with the evidence and allowed completion commands in one place.
 
 ## Quick Usage
@@ -118,48 +119,48 @@ Use a trusted configuration. A fileset can run an external command to obtain its
 
 ### Review this README with Codex
 
-This repository's [`depmesh.toml`](./depmesh.toml) defines a `strict_consistency` check with two `codex_cli` processors, `validate` and `review`.
+This repository's [`depmesh.toml`](./depmesh.toml) defines a `strict_consistency` policy with two `codex_cli` processors, `validate` and `review`.
 Try it from the repository root with the [development setup](#development).
 For the working-tree CLI, replace `depmesh` at the start of each command with `mise run depmesh:cli --`.
 
-First, scan all pairs for this check to record their file versions without starting Codex.
+First, scan all links for this policy to create or reuse tasks without starting Codex.
 
 ```bash
-depmesh checks scan --check strict_consistency
+depmesh tasks scan --policy strict_consistency
 ```
 
-If this scan detects a change to the README, it also marks the old `incremental_consistency` record obsolete and retires any request for it.
-Scan `incremental_consistency` to get its record for the new version.
+If this scan detects a change to the README, it also marks the old `incremental_consistency` task obsolete and retires any request for it.
+Scan `incremental_consistency` to get its task for the new version.
 
-Optionally, use the Git fileset to list records whose targets differ from the local `main` branch.
-The query leaves all scanned pairs available when Depmesh determines processing order.
+Optionally, use the Git fileset to list tasks whose targets differ from the local `main` branch.
+The query leaves all current tasks available when Depmesh determines processing order.
 
 ```bash
-depmesh checks query --check strict_consistency --fileset changed_targets --match target
+depmesh tasks query --policy strict_consistency --fileset changed_targets --match target
 ```
 
-The following `checks process` commands can start live Codex sessions.
+The following `tasks process` commands can start live Codex sessions.
 You need an authenticated `codex` on `PATH` with access to the configured models.
-Limit processing to one record for this README and its [governing specification](./specs/documentation/readme.md).
-For a new record, pause before independent review to inspect the validator's result.
+Limit processing to one task for this README and its [governing specification](./specs/documentation/readme.md).
+For a new task, pause before independent review to inspect the validator's result.
 
 ```bash
-depmesh checks process --check strict_consistency \
+depmesh tasks process --policy strict_consistency \
     --max-dispatches 1 --match target @/README.md
-depmesh checks query --check strict_consistency --target @/README.md
+depmesh tasks query --policy strict_consistency --target @/README.md
 ```
 
-The first command allows one dispatch, so only the validator runs on a pending record.
+The first command allows one dispatch, so only the validator runs on a pending task.
 If you already checked these file versions, processing resumes from the saved status.
-Depmesh reports the work counts and remaining frontier size, then summarizes all selected current records.
+Depmesh reports the work counts and remaining frontier size, then summarizes all selected current tasks.
 If the query shows `consistent`, you're done.
 For `suspected`, read the validator's evidence under `Report`.
 Run the following commands to have a fresh Codex session review that report and inspect its decision.
 
 ```bash
-depmesh checks process --check strict_consistency \
+depmesh tasks process --policy strict_consistency \
     --at-most 1 --match target @/README.md
-depmesh checks query --check strict_consistency --target @/README.md
+depmesh tasks query --policy strict_consistency --target @/README.md
 ```
 
 If the reviewer rejects every claim, the status becomes `consistent`.
@@ -175,25 +176,25 @@ Depmesh saves your decision and runs the same processing command again with fres
 This can start more Codex sessions or present another request.
 Add `--no-continue` to save the decision and stop.
 
-A fix changes the files. Leave the old record alone and rescan.
-After editing either file, add `--scan` to the first `checks process` command to refresh all pairs for `strict_consistency` before processing just the README.
-Use `checks scan` separately if you need scan statistics.
+A fix changes the files. Leave the old request unanswered and rescan.
+After editing either file, add `--scan` to the first `tasks process` command to refresh all tasks for `strict_consistency` before processing just the README.
+Use `tasks scan` separately if you need scan statistics.
 
-Depmesh reuses results for the same check, paths and file versions.
+Depmesh reuses results for the same policy, paths and file versions.
 Changing a prompt or model alone leaves saved results in place.
 To reassess the README while keeping the original results, repeat the example with a fresh cache.
-Put `--cache-dir DIRECTORY` before `checks` or `complete-action-request` on every command in that run.
+Put `--cache-dir DIRECTORY` before `tasks` or `complete-action-request` on every command in that run.
 See `depmesh skill configuration` for processor settings and the [processing specification](./specs/behavior/processing.md) for scheduling and resumption.
 
 ### Review changed targets with Codex
 
-The incremental check compares tracked targets with the local `main` branch. It looks for contradictions introduced by those changes.
+The incremental policy compares tracked targets with the local `main` branch. It looks for contradictions introduced by those changes.
 
 ```bash
-depmesh checks process --check incremental_consistency --scan
+depmesh tasks process --policy incremental_consistency --scan
 ```
 
-The scan refreshes all pairs for this check. Processing covers only changed targets and continues until it needs a decision, runs out of work or encounters an error.
+The scan refreshes tasks for every link covered by this policy. Processing covers only changed targets and continues until it needs a decision, runs out of work or encounters an error.
 Depmesh reuses results for unchanged file pairs even when `main` moves. To reassess them, use a fresh `--cache-dir` as described above.
 
 This repository sets `jobs = 20` at the top of `depmesh.toml`, allowing up to 20 concurrent Codex sessions. Projects that omit `jobs` run one batch at a time.
@@ -201,13 +202,20 @@ Add `--jobs 2` to limit this run to two concurrent batches.
 
 ### Manual results and cache cleanup
 
-Copy the full ID from `checks query` when you use `--record`, for example `--record CR-42-Q`. Depmesh checks the suffix to catch typing mistakes.
-If the files change during a check, the checker can still report a result for the versions it assessed using `checks mark` with the original ID until that record is deleted.
-If the checker read live files, rescan the pair first. Add `--if-current --status pending` to mark the original ID only if it is still current and pending.
-By default, scans delete obsolete pending records last updated more than one day ago. This can happen in the scan that makes them obsolete.
+To save a manual review, copy the full ID from `tasks query` into `--task`. Depmesh checks the suffix to catch typing mistakes.
+For example, after reviewing a pending task under `strict_consistency`, replace `T-42-Q` with its ID.
+
+```bash
+depmesh tasks query --policy strict_consistency --status pending --limit 1
+depmesh tasks mark consistent --task T-42-Q --if-current --status pending
+```
+
+If a file changes during an assessment, you can still report a result for the versions you assessed. Use `tasks mark` with the original task ID before Depmesh deletes that obsolete pending task.
+If you read live files, rescan the link first. Add `--if-current --status pending` to update only a task that is still current and pending.
+By default, scans delete obsolete pending tasks last updated more than one day ago. This can happen in the scan that makes them obsolete.
 Set `obsolete_pending_retention` at the top of `depmesh.toml` to change the age threshold.
 
-`depmesh cache clean` deletes all current and obsolete check records for the current project **without confirmation**.
+`depmesh cache clean` deletes all current and obsolete tasks for the current project **without confirmation**.
 Use `--global` for shared data only or `--all` for shared data and every project in the selected cache.
 
 ### Set up your own project
@@ -254,8 +262,8 @@ Human and LLM output group dependencies by relation and mark missing files with 
 Ordinary results appear after successful command completion.
 Warnings appear after results or reported errors.
 Expected failures suppress pending output and exit nonzero.
-If processing fails, earlier batches keep their saved results. Use `checks query` to inspect them.
-If continuation fails after a decision, the decision is saved. Retry the original `checks process` command.
+If processing fails, earlier batches keep their saved results. Use `tasks query` to inspect them.
+If continuation fails after a decision, the decision is saved. Retry the original `tasks process` command.
 All output cells, including errors, go to stdout; framework argument-parsing diagnostics may still use stderr.
 
 ## Installation
@@ -310,13 +318,13 @@ Depmesh uses configuration version 3. To upgrade an existing file, run `depmesh 
 
 The configuration supports three tables.
 
-- `filesets` names groups of project files, defines member properties and supplies files for rules and checks.
+- `filesets` names groups of project files, defines member properties and supplies files for rules and policies.
 - `relations` defines relations and the rules that connect files. The arrow in `source => target` points in the direction named by the table key.
-- `checks` defines optional assessments of a relation, their statuses and the processors that advance records. Every check needs a processor for `pending`. A declared status with no processor ends processing for that record.
+- `policies` defines how to process the links of a relation. A policy declares task statuses and processors. Exactly one processor accepts `pending`. A status with no processor ends processing for that task.
 
-A check can name a fileset in `files` to limit processing by default. Its `policy` says which end of each pair must match.
-For example, `policy = "target"` selects pairs whose target belongs to that fileset. The default, `either`, accepts a match at either end.
-Scans still refresh all pairs for the selected checks. Without filters, `checks query` and `checks summary` cover all current records of configured checks.
+A policy can name a fileset in `files` to limit processing by default. Its `match` setting says which endpoint of each link must match.
+For example, `match = "target"` selects tasks whose target belongs to that fileset. The default, `either`, accepts a match at either end.
+Scans still refresh tasks for all links of the selected policies. Without filters, `tasks query` and `tasks summary` cover all current tasks of configured policies.
 
 In this example, the README specification governs the README, and `@/specs/python.md` governs every `.py` file. The `@/**/*.py` glob matches files in the project root and its subdirectories.
 

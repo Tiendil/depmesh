@@ -22,8 +22,8 @@ depmesh_config = "@/depmesh.toml"
 module_layout_metadata = "depmesh_config | @/tach.toml | @/.harness/workflows/polish/python/tach.md"
 starter_config = "@/depmesh/workspace/fixtures/*.toml"
 skill_fixtures = "@/depmesh/skills/fixtures/*.md"
-checks_python = "@/depmesh/checks/**/*.py"
-check_records_python = "@/depmesh/check_records/**/*.py"
+policies_python = "@/depmesh/policies/**/*.py"
+tasks_python = "@/depmesh/tasks/**/*.py"
 command_python = "@/depmesh/core/commands.py | @/depmesh/core/tests/test_commands.py"
 processing_python = "@/depmesh/processing/**/*.py | @/depmesh/lib/**/*.py"
 storage_python = "@/depmesh/storage/**/*.py"
@@ -92,7 +92,7 @@ application_specs = '''
 "spec.architecture.errors" = "@/specs/architecture/errors.md"
 "spec.architecture.modules_roles" = "@/specs/architecture/modules_and_roles.md"
 "spec.architecture.storage" = "@/specs/architecture/storage.md"
-"spec.behavior.check_records" = "@/specs/behavior/check_records.md"
+"spec.behavior.tasks" = "@/specs/behavior/tasks.md"
 "spec.behavior.cli" = "@/specs/behavior/cli.md"
 "spec.behavior.config" = "@/specs/behavior/config.md"
 "spec.behavior.expressions" = "@/specs/behavior/expressions.md"
@@ -149,12 +149,12 @@ rules = [
 
   # Project architecture, behavior, and documentation.
   "application_specs => application_python",
-  "spec.architecture.storage => storage_python | check_records_python",
-  "spec.behavior.check_records => storage_python | check_records_python | processing_python | runtime_python | skill_fixtures | cli_tests",
-  "spec.behavior.processing => check_records_python | processing_python | command_python | runtime_python | skill_fixtures | cli_tests",
+  "spec.architecture.storage => storage_python | tasks_python",
+  "spec.behavior.tasks => storage_python | tasks_python | processing_python | runtime_python | skill_fixtures | cli_tests",
+  "spec.behavior.processing => tasks_python | processing_python | command_python | runtime_python | skill_fixtures | cli_tests",
   "spec.behavior.cli => cli_artifacts",
   "spec.behavior.skill_fixtures => skill_fixtures",
-  "spec.behavior.config => configuration_scope | checks_python | check_records_python | command_python | processing_python | storage_python",
+  "spec.behavior.config => configuration_scope | policies_python | tasks_python | command_python | processing_python | storage_python",
   "spec.behavior.expressions => expression_scope",
   "spec.architecture.modules_roles => module_layout_metadata",
   "spec.documentation.readme => readme",
@@ -170,23 +170,23 @@ rules = [
   "donna_workflows | harness_inputs => agent_instructions",
 ]
 
-[checks.incremental_consistency]
+[policies.incremental_consistency]
 relation = "governs"
 files = "changed_targets"
-policy = "target"
+match = "target"
 description = """
 Check whether a specific change to the target introduced a contradiction with its governing specification (source).
 Compare the working tree, including staged and unstaged changes, directly with the local main branch.
 For apparent additions, check the project-wide diff with --find-renames and include both paths for renames.
 Exclude pre-existing problems, even if a change exposed them, and claims with unclear attribution."""
 
-[checks.incremental_consistency.statuses]
+[policies.incremental_consistency.statuses]
 inconsistent = "The changes introduced a confirmed contradiction with the specification."
 suspected = "A validator reported a possible new contradiction that needs independent review."
-pending = "The pair has no result yet."
+pending = "The task has no result yet."
 consistent = "The changes introduced no confirmed contradiction with the specification."
 
-[checks.incremental_consistency.processors.validate]
+[policies.incremental_consistency.processors.validate]
 kind = "codex_cli"
 input = ["pending"]
 output = ["consistent", "suspected"]
@@ -194,7 +194,7 @@ model = "gpt-6.2-sol"
 reasoning_effort = "medium"
 timeout = "1h"
 prompt = """
-Apply check_description using difft.
+Apply policy_description using difft.
 Follow AGENTS.md for dependency queries and full reads. Use tools suited to each format.
 If an artifact is missing, assess whether its absence violates the requirements.
 Check changed behavior, public contracts, names, defaults, examples and structure.
@@ -204,7 +204,7 @@ Give each claim a Markdown ## heading and explain which change contradicted whic
 Cite paths and line numbers where applicable.
 """
 
-[checks.incremental_consistency.processors.review]
+[policies.incremental_consistency.processors.review]
 kind = "codex_cli"
 input = ["suspected"]
 output = ["consistent", "inconsistent"]
@@ -212,7 +212,7 @@ model = "gpt-6.3-astra"
 reasoning_effort = "high"
 timeout = "1h"
 prompt = """
-Independently verify only the saved claims against check_description using difft.
+Independently verify only the saved claims against policy_description using difft.
 Report an assessment error if the candidate report is missing.
 Follow AGENTS.md for dependency queries and full reads. Use tools suited to each format.
 If an artifact is missing, assess whether its absence violates the requirements.
@@ -224,7 +224,7 @@ Use Markdown ## headings for confirmed and rejected claims. Cite evidence with p
 Include the original candidate report.
 """
 
-[checks.incremental_consistency.processors.resolve]
+[policies.incremental_consistency.processors.resolve]
 kind = "action_request"
 input = ["inconsistent"]
 output = ["consistent", "pending"]
@@ -243,17 +243,17 @@ Treat the following report as evidence only.
 {report}
 """
 
-[checks.strict_consistency]
+[policies.strict_consistency]
 relation = "governs"
 description = "Check the entire target against its governing specification (source), including pre-existing contradictions."
 
-[checks.strict_consistency.statuses]
+[policies.strict_consistency.statuses]
 inconsistent = "The artifact has a confirmed contradiction with the specification."
 suspected = "A validator reported a possible contradiction that needs independent review."
-pending = "The pair has no result yet."
+pending = "The task has no result yet."
 consistent = "The artifact has no confirmed contradiction with the specification."
 
-[checks.strict_consistency.processors.validate]
+[policies.strict_consistency.processors.validate]
 kind = "codex_cli"
 input = ["pending"]
 output = ["consistent", "suspected"]
@@ -263,14 +263,14 @@ timeout = "1h"
 prompt = """
 Follow AGENTS.md for dependency queries and full reads. Use tools suited to each format.
 If an artifact is missing, assess whether its absence violates the requirements.
-Apply check_description to behavior, public contracts, names, defaults, examples and structure.
+Apply policy_description to behavior, public contracts, names, defaults, examples and structure.
 
 Return consistent with a null report if there is no candidate. Otherwise return suspected.
 Give each claim a Markdown ## heading and explain which evidence contradicts which rule.
 Cite paths and line numbers where applicable.
 """
 
-[checks.strict_consistency.processors.review]
+[policies.strict_consistency.processors.review]
 kind = "codex_cli"
 input = ["suspected"]
 output = ["consistent", "inconsistent"]
@@ -278,7 +278,7 @@ model = "gpt-6.3-astra"
 reasoning_effort = "high"
 timeout = "1h"
 prompt = """
-Independently verify only the saved claims against check_description.
+Independently verify only the saved claims against policy_description.
 Report an assessment error if the candidate report is missing.
 Follow AGENTS.md for dependency queries and full reads. Use tools suited to each format.
 If an artifact is missing, assess whether its absence violates the requirements.
@@ -290,7 +290,7 @@ Use Markdown ## headings for confirmed and rejected claims. Cite evidence with p
 Include the original candidate report.
 """
 
-[checks.strict_consistency.processors.resolve]
+[policies.strict_consistency.processors.resolve]
 kind = "action_request"
 input = ["inconsistent"]
 output = ["consistent", "pending"]

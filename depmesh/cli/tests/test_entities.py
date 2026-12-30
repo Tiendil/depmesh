@@ -8,17 +8,17 @@ import typer
 from click.testing import CliRunner
 from llm_tool_cli.core.entities import Identifier
 
-from depmesh.checks.entities import ActionRequestId, CheckName
 from depmesh.cli.entities import (
     _parse_action_request_id,
     _parse_artifact,
     _parse_duration,
     _parse_identifier,
-    _parse_record_id,
     _parse_status,
+    _parse_task_id,
     fileset_name,
 )
 from depmesh.domain.entities import ArtifactId, FilesetName, RelationId
+from depmesh.policies.entities import ActionRequestId, PolicyName
 
 
 class TestParseArtifact:
@@ -39,19 +39,19 @@ class TestParseActionRequestId:
             _parse_action_request_id(value)
 
 
-class TestParseRecordId:
-    @pytest.mark.parametrize(("value", "number"), [("CR-1-b", 1), ("CR-999-qh", 999)])
-    def test_returns_the_record_number(self, value: str, number: int) -> None:
-        assert _parse_record_id(value) == number
+class TestParseTaskId:
+    @pytest.mark.parametrize(("value", "number"), [("T-1-b", 1), ("T-999-qh", 999)])
+    def test_returns_the_task_number(self, value: str, number: int) -> None:
+        assert _parse_task_id(value) == number
 
-    @pytest.mark.parametrize("value", ["", "42", "CR-42", "CR-42-q", "CR-042-Q", "AR-42-Q", "CR-0-a", "CR-42-Q\n\x1b"])
+    @pytest.mark.parametrize("value", ["", "42", "T-42", "T-42-q", "T-042-Q", "AR-42-Q", "T-0-a", "T-42-Q\n\x1b"])
     def test_rejects_malformed_or_nonpositive_ids(self, value: str) -> None:
-        with pytest.raises(typer.BadParameter, match="checks query") as failure:
-            _parse_record_id(value)
+        with pytest.raises(typer.BadParameter, match="tasks query") as failure:
+            _parse_task_id(value)
 
-        assert f"Invalid record ID {value!r}" in failure.value.message
+        assert f"Invalid task ID {value!r}" in failure.value.message
         assert "\x1b" not in failure.value.message
-        assert "CR-42-Q" in failure.value.message
+        assert "T-42-Q" in failure.value.message
 
 
 class TestParseStatus:
@@ -88,14 +88,14 @@ class TestParseDuration:
 
 
 class TestParseIdentifier:
-    @pytest.mark.parametrize("kind", [RelationId, CheckName])
+    @pytest.mark.parametrize("kind", [RelationId, PolicyName])
     def test_returns_the_requested_identifier(self, kind: type[Identifier]) -> None:
         value = _parse_identifier(kind, "Tests_By2")
 
         assert isinstance(value, kind)
         assert value == "Tests_By2"
 
-    @pytest.mark.parametrize("kind", [RelationId, CheckName])
+    @pytest.mark.parametrize("kind", [RelationId, PolicyName])
     @pytest.mark.parametrize("value", ["2_tests", " \ttested_by\n ", "tests.by", "tests-by"])
     def test_reports_validation_message_for_malformed_id(self, kind: type[Identifier], value: str) -> None:
         with pytest.raises(typer.BadParameter) as failure:

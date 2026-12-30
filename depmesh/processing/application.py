@@ -9,10 +9,8 @@ from typing import assert_never
 from llm_tool_cli.core.errors import EnvironmentErrors
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
-from depmesh.check_records import apply_decisions, processing_frontier
-from depmesh.check_records.entities import ResolvedRecordSelection
-from depmesh.checks import BUILTIN_PROCESSORS, processor_module_name
-from depmesh.checks.entities import (
+from depmesh.policies import BUILTIN_PROCESSORS, processor_module_name
+from depmesh.policies.entities import (
     ActionRequest,
     ActionRequestConfig,
     BatchPolicy,
@@ -20,25 +18,27 @@ from depmesh.checks.entities import (
     ProcessingLimits,
     ProcessorConfig,
     ProcessorDefinition,
-    RecordCount,
-    RecordDetails,
-    RecordId,
+    TaskCount,
+    TaskDetails,
+    TaskId,
 )
 from depmesh.processing.entities import BatchCount, BatchDecisions, ProcessingResult
 from depmesh.processing.processors import dispatch
+from depmesh.tasks import apply_decisions, processing_frontier
+from depmesh.tasks.entities import ResolvedTaskSelection
 
-type _ActiveBatches = dict[Future[Result[BatchDecisions]], tuple[ProcessorConfig, list[RecordDetails]]]
+type _ActiveBatches = dict[Future[Result[BatchDecisions]], tuple[ProcessorConfig, list[TaskDetails]]]
 
 
 @unwrap_to_error
 def process(
     *,
     limits: ProcessingLimits,
-    selection: ResolvedRecordSelection,
+    selection: ResolvedTaskSelection,
 ) -> Result[ProcessingResult]:
-    """Keep record selection, work limits and commits on the coordinating thread."""
-    admitted: set[RecordId] = set()
-    initial_ids: set[RecordId] | None = None
+    """Keep task selection, work limits and commits on the coordinating thread."""
+    admitted: set[TaskId] = set()
+    initial_ids: set[TaskId] | None = None
     deadline: float | None = None
     dispatches = batches = 0
     active: _ActiveBatches = {}
@@ -51,7 +51,7 @@ def process(
 
             frontier = listing.unwrap()
             request = next(
-                ((record, processor) for record, processor in frontier if isinstance(processor, ActionRequestConfig)),
+                ((task, processor) for task, processor in frontier if isinstance(processor, ActionRequestConfig)),
                 None,
             )
             if request is not None:
@@ -61,11 +61,11 @@ def process(
                 break
 
             if limits.frontier and initial_ids is None:
-                initial_ids = {record.record_id for record, _ in frontier}
-            # Active records still block their dependents. Exclude them only when forming batches.
-            busy = {record.record_id for _, batch in active.values() for record in batch}
+                initial_ids = {task.task_id for task, _ in frontier}
+            # Active tasks still block their dependents. Exclude them only when forming batches.
+            busy = {task.task_id for _, batch in active.values() for task in batch}
             while len(active) < limits.jobs:
-                available = (entry for entry in frontier if entry[0].record_id not in busy)
+                available = (entry for entry in frontier if entry[0].task_id not in busy)
                 selected = _next_batch(available, initial_ids, admitted, dispatches, limits)
                 if selected is None or any(future.done() for future in active):
                     break
@@ -77,8 +77,8 @@ def process(
                 processor, batch = selected
                 future = pool.submit(copy_context().run, dispatch, processor, batch)
                 active[future] = selected
-                busy.update(record.record_id for record in batch)
-                admitted.update(record.record_id for record in batch)
+                busy.update(task.task_id for task in batch)
+                admitted.update(task.task_id for task in batch)
                 dispatches += len(batch)
                 batches += 1
 
@@ -88,11 +88,11 @@ def process(
 
     return Ok(
         ProcessingResult(
-            records_processed=RecordCount(len(admitted)),
+            tasks_processed=TaskCount(len(admitted)),
             dispatches=DispatchCount(dispatches),
             batches=BatchCount(batches),
-            frontier_size=RecordCount(len(frontier)),
-            action_request=ActionRequest.from_record(*request) if request is not None else None,
+            frontier_size=TaskCount(len(frontier)),
+            action_request=ActionRequest.from_task(*request) if request is not None else None,
         )
     )
 
@@ -127,47 +127,47 @@ def _finish_batches(active: _ActiveBatches, *, drain: bool) -> Result[None]:
 
 
 def _next_batch(
-    ready: Iterable[tuple[RecordDetails, ProcessorDefinition]],
-    initial_ids: Set[RecordId] | None,
-    admitted: Set[RecordId],
+    ready: Iterable[tuple[TaskDetails, ProcessorDefinition]],
+    initial_ids: Set[TaskId] | None,
+    admitted: Set[TaskId],
     dispatches: int,
     limits: ProcessingLimits,
-) -> tuple[ProcessorConfig, list[RecordDetails]] | None:
-    """The first eligible record determines the check, processor and grouping for this batch."""
+) -> tuple[ProcessorConfig, list[TaskDetails]] | None:
+    """The first eligible task determines the policy, processor and grouping for this batch."""
     processor = None
-    batch: list[RecordDetails] = []
+    batch: list[TaskDetails] = []
     distinct = len(admitted)
-    for record, candidate in ready:
+    for task, candidate in ready:
         if limits.max_dispatches is not None and dispatches + len(batch) >= limits.max_dispatches:
             break
-        if initial_ids is not None and record.record_id not in initial_ids:
+        if initial_ids is not None and task.task_id not in initial_ids:
             continue
-        is_new = record.record_id not in admitted
+        is_new = task.task_id not in admitted
         if is_new and limits.at_most is not None and distinct >= limits.at_most:
             continue
         if processor is None:
             assert isinstance(candidate, ProcessorConfig)  # Requests pause scheduling before batch selection.
             processor = candidate
-        elif record.check != batch[0].check or record.status not in processor.input:
+        elif task.policy != batch[0].policy or task.status not in processor.input:
             continue
-        elif not _same_group(processor.batch_by, batch[0], record):
+        elif not _same_group(processor.batch_by, batch[0], task):
             continue
-        batch.append(record)
+        batch.append(task)
         distinct += is_new
         if processor.batch_by == BatchPolicy.pair or len(batch) == processor.max_batch_size:
             break
     return None if processor is None else (processor, batch)
 
 
-def _same_group(policy: BatchPolicy, first: RecordDetails, record: RecordDetails) -> bool:
-    """Use canonical endpoints even for a check declared with the reverse relation ID."""
-    match policy:
+def _same_group(grouping: BatchPolicy, first: TaskDetails, task: TaskDetails) -> bool:
+    """Use canonical endpoints even for a policy declared with the reverse relation ID."""
+    match grouping:
         case BatchPolicy.pair:
-            return first.record_id == record.record_id
+            return first.task_id == task.task_id
         case BatchPolicy.source:
-            return first.source == record.source
+            return first.source == task.source
         case BatchPolicy.target:
-            return first.target == record.target
+            return first.target == task.target
         case BatchPolicy.frontier:
             return True
-    assert_never(policy)
+    assert_never(grouping)

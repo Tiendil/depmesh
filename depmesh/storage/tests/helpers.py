@@ -9,7 +9,7 @@ from llm_tool_cli.config.project import project_config
 from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.paths import path_hash
 
-from depmesh.checks.entities import CheckReport, CheckStatus, RecordCutoff, RecordId
+from depmesh.policies.entities import TaskCutoff, TaskId, TaskReport, TaskStatus
 from depmesh.storage import Storage, storage
 from depmesh.storage.records import apply, update_results
 
@@ -21,9 +21,9 @@ def storage_scope() -> Iterator[None]:
         yield
 
 
-class StoredRecord(NamedTuple):
+class StoredTask(NamedTuple):
     id: int
-    check: str
+    policy: str
     source: str
     target: str
     source_digest: bytes | None
@@ -40,7 +40,7 @@ def database_path() -> Path:
     return runtime_config.get().cache_dir / "projects" / path_hash(project_config.get().project_dir) / "db.sqlite3"
 
 
-def read_records() -> list[StoredRecord]:
+def read_tasks() -> list[StoredTask]:
     with closing(sqlite3.connect(database_path())) as connection:
         rows = connection.execute("""
             SELECT r.id, name.word, src.word, dst.word, r.source_digest, r.target_digest,
@@ -54,21 +54,21 @@ def read_records() -> list[StoredRecord]:
             LEFT JOIN check_reports AS report ON report.record_id = r.id
             ORDER BY r.updated_at, r.id
             """)
-        return [StoredRecord(*row) for row in rows]
+        return [StoredTask(*row) for row in rows]
 
 
-def deactivate_records(*record_ids: int) -> None:
-    """Keep these records available as obsolete versions without cleaning up any checks."""
+def deactivate_tasks(*task_ids: int) -> None:
+    """Mark these tasks obsolete without deleting any pending tasks."""
     apply(
-        deactivate=[RecordId(record_id) for record_id in record_ids],
+        deactivate=[TaskId(task_id) for task_id in task_ids],
         reactivate=(),
         enqueue=(),
-        checks=(),
-        cutoff=RecordCutoff(0),
+        policies=(),
+        cutoff=TaskCutoff(0),
     ).unwrap()
 
 
-def seed_completed_result(record_id: int, status: str, report: str | None) -> None:
+def seed_completed_result(task_id: int, status: str, report: str | None) -> None:
     """Prepare a result, including one whose status the active configuration no longer accepts."""
-    result = CheckReport(report) if report is not None else None
-    update_results({RecordId(record_id): (CheckStatus(status), result)}).unwrap()
+    result = TaskReport(report) if report is not None else None
+    update_results({TaskId(task_id): (TaskStatus(status), result)}).unwrap()

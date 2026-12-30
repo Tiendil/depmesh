@@ -8,15 +8,15 @@ from typing import ClassVar, Self
 import pydantic
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
-from depmesh.checks.entities import (
-    CheckReport,
+from depmesh.core.commands import CommandArguments
+from depmesh.lib.processors.execution import ExternalDecision, execute, unique_fields
+from depmesh.policies.entities import (
     ProcessorConfig,
     ProcessorName,
     ProcessorTimeout,
-    RecordDetails,
+    TaskDetails,
+    TaskReport,
 )
-from depmesh.core.commands import CommandArguments
-from depmesh.lib.processors.execution import ExternalDecision, execute, unique_fields
 from depmesh.processing.entities import ProcessorDecision
 from depmesh.processing.errors import InvalidProcessorResponse
 from depmesh.workspace import workspace
@@ -31,7 +31,7 @@ class CommandDecision(ExternalDecision):
     """Only omission can request preservation of a report in JSON Lines."""
 
     unit: ClassVar[str] = "line"
-    report: CheckReport | None = None
+    report: TaskReport | None = None
 
     @pydantic.model_validator(mode="after")
     def validate_report(self) -> Self:
@@ -41,24 +41,23 @@ class CommandDecision(ExternalDecision):
 
 
 @unwrap_to_error
-def run(name: ProcessorName, processor: Config, batch: Sequence[RecordDetails]) -> Result[Sequence[ProcessorDecision]]:
-    """Send and receive one JSON line per record."""
+def run(name: ProcessorName, processor: Config, batch: Sequence[TaskDetails]) -> Result[Sequence[ProcessorDecision]]:
+    """Send and receive one JSON line per task."""
     first = batch[0]
     project = workspace.get()
-    relation = project.get_relation(project.checks[first.check].relation).id
+    relation = project.get_relation(project.policies[first.policy].relation).id
     data = "".join(
-        json.dumps({**record.model_dump(mode="json"), "relation": relation}, ensure_ascii=False) + "\n"
-        for record in batch
+        json.dumps({**task.model_dump(mode="json"), "relation": relation}, ensure_ascii=False) + "\n" for task in batch
     ).encode("utf-8")
     stdout = execute(name, first, processor.command, data, processor.timeout).unwrap()
     return _parse_response(stdout, name, first)
 
 
-def _parse_response(stdout: bytes, name: ProcessorName, first: RecordDetails) -> Result[Sequence[ProcessorDecision]]:
+def _parse_response(stdout: bytes, name: ProcessorName, first: TaskDetails) -> Result[Sequence[ProcessorDecision]]:
     """Identify invalid command output by line, counting from one."""
 
     def invalid(reason: str) -> InvalidProcessorResponse:
-        return InvalidProcessorResponse(check=first.check, processor=name, record_id=first.record_id, reason=reason)
+        return InvalidProcessorResponse(policy=first.policy, processor=name, task_id=first.task_id, reason=reason)
 
     decisions: list[CommandDecision] = []
     for number, line in enumerate(io.BytesIO(stdout), start=1):

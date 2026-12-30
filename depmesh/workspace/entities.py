@@ -13,14 +13,6 @@ from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.core.errors import EnvironmentErrors
 from llm_tool_cli.core.result import Err, Ok, Result
 
-from depmesh.checks.entities import (
-    CheckDefinitions,
-    CheckName,
-    CheckRecordContext,
-    JobCount,
-    PositiveDuration,
-)
-from depmesh.checks.errors import UnknownCheck, UnknownRelationFilter
 from depmesh.discovery.entities import Relation, Rule, RuleExpressionText
 from depmesh.domain.entities import RelationDescription, RelationDirection, RelationId
 from depmesh.expressions import RuleExpressionInput, SelectionInput
@@ -39,6 +31,14 @@ from depmesh.filesets.entities import (
     SelectionOwner,
     fileset_owner,
 )
+from depmesh.policies.entities import (
+    JobCount,
+    PolicyDefinitions,
+    PolicyName,
+    PositiveDuration,
+    TaskContext,
+)
+from depmesh.policies.errors import UnknownPolicy, UnknownRelationFilter
 
 
 class RuleEndpoint(StrEnum):
@@ -122,7 +122,7 @@ class Config(BaseConfig[Literal[3]]):
         pydantic.ValidateAs(Mapping[FilesetName, FilesetInput], _compile_filesets),
     ] = pydantic.Field(default_factory=dict)
     relations: Mapping[RelationId, RelationInput] = pydantic.Field(default_factory=dict)
-    checks: CheckDefinitions = pydantic.Field(default_factory=dict)
+    policies: PolicyDefinitions = pydantic.Field(default_factory=dict)
 
     @cached_property
     def catalog(self) -> FilesetCatalog:
@@ -148,7 +148,7 @@ class Workspace(BaseEntity):
     relations: tuple[Relation, ...]
     jobs: JobCount
     obsolete_pending_retention: timedelta
-    checks: CheckDefinitions
+    policies: PolicyDefinitions
 
     @cached_property
     def _relations_by_id(self) -> dict[RelationId, Relation]:
@@ -160,15 +160,13 @@ class Workspace(BaseEntity):
         """Return the canonical relation for either of its configured IDs."""
         return self._relations_by_id[relation_id]
 
-    def check_record_contexts(self, names: Iterable[CheckName]) -> dict[CheckName, CheckRecordContext]:
-        """Resolve the current descriptions and canonical direction once per distinct check."""
+    def task_contexts(self, names: Iterable[PolicyName]) -> dict[PolicyName, TaskContext]:
+        """Resolve the current descriptions and canonical direction once per distinct policy."""
         contexts = {}
         for name in dict.fromkeys(names):
-            check = self.checks[name]
-            relation = self.get_relation(check.relation)
-            contexts[name] = CheckRecordContext(
-                description=check.description, relation=self.directions_by_id[relation.id]
-            )
+            policy = self.policies[name]
+            relation = self.get_relation(policy.relation)
+            contexts[name] = TaskContext(description=policy.description, relation=self.directions_by_id[relation.id])
         return contexts
 
     @cached_property
@@ -187,15 +185,15 @@ class Workspace(BaseEntity):
         # A cached mapping proxy would prevent deep copies of the workspace.
         return MappingProxyType(self._directions_by_id)
 
-    def select_checks(
-        self, *, check_names: Sequence[CheckName], relation_filters: Sequence[RelationId]
-    ) -> Result[CheckDefinitions]:
-        """Select checks matching both filters, in declaration order. An empty filter imposes no restriction."""
-        if not check_names and not relation_filters:
-            return Ok(self.checks)
+    def select_policies(
+        self, *, policy_names: Sequence[PolicyName], relation_filters: Sequence[RelationId]
+    ) -> Result[PolicyDefinitions]:
+        """Select policies matching both filters, in declaration order. An empty filter imposes no restriction."""
+        if not policy_names and not relation_filters:
+            return Ok(self.policies)
 
-        names = dict.fromkeys(check_names)
-        problems: EnvironmentErrors = [UnknownCheck(check=name) for name in names if name not in self.checks]
+        names = dict.fromkeys(policy_names)
+        problems: EnvironmentErrors = [UnknownPolicy(policy=name) for name in names if name not in self.policies]
 
         matched_ids: set[RelationId] = set()
         if relation_filters:
@@ -214,8 +212,8 @@ class Workspace(BaseEntity):
             return Err(problems)
         return Ok(
             {
-                name: check
-                for name, check in self.checks.items()
-                if (not names or name in names) and (not relation_filters or check.relation in matched_ids)
+                name: policy
+                for name, policy in self.policies.items()
+                if (not names or name in names) and (not relation_filters or policy.relation in matched_ids)
             }
         )

@@ -13,21 +13,21 @@ from llm_tool_cli.protocol.logic_cells.base import LogicCell
 from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutputCell, LLMOutputCell
 from llm_tool_cli.protocol.output_cells.base import OutputCell
 
-from depmesh.checks.entities import (
-    ActionRequest,
-    ActionRequestId,
-    CheckedRecordId,
-    CheckName,
-    CheckRecordContext,
-    CheckStatus,
-    RecordCount,
-    RecordDetails,
-    RecordField,
-)
 from depmesh.discovery.entities import QueryResult
 from depmesh.domain.entities import FileState, RelationDescription, RelationDirection, RelationId
 from depmesh.filesets import PropertyDefinitions
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
+from depmesh.policies.entities import (
+    ActionRequest,
+    ActionRequestId,
+    CheckedTaskId,
+    PolicyName,
+    TaskContext,
+    TaskCount,
+    TaskDetails,
+    TaskField,
+    TaskStatus,
+)
 from depmesh.processing.entities import ProcessingResult
 
 _MISSING_SUFFIX = " (missing)"
@@ -182,16 +182,16 @@ class FilesetMembershipsCell(LogicCell):
         ]
 
 
-class CheckSummaryCell(LogicCell):
-    _kind: ClassVar[str] = "check_summary"
+class TaskSummaryCell(LogicCell):
+    _kind: ClassVar[str] = "task_summary"
 
     is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
-    statuses_by_check: Mapping[CheckName, Mapping[CheckStatus, int]]
+    statuses_by_policy: Mapping[PolicyName, Mapping[TaskStatus, int]]
 
     @property
-    def totals(self) -> Counter[CheckStatus]:
-        totals: Counter[CheckStatus] = Counter()
-        for counts in self.statuses_by_check.values():
+    def totals(self) -> Counter[TaskStatus]:
+        totals: Counter[TaskStatus] = Counter()
+        for counts in self.statuses_by_policy.values():
             totals.update(counts)
         return totals
 
@@ -209,10 +209,10 @@ class CheckSummaryCell(LogicCell):
     def _render_text(self, cell_type: type[OutputCell]) -> list[OutputCell]:
         totals = self.totals
         rows: list[tuple[str, str | int, str]] = [
-            ("Check", "Pairs", "Statuses"),
+            ("Policy", "Tasks", "Statuses"),
             *(
                 (name, sum(counts.values()), _display_statuses(counts))
-                for name, counts in self.statuses_by_check.items()
+                for name, counts in self.statuses_by_policy.items()
             ),
             ("", "", ""),
             ("Total", totals.total(), _display_statuses(totals)),
@@ -234,15 +234,15 @@ class CheckSummaryCell(LogicCell):
                 content=None,
                 record={
                     "type": self._kind,
-                    "checks": [
+                    "policies": [
                         {
-                            "check": name,
-                            "pairs": sum(counts.values()),
+                            "policy": name,
+                            "tasks": sum(counts.values()),
                             "statuses": {status: count for status, count in counts.items()},
                         }
-                        for name, counts in self.statuses_by_check.items()
+                        for name, counts in self.statuses_by_policy.items()
                     ],
-                    "pairs": totals.total(),
+                    "tasks": totals.total(),
                     "statuses": {status: count for status, count in totals.items()},
                     **self._statistics,
                 },
@@ -250,24 +250,24 @@ class CheckSummaryCell(LogicCell):
         ]
 
 
-class CheckScanCell(CheckSummaryCell):
-    _kind: ClassVar[str] = "check_scan"
+class TaskScanCell(TaskSummaryCell):
+    _kind: ClassVar[str] = "task_scan"
 
     files_examined: int
-    records_created: int
-    records_removed: int
+    tasks_created: int
+    tasks_removed: int
 
     @property
     def _statistics(self) -> dict[str, int]:
         return {
             "files_examined": self.files_examined,
-            "records_created": self.records_created,
-            "records_removed": self.records_removed,
+            "tasks_created": self.tasks_created,
+            "tasks_removed": self.tasks_removed,
         }
 
 
-class CheckProcessCell(LogicCell):
-    _kind: ClassVar[str] = "check_process"
+class TaskProcessCell(LogicCell):
+    _kind: ClassVar[str] = "task_process"
 
     is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
     result: ProcessingResult
@@ -280,7 +280,7 @@ class CheckProcessCell(LogicCell):
 
     def _render_text(self, cell_type: type[OutputCell]) -> list[OutputCell]:
         lines = [
-            f"Records processed  {self.result.records_processed}",
+            f"Tasks processed    {self.result.tasks_processed}",
             f"Dispatches         {self.result.dispatches}",
             f"Batches            {self.result.batches}",
             f"Frontier size      {self.result.frontier_size}",
@@ -373,21 +373,21 @@ def _bash_argument(value: str) -> str:
     return f"$'{escaped}'"
 
 
-def check_mark_cell(records_changed: RecordCount) -> ContentCell:
-    return ContentCell(kind="check_mark", meta={"type": "check_mark", "records_changed": records_changed})
+def task_mark_cell(tasks_changed: TaskCount) -> ContentCell:
+    return ContentCell(kind="task_mark", meta={"type": "task_mark", "tasks_changed": tasks_changed})
 
 
-def check_delete_cell(records_removed: RecordCount) -> ContentCell:
-    return ContentCell(kind="check_delete", meta={"type": "check_delete", "records_removed": records_removed})
+def task_delete_cell(tasks_removed: TaskCount) -> ContentCell:
+    return ContentCell(kind="task_delete", meta={"type": "task_delete", "tasks_removed": tasks_removed})
 
 
-class CheckRecordsCell(LogicCell):
-    _kind: ClassVar[str] = "check_records"
+class TasksCell(LogicCell):
+    _kind: ClassVar[str] = "tasks"
 
     is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
-    records: tuple[RecordDetails, ...]
-    checks: Mapping[CheckName, CheckRecordContext]
-    fields: tuple[RecordField, ...] | None
+    tasks: tuple[TaskDetails, ...]
+    policies: Mapping[PolicyName, TaskContext]
+    fields: tuple[TaskField, ...] | None
 
     def render_human(self) -> list[OutputCell]:
         return self._render_text(HumanOutputCell)
@@ -396,7 +396,7 @@ class CheckRecordsCell(LogicCell):
         return self._render_text(LLMOutputCell)
 
     def _render_text(self, cell_type: type[OutputCell]) -> list[OutputCell]:
-        if not self.records:
+        if not self.tasks:
             return []
 
         separator = "  "
@@ -404,23 +404,23 @@ class CheckRecordsCell(LogicCell):
         rows: list[tuple[str, ...]]
         if self.fields is None:
             lines = [*self._descriptions(), ""]
-            header = ("ID", "Status", "Check", "Source", "Target")
+            header = ("ID", "Status", "Policy", "Source", "Target")
             rows = [
                 (
-                    CheckedRecordId.build(record.record_id),
-                    _display_name(record.status, separator=separator),
-                    record.check,
-                    _display_file(record.source, record.source_state, separator=separator),
-                    _display_file(record.target, record.target_state, separator=separator),
+                    CheckedTaskId.build(task.task_id),
+                    _display_name(task.status, separator=separator),
+                    task.policy,
+                    _display_file(task.source, task.source_state, separator=separator),
+                    _display_file(task.target, task.target_state, separator=separator),
                 )
-                for record in self.records
+                for task in self.tasks
             ]
         else:
             lines = []
             header = tuple(field.value for field in self.fields)
             rows = [
-                tuple(_display_record_value(self._field_value(record, field), separator) for field in self.fields)
-                for record in self.records
+                tuple(_display_task_value(self._field_value(task, field), separator) for field in self.fields)
+                for task in self.tasks
             ]
         # Limit padding so one long value cannot widen every row. Never truncate values.
         widths = [min(40, max(map(len, column))) for column in zip(header, *rows, strict=True)]
@@ -429,42 +429,42 @@ class CheckRecordsCell(LogicCell):
             return separator.join(value.ljust(width) for value, width in zip(row, widths, strict=True)).rstrip()
 
         lines.append(display_row(header))
-        for record, row in zip(self.records, rows, strict=True):
+        for task, row in zip(self.tasks, rows, strict=True):
             lines.append(display_row(row))
-            if self.fields is None and record.report is not None:
-                lines.append(f"    Report: {_display_detail(record.report)}")
+            if self.fields is None and task.report is not None:
+                lines.append(f"    Report: {_display_detail(task.report)}")
         return [cell_type.build_markdown(kind=self._kind, type=self._kind, content="\n".join(lines))]
 
     def _descriptions(self) -> list[str]:
         lines = []
         relations: dict[RelationId, RelationDescription] = {}
-        for name in dict.fromkeys(record.check for record in self.records):
-            check = self.checks[name]
-            relation = check.relation
-            line = f"Check {name} (relation {relation.id})"
-            if check.description is not None:
-                line += f" — {_display_detail(check.description)}"
+        for name in dict.fromkeys(task.policy for task in self.tasks):
+            policy = self.policies[name]
+            relation = policy.relation
+            line = f"Policy {name} (relation {relation.id})"
+            if policy.description is not None:
+                line += f" — {_display_detail(policy.description)}"
             lines.append(line)
             if relation.description is not None:
                 relations[relation.id] = relation.description
         lines.extend(f"Relation {key} — {_display_detail(text)}" for key, text in relations.items())
         return lines
 
-    def _field_value(self, record: RecordDetails, field: RecordField) -> str | None:
-        """Only record IDs are numeric during ordering and checked strings in output."""
-        value = record.field_value(field, self.checks[record.check])
-        return CheckedRecordId.build(value) if isinstance(value, int) else value
+    def _field_value(self, task: TaskDetails, field: TaskField) -> str | None:
+        """Only task IDs are numeric during ordering and checked strings in output."""
+        value = task.field_value(field, self.policies[task.policy])
+        return CheckedTaskId.build(value) if isinstance(value, int) else value
 
     def render_automation(self) -> list[OutputCell]:
-        fields = self.fields if self.fields is not None else tuple(RecordField)
+        fields = self.fields if self.fields is not None else tuple(TaskField)
         cells: list[OutputCell] = []
-        for record in self.records:
-            values = {field.value: self._field_value(record, field) for field in fields}
-            cells.append(AutomationOutputCell.build_meta(kind="check_record", type="check_record", **values))
+        for task in self.tasks:
+            values = {field.value: self._field_value(task, field) for field in fields}
+            cells.append(AutomationOutputCell.build_meta(kind="task", type="task", **values))
         return cells
 
 
-def _display_record_value(value: str | None, separator: str) -> str:
+def _display_task_value(value: str | None, separator: str) -> str:
     """Keep projected values on one line and distinguish absent text from an empty or literal value."""
     if value is None:
         return "null"
@@ -480,7 +480,7 @@ def _display_detail(text: str) -> str:
     return "\n    ".join(line if line.isprintable() and line == line.strip() else json.dumps(line) for line in lines)
 
 
-def _display_statuses(counts: Mapping[CheckStatus, int]) -> str:
+def _display_statuses(counts: Mapping[TaskStatus, int]) -> str:
     return ", ".join(
         f"{json.dumps(name) if ',' in name or '=' in name else _display_name(name, separator=None)}={count}"
         for name, count in counts.items()

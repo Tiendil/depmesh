@@ -1,13 +1,14 @@
 from pathlib import Path
 
-from depmesh.storage.errors import CheckDatabaseError
+from depmesh.storage.errors import TaskDatabaseError
 
 
-class TestCheckDatabaseError:
+class TestTaskDatabaseError:
     def test_format_message__identifies_database_and_reason(self) -> None:
         path = Path("/cache/db.sqlite3")
-        error = CheckDatabaseError(path=path, reason="missing table")
+        error = TaskDatabaseError(path=path, reason="missing table")
 
-        assert error.code == "check_database_error"
+        assert error.code == "task_database_error"
+        assert "task database" in error.format_message()
         assert str(path) in error.format_message()
         assert "missing table" in error.format_message()

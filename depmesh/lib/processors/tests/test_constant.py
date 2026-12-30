@@ -1,9 +1,9 @@
 import pydantic
 import pytest
 
-from depmesh.checks.entities import BatchPolicy, ProcessorName
 from depmesh.lib.processors.constant import Config, run
 from depmesh.lib.processors.tests.make import review_batch
+from depmesh.policies.entities import BatchPolicy, ProcessorName
 
 CONSTANT = {"kind": "constant", "input": ["pending"], "output": ["passed"]}
 
@@ -53,7 +53,7 @@ class TestRun:
 
         decisions = run(ProcessorName("assign"), processor, review_batch()).unwrap()
 
-        assert [(decision.record_id, decision.status, decision.report) for decision in decisions] == [
+        assert [(decision.task_id, decision.status, decision.report) for decision in decisions] == [
             (7, status, None),
             (3, status, None),
         ]

@@ -34,11 +34,11 @@ mise run depmesh:cli -- -p llm skill usage
 
 #### Inconsistency checks
 
-When the developer requests an inconsistency check, use `depmesh checks process --check incremental_consistency --scan`.
+When the developer requests an inconsistency check, use `depmesh tasks process --policy incremental_consistency --scan`.
 Run it from the working tree with the agent protocol.
 
 ```bash
-mise run depmesh:cli -- -p llm checks process --check incremental_consistency --scan
+mise run depmesh:cli -- -p llm tasks process --policy incremental_consistency --scan
 ```
 
 This checks tracked changes against local `main`, including staged and unstaged edits.
@@ -48,4 +48,4 @@ Use `--jobs N` to override the project default of 20 concurrent Codex sessions.
 
 Follow each Depmesh action request. In completion commands, replace `depmesh` with `mise run depmesh:cli --`.
 After a fix, rerun the check with `--scan` without completing the request for the old files.
-If all errors are `stale_record`, rerun the same check with `--scan`.
+If all errors are `stale_task`, rerun the same check with `--scan`.

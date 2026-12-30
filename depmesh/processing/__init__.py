@@ -1,4 +1,4 @@
-"""Schedule automatic transitions for current check records."""
+"""Schedule automatic transitions for current tasks."""
 
 from depmesh.processing.application import process
 

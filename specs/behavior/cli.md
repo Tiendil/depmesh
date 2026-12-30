@@ -25,7 +25,7 @@ Framework parsing MAY use ordinary non-JSON stderr diagnostics even under automa
 
 For a fixed configuration, filesystem state and initial cache contents, the same arguments, working directory, and invocation environment MUST produce the same payloads and order.
 The invocation environment includes the results of any fileset commands and Git queries.
-For [result age](./check_records.md#result-age) filters and [retention](./check_records.md#retention-of-obsolete-pending-records), the invocation environment includes the reference time.
+For [result age](./tasks.md#result-age) filters and [retention](./tasks.md#retention-of-obsolete-pending-tasks), the invocation environment includes the reference time.
 For processing, including continuation after an action request, the invocation environment includes processor responses and the timing of batch dispatches and completions.
 Completion order can change which batches start before a stop or a work limit.
 Cell IDs MUST follow `specs/behavior/protocol.md` in `llm-tool-cli` and MAY vary per invocation.
@@ -42,12 +42,12 @@ Each command MUST have a single accepted name.
 - `filesets list` — List fileset names and their property definitions.
 - `filesets members NAME` — List one fileset's members, states and resolved properties.
 - `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
-- `checks scan [--check NAME]... [--relation ID]...` — Reconcile selected pairs with cached check records.
-- `checks process [--scan] [OPTIONS] [ARTIFACT]...` — Advance current records through configured processors.
-- `checks summary [OPTIONS] [ARTIFACT]...` — Count current records across scans by check and status.
-- `checks query [OPTIONS] [ARTIFACT]...` — Read current or obsolete records of configured checks across scans.
-- `checks mark STATUS [OPTIONS] [ARTIFACT]...` — Record a result or return selected records to the queue.
-- `checks delete [OPTIONS] [ARTIFACT]...` — Remove selected records or all records of unconfigured checks.
+- `tasks scan [--policy NAME]... [--relation ID]...` — Create or reuse tasks for the selected policies.
+- `tasks process [--scan] [OPTIONS] [ARTIFACT]...` — Advance current tasks through configured processors.
+- `tasks summary [OPTIONS] [ARTIFACT]...` — Count current tasks across scans by policy and status.
+- `tasks query [OPTIONS] [ARTIFACT]...` — Read current or obsolete tasks of configured policies across scans.
+- `tasks mark STATUS [OPTIONS] [ARTIFACT]...` — Save a result or return selected tasks to the queue.
+- `tasks delete [OPTIONS] [ARTIFACT]...` — Remove selected tasks or all tasks of unconfigured policies.
 - `complete-action-request ID STATUS [--report TEXT] [--no-continue]` — Apply an allowed status and continue processing by default.
 - `cache clean [--global | --all]` — Clear the current project's cache by default.
 - `skill [DOCUMENT]` — Read built-in documentation.
@@ -76,7 +76,7 @@ Callers that need to attribute results to an input SHOULD query each input separ
 Ordinary output MUST appear only after successful command completion.
 Fatal failures MUST suppress pending ordinary results.
 Collected non-fatal problems SHOULD use warning cells.
-Dependency, fileset and check cells MUST be delivered only as ordinary output.
+Dependency, fileset and task cells MUST be delivered only as ordinary output.
 
 ### File state
 
@@ -275,110 +275,110 @@ Each entry in `memberships` MUST be that fileset's resolved property map, includ
 {"artifact":"@/src/library/operations.py","content":null,"id":"<id-1>","memberships":{"backend_modules":{"kind":"module_artifacts","module":"library"},"backend_python":{}},"state":"present","type":"fileset_memberships"}
 ```
 
-## Checks Command
+## Tasks Command
 
-### Scan check pairs
+### Scan tasks
 
-`checks scan` MUST refresh all pairs of the participating checks in the selected project.
-It MUST accept repeatable `--check NAME` and `--relation ID` filters, with `-r` as an alias for `--relation`.
-It MUST reject positional arguments, direct file selections, `--all`, and pair policy overrides.
+`tasks scan` MUST refresh all pairs of the participating policies in the selected project.
+It MUST accept repeatable `--policy NAME` and `--relation ID` filters, with `-r` as an alias for `--relation`.
+It MUST reject positional arguments, direct file selections, `--all`, and endpoint matching mode overrides.
 
-The command MUST use each participating check's configured fileset for [additional discovery paths](./check_records.md#scan-scope).
-Either ID of a relation MUST select the same checks.
-The command MUST apply the [check record lifecycle](./check_records.md) to the selected cache without running checkers.
+The command MUST use each participating policy's configured fileset for [additional discovery paths](./tasks.md#scan-scope).
+Either ID of a relation MUST select the same policies.
+The command MUST apply the [task lifecycle](./tasks.md) to the selected cache without running processors.
 
-On success, the command MUST emit one `check_scan` cell with the following [scan statistics](./check_records.md#scan-statistics).
+On success, the command MUST emit one `task_scan` cell with the following [scan statistics](./tasks.md#scan-statistics).
 
-- Pairs and counts by status for each participating check in declaration order, including checks with zero pairs.
-- Total pairs and totals by status across the participating checks.
+- Task totals and counts by status for each participating policy in declaration order, including policies with zero tasks.
+- Total tasks and totals by status across the participating policies.
 - Files examined, including eligible missing paths and paths examined solely for invalidation.
-- Records created and obsolete pending records deleted during cleanup.
+- Tasks created and obsolete pending tasks deleted during cleanup.
 
 Only statuses with positive counts MUST appear.
-When no checks participate, the command MUST succeed with no per-check entries, no statuses and all totals equal to zero.
-Human and LLM output MUST show a Markdown cell with the check names, pair counts and counts by status followed by the totals.
-Within each check, text output MUST list statuses in [status table](./config.md#status-definitions) declaration order followed by any removed statuses in lexicographic order.
+When no policies participate, the command MUST succeed with no per-policy entries, no statuses and all totals equal to zero.
+Human and LLM output MUST show a Markdown cell with the policy names, task counts and counts by status followed by the totals.
+Within each policy, text output MUST list statuses in [status table](./config.md#status-definitions) declaration order followed by any removed statuses in lexicographic order.
 Totals MUST use the order in which the statuses first appear across those rows.
-Automation MUST emit one record with `type = check_scan`, null `content`, and the generated `id`.
-Its `checks` array MUST contain one object with `check`, `pairs` and `statuses` per participating check.
-Each `statuses` object MUST map exact status names to record counts.
-The top-level fields MUST include `pairs`, `statuses`, `files_examined`, `records_created` and `records_removed` with the corresponding totals.
+Automation MUST emit one record with `type = task_scan`, null `content`, and the generated `id`.
+Its `policies` array MUST contain one object with `policy`, `tasks` and `statuses` per participating policy.
+Each `statuses` object MUST map exact status names to task counts.
+The top-level fields MUST include `tasks`, `statuses`, `files_examined`, `tasks_created` and `tasks_removed` with the corresponding totals.
 
-For example, two checks that select the same single pair of distinct paths in an empty cache produce the following automation record.
+For example, two policies that apply to the same link between two files create two tasks in an empty cache.
 
 ```jsonl
-{"checks":[{"check":"review","pairs":1,"statuses":{"pending":1}},{"check":"audit","pairs":1,"statuses":{"pending":1}}],"content":null,"files_examined":2,"id":"<id-1>","pairs":2,"records_created":2,"records_removed":0,"statuses":{"pending":2},"type":"check_scan"}
+{"content":null,"files_examined":2,"id":"<id-1>","policies":[{"policy":"review","statuses":{"pending":1},"tasks":1},{"policy":"audit","statuses":{"pending":1},"tasks":1}],"statuses":{"pending":2},"tasks":2,"tasks_created":2,"tasks_removed":0,"type":"task_scan"}
 ```
 
-### Check record filters
+### Task filters
 
-All CLI protocols MUST use [checked record IDs](./config.md#checked-record-ids) for record IDs in input, output and diagnostics.
-An invalid `--record` value, including a bare integer, MUST fail the command as an argument error before reading standard input or changing any records.
+All CLI protocols MUST use [checked task IDs](./config.md#checked-task-ids) in input, output and diagnostics.
+An invalid `--task` value, including a bare integer, MUST fail the command as an argument error before reading standard input or changing any tasks.
 
-The following commands MUST apply the same [record filters](./check_records.md#record-selection) in the selected project's cache.
+The following commands MUST apply the same [task filters](./tasks.md#task-selection) in the selected project's cache.
 
-- `checks summary`
-- `checks query`
-- `checks mark`
-- `checks delete` without `--unconfigured`
+- `tasks summary`
+- `tasks query`
+- `tasks mark`
+- `tasks delete` without `--unconfigured`
 
 Each command MUST accept the following repeatable filters.
 
-- `--check NAME` selects a configured check.
-- `--relation ID` or `-r ID` selects checks for either direction of a configured relation.
+- `--policy NAME` selects a configured policy.
+- `--relation ID` or `-r ID` selects policies for either direction of a configured relation.
 - `--source PATH` and `--target PATH` match the corresponding canonical endpoints using the [artifact argument rules](#argument-artifact).
 - `--status STATUS` matches a nonempty stored status.
-- `--record RECORD_ID` matches the record identified by the full checked ID.
+- `--task TASK_ID` matches the task identified by the full checked ID.
 
 These commands MUST ignore configured file restrictions and apply only the requested filters.
 
-Each command MUST accept `--older-than DURATION` to filter by [result age](./check_records.md#result-age).
+Each command MUST accept `--older-than DURATION` to filter by [result age](./tasks.md#result-age).
 The duration MUST use the same syntax, units and precision as [obsolete pending retention](./config.md#obsolete-pending-retention).
 The command MUST report an argument error if the duration is invalid, out of range or nonpositive at microsecond precision.
-This option alone MUST satisfy the filter requirement for `checks mark` and `checks delete`.
+This option alone MUST satisfy the filter requirement for `tasks mark` and `tasks delete`.
 
-`checks query` and `checks delete` MUST accept `--outdated`.
-By default, both commands MUST select visible current records.
-With `--outdated`, both commands MUST select only visible obsolete records, including pending records.
-The other filters MUST apply to the selected records in either case.
-`checks summary` and `checks mark` MUST reject `--outdated`.
+`tasks query` and `tasks delete` MUST accept `--outdated`.
+By default, both commands MUST select visible current tasks.
+With `--outdated`, both commands MUST select only visible obsolete tasks, including pending tasks.
+The other filters MUST apply to the selected tasks in either case.
+`tasks summary` and `tasks mark` MUST reject `--outdated`.
 
 #### Direct file selection
 
-Each command that accepts record filters MUST allow an optional [direct file selection](./check_records.md#direct-file-selection) with an optional `--match POLICY`.
-The policy MUST be one of the [pair selection policies](./config.md#check-file-selection).
-Omitting `--match` MUST use each check's policy.
+Each command that accepts task filters MUST allow an optional [direct file selection](./tasks.md#direct-file-selection) with an optional `--match MODE`.
+The matching mode MUST be one of the [endpoint matching modes](./config.md#policy-file-selection).
+Omitting `--match` MUST use each policy's matching mode.
 The caller MUST supply the selection in one of the following forms.
 
 - `ARTIFACT...` supplies one or more paths under the [artifact argument rules](#argument-artifact).
-  For `checks mark`, these paths MUST follow the new status.
+  For `tasks mark`, these paths MUST follow the new status.
 - `--directory PATH` selects descendants of a project directory.
   The command MUST use the same path rules as for artifacts except that it MUST also accept trailing directory separators.
 - `--fileset NAME` selects the discovered paths of a declared [fileset](./config.md#filesets).
 - `--files-from -` reads standard input once in the [command output format](./config.md#command-output), including its rules for relative paths and diagnostics.
   An input read failure or invalid stream MUST be an environment error.
 
-A direct selection MUST satisfy the filter requirement for marking or deleting records.
+A direct selection MUST satisfy the filter requirement for marking or deleting tasks.
 Marking and deletion MUST also reject a direct selection with `--all`.
-The command MUST reject repeated or conflicting direct selection options and repeated policies.
-Only `checks process` MAY accept `--match` without a direct selection.
+The command MUST reject repeated or conflicting direct selection options and repeated `--match` options.
+Only `tasks process` MAY accept `--match` without a direct selection.
 The command MUST report these invalid combinations as argument errors.
-Unknown policies, undeclared filesets, and values other than `-` for `--files-from` MUST also be argument errors.
+Unknown matching modes, undeclared filesets, and values other than `-` for `--files-from` MUST also be argument errors.
 The command MUST reject conflicting input sources before reading standard input or evaluating a fileset.
 
-### Process check records
+### Process tasks
 
-`checks process` MUST apply the [scheduling rules](./processing.md#scheduling) to current records.
-It MUST accept repeatable `--check NAME` and `-r ID` or `--relation ID` filters.
-By default, it MUST use each check's [configured files and policy](./config.md#check-file-selection).
+`tasks process` MUST apply the [scheduling rules](./processing.md#scheduling) to current tasks.
+It MUST accept repeatable `--policy NAME` and `-r ID` or `--relation ID` filters.
+By default, it MUST use each policy's [configured files and matching mode](./config.md#policy-file-selection).
 A [direct file selection](#direct-file-selection) MUST replace the configured files.
-`--match POLICY` MUST override the policy independently, including when using the configured files.
-A policy alone leaves a check without configured files unrestricted.
+`--match MODE` MUST override the matching mode independently, including when using the configured files.
+A matching mode alone leaves a policy without configured files unrestricted.
 
-The optional flag `--scan` MUST [scan all pairs of the participating checks](./check_records.md#scan-scope) before processing, using the same resolved file selections.
-The command MUST omit the `check_scan` cell.
-Without `--scan`, the command MUST use stored records without a scan.
-The command MUST reject `--all` and other record filters and query options except for the processing bound `--frontier`.
+The optional flag `--scan` MUST [scan all pairs of the participating policies](./tasks.md#scan-scope) before processing, using the same resolved file selections.
+The command MUST omit the `task_scan` cell.
+Without `--scan`, the command MUST use stored tasks without a scan.
+The command MUST reject `--all` and other task filters and query options except for the processing bound `--frontier`.
 
 The command MUST use the [configured `jobs` value](./config.md#toml-structure) unless the caller supplies `--jobs N` to run up to N batches concurrently across the selection.
 `--jobs` MUST accept only positive integers.
@@ -386,25 +386,25 @@ The command MUST use the [configured `jobs` value](./config.md#toml-structure) u
 By default, the command MUST process the selection without a work bound and still pause for an action request.
 The caller MAY combine any of the following [work bounds](./processing.md#work-bounds).
 
-- `--at-most N` limits distinct record IDs.
+- `--at-most N` limits distinct task IDs.
 - `--max-dispatches N` limits the total number of dispatches.
 - `--launch-window DURATION` limits how long Depmesh can start new batches after the first dispatch.
-- `--frontier` limits dispatch to the initial processing frontier's record IDs.
+- `--frontier` limits dispatch to the initial processing frontier's task IDs.
 
 `--at-most` and `--max-dispatches` MUST accept only positive integers.
 `--launch-window` MUST accept positive durations using the [retention duration rules](./config.md#obsolete-pending-retention).
 
-The command MUST reject invalid bounds or `--jobs` values as argument errors before reading standard input, evaluating filesets or accessing records.
+The command MUST reject invalid bounds or `--jobs` values as argument errors before reading standard input, evaluating filesets or accessing tasks.
 
-On success every protocol MUST emit one `check_process` cell followed by one [`check_summary` cell](#summarize-check-records), even when no work ran.
-The summary MUST count all current records in the processing selection after processing ends, regardless of work bounds.
+On success every protocol MUST emit one `task_process` cell followed by one [`task_summary` cell](#summarize-tasks), even when no work ran.
+The summary MUST count all current tasks in the processing selection after processing ends, regardless of work bounds.
 Human and LLM output MUST show the work counts and frontier size in a Markdown cell.
 Automation output MUST include the generated `id`, null `content` and the following fields.
 
-- `records_processed` — number of distinct record IDs processed.
-- `dispatches` — number of records supplied to automatic processors across all batches.
+- `tasks_processed` — number of distinct task IDs processed.
+- `dispatches` — number of tasks supplied to automatic processors across all batches.
 - `batches` — number of automatic processor invocations.
-- `frontier_size` — number of records on the processing frontier after active batches finish.
+- `frontier_size` — number of tasks on the processing frontier after active batches finish.
 
 If an [action request](./processing.md#action-requests) is ready, Depmesh MUST emit one `action_request` cell after the summary.
 All protocols MUST include `action_request_id` and the rendered instructions.
@@ -415,13 +415,13 @@ Without a request, a positive `frontier_size` means a bound prevented further pr
 A zero size means the selection has no remaining work.
 
 ```jsonl
-{"batches":2,"content":null,"dispatches":3,"frontier_size":1,"id":"<id-1>","records_processed":2,"type":"check_process"}
-{"checks":[{"check":"review","pairs":2,"statuses":{"approved":1,"inconsistent":1}}],"content":null,"id":"<id-2>","pairs":2,"statuses":{"approved":1,"inconsistent":1},"type":"check_summary"}
+{"batches":2,"content":null,"dispatches":3,"frontier_size":1,"id":"<id-1>","tasks_processed":2,"type":"task_process"}
+{"content":null,"id":"<id-2>","policies":[{"policy":"review","statuses":{"approved":1,"inconsistent":1},"tasks":2}],"statuses":{"approved":1,"inconsistent":1},"tasks":2,"type":"task_summary"}
 {"action_request_id":"AR-42-Q","content":"Review @/app.py against @/rules.md.","id":"<id-3>","transitions":["approved","pending"],"type":"action_request"}
 ```
 
 The [command and Codex exchanges](./processing.md#external-processors) MUST remain separate from CLI input and output, including when `--files-from -` supplies the selection.
-Processor failures MUST produce environment errors with `check`, `processor` and the first `record_id` in the batch.
+Processor failures MUST produce environment errors with `policy`, `processor` and the first `task_id` in the batch.
 Each error MUST include the following additional fields for its code.
 
 - `processor_start_failed`, `processor_io_failed`, `processor_execution_failed`, `invalid_processor_response` and `assessment_failed` — `reason`.
@@ -431,81 +431,81 @@ Each error MUST include the following additional fields for its code.
 To keep `stderr` and `reason` metadata on one line, Depmesh MUST encode the text as a JSON string literal if it contains nonprintable characters or begins with a double quote.
 Otherwise it MUST use the text unchanged.
 
-For [stale decisions](./processing.md#verifying-processor-decisions), the command MUST report `stale_record` with the affected `record_id` for each skipped decision.
-The diagnostic MUST explain that decisions for matching records were saved and advise rescanning.
+For [stale decisions](./processing.md#verifying-processor-decisions), the command MUST report `stale_task` with the affected `task_id` for each skipped decision.
+The diagnostic MUST explain that decisions for matching tasks were saved and advise rescanning.
 The command MUST wait for active batches to finish before reporting a stop or failure.
 It MUST report all batch failures in [dispatch order](./processing.md#execution-and-resumption).
 Processing failures MUST suppress all ordinary cells even when another batch reached an action request.
 
-### Summarize check records
+### Summarize tasks
 
-`checks summary` MUST report a [record summary](./check_records.md#record-summaries) for the supplied [filters](#check-record-filters).
-With no filters it MUST count all visible current records across scans.
-The command MUST reject options specific to querying or marking records.
+`tasks summary` MUST report a [task summary](./tasks.md#task-summaries) for the supplied [filters](#task-filters).
+With no filters it MUST count all visible current tasks across scans.
+The command MUST reject options specific to querying or marking tasks.
 
-On success, every protocol MUST emit one cell of kind and type `check_summary`, even when the total is zero.
-Human and LLM output MUST use the same per-check rows and totals as [scan output](#scan-check-pairs), including check and status order.
-Automation MUST use the same `checks`, `pairs` and `statuses` fields as scan output, with the generated `id` and null `content`.
-All protocols MUST omit the counts of files examined and records created or removed.
-When no checks participate, the summary MUST contain no check entries, zero pairs and no statuses.
+On success, every protocol MUST emit one cell of kind and type `task_summary`, even when the total is zero.
+Human and LLM output MUST use the same per-policy rows and totals as [scan output](#scan-tasks), including policy and status order.
+Automation MUST use the same `policies`, `tasks` and `statuses` fields as scan output, with the generated `id` and null `content`.
+All protocols MUST omit the counts of files examined and tasks created or removed.
+When no policies participate, the summary MUST contain no policy entries, zero tasks and no statuses.
 
-**Example:** After both checks in the scan example receive results, `depmesh -p automation checks summary --status failed` reports one failure if only `review` failed.
+**Example:** After both policies in the scan example receive results, `depmesh -p automation tasks summary --status failed` reports one failure if only `review` failed.
 
 ```jsonl
-{"checks":[{"check":"review","pairs":1,"statuses":{"failed":1}},{"check":"audit","pairs":0,"statuses":{}}],"content":null,"id":"<id-1>","pairs":1,"statuses":{"failed":1},"type":"check_summary"}
+{"content":null,"id":"<id-1>","policies":[{"policy":"review","statuses":{"failed":1},"tasks":1},{"policy":"audit","statuses":{},"tasks":0}],"statuses":{"failed":1},"tasks":1,"type":"task_summary"}
 ```
 
-### Query check records
+### Query tasks
 
-`checks query` MUST return [matching records](./check_records.md#record-queries) for the supplied [filters](#check-record-filters).
-For queries, `--frontier` MUST restrict matches to the [frontier](./check_records.md#frontier) before ordering and limiting them.
+`tasks query` MUST return [matching tasks](./tasks.md#task-queries) for the supplied [filters](#task-filters).
+For queries, `--frontier` MUST restrict matches to the [frontier](./tasks.md#frontier) before ordering and limiting them.
 It MUST apply the caller's filters independently of processor inputs.
 The command MUST reject `--frontier` with `--outdated` as an argument error.
 Without `--frontier`, precedence MUST NOT restrict the results.
-The check's declared relation ID MUST determine precedence within the check regardless of which ID the caller uses to filter records.
-The optional `--limit N` MUST accept a positive integer and apply after [processing order](./check_records.md#processing-order).
+The policy's declared relation ID MUST determine precedence within the policy regardless of which ID the caller uses to filter tasks.
+The optional `--limit N` MUST accept a positive integer and apply after [processing order](./tasks.md#processing-order).
 
-**Example:** `depmesh checks query --status pending --status failed --frontier --limit 10` treats pending and failed records as unresolved and returns up to ten records that can be processed first.
+**Example:** `depmesh tasks query --status pending --status failed --frontier --limit 10` treats pending and failed tasks as unresolved and returns up to ten tasks that can be processed first.
 
 No matches MUST produce no cells.
 The command MUST succeed regardless of the statuses returned.
-All protocols MUST preserve the resulting order across checks.
+All protocols MUST preserve the resulting order across policies.
 
 #### Query fields
 
-`checks query` MUST accept `--order-by FIELD,...` for [explicit ordering](./check_records.md#processing-order) and `--fields FIELD,...` for [field selection](./check_records.md#record-contents).
-Both options MUST accept the same record fields for current and obsolete records.
+`tasks query` MUST accept `--order-by FIELD,...` for [explicit ordering](./tasks.md#processing-order) and `--fields FIELD,...` for [field selection](./tasks.md#task-contents).
+Both options MUST accept the same task fields for current and obsolete tasks.
 
-- `record_id` is the checked record ID string.
+- `task_id` is the checked task ID string.
   Ordering uses the underlying number.
-- `check`, `relation` and `status` are the check name, canonical relation ID and stored status.
+- `policy`, `relation` and `status` are the policy name, canonical relation ID and stored status.
 - `source` and `target` are the root-anchored paths in canonical order.
 - `source_state` and `target_state` are the [file states](#file-state) at scan time.
-- `check_description`, `relation_description` and `report` contain their exact text or null when absent.
+- `policy_description`, `relation_description` and `report` contain their exact text or null when absent.
 
 Each option MUST take one comma-separated list of distinct, case-sensitive names.
 The command MUST ignore surrounding whitespace on each name.
 It MUST reject repeated options, empty names and unknown or duplicate names within a list as argument errors before reading standard input or evaluating a fileset.
 The protocol fields `id`, `type` and `content` MUST NOT be accepted in either list.
 Omitting `--order-by` MUST preserve the default processing order.
-Omitting `--fields` MUST return full records.
+Omitting `--fields` MUST return full tasks.
 
 #### Human and LLM query output
 
-For a nonempty result, human and LLM output MUST emit one Markdown cell of kind and type `check_records`.
-With `--fields`, the cell MUST show only the requested columns in the supplied order, using the field names as headers and one line per record.
+For a nonempty result, human and LLM output MUST emit one Markdown cell of kind and type `tasks`.
+With `--fields`, the cell MUST show only the requested columns in the supplied order, using the field names as headers and one line per task.
 It MUST show descriptions, reports and file states only in their own requested columns.
 It MUST show absent values as `null` and quote ambiguous text as JSON strings, including empty strings, the literal text `null` and multiline values.
 
-Without `--fields`, the cell MUST identify each returned check and its canonical relation ID before the rows.
-It MUST show each available check description once per check and each available canonical relation description once per relation.
-Checks and relations MUST appear in order of first occurrence in the result.
+Without `--fields`, the cell MUST identify each returned policy and its canonical relation ID before the rows.
+It MUST show each available policy description once per policy and each available canonical relation description once per relation.
+Policies and relations MUST appear in order of first occurrence in the result.
 
-The full table MUST show a header and one line per record with these columns in order.
+The full table MUST show a header and one line per task with these columns in order.
 
-- `ID` — the checked record ID.
+- `ID` — the checked task ID.
 - `Status` — the stored status.
-- `Check` — the check name.
+- `Policy` — the policy name.
 - `Source` and `Target` — the root-anchored paths in canonical order.
 
 The full table MUST append ` (missing)` to each path whose file was missing at scan time and leave present files unmarked.
@@ -514,99 +514,99 @@ In the full table, each report MUST appear immediately below its row with the la
 
 #### Automation query output
 
-Automation MUST emit one cell of kind and type `check_record` per returned record.
-Each cell MUST include the generated `id`, `type` and null `content` alongside exactly the [record fields](#query-fields) selected for output.
-The generated cell `id` MUST remain distinct from the checked `record_id`.
+Automation MUST emit one cell of kind and type `task` per returned task.
+Each cell MUST include the generated `id`, `type` and null `content` alongside exactly the [task fields](#query-fields) selected for output.
+The generated cell `id` MUST remain distinct from the checked `task_id`.
 
-For example, `depmesh -p automation checks query --status pending --limit 1` can return this record.
-
-```jsonl
-{"check":"review","check_description":null,"content":null,"id":"<id-1>","record_id":"CR-17-r","relation":"governs","relation_description":null,"report":null,"source":"@/rules.md","source_state":"present","status":"pending","target":"@/app.py","target_state":"missing","type":"check_record"}
-```
-
-With `--fields record_id,target`, the same query returns only the two requested record fields alongside the protocol fields.
+For example, `depmesh -p automation tasks query --status pending --limit 1` can return this record.
 
 ```jsonl
-{"content":null,"id":"<id-2>","record_id":"CR-17-r","target":"@/app.py","type":"check_record"}
+{"content":null,"id":"<id-1>","policy":"review","policy_description":null,"relation":"governs","relation_description":null,"report":null,"source":"@/rules.md","source_state":"present","status":"pending","target":"@/app.py","target_state":"missing","task_id":"T-17-r","type":"task"}
 ```
 
-### Mark check records
+With `--fields task_id,target`, the same query returns only the two requested task fields alongside the protocol fields.
 
-`checks mark STATUS` MUST [update results](./check_records.md#recording-results) for visible current records.
-By default, the command MUST also accept late results for visible obsolete pending records by explicit `--record` ID.
-Without `--if-current`, the command MUST reject ineligible IDs, including attempts to update an obsolete result or requeue an obsolete record.
+```jsonl
+{"content":null,"id":"<id-2>","target":"@/app.py","task_id":"T-17-r","type":"task"}
+```
 
-The mark-only flag `--if-current` MUST restrict the update to matching current records.
-The command MUST skip all other IDs, including obsolete pending records, without failing the batch.
-It MUST reject `--if-current` without at least one `--record` as an argument error before reading standard input or evaluating a fileset.
+### Mark tasks
+
+`tasks mark STATUS` MUST [update results](./tasks.md#recording-results) for visible current tasks.
+By default, the command MUST also accept late results for visible obsolete pending tasks by explicit `--task` ID.
+Without `--if-current`, the command MUST reject ineligible IDs, including attempts to update an obsolete result or requeue an obsolete task.
+
+The mark-only flag `--if-current` MUST restrict the update to matching current tasks.
+The command MUST skip all other IDs, including obsolete pending tasks, without failing the batch.
+It MUST reject `--if-current` without at least one `--task` as an argument error before reading standard input or evaluating a fileset.
 The flag MUST NOT imply a status filter or trigger a scan.
 
 The positional `STATUS` MUST be a nonempty new status.
 The `--status` filter MUST match the stored status before the update.
-The command MUST require at least one [record filter](#check-record-filters) or `--all`.
-`--all` alone MUST select all visible current records.
+The command MUST require at least one [task filter](#task-filters) or `--all`.
+`--all` alone MUST select all visible current tasks.
 When combined with filters, `--all` MUST leave their selection unchanged and respect `--if-current`.
 The command MUST NOT accept `--limit`.
 
-`--report TEXT` MUST supply the same text to every matching record.
+`--report TEXT` MUST supply the same text to every matching task.
 `--report -` MUST read standard input once as UTF-8 and preserve the text, including line endings.
 The command MUST reject `--report -` with `--files-from -` as an argument error before reading standard input.
 The command MUST reject any report for `pending`.
 Invalid selections and disallowed status assignments MUST be argument errors.
 A report read or decoding failure MUST be an environment error.
 
-On success, every protocol MUST emit one metadata-only cell of kind and type `check_mark`.
-Its `records_changed` field MUST count the records whose status or report changed, including zero for an empty selection or an unchanged result.
+On success, every protocol MUST emit one metadata-only cell of kind and type `task_mark`.
+Its `tasks_changed` field MUST count the tasks whose status or report changed, including zero for an empty selection or an unchanged result.
 
-**Example:** If record `CR-17-r` is current and pending and its check allows `failed`, `depmesh -p automation checks mark failed --record CR-17-r --status pending --report "Missing validation"` returns the following acknowledgement.
-Repeating the command while the record is current returns `records_changed` equal to zero because the record is now failed.
-Adding `--if-current` to the original command also returns zero if a scan made record `CR-17-r` obsolete before the first update.
+**Example:** If task `T-17-r` is current and pending and its policy allows `failed`, `depmesh -p automation tasks mark failed --task T-17-r --status pending --report "Missing validation"` returns the following acknowledgement.
+Repeating the command while the task is current returns `tasks_changed` equal to zero because the task is now failed.
+Adding `--if-current` to the original command also returns zero if a scan made task `T-17-r` obsolete before the first update.
 
 ```jsonl
-{"content":null,"id":"<id-1>","records_changed":1,"type":"check_mark"}
+{"content":null,"id":"<id-1>","tasks_changed":1,"type":"task_mark"}
 ```
 
-### Delete check records
+### Delete tasks
 
-`checks delete` MUST [delete records](./check_records.md#deleting-records) from the selected project's cache without confirmation.
-For visible records, the command MUST require at least one [record filter](#check-record-filters) or `--all`.
+`tasks delete` MUST [delete tasks](./tasks.md#deleting-tasks) from the selected project's cache without confirmation.
+For visible tasks, the command MUST require at least one [task filter](#task-filters) or `--all`.
 `--outdated` alone MUST count as a filter.
-`--all` MUST select all visible current records by default or all visible obsolete records with `--outdated`, subject to any other filters.
+`--all` MUST select all visible current tasks by default or all visible obsolete tasks with `--outdated`, subject to any other filters.
 The command MUST reject query-only or mark-only options.
 
-`checks delete --unconfigured` MUST delete all records whose checks are absent from the loaded configuration.
-The command MUST reject `--unconfigured` with any record filter or `--all`.
+`tasks delete --unconfigured` MUST delete all tasks whose policies are absent from the loaded configuration.
+The command MUST reject `--unconfigured` with any task filter or `--all`.
 Invalid selections MUST be argument errors.
 
-On success, every protocol MUST emit one metadata-only cell of kind and type `check_delete`.
-Its `records_removed` field MUST count the records deleted, including zero when no records matched.
+On success, every protocol MUST emit one metadata-only cell of kind and type `task_delete`.
+Its `tasks_removed` field MUST count the tasks deleted, including zero when no tasks matched.
 
 ```jsonl
-{"content":null,"id":"<id-1>","records_removed":1,"type":"check_delete"}
+{"content":null,"id":"<id-1>","tasks_removed":1,"type":"task_delete"}
 ```
 
 ## Complete an action request
 
 `complete-action-request ID STATUS` MUST [complete the current request](./processing.md#action-requests) for the checked ID in the selected project and cache.
-It MUST reject record filters.
+It MUST reject task filters.
 Invalid IDs, unavailable requests and disallowed statuses MUST be argument errors.
-The optional `--report TEXT` and `--report -` MUST follow the [mark command](#mark-check-records) rules, including rejection of reports for `pending`.
-On success, the command MUST emit a `check_mark` acknowledgement with the number of records changed by the decision.
-By default it MUST follow that acknowledgement with the normal [processing output](#process-check-records), including any next action request.
+The optional `--report TEXT` and `--report -` MUST follow the [mark command](#mark-tasks) rules, including rejection of reports for `pending`.
+On success, the command MUST emit a `task_mark` acknowledgement with the number of tasks changed by the decision.
+By default it MUST follow that acknowledgement with the normal [processing output](#process-tasks), including any next action request.
 With `--no-continue` it MUST emit only the acknowledgement.
 If continuation fails, the command MUST suppress ordinary output and report the underlying failures and `action_request_continuation_failed`.
 The latter MUST identify the completed request and advise retrying processing without resubmitting the decision.
 
 **Example:** `depmesh complete-action-request AR-42-Q approved` preserves an existing report.
-Repeating the command with the consumed ID fails even if the record needs another decision.
+Repeating the command with the consumed ID fails even if the task needs another decision.
 
 ## Cache Command
 
 `cache clean` MUST follow the Cache cleanup command contract in `specs/behavior/cli.md` in `llm-tool-cli`.
-By default it MUST discover the current project and remove only its cache entry, including hidden and obsolete records.
+By default it MUST discover the current project and remove only its cache entry, including hidden and obsolete tasks.
 `--global` MUST remove only shared data and `--all` MUST remove shared data and every project's entry.
 Both flags MUST skip project discovery.
-Cleanup MUST report the selected `scope` without opening a check database.
+Cleanup MUST report the selected `scope` without opening a task database.
 
 ## Skill Command
 
@@ -627,7 +627,7 @@ The generated TOML MUST contain the following.
 
 - The [required configuration version](./config.md#toml-structure).
 - A single relation declaration with canonical ID `governs` and reverse ID `governed_by`.
-- Commented examples of filesets, rules, and a [check definition](./config.md#check-definitions) with explicit statuses and an action request processor.
+- Commented examples of filesets, rules, and a [policy definition](./config.md#policy-definitions) with explicit statuses and an action request processor.
 
 Success MUST emit the shared creation acknowledgement with the created configuration path to stdout under the selected protocol.
 The command MUST accept no positional arguments or command-specific options.
@@ -642,7 +642,7 @@ The command MUST report the installed version of distribution `depmesh` under th
 
 Commands MUST follow the Command error handling and Exit statuses contracts in `specs/behavior/cli.md` in `llm-tool-cli`.
 Configuration diagnostics MUST propagate unchanged.
-For invalid [processor definitions](./config.md#processor-definitions) or [processor transitions](./config.md#processor-transitions), the command MUST report the configuration failure before evaluating filesets or accessing records.
+For invalid [processor definitions](./config.md#processor-definitions) or [processor transitions](./config.md#processor-transitions), the command MUST report the configuration failure before evaluating filesets or accessing tasks.
 After schema validation, each distinct kind of declaration error MUST have its own code.
 The CLI MUST emit one error cell per reported declaration error in validation order, preserving its context, scope and corrective guidance.
 Protocol-option parsing MUST retain the distinct diagnostics and fallback protocol required by the shared contract.

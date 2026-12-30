@@ -4,12 +4,12 @@ import pytest
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.checks.entities import CheckName, RecordCutoff, RecordIdentity
 from depmesh.domain.entities import FileDigest
+from depmesh.policies.entities import PolicyName, TaskCutoff, TaskIdentity
 from depmesh.storage.database import get_database
-from depmesh.storage.errors import CheckDatabaseError
+from depmesh.storage.errors import TaskDatabaseError
 from depmesh.storage.records import apply, find
-from depmesh.storage.tests.helpers import read_records, storage_scope
+from depmesh.storage.tests.helpers import read_tasks, storage_scope
 
 __all__ = ["runtime_settings", "storage_scope"]
 
@@ -23,28 +23,28 @@ class TestCreateCheckRecords:
     def test_missing_digests_are_equal_for_identity_uniqueness(
         self, source_digest: FileDigest | None, target_digest: FileDigest | None
     ) -> None:
-        identity = RecordIdentity(
-            check=CheckName("review"),
+        identity = TaskIdentity(
+            policy=PolicyName("review"),
             source=ProjectPathId("@/src"),
             source_digest=source_digest,
             target=ProjectPathId("@/dst"),
             target_digest=target_digest,
         )
-        apply(checks=(), cutoff=RecordCutoff(0), deactivate=(), reactivate=(), enqueue=[identity]).unwrap()
+        apply(policies=(), cutoff=TaskCutoff(0), deactivate=(), reactivate=(), enqueue=[identity]).unwrap()
         original = find(identity).unwrap()
         assert original is not None
-        before = read_records()
+        before = read_tasks()
 
-        # Release the current mapping so only record identity can reject the duplicate.
-        result = apply(checks=(), cutoff=RecordCutoff(0), deactivate=[original.id], reactivate=(), enqueue=[identity])
+        # Release the current mapping so only task identity can reject the duplicate.
+        result = apply(policies=(), cutoff=TaskCutoff(0), deactivate=[original.id], reactivate=(), enqueue=[identity])
 
         (error,) = result.unwrap_err()
-        assert isinstance(error, CheckDatabaseError)
+        assert isinstance(error, TaskDatabaseError)
         assert isinstance(error.cause, sqlite3.IntegrityError)
         assert "UNIQUE" in error.reason
-        assert read_records() == before
+        assert read_tasks() == before
 
-    def test_indexes_records_by_check_and_target(self) -> None:
+    def test_indexes_tasks_by_policy_and_target(self) -> None:
         database = get_database().unwrap()
 
         for table in ("check_records", "current_records"):
@@ -58,7 +58,7 @@ class TestCreateCheckRecords:
             SELECT type, "notnull" FROM pragma_table_info('current_records') WHERE name = 'queued_at'
             """).fetchone() == ("INTEGER", 0)
 
-    def test_action_requests_require_a_unique_current_record_with_cascading_deletion(self) -> None:
+    def test_action_requests_require_a_unique_current_task_with_cascading_deletion(self) -> None:
         db = get_database().unwrap()
 
         assert db.execute("""

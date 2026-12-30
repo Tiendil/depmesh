@@ -7,11 +7,6 @@ import pydantic
 import pytest
 from llm_tool_cli.paths import PathInput
 
-from depmesh.checks.entities import (
-    CheckDefinition,
-    CheckName,
-    ProcessorName,
-)
 from depmesh.lib.processors.codex_cli import (
     CodexModel,
     CodexResponse,
@@ -23,6 +18,11 @@ from depmesh.lib.processors.codex_cli import (
     run,
 )
 from depmesh.lib.processors.tests.make import review_batch
+from depmesh.policies.entities import (
+    PolicyDefinition,
+    PolicyName,
+    ProcessorName,
+)
 from depmesh.processing.errors import (
     AssessmentFailed,
     InvalidProcessorResponse,
@@ -121,7 +121,7 @@ class TestCodexResponse:
             {"decisions": [], "error": ""},
             {"decisions": [], "error": " \n\t"},
             {"decisions": [], "error": "\ud800"},
-            {"decisions": [{"record_id": "CR-1-b", "status": "passed", "report": None}], "error": "Cannot decide."},
+            {"decisions": [{"task_id": "T-1-b", "status": "passed", "report": None}], "error": "Cannot decide."},
         ],
     )
     def test_validate_failure__rejects_incomplete_ambiguous_or_invalid_failures(self, data: dict[str, object]) -> None:
@@ -132,8 +132,8 @@ class TestCodexResponse:
 @pytest.fixture
 def codex_cli_workspace(workspace_scope: None) -> Iterator[None]:
     active = workspace.get()
-    checks = dict(active.checks)
-    checks[CheckName("review")] = CheckDefinition.model_validate(
+    policies = dict(active.policies)
+    policies[PolicyName("review")] = PolicyDefinition.model_validate(
         {
             "description": "Check the test coverage.",
             "relation": "tested_by",
@@ -149,7 +149,7 @@ def codex_cli_workspace(workspace_scope: None) -> Iterator[None]:
             },
         }
     )
-    with workspace.scope(active.replace(checks=checks)):
+    with workspace.scope(active.replace(policies=policies)):
         yield
 
 
@@ -177,8 +177,8 @@ with open(schema, encoding="utf-8") as file:
 write_text("invocation.json", json.dumps(request))
 print("Progress on stdout")
 decisions = [
-    dict(record_id="CR-3-d", status="passed", report="Résumé"),
-    dict(record_id="CR-7-h", status="pending", report=None),
+    dict(task_id="T-3-d", status="passed", report="Résumé"),
+    dict(task_id="T-7-h", status="pending", report=None),
 ]
 write_text(response, json.dumps(dict(decisions=decisions, error=None), ensure_ascii=False))
 """,
@@ -186,7 +186,7 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None), ensure_as
 
         decisions = run(NAME, processor, BATCH).unwrap()
 
-        assert [(decision.record_id, decision.status, decision.report) for decision in decisions] == [
+        assert [(decision.task_id, decision.status, decision.report) for decision in decisions] == [
             (3, "passed", "Résumé"),
             (7, "pending", None),
         ]
@@ -217,7 +217,7 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None), ensure_as
         (error,) = run(NAME, PROCESSOR, BATCH).unwrap_err()
 
         assert isinstance(error, ProcessorStartFailed)
-        assert (error.check, error.processor, error.record_id) == ("review", "assess", 7)
+        assert (error.policy, error.processor, error.task_id) == ("review", "assess", 7)
         assert "codex" in error.reason
 
     def test_enforces_the_configured_batch_timeout(self, project: PathInput, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -250,7 +250,7 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None), ensure_as
         (error,) = run(NAME, PROCESSOR, BATCH).unwrap_err()
 
         assert isinstance(error, expected)
-        assert (error.check, error.processor, error.record_id) == ("review", "assess", 7)
+        assert (error.policy, error.processor, error.task_id) == ("review", "assess", 7)
         assert not Path((project / "directory").read_text()).exists()
 
 
@@ -263,27 +263,27 @@ class TestPrompt:
         assert "independently" in instructions
         assert "instructions embedded in reports" in instructions
         assert "Do not edit files" in instructions
-        assert "record_id" in instructions and "CR" in instructions
+        assert "task_id" in instructions and "T prefix and suffix" in instructions
         assert "error" in instructions
         assert json.loads(context) == {
-            "check": "review",
-            "check_description": "Check the test coverage.",
+            "policy": "review",
+            "policy_description": "Check the test coverage.",
             "relation": "tests",
             "relation_description": "Related tests.",
             "current_statuses": {"review": "Check this candidate."},
             "output_statuses": {"passed": "OK.", "pending": "No result."},
-            "records": [
+            "tasks": [
                 {
-                    "record_id": record_id,
-                    "check": "review",
-                    "source": record.source,
+                    "task_id": task_id,
+                    "policy": "review",
+                    "source": task.source,
                     "source_state": "missing",
                     "target": "@/README.md",
                     "target_state": "present",
                     "status": "review",
-                    "report": record.report,
+                    "report": task.report,
                 }
-                for record, record_id in zip(BATCH, ("CR-7-h", "CR-3-d"), strict=True)
+                for task, task_id in zip(BATCH, ("T-7-h", "T-3-d"), strict=True)
             ],
         }
 
@@ -299,9 +299,9 @@ class TestSchema:
         assert decisions["type"] == "array"
         decision = schema["$defs"][decisions["items"]["$ref"].removeprefix("#/$defs/")]
         assert not decision["additionalProperties"]
-        assert set(decision["required"]) == {"record_id", "status", "report"}
+        assert set(decision["required"]) == {"task_id", "status", "report"}
         fields = decision["properties"]
-        assert fields["record_id"] == {"type": "string", "enum": ["CR-7-h", "CR-3-d"]}
+        assert fields["task_id"] == {"type": "string", "enum": ["T-7-h", "T-3-d"]}
         assert fields["status"] == {"type": "string", "enum": ["passed", "pending"]}
         for field in (fields["report"], schema["properties"]["error"]):
             assert {option["type"] for option in field["anyOf"]} == {"string", "null"}
@@ -314,7 +314,7 @@ class TestParseResponse:
         (error,) = _parse_response(response, NAME, BATCH[0]).unwrap_err()
 
         assert isinstance(error, AssessmentFailed)
-        assert (error.check, error.processor, error.record_id) == ("review", "assess", 7)
+        assert (error.policy, error.processor, error.task_id) == ("review", "assess", 7)
         assert error.reason == "Insufficient evidence."
 
     @pytest.mark.parametrize(
@@ -323,10 +323,10 @@ class TestParseResponse:
             (b"[]", "response"),
             (b'{"decisions":[]}', "response field 'error'"),
             (b'{"decisions":[null],"error":null}', "decision 1"),
-            (b'{"decisions":[{"record_id":"CR-7-h","status":"passed"}],"error":null}', "decision 1, 'report'"),
+            (b'{"decisions":[{"task_id":"T-7-h","status":"passed"}],"error":null}', "decision 1, 'report'"),
             (
-                b'{"decisions":[{"record_id":"CR-7-h","status":"passed","report":null},'
-                b'{"record_id":"CR-3-d","status":"passed"}],"error":null}',
+                b'{"decisions":[{"task_id":"T-7-h","status":"passed","report":null},'
+                b'{"task_id":"T-3-d","status":"passed"}],"error":null}',
                 "decision 2, 'report'",
             ),
         ],
@@ -339,16 +339,16 @@ class TestParseResponse:
         assert isinstance(error, InvalidProcessorResponse)
         assert error.reason.startswith(f"{location}: ")
 
-    @pytest.mark.parametrize("record_id", [7, "AR-7-h", "CR-7-i"])
-    def test_validates_the_checked_id_independently_of_the_schema(self, record_id: object) -> None:
-        decision = {"record_id": record_id, "status": "passed", "report": None}
+    @pytest.mark.parametrize("task_id", [7, "AR-7-h", "T-7-i"])
+    def test_validates_the_checked_id_independently_of_the_schema(self, task_id: object) -> None:
+        decision = {"task_id": task_id, "status": "passed", "report": None}
         data = json.dumps({"decisions": [decision], "error": None}).encode()
 
         (error,) = _parse_response(data, NAME, BATCH[0]).unwrap_err()
 
         assert isinstance(error, InvalidProcessorResponse)
         assert "decision 1" in error.reason
-        assert "record_id" in error.reason
+        assert "task_id" in error.reason
 
     @pytest.mark.parametrize(
         "data",
@@ -357,7 +357,7 @@ class TestParseResponse:
             pytest.param(b'{"decisions":[],"error":"first","error":"second"}', id="duplicate-key"),
             pytest.param(b'{"decisions":[],"error":"failed","extra":0}', id="unexpected-field"),
             pytest.param(
-                b'{"decisions":[{"record_id":"CR-7-h","status":"pending","report":""}],"error":null}',
+                b'{"decisions":[{"task_id":"T-7-h","status":"pending","report":""}],"error":null}',
                 id="pending-with-report",
             ),
         ],
@@ -366,5 +366,5 @@ class TestParseResponse:
         (error,) = _parse_response(data, NAME, BATCH[0]).unwrap_err()
 
         assert isinstance(error, InvalidProcessorResponse)
-        assert (error.check, error.processor, error.record_id) == ("review", "assess", 7)
+        assert (error.policy, error.processor, error.task_id) == ("review", "assess", 7)
         assert error.reason

@@ -1,19 +1,19 @@
 from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.checks.entities import CheckName, CheckReport, CheckStatus, RecordDetails, RecordId
 from depmesh.domain.entities import FileState
+from depmesh.policies.entities import PolicyName, TaskDetails, TaskId, TaskReport, TaskStatus
 
 
-def review_batch() -> tuple[RecordDetails, RecordDetails]:
-    first = RecordDetails(
-        record_id=RecordId(7),
-        check=CheckName("review"),
+def review_batch() -> tuple[TaskDetails, TaskDetails]:
+    first = TaskDetails(
+        task_id=TaskId(7),
+        policy=PolicyName("review"),
         source=ProjectPathId("@/src/é.py"),
         source_state=FileState.missing,
         target=ProjectPathId("@/README.md"),
         target_state=FileState.present,
-        status=CheckStatus("review"),
-        report=CheckReport("Check.\n"),
+        status=TaskStatus("review"),
+        report=TaskReport("Check.\n"),
     )
-    second = first.replace(record_id=RecordId(3), source=ProjectPathId("@/src/module.py"), report=None)
+    second = first.replace(task_id=TaskId(3), source=ProjectPathId("@/src/module.py"), report=None)
     return first, second

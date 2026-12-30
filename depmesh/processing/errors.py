@@ -1,12 +1,12 @@
-from depmesh.checks.entities import (
+from depmesh.core import errors as core_errors
+from depmesh.policies.entities import (
     ActionRequestId,
-    CheckedRecordId,
-    CheckName,
-    JsonRecordId,
+    CheckedTaskId,
+    JsonTaskId,
+    PolicyName,
     PositiveDuration,
     ProcessorName,
 )
-from depmesh.core import errors as core_errors
 
 
 class EnvironmentError(core_errors.EnvironmentError):
@@ -17,48 +17,48 @@ class ActionRequestContinuationFailed(EnvironmentError):
     code: str = "action_request_continuation_failed"
     message: str = "Depmesh saved the decision for {error.action_request_id}, but processing failed afterwards."
     ways_to_fix: list[str] = [
-        "Fix the reported problem and rerun the original `checks process` command. The completed ID cannot be reused."
+        "Fix the reported problem and rerun the original `tasks process` command. The completed ID cannot be reused."
     ]
     action_request_id: ActionRequestId
 
 
 class ProcessorError(EnvironmentError):
-    """Identify a batch by its first record in dispatch order."""
+    """Identify a batch by its first task in dispatch order."""
 
-    check: CheckName
+    policy: PolicyName
     processor: ProcessorName
-    record_id: JsonRecordId
+    task_id: JsonTaskId
 
     @property
-    def checked_record_id(self) -> CheckedRecordId:
-        return CheckedRecordId.build(self.record_id)
+    def checked_task_id(self) -> CheckedTaskId:
+        return CheckedTaskId.build(self.task_id)
 
 
 class AssessmentFailed(ProcessorError):
     code: str = "assessment_failed"
     message: str = (
-        "Codex could not assess the batch starting at record {error.checked_record_id} "
-        "for `{error.check}.{error.processor}` ({error.reason!r})."
+        "Codex could not assess the batch starting at task {error.checked_task_id} "
+        "for `{error.policy}.{error.processor}` ({error.reason!r})."
     )
-    ways_to_fix: list[str] = ["Check the reported obstacle, file access and processor prompt. Rerun `checks process`."]
+    ways_to_fix: list[str] = ["Check the reported obstacle, file access and processor prompt. Rerun `tasks process`."]
     reason: core_errors.DiagnosticText
 
 
 class ProcessorExecutionFailed(ProcessorError):
     code: str = "processor_execution_failed"
     message: str = (
-        "Processor `{error.check}.{error.processor}` raised an exception for the batch starting at "
-        "record {error.checked_record_id} ({error.reason!r})."
+        "Processor `{error.policy}.{error.processor}` raised an exception for the batch starting at "
+        "task {error.checked_task_id} ({error.reason!r})."
     )
-    ways_to_fix: list[str] = ["Check the Python processor module and rerun `checks process`."]
+    ways_to_fix: list[str] = ["Check the Python processor module and rerun `tasks process`."]
     reason: core_errors.DiagnosticText
 
 
 class ProcessorIOFailed(ProcessorError):
     code: str = "processor_io_failed"
     message: str = (
-        "Could not access temporary files for `{error.check}.{error.processor}` "
-        "for the batch starting at record {error.checked_record_id} ({error.reason!r})."
+        "Could not access temporary files for `{error.policy}.{error.processor}` "
+        "for the batch starting at task {error.checked_task_id} ({error.reason!r})."
     )
     ways_to_fix: list[str] = ["Check temporary directory permissions and available space."]
     reason: core_errors.DiagnosticText
@@ -67,7 +67,7 @@ class ProcessorIOFailed(ProcessorError):
 class ProcessorStartFailed(ProcessorError):
     code: str = "processor_start_failed"
     message: str = (
-        "Could not start `{error.check}.{error.processor}` for the batch starting at record {error.checked_record_id} "
+        "Could not start `{error.policy}.{error.processor}` for the batch starting at task {error.checked_task_id} "
         "({error.reason})."
     )
     ways_to_fix: list[str] = ["Check the executable path, permissions and arguments from the configuration root."]
@@ -77,10 +77,10 @@ class ProcessorStartFailed(ProcessorError):
 class ProcessorFailed(ProcessorError):
     code: str = "processor_failed"
     message: str = (
-        "Processor `{error.check}.{error.processor}` failed for the batch starting at "
-        "record {error.checked_record_id} with exit code {error.returncode} (stderr {error.stderr!r})."
+        "Processor `{error.policy}.{error.processor}` failed for the batch starting at "
+        "task {error.checked_task_id} with exit code {error.returncode} (stderr {error.stderr!r})."
     )
-    ways_to_fix: list[str] = ["Fix the reported failure and rerun `checks process`."]
+    ways_to_fix: list[str] = ["Fix the reported failure and rerun `tasks process`."]
     returncode: int
     stderr: core_errors.DiagnosticText
 
@@ -88,11 +88,11 @@ class ProcessorFailed(ProcessorError):
 class ProcessorTimedOut(ProcessorError):
     code: str = "processor_timed_out"
     message: str = (
-        "Processor `{error.check}.{error.processor}` exceeded its timeout of {error.timeout} "
-        "for the batch starting at record {error.checked_record_id}."
+        "Processor `{error.policy}.{error.processor}` exceeded its timeout of {error.timeout} "
+        "for the batch starting at task {error.checked_task_id}."
     )
     ways_to_fix: list[str] = [
-        "Check the command. If the batch has multiple records, lower `max_batch_size`. "
+        "Check the command. If the batch has multiple tasks, lower `max_batch_size`. "
         "Set `timeout` to at most `24d` or omit it for unlimited time."
     ]
     timeout: PositiveDuration
@@ -101,11 +101,11 @@ class ProcessorTimedOut(ProcessorError):
 class InvalidProcessorResponse(ProcessorError):
     code: str = "invalid_processor_response"
     message: str = (
-        "Invalid response from `{error.check}.{error.processor}` for the batch starting at "
-        "record {error.checked_record_id} ({error.reason})."
+        "Invalid response from `{error.policy}.{error.processor}` for the batch starting at "
+        "task {error.checked_task_id} ({error.reason})."
     )
     ways_to_fix: list[str] = [
-        "Check the response format and return one decision per record with an allowed status. "
+        "Check the response format and return one decision per task with an allowed status. "
         "Use JSON Lines on stdout for commands and the supplied response schema for Codex."
     ]
     reason: core_errors.DiagnosticText

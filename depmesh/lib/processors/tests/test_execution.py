@@ -3,9 +3,9 @@ import sys
 import pydantic
 import pytest
 
-from depmesh.checks.entities import ProcessorName
 from depmesh.lib.processors.execution import ExternalDecision, execute, unique_fields
 from depmesh.lib.processors.tests.make import review_batch
+from depmesh.policies.entities import ProcessorName
 from depmesh.processing.errors import ProcessorFailed, ProcessorStartFailed
 from depmesh.workspace.tests.fixtures import project, workspace_scope
 
@@ -17,17 +17,17 @@ BATCH = review_batch()
 
 class TestExternalDecision:
     def test_model_validate__decodes_a_checked_id(self) -> None:
-        decision = ExternalDecision.model_validate({"record_id": "CR-62-ba", "status": "passed", "report": None})
+        decision = ExternalDecision.model_validate({"task_id": "T-62-ba", "status": "passed", "report": None})
 
-        assert decision.record_id == 62
+        assert decision.task_id == 62
 
-    @pytest.mark.parametrize("record_id", [62, "62", "AR-62-ba", "CR-62-b", "CR-0-a", True, None])
-    def test_model_validate__requires_a_positive_checked_id(self, record_id: object) -> None:
+    @pytest.mark.parametrize("task_id", [62, "62", "AR-62-ba", "T-62-b", "T-0-a", True, None])
+    def test_model_validate__requires_a_positive_checked_id(self, task_id: object) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
-            ExternalDecision.model_validate({"record_id": record_id, "status": "passed", "report": None})
+            ExternalDecision.model_validate({"task_id": task_id, "status": "passed", "report": None})
 
         (error,) = caught.value.errors()
-        assert error["loc"] == ("record_id",)
+        assert error["loc"] == ("task_id",)
 
 
 @pytest.mark.usefixtures("workspace_scope")
@@ -44,7 +44,7 @@ class TestExecute:
         (error,) = execute(NAME, BATCH[0], (program,), b"", None).unwrap_err()
 
         assert isinstance(error, ProcessorStartFailed)
-        assert (error.check, error.processor, error.record_id) == ("review", "assess", 7)
+        assert (error.policy, error.processor, error.task_id) == ("review", "assess", 7)
         assert isinstance(error.cause, cause)
         assert error.reason
 
@@ -54,7 +54,7 @@ class TestExecute:
         (error,) = execute(NAME, BATCH[0], (sys.executable, "-c", script), b"", None).unwrap_err()
 
         assert isinstance(error, ProcessorFailed)
-        assert (error.check, error.processor, error.record_id) == ("review", "assess", 7)
+        assert (error.policy, error.processor, error.task_id) == ("review", "assess", 7)
         assert (error.returncode, error.stderr) == (7, "échec")
 
 

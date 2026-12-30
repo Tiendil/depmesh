@@ -6,9 +6,9 @@ import pydantic
 from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.result import Err, Ok, Result
 
-from depmesh.checks.entities import CheckedRecordId, ProcessorName, ProcessorTimeout, RecordDetails, RecordId
 from depmesh.core.commands import run_command
 from depmesh.core.errors import CommandStartFailed, CommandTimedOut
+from depmesh.policies.entities import CheckedTaskId, ProcessorName, ProcessorTimeout, TaskDetails, TaskId
 from depmesh.processing.entities import ProcessorDecision
 from depmesh.processing.errors import (
     ProcessorFailed,
@@ -20,15 +20,15 @@ from depmesh.processing.errors import (
 class ExternalDecision(ProcessorDecision):
     """Decode a checked ID before validating the decision against the Python processor contract."""
 
-    @pydantic.field_validator("record_id", mode="before", json_schema_input_type=CheckedRecordId)
+    @pydantic.field_validator("task_id", mode="before", json_schema_input_type=CheckedTaskId)
     @classmethod
-    def parse_record_id(cls, value: object) -> RecordId:
-        return CheckedRecordId.decode(value)
+    def parse_task_id(cls, value: object) -> TaskId:
+        return CheckedTaskId.decode(value)
 
 
 def execute(
     name: ProcessorName,
-    first: RecordDetails,
+    first: TaskDetails,
     command: Sequence[str],
     data: bytes,
     timeout: ProcessorTimeout | None,
@@ -40,13 +40,11 @@ def execute(
         assert error.cause is not None
         if isinstance(error, CommandTimedOut):
             expired = ProcessorTimedOut(
-                check=first.check, processor=name, record_id=first.record_id, timeout=error.timeout
+                policy=first.policy, processor=name, task_id=first.task_id, timeout=error.timeout
             )
             return Err([expired.with_cause(error.cause)])
         assert isinstance(error, CommandStartFailed)
-        failure = ProcessorStartFailed(
-            check=first.check, processor=name, record_id=first.record_id, reason=error.reason
-        )
+        failure = ProcessorStartFailed(policy=first.policy, processor=name, task_id=first.task_id, reason=error.reason)
         return Err([failure.with_cause(error.cause)])
 
     output = result.unwrap()
@@ -54,9 +52,9 @@ def execute(
         return Err(
             [
                 ProcessorFailed(
-                    check=first.check,
+                    policy=first.policy,
                     processor=name,
-                    record_id=first.record_id,
+                    task_id=first.task_id,
                     returncode=output.returncode,
                     stderr=output.stderr_text,
                 )

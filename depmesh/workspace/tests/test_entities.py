@@ -6,15 +6,6 @@ import pydantic
 import pytest
 from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.checks import errors as check_errors
-from depmesh.checks.entities import (
-    CheckDescription,
-    CheckName,
-    CheckRecordContext,
-    JobCount,
-    PairSelectionPolicy,
-)
-from depmesh.checks.tests.make import STATUS_FIELDS, make_check
 from depmesh.discovery.entities import Relation, Rule, RuleExpressionText
 from depmesh.discovery.tests.make import make_relation
 from depmesh.domain.entities import RelationDescription, RelationDirection, RelationId
@@ -41,6 +32,15 @@ from depmesh.filesets.entities import (
     fileset_owner,
 )
 from depmesh.filesets.tests.make import define, exact, make_catalog, reference
+from depmesh.policies import errors as policy_errors
+from depmesh.policies.entities import (
+    EndpointMatch,
+    JobCount,
+    PolicyDescription,
+    PolicyName,
+    TaskContext,
+)
+from depmesh.policies.tests.make import STATUS_FIELDS, make_policy
 from depmesh.workspace.entities import Config, RelationInput, Workspace
 
 
@@ -207,19 +207,19 @@ class TestConfig:
                 "version": 3,
                 "filesets": {"docs": {"files": "@/README.md", "properties": {"Doc_kind": "docs"}}},
                 "relations": {"Doc_links": {"reverse_id": "linked_by"}},
-                "checks": {"Doc_audit": {"relation": "linked_by", **STATUS_FIELDS}},
+                "policies": {"Doc_audit": {"relation": "linked_by", **STATUS_FIELDS}},
             }
         )
 
         (relation,) = config.relations
-        (check,) = config.checks
+        (policy,) = config.policies
         (fileset,) = config.filesets
         (prop,) = config.filesets[fileset].properties
         assert isinstance(fileset, FilesetName)
         assert isinstance(relation, RelationId)
         assert isinstance(config.relations[relation].reverse_id, RelationId)
-        assert isinstance(check, CheckName)
-        assert isinstance(config.checks[check].relation, RelationId)
+        assert isinstance(policy, PolicyName)
+        assert isinstance(config.policies[policy].relation, RelationId)
         assert isinstance(prop, PropertyName)
 
     def test_model_validate__requires_explicit_version(self) -> None:
@@ -332,34 +332,42 @@ class TestConfig:
         with pytest.raises(pydantic.ValidationError):
             Config.model_validate({"version": 3, "relations": relations})
 
-    def test_model_validate__rejects_the_removed_file_selectors_table(self) -> None:
+    @pytest.mark.parametrize(
+        ("name", "table"),
+        [
+            ("file_selectors", {"changed": ["tool"]}),
+            ("checks", {"audit": {"relation": "governs", **STATUS_FIELDS}}),
+        ],
+    )
+    def test_model_validate__rejects_removed_tables(self, name: str, table: dict[str, object]) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:
-            Config.model_validate({"version": 3, "file_selectors": {"changed": ["tool"]}})
+            Config.model_validate({"version": 3, name: table})
 
         (error,) = caught.value.errors()
-        assert error["loc"] == ("file_selectors",)
+        assert error["loc"] == (name,)
         assert error["type"] == "extra_forbidden"
 
-    def test_model_validate__rejects_the_removed_check_modes_table(self) -> None:
-        check = {"relation": "governs", **STATUS_FIELDS, "modes": {"default": {"policy": "target"}}}
+    @pytest.mark.parametrize(("name", "value"), [("modes", {"default": {"match": "target"}}), ("policy", "target")])
+    def test_model_validate__rejects_removed_policy_fields(self, name: str, value: object) -> None:
+        policy = {"relation": "governs", **STATUS_FIELDS, name: value}
         with pytest.raises(pydantic.ValidationError) as caught:
-            Config.model_validate({"version": 3, "checks": {"audit": check}})
+            Config.model_validate({"version": 3, "policies": {"audit": policy}})
 
         (error,) = caught.value.errors()
-        assert error["loc"] == ("checks", "audit", "modes")
+        assert error["loc"] == ("policies", "audit", name)
         assert error["type"] == "extra_forbidden"
 
     @pytest.mark.parametrize(
-        "checks",
+        "policies",
         [
             [{"relation": "governs", **STATUS_FIELDS}],
             {"2_audit": {"relation": "governs", **STATUS_FIELDS}},
             {"audit": "governs"},
         ],
     )
-    def test_model_validate__requires_named_check_tables(self, checks: object) -> None:
+    def test_model_validate__requires_named_policy_tables(self, policies: object) -> None:
         with pytest.raises(pydantic.ValidationError):
-            Config.model_validate({"version": 3, "checks": checks})
+            Config.model_validate({"version": 3, "policies": policies})
 
     @pytest.mark.parametrize(
         ("selector", "expected"),
@@ -540,16 +548,16 @@ class TestWorkspace:
                 make_relation("links", "linked_by"),
                 make_relation("owns", "owned_by"),
             ),
-            checks={
-                CheckName("review"): make_check(relation=RelationId("governed_by")).replace(
-                    files=changes, policy=PairSelectionPolicy.source
+            policies={
+                PolicyName("review"): make_policy(relation=RelationId("governed_by")).replace(
+                    files=changes, match=EndpointMatch.source
                 ),
-                CheckName("coverage"): make_check(relation=RelationId("tested_by")),
-                CheckName("audit"): make_check(relation=RelationId("governs")).replace(
-                    files=changes, policy=PairSelectionPolicy.target
+                PolicyName("coverage"): make_policy(relation=RelationId("tested_by")),
+                PolicyName("audit"): make_policy(relation=RelationId("governs")).replace(
+                    files=changes, match=EndpointMatch.target
                 ),
-                CheckName("links"): make_check(relation=RelationId("links")),
-                CheckName("strict"): make_check(relation=RelationId("governed_by")),
+                PolicyName("links"): make_policy(relation=RelationId("links")),
+                PolicyName("strict"): make_policy(relation=RelationId("governed_by")),
             },
         )
 
@@ -558,8 +566,8 @@ class TestWorkspace:
             assert compiled.get_relation(relation.id) == relation
             assert compiled.get_relation(relation.reverse_id) == relation
 
-    def test_check_record_contexts__resolves_only_requested_checks_in_the_canonical_direction(self) -> None:
-        review, audit = CheckName("review"), CheckName("audit")
+    def test_task_contexts__resolves_only_requested_policies_in_the_canonical_direction(self) -> None:
+        review, audit = PolicyName("review"), PolicyName("audit")
         relation = Relation(
             id=RelationId("tests"),
             reverse_id=RelationId("tested_by"),
@@ -572,25 +580,25 @@ class TestWorkspace:
             jobs=JobCount(1),
             obsolete_pending_retention=timedelta(days=1),
             relations=(relation,),
-            checks={
-                review: make_check(relation=relation.reverse_id).replace(
-                    description=CheckDescription("Check coverage.")
+            policies={
+                review: make_policy(relation=relation.reverse_id).replace(
+                    description=PolicyDescription("Check coverage.")
                 ),
-                audit: make_check(relation=relation.id),
-                CheckName("other"): make_check(relation=relation.id),
+                audit: make_policy(relation=relation.id),
+                PolicyName("other"): make_policy(relation=relation.id),
             },
         )
 
-        contexts = compiled.check_record_contexts(iter([review, audit, review]))
+        contexts = compiled.task_contexts(iter([review, audit, review]))
 
         direction = RelationDirection(id=relation.id, description=relation.description)
         assert contexts == {
-            review: CheckRecordContext(description=CheckDescription("Check coverage."), relation=direction),
-            audit: CheckRecordContext(description=None, relation=direction),
+            review: TaskContext(description=PolicyDescription("Check coverage."), relation=direction),
+            audit: TaskContext(description=None, relation=direction),
         }
 
-    def test_check_record_contexts__empty_request(self, compiled: Workspace) -> None:
-        assert compiled.check_record_contexts(()) == {}
+    def test_task_contexts__empty_request(self, compiled: Workspace) -> None:
+        assert compiled.task_contexts(()) == {}
 
     def test_directions_by_id__exposes_a_read_only_mapping_of_all_directions(self, compiled: Workspace) -> None:
         directions = compiled.directions_by_id
@@ -624,53 +632,53 @@ class TestWorkspace:
             (["coverage"], ["governs"], []),
         ],
     )
-    def test_select_checks__intersects_names_and_relations_in_check_declaration_order(
+    def test_select_policies__intersects_names_and_relations_in_policy_declaration_order(
         self, compiled: Workspace, names: list[str], relations: list[str], expected: list[str]
     ) -> None:
-        expected_checks = [(CheckName(name), compiled.checks[CheckName(name)]) for name in expected]
+        expected_policies = [(PolicyName(name), compiled.policies[PolicyName(name)]) for name in expected]
 
-        selected = compiled.select_checks(
-            check_names=[CheckName(name) for name in names],
+        selected = compiled.select_policies(
+            policy_names=[PolicyName(name) for name in names],
             relation_filters=[RelationId(value) for value in relations],
         ).unwrap()
 
-        assert list(selected.items()) == expected_checks
+        assert list(selected.items()) == expected_policies
 
-    def test_select_checks__rejects_unknown_names_without_relation_filters(self, compiled: Workspace) -> None:
-        missing = CheckName("missing")
+    def test_select_policies__rejects_unknown_names_without_relation_filters(self, compiled: Workspace) -> None:
+        missing = PolicyName("missing")
 
-        assert compiled.select_checks(check_names=[missing], relation_filters=()).unwrap_err() == [
-            check_errors.UnknownCheck(check=missing)
+        assert compiled.select_policies(policy_names=[missing], relation_filters=()).unwrap_err() == [
+            policy_errors.UnknownPolicy(policy=missing)
         ]
 
-    def test_select_checks__reports_distinct_unknown_names_then_relations_in_request_order(
+    def test_select_policies__reports_distinct_unknown_names_then_relations_in_request_order(
         self, compiled: Workspace
     ) -> None:
-        missing, wrong_name = CheckName("missing"), CheckName("Review")
+        missing, wrong_name = PolicyName("missing"), PolicyName("Review")
         unknown, wrong_id = RelationId("unknown"), RelationId("Governs")
 
-        result = compiled.select_checks(
-            check_names=[missing, CheckName("coverage"), wrong_name, missing],
+        result = compiled.select_policies(
+            policy_names=[missing, PolicyName("coverage"), wrong_name, missing],
             relation_filters=[unknown, RelationId("tests"), wrong_id, unknown],
         )
 
         assert result.unwrap_err() == [
-            check_errors.UnknownCheck(check=missing),
-            check_errors.UnknownCheck(check=wrong_name),
-            check_errors.UnknownRelationFilter(relation=unknown),
-            check_errors.UnknownRelationFilter(relation=wrong_id),
+            policy_errors.UnknownPolicy(policy=missing),
+            policy_errors.UnknownPolicy(policy=wrong_name),
+            policy_errors.UnknownRelationFilter(relation=unknown),
+            policy_errors.UnknownRelationFilter(relation=wrong_id),
         ]
 
-    def test_select_checks__rejects_unknown_relation_ids_even_without_checks(self) -> None:
+    def test_select_policies__rejects_unknown_relation_ids_even_without_policies(self) -> None:
         compiled = Workspace(
             catalog=make_catalog(),
             relations=(),
-            checks={},
+            policies={},
             jobs=JobCount(1),
             obsolete_pending_retention=timedelta(days=1),
         )
         unknown = RelationId("unknown")
 
-        assert compiled.select_checks(check_names=(), relation_filters=[unknown]).unwrap_err() == [
-            check_errors.UnknownRelationFilter(relation=unknown)
+        assert compiled.select_policies(policy_names=(), relation_filters=[unknown]).unwrap_err() == [
+            policy_errors.UnknownRelationFilter(relation=unknown)
         ]

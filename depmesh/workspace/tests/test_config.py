@@ -9,17 +9,6 @@ from llm_tool_cli.config import load_config
 from llm_tool_cli.config.errors import ValidationFailed
 from llm_tool_cli.core.errors import EnvironmentError
 
-from depmesh.checks import errors as check_errors
-from depmesh.checks.entities import (
-    PENDING,
-    ActionRequestConfig,
-    CheckDescription,
-    CheckName,
-    CheckStatus,
-    PairSelectionPolicy,
-    ProcessorName,
-)
-from depmesh.checks.tests.make import STATUS_FIELDS, make_check
 from depmesh.discovery import errors as discovery_errors
 from depmesh.discovery.entities import Rule, RuleExpressionText
 from depmesh.discovery.query import query_fileset_dependencies
@@ -36,6 +25,17 @@ from depmesh.filesets import errors as fileset_errors
 from depmesh.filesets import fileset_cache
 from depmesh.filesets.entities import BindingName, FilesetName
 from depmesh.filesets.tests.make import reference
+from depmesh.policies import errors as policy_errors
+from depmesh.policies.entities import (
+    PENDING,
+    ActionRequestConfig,
+    EndpointMatch,
+    PolicyDescription,
+    PolicyName,
+    ProcessorName,
+    TaskStatus,
+)
+from depmesh.policies.tests.make import STATUS_FIELDS, make_policy
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
 
@@ -190,32 +190,32 @@ reverse_id = "links"
 
         assert validate_declarations(config).is_err(error_type)
 
-    def test_rejects_check_referencing_an_undeclared_relation(self) -> None:
-        config = Config.model_validate({"version": 3, "checks": {"audit": {"relation": "unknown", **STATUS_FIELDS}}})
+    def test_rejects_policy_referencing_an_undeclared_relation(self) -> None:
+        config = Config.model_validate({"version": 3, "policies": {"audit": {"relation": "unknown", **STATUS_FIELDS}}})
 
         assert validate_declarations(config).unwrap_err() == [
-            check_errors.UnknownRelation(scope=("check `audit`",), relation=RelationId("unknown")),
+            policy_errors.UnknownRelation(scope=("policy `audit`",), relation=RelationId("unknown")),
         ]
 
-    def test_rejects_check_referencing_an_undeclared_fileset(self) -> None:
+    def test_rejects_policy_referencing_an_undeclared_fileset(self) -> None:
         config = Config.model_validate(
             {
                 "version": 3,
                 "relations": {"links": {"reverse_id": "linked_by"}},
-                "checks": {"audit": {"relation": "links", "files": "changes", **STATUS_FIELDS}},
+                "policies": {"audit": {"relation": "links", "files": "changes", **STATUS_FIELDS}},
             }
         )
 
         assert validate_declarations(config).unwrap_err() == [
-            check_errors.UnknownCheckFileset(scope=("check `audit`",), fileset=FilesetName("changes")),
+            policy_errors.UnknownPolicyFileset(scope=("policy `audit`",), fileset=FilesetName("changes")),
         ]
 
-    def test_validates_relations_before_check_references(self) -> None:
+    def test_validates_relations_before_policy_references(self) -> None:
         config = Config.model_validate(
             {
                 "version": 3,
                 "relations": {"links": {"reverse_id": "links"}},
-                "checks": {"audit": {"relation": "unknown", **STATUS_FIELDS}},
+                "policies": {"audit": {"relation": "unknown", **STATUS_FIELDS}},
             }
         )
 
@@ -248,7 +248,7 @@ class TestConstructWorkspace:
 
         assert not compiled_workspace.relations
         assert not compiled_workspace.catalog.definitions
-        assert compiled_workspace.checks == {}
+        assert compiled_workspace.policies == {}
         assert compiled_workspace.obsolete_pending_retention == timedelta(days=1)
         assert compiled_workspace.jobs == 1
 
@@ -291,14 +291,14 @@ branch_changes2.command = ["./missing"]
         ):
             assert definitions[name].selection == CommandSelection(command=command)
 
-    def test_preserves_each_check_policy_and_a_fileset_declared_later(self, tmp_path: Path) -> None:
+    def test_preserves_policy_match_modes_and_a_fileset_declared_later(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 3
 [relations.governs]
 reverse_id = "governed_by"
 
-[checks.incremental]
+[policies.incremental]
 relation = "governs"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
 processors.review.kind = "action_request"
@@ -306,16 +306,16 @@ processors.review.input = ["pending"]
 processors.review.output = ["passed", "failed"]
 processors.review.text = "Check {source} against {target}."
 files = "changed"
-policy = "target"
+match = "target"
 
-[checks.strict]
+[policies.strict]
 relation = "governed_by"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
 processors.review.kind = "action_request"
 processors.review.input = ["pending"]
 processors.review.output = ["passed", "failed"]
 processors.review.text = "Check {source} against {target}."
-policy = "both"
+match = "both"
 
 [filesets.changed]
 command = ["./missing"]
@@ -325,20 +325,20 @@ command = ["./missing"]
 
         config = load_config(config_path, Config).unwrap()
         validate_declarations(config).unwrap()
-        checks = construct_workspace(config).checks
+        policies = construct_workspace(config).policies
 
-        incremental = checks[CheckName("incremental")]
-        strict = checks[CheckName("strict")]
+        incremental = policies[PolicyName("incremental")]
+        strict = policies[PolicyName("strict")]
         assert incremental.files == FilesetName("changed")
-        assert incremental.policy == PairSelectionPolicy.target
+        assert incremental.match == EndpointMatch.target
         assert strict.files is None
-        assert strict.policy == PairSelectionPolicy.both
+        assert strict.match == EndpointMatch.both
 
-    def test_preserves_named_checks_and_their_relation_directions(self, tmp_path: Path) -> None:
+    def test_preserves_named_policies_and_their_relation_directions(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 3
-[checks.Review_docs2]
+[policies.Review_docs2]
 relation = "Docs_links"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
 processors.review.kind = "action_request"
@@ -347,7 +347,7 @@ processors.review.output = ["passed", "failed"]
 processors.review.text = "Check {source} against {target}."
 description = "Check changed lines."
 
-[checks.strict]
+[policies.strict]
 relation = "Docs_links"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
 processors.review.kind = "action_request"
@@ -355,7 +355,7 @@ processors.review.input = ["pending"]
 processors.review.output = ["passed", "failed"]
 processors.review.text = "Check {source} against {target}."
 
-[checks.review_docs2]
+[policies.review_docs2]
 relation = "docs_links"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
 processors.review.kind = "action_request"
@@ -372,22 +372,22 @@ reverse_id = "Docs_links"
         config = load_config(config_path, Config).unwrap()
         validate_declarations(config).unwrap()
 
-        assert construct_workspace(config).checks == {
-            CheckName("Review_docs2"): make_check(relation=RelationId("Docs_links")).replace(
-                description=CheckDescription("Check changed lines.")
+        assert construct_workspace(config).policies == {
+            PolicyName("Review_docs2"): make_policy(relation=RelationId("Docs_links")).replace(
+                description=PolicyDescription("Check changed lines.")
             ),
-            CheckName("strict"): make_check(relation=RelationId("Docs_links")),
-            CheckName("review_docs2"): make_check(relation=RelationId("docs_links")),
+            PolicyName("strict"): make_policy(relation=RelationId("Docs_links")),
+            PolicyName("review_docs2"): make_policy(relation=RelationId("docs_links")),
         }
 
-    def test_preserves_statuses_per_check_on_the_same_relation(self, tmp_path: Path) -> None:
+    def test_preserves_statuses_per_policy_on_the_same_relation(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 3
 [relations.governs]
 reverse_id = "governed_by"
 
-[checks.incremental]
+[policies.incremental]
 relation = "governed_by"
 statuses = { inconsistent = "Conflict.", pending = "No result.", consistent = "No conflict." }
 processors.review.kind = "action_request"
@@ -395,7 +395,7 @@ processors.review.input = ["pending"]
 processors.review.output = ["inconsistent", "consistent"]
 processors.review.text = "Check {source} against {target}."
 
-[checks.strict]
+[policies.strict]
 relation = "governed_by"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
 processors.review.kind = "action_request"
@@ -408,10 +408,10 @@ processors.review.text = "Check {source} against {target}."
 
         config = load_config(config_path, Config).unwrap()
         validate_declarations(config).unwrap()
-        checks = construct_workspace(config).checks
+        policies = construct_workspace(config).policies
 
-        assert tuple(checks[CheckName("incremental")].statuses) == ("inconsistent", "pending", "consistent")
-        assert tuple(checks[CheckName("strict")].statuses) == ("passed", "failed", "pending")
+        assert tuple(policies[PolicyName("incremental")].statuses) == ("inconsistent", "pending", "consistent")
+        assert tuple(policies[PolicyName("strict")].statuses) == ("passed", "failed", "pending")
 
     def test_compiles_processors_without_executable_lookup_or_execution(self, tmp_path: Path) -> None:
         path = tmp_path / "depmesh.toml"
@@ -420,16 +420,16 @@ processors.review.text = "Check {source} against {target}."
 [relations.governs]
 reverse_id = "governed_by"
 
-[checks.review]
+[policies.review]
 relation = "governs"
 
-[checks.review.statuses]
+[policies.review.statuses]
 inconsistent = "Confirmed conflict."
 suspected = "Needs review."
 pending = "No result yet."
 consistent = "No conflict."
 
-[checks.review.processors.validate]
+[policies.review.processors.validate]
 kind = "command"
 command = ["./missing", "--strict"]
 input = ["pending"]
@@ -437,13 +437,13 @@ output = ["consistent", "suspected"]
 batch_by = "target"
 max_batch_size = 5
 
-[checks.review.processors.review]
+[policies.review.processors.review]
 kind = "codex_cli"
 prompt = "Verify the evidence."
 input = ["suspected"]
 output = ["consistent", "inconsistent"]
 
-[checks.review.processors.resolve]
+[policies.review.processors.resolve]
 kind = "action_request"
 text = "Review {report} against {target}."
 input = ["inconsistent"]
@@ -454,12 +454,12 @@ output = ["pending", "consistent"]
 
         config = load_config(path, Config).unwrap()
         validate_declarations(config).unwrap()
-        check = construct_workspace(config).checks[CheckName("review")]
+        policy = construct_workspace(config).policies[PolicyName("review")]
 
-        assert check.processor_for(CheckStatus("pending")) == check.processors[ProcessorName("validate")]
-        assert check.processor_for(CheckStatus("suspected")) == check.processors[ProcessorName("review")]
-        assert check.processor_for(CheckStatus("inconsistent")) == check.processors[ProcessorName("resolve")]
-        assert check.processor_for(CheckStatus("consistent")) is None
+        assert policy.processor_for(TaskStatus("pending")) == policy.processors[ProcessorName("validate")]
+        assert policy.processor_for(TaskStatus("suspected")) == policy.processors[ProcessorName("review")]
+        assert policy.processor_for(TaskStatus("inconsistent")) == policy.processors[ProcessorName("resolve")]
+        assert policy.processor_for(TaskStatus("consistent")) is None
 
     @pytest.mark.usefixtures("project_settings")
     @pytest.mark.parametrize(
@@ -548,7 +548,7 @@ reverse_description = "Specifications for the artifact."
             ),
         }
 
-    def test_preserves_forward_prerequisite_references_per_check(self, tmp_path: Path) -> None:
+    def test_preserves_forward_prerequisite_references_per_policy(self, tmp_path: Path) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 3
@@ -557,7 +557,7 @@ reverse_id = "governed_by"
 [relations.tests]
 reverse_id = "tested_by"
 
-[checks.coverage]
+[policies.coverage]
 relation = "tested_by"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
 processors.review.kind = "action_request"
@@ -566,7 +566,7 @@ processors.review.output = ["passed", "failed"]
 processors.review.text = "Check {source} against {target}."
 prerequisites = ["Review_docs2", "review_docs2"]
 
-[checks.review_docs2]
+[policies.review_docs2]
 relation = "governs"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
 processors.review.kind = "action_request"
@@ -574,7 +574,7 @@ processors.review.input = ["pending"]
 processors.review.output = ["passed", "failed"]
 processors.review.text = "Check {source} against {target}."
 
-[checks.Review_docs2]
+[policies.Review_docs2]
 relation = "governed_by"
 statuses = { passed = "Passed.", failed = "Failed.", pending = "No result yet." }
 processors.review.kind = "action_request"
@@ -587,11 +587,11 @@ processors.review.text = "Check {source} against {target}."
 
         config = load_config(config_path, Config).unwrap()
         validate_declarations(config).unwrap()
-        checks = construct_workspace(config).checks
+        policies = construct_workspace(config).policies
 
-        assert set(checks[CheckName("coverage")].prerequisites) == {"Review_docs2", "review_docs2"}
-        assert not checks[CheckName("review_docs2")].prerequisites
-        assert not checks[CheckName("Review_docs2")].prerequisites
+        assert set(policies[PolicyName("coverage")].prerequisites) == {"Review_docs2", "review_docs2"}
+        assert not policies[PolicyName("review_docs2")].prerequisites
+        assert not policies[PolicyName("Review_docs2")].prerequisites
 
 
 def read_base_config_fixture() -> str:
@@ -621,9 +621,9 @@ class TestBaseConfigFixture:
 
         (relation,) = compiled_workspace.relations
         assert relation.id == "governs"
-        check = compiled_workspace.checks[CheckName("conformance")]
-        assert check.relation == relation.reverse_id
-        processor = check.processor_for(PENDING)
+        policy = compiled_workspace.policies[PolicyName("conformance")]
+        assert policy.relation == relation.reverse_id
+        processor = policy.processor_for(PENDING)
         assert isinstance(processor, ActionRequestConfig)
         assert processor.output == ("passed", "failed")
         assert relation.rules == (

@@ -5,18 +5,18 @@ from pathlib import Path
 
 import pytest
 
-from depmesh.checks.entities import CheckDefinition, CheckName
+from depmesh.policies.entities import PolicyDefinition, PolicyName
 from depmesh.workspace import workspace
 
 
 @contextmanager
 def processors(**definitions: object) -> Iterator[None]:
     active = workspace.get()
-    checks = dict(active.checks)
-    for name in (CheckName("documentation"), CheckName("review")):
-        checks[name] = CheckDefinition.model_validate(
+    policies = dict(active.policies)
+    for name in (PolicyName("documentation"), PolicyName("review")):
+        policies[name] = PolicyDefinition.model_validate(
             {
-                "relation": checks[name].relation,
+                "relation": policies[name].relation,
                 "statuses": {
                     "pending": "No result.",
                     "review": "Needs review.",
@@ -26,7 +26,7 @@ def processors(**definitions: object) -> Iterator[None]:
                 "processors": definitions,
             }
         )
-    with workspace.scope(active.replace(checks=checks)):
+    with workspace.scope(active.replace(policies=policies)):
         yield
 
 

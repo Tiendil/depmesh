@@ -12,21 +12,6 @@ from llm_tool_cli.protocol.output_cells import AutomationOutputCell, HumanOutput
 from llm_tool_cli.protocol.output_cells.base import OutputCell, RenderContext
 from llm_tool_cli.protocol.tests.helpers import cell_payloads
 
-from depmesh.checks.entities import (
-    PENDING,
-    ActionRequest,
-    ActionRequestId,
-    CheckDescription,
-    CheckName,
-    CheckRecordContext,
-    CheckReport,
-    CheckStatus,
-    DispatchCount,
-    RecordCount,
-    RecordDetails,
-    RecordField,
-    RecordId,
-)
 from depmesh.discovery.entities import QueryResult
 from depmesh.domain.entities import (
     ArtifactId,
@@ -38,25 +23,40 @@ from depmesh.domain.entities import (
 )
 from depmesh.filesets import PropertyTemplate
 from depmesh.filesets.entities import DeclaredPropertyName, FilesetName, PropertyValue
+from depmesh.policies.entities import (
+    PENDING,
+    ActionRequest,
+    ActionRequestId,
+    DispatchCount,
+    PolicyDescription,
+    PolicyName,
+    TaskContext,
+    TaskCount,
+    TaskDetails,
+    TaskField,
+    TaskId,
+    TaskReport,
+    TaskStatus,
+)
 from depmesh.processing.entities import BatchCount, ProcessingResult
 from depmesh.protocol.cells import (
     ActionRequestCell,
-    CheckProcessCell,
-    CheckRecordsCell,
-    CheckScanCell,
-    CheckSummaryCell,
     DependenciesCell,
     FilesetMembersCell,
     FilesetMembershipsCell,
+    TaskProcessCell,
+    TaskScanCell,
+    TasksCell,
+    TaskSummaryCell,
     _bash_argument,
     _display_detail,
     _display_name,
-    _display_record_value,
     _display_statuses,
-    check_delete_cell,
-    check_mark_cell,
+    _display_task_value,
     fileset_cell,
     relation_cells,
+    task_delete_cell,
+    task_mark_cell,
 )
 
 
@@ -93,22 +93,22 @@ class TestDisplayName:
         assert _display_name(name, separator=None) == json.dumps(name)
 
 
-class TestDisplayRecordValue:
+class TestDisplayTaskValue:
     @pytest.mark.parametrize(
         ("value", "expected"),
         [
             (None, "null"),
-            ("CR-12-m", "CR-12-m"),
+            ("T-12-m", "T-12-m"),
             (FileState.missing, "missing"),
-            (CheckReport("two words"), "two words"),
+            (TaskReport("two words"), "two words"),
         ],
     )
     def test_displays_unambiguous_values(self, value: str | None, expected: str) -> None:
-        assert _display_record_value(value, "  ") == expected
+        assert _display_task_value(value, "  ") == expected
 
     @pytest.mark.parametrize("value", ["", "null", " padded ", "two  words", "a\r\nb\n", "a\tb", "a\x1bb"])
     def test_quotes_ambiguous_values_without_losing_text(self, value: str) -> None:
-        assert _display_record_value(CheckReport(value), "  ") == json.dumps(value)
+        assert _display_task_value(TaskReport(value), "  ") == json.dumps(value)
 
 
 class TestDisplayDetail:
@@ -138,7 +138,7 @@ class TestDisplayStatuses:
 
     @pytest.mark.parametrize("name", ["left,right", "left=right", "value ", "line\nbreak"])
     def test_quotes_ambiguous_names_and_separates_counts(self, name: str) -> None:
-        assert _display_statuses({CheckStatus(name): 1, PENDING: 2}) == f"{json.dumps(name)}=1, pending=2"
+        assert _display_statuses({TaskStatus(name): 1, PENDING: 2}) == f"{json.dumps(name)}=1, pending=2"
 
 
 class TestDependenciesCell:
@@ -283,37 +283,35 @@ class TestDependenciesCell:
         assert all(isinstance(output, cell_type) for output in outputs)
 
 
-class TestCheckSummaryCell:
+class TestTaskSummaryCell:
     @pytest.fixture
-    def cell(self) -> CheckSummaryCell:
-        return CheckSummaryCell(
-            statuses_by_check={
-                CheckName("review"): {PENDING: 2},
-                CheckName("audit"): {},
-                CheckName("coverage"): {CheckStatus("failed"): 1, PENDING: 1},
+    def cell(self) -> TaskSummaryCell:
+        return TaskSummaryCell(
+            statuses_by_policy={
+                PolicyName("review"): {PENDING: 2},
+                PolicyName("audit"): {},
+                PolicyName("coverage"): {TaskStatus("failed"): 1, PENDING: 1},
             }
         )
 
-    def test_totals__accumulates_statuses_in_first_appearance_order(self, cell: CheckSummaryCell) -> None:
+    def test_totals__accumulates_statuses_in_first_appearance_order(self, cell: TaskSummaryCell) -> None:
         assert list(cell.totals.items()) == [("pending", 3), ("failed", 1)]
 
-    def test_model_validate__rejects_journal_delivery(self, cell: CheckSummaryCell) -> None:
+    def test_model_validate__rejects_journal_delivery(self, cell: TaskSummaryCell) -> None:
         assert not cell.is_journal
         with pytest.raises(pydantic.ValidationError, match="is_journal"):
-            CheckSummaryCell.model_validate({**cell.model_dump(), "is_journal": True})
+            TaskSummaryCell.model_validate({**cell.model_dump(), "is_journal": True})
 
     @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
-    def test_render__ends_with_totals_without_scan_statistics(
-        self, protocol: Protocol, cell: CheckSummaryCell
-    ) -> None:
+    def test_render__ends_with_totals_without_scan_statistics(self, protocol: Protocol, cell: TaskSummaryCell) -> None:
         (output,) = cell.render(protocol)
 
-        assert output.kind == "check_summary"
+        assert output.kind == "task_summary"
         assert output.media_type == "text/markdown"
-        assert output.model_dump()["meta"] == {"type": "check_summary"}
+        assert output.model_dump()["meta"] == {"type": "task_summary"}
         assert output.content is not None
         assert [line.split() for line in output.content.splitlines() if line.strip()] == [
-            ["Check", "Pairs", "Statuses"],
+            ["Policy", "Tasks", "Statuses"],
             ["review", "2", "pending=2"],
             ["audit", "0"],
             ["coverage", "2", "failed=1,", "pending=1"],
@@ -321,95 +319,95 @@ class TestCheckSummaryCell:
         ]
 
     def test_render__automation_preserves_zero_rows_and_exact_status_names(self) -> None:
-        status = CheckStatus(" retired ")
-        cell = CheckSummaryCell(statuses_by_check={CheckName("review"): {status: 2}, CheckName("audit"): {}})
+        status = TaskStatus(" retired ")
+        cell = TaskSummaryCell(statuses_by_policy={PolicyName("review"): {status: 2}, PolicyName("audit"): {}})
 
         assert cell_payloads([json.loads(render_one(cell, Protocol.automation))]) == [
             {
-                "type": "check_summary",
-                "checks": [
-                    {"check": "review", "pairs": 2, "statuses": {status: 2}},
-                    {"check": "audit", "pairs": 0, "statuses": {}},
+                "type": "task_summary",
+                "policies": [
+                    {"policy": "review", "tasks": 2, "statuses": {status: 2}},
+                    {"policy": "audit", "tasks": 0, "statuses": {}},
                 ],
-                "pairs": 2,
+                "tasks": 2,
                 "statuses": {status: 2},
                 "content": None,
             }
         ]
 
     @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
-    def test_render__zero_totals_without_participating_checks(self, protocol: Protocol) -> None:
-        (output,) = CheckSummaryCell(statuses_by_check={}).render(protocol)
+    def test_render__zero_totals_without_participating_policies(self, protocol: Protocol) -> None:
+        (output,) = TaskSummaryCell(statuses_by_policy={}).render(protocol)
 
         assert output.content is not None
         assert output.content.splitlines()[-1].split() == ["Total", "0"]
 
 
-class TestCheckScanCell:
+class TestTaskScanCell:
     @pytest.fixture
-    def cell(self) -> CheckScanCell:
-        return CheckScanCell(
-            statuses_by_check={
-                CheckName("review"): {CheckStatus("passed"): 1, PENDING: 2},
-                CheckName("audit"): {},
-                CheckName("coverage"): {PENDING: 1},
+    def cell(self) -> TaskScanCell:
+        return TaskScanCell(
+            statuses_by_policy={
+                PolicyName("review"): {TaskStatus("passed"): 1, PENDING: 2},
+                PolicyName("audit"): {},
+                PolicyName("coverage"): {PENDING: 1},
             },
             files_examined=4,
-            records_created=1,
-            records_removed=2,
+            tasks_created=1,
+            tasks_removed=2,
         )
 
-    def test_totals__accumulates_statuses_in_first_appearance_order(self, cell: CheckScanCell) -> None:
+    def test_totals__accumulates_statuses_in_first_appearance_order(self, cell: TaskScanCell) -> None:
         assert list(cell.totals.items()) == [("passed", 1), ("pending", 3)]
 
-    def test_model_validate__rejects_journal_delivery(self, cell: CheckScanCell) -> None:
+    def test_model_validate__rejects_journal_delivery(self, cell: TaskScanCell) -> None:
         assert not cell.is_journal
         with pytest.raises(pydantic.ValidationError, match="is_journal"):
-            CheckScanCell.model_validate({**cell.model_dump(), "is_journal": True})
+            TaskScanCell.model_validate({**cell.model_dump(), "is_journal": True})
 
     @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
-    def test_render__shows_all_counts_in_declaration_order(self, protocol: Protocol, cell: CheckScanCell) -> None:
+    def test_render__shows_all_counts_in_declaration_order(self, protocol: Protocol, cell: TaskScanCell) -> None:
         (output,) = cell.render(protocol)
 
-        assert output.kind == "check_scan"
+        assert output.kind == "task_scan"
         assert output.media_type == "text/markdown"
         assert output.content is not None
         assert [line.split() for line in output.content.splitlines() if line.strip()] == [
-            ["Check", "Pairs", "Statuses"],
+            ["Policy", "Tasks", "Statuses"],
             ["review", "3", "passed=1,", "pending=2"],
             ["audit", "0"],
             ["coverage", "1", "pending=1"],
             ["Total", "4", "passed=1,", "pending=3"],
             ["Files", "examined", "4"],
-            ["Records", "created", "1"],
-            ["Records", "removed", "2"],
+            ["Tasks", "created", "1"],
+            ["Tasks", "removed", "2"],
         ]
 
-    def test_render__automation_has_structured_counts(self, cell: CheckScanCell) -> None:
+    def test_render__automation_has_structured_counts(self, cell: TaskScanCell) -> None:
         assert cell_payloads([json.loads(render_one(cell, Protocol.automation))]) == [
             {
-                "type": "check_scan",
-                "checks": [
-                    {"check": "review", "pairs": 3, "statuses": {"passed": 1, "pending": 2}},
-                    {"check": "audit", "pairs": 0, "statuses": {}},
-                    {"check": "coverage", "pairs": 1, "statuses": {"pending": 1}},
+                "type": "task_scan",
+                "policies": [
+                    {"policy": "review", "tasks": 3, "statuses": {"passed": 1, "pending": 2}},
+                    {"policy": "audit", "tasks": 0, "statuses": {}},
+                    {"policy": "coverage", "tasks": 1, "statuses": {"pending": 1}},
                 ],
-                "pairs": 4,
+                "tasks": 4,
                 "statuses": {"passed": 1, "pending": 3},
                 "files_examined": 4,
-                "records_created": 1,
-                "records_removed": 2,
+                "tasks_created": 1,
+                "tasks_removed": 2,
                 "content": None,
             }
         ]
 
     def test_render__preserves_custom_status_text_without_inserting_new_lines(self) -> None:
-        status = CheckStatus(" needs\nreview ")
-        cell = CheckScanCell(
-            statuses_by_check={CheckName("review"): {status: 1}},
+        status = TaskStatus(" needs\nreview ")
+        cell = TaskScanCell(
+            statuses_by_policy={PolicyName("review"): {status: 1}},
             files_examined=2,
-            records_created=0,
-            records_removed=0,
+            tasks_created=0,
+            tasks_removed=0,
         )
         for protocol in (Protocol.human, Protocol.llm):
             output = render_one(cell, protocol)
@@ -418,62 +416,62 @@ class TestCheckScanCell:
         assert record["statuses"] == {status: 1}
 
     @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
-    def test_render__zero_totals_without_participating_checks(self, protocol: Protocol) -> None:
-        cell = CheckScanCell(statuses_by_check={}, files_examined=0, records_created=0, records_removed=0)
+    def test_render__zero_totals_without_participating_policies(self, protocol: Protocol) -> None:
+        cell = TaskScanCell(statuses_by_policy={}, files_examined=0, tasks_created=0, tasks_removed=0)
         (output,) = cell.render(protocol)
 
         assert output.content is not None
         lines = [line.split() for line in output.content.splitlines()]
         assert ["Total", "0"] in lines
         assert ["Files", "examined", "0"] in lines
-        assert ["Records", "created", "0"] in lines
-        assert ["Records", "removed", "0"] in lines
+        assert ["Tasks", "created", "0"] in lines
+        assert ["Tasks", "removed", "0"] in lines
 
 
 @pytest.fixture
 def action_request() -> ActionRequest:
     return ActionRequest(
-        record_id=RecordId(17),
+        task_id=TaskId(17),
         text="Review @/café.py.\nCompare the two versions.",
-        transitions=(CheckStatus("consistent"), CheckStatus(" needs 'review' "), CheckStatus("-skip"), PENDING),
+        transitions=(TaskStatus("consistent"), TaskStatus(" needs 'review' "), TaskStatus("-skip"), PENDING),
     )
 
 
-class TestCheckProcessCell:
+class TestTaskProcessCell:
     @pytest.fixture
     def result(self, action_request: ActionRequest) -> ProcessingResult:
         return ProcessingResult(
-            records_processed=RecordCount(3),
+            tasks_processed=TaskCount(3),
             dispatches=DispatchCount(5),
             batches=BatchCount(2),
-            frontier_size=RecordCount(4),
+            frontier_size=TaskCount(4),
             action_request=action_request,
         )
 
     def test_model_validate__rejects_journal_delivery(self, result: ProcessingResult) -> None:
         with pytest.raises(pydantic.ValidationError, match="is_journal"):
-            CheckProcessCell.model_validate({"result": result, "is_journal": True})
+            TaskProcessCell.model_validate({"result": result, "is_journal": True})
 
     @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
     def test_render__shows_work_counts_and_frontier_size(self, result: ProcessingResult, protocol: Protocol) -> None:
-        (output,) = CheckProcessCell(result=result).render(protocol)
+        (output,) = TaskProcessCell(result=result).render(protocol)
 
-        assert output.kind == "check_process"
+        assert output.kind == "task_process"
         assert output.media_type == "text/markdown"
         assert output.content is not None
         assert [" ".join(line.split()) for line in output.content.splitlines()] == [
-            "Records processed 3",
+            "Tasks processed 3",
             "Dispatches 5",
             "Batches 2",
             "Frontier size 4",
         ]
 
     def test_render__automation_keeps_the_request_separate_from_work_counts(self, result: ProcessingResult) -> None:
-        cell = CheckProcessCell(result=result)
+        cell = TaskProcessCell(result=result)
         assert cell_payloads([json.loads(render_one(cell, Protocol.automation))]) == [
             {
-                "type": "check_process",
-                "records_processed": 3,
+                "type": "task_process",
+                "tasks_processed": 3,
                 "dispatches": 5,
                 "batches": 2,
                 "frontier_size": 4,
@@ -525,7 +523,7 @@ class TestActionRequestCell:
 
     def test_render__escapes_terminal_controls_only_for_text(self, cell: ActionRequestCell) -> None:
         text = "Review this report.\r\nWarning\x1b[31m\nSee the source."
-        status = CheckStatus("needs\nreview\x1b")
+        status = TaskStatus("needs\nreview\x1b")
         cell = cell.replace(request=cell.request.replace(text=text, transitions=(status,)))
 
         for protocol in (Protocol.human, Protocol.llm):
@@ -563,46 +561,46 @@ class TestBashArgument:
         assert _bash_argument(value) == expected
 
 
-class TestCheckMarkCell:
+class TestTaskMarkCell:
     @pytest.mark.parametrize("count", [0, 3])
     @pytest.mark.parametrize("protocol", list(Protocol))
     def test_delivers_a_metadata_only_count_in_all_protocols(self, protocol: Protocol, count: int) -> None:
-        cell = check_mark_cell(RecordCount(count))
+        cell = task_mark_cell(TaskCount(count))
 
         assert not cell.is_journal
         assert payloads(cell.render(protocol)) == [
             {
-                "kind": "check_mark",
+                "kind": "task_mark",
                 "media_type": None,
                 "content": None,
-                "meta": {"type": "check_mark", "records_changed": count},
+                "meta": {"type": "task_mark", "tasks_changed": count},
             }
         ]
 
 
-class TestCheckDeleteCell:
+class TestTaskDeleteCell:
     @pytest.mark.parametrize("count", [0, 3])
     @pytest.mark.parametrize("protocol", list(Protocol))
     def test_delivers_a_metadata_only_count_in_all_protocols(self, protocol: Protocol, count: int) -> None:
-        cell = check_delete_cell(RecordCount(count))
+        cell = task_delete_cell(TaskCount(count))
 
         assert not cell.is_journal
         assert payloads(cell.render(protocol)) == [
             {
-                "kind": "check_delete",
+                "kind": "task_delete",
                 "media_type": None,
                 "content": None,
-                "meta": {"type": "check_delete", "records_removed": count},
+                "meta": {"type": "task_delete", "tasks_removed": count},
             }
         ]
 
 
-class TestCheckRecordsCell:
+class TestTasksCell:
     @pytest.fixture
-    def record(self) -> RecordDetails:
-        return RecordDetails(
-            record_id=RecordId(17),
-            check=CheckName("review"),
+    def task(self) -> TaskDetails:
+        return TaskDetails(
+            task_id=TaskId(17),
+            policy=PolicyName("review"),
             source=ProjectPathId("@/docs.md"),
             source_state=FileState.present,
             target=ProjectPathId("@/missing.py"),
@@ -612,54 +610,52 @@ class TestCheckRecordsCell:
         )
 
     @pytest.fixture
-    def cell(self, record: RecordDetails) -> CheckRecordsCell:
+    def cell(self, task: TaskDetails) -> TasksCell:
         governs = direction("governs", "Governed artifacts.")
-        return CheckRecordsCell(
-            records=(
-                record,
-                record.replace(
-                    record_id=RecordId(3),
-                    check=CheckName("audit"),
-                    status=CheckStatus("failed"),
-                    report=CheckReport("Check the first line.\nSee the next line."),
+        return TasksCell(
+            tasks=(
+                task,
+                task.replace(
+                    task_id=TaskId(3),
+                    policy=PolicyName("audit"),
+                    status=TaskStatus("failed"),
+                    report=TaskReport("Check the first line.\nSee the next line."),
                 ),
-                record.replace(
-                    record_id=RecordId(14),
+                task.replace(
+                    task_id=TaskId(14),
                     source=ProjectPathId("@/future.md"),
                     source_state=FileState.missing,
                     target=ProjectPathId("@/app.py"),
                     target_state=FileState.present,
                 ),
-                record.replace(record_id=RecordId(42), check=CheckName("coverage")),
+                task.replace(task_id=TaskId(42), policy=PolicyName("coverage")),
             ),
-            checks={
-                CheckName("coverage"): CheckRecordContext(
+            policies={
+                PolicyName("coverage"): TaskContext(
                     description=None, relation=direction("covers", "Covered artifacts.")
                 ),
-                CheckName("audit"): CheckRecordContext(description=CheckDescription("Audit code."), relation=governs),
-                CheckName("review"): CheckRecordContext(
-                    description=CheckDescription("Check rules."), relation=governs
-                ),
+                PolicyName("audit"): TaskContext(description=PolicyDescription("Audit code."), relation=governs),
+                PolicyName("review"): TaskContext(description=PolicyDescription("Check rules."), relation=governs),
             },
             fields=None,
         )
 
-    def test_model_validate__rejects_journal_delivery(self, cell: CheckRecordsCell) -> None:
+    def test_model_validate__rejects_journal_delivery(self, cell: TasksCell) -> None:
         assert not cell.is_journal
         with pytest.raises(pydantic.ValidationError, match="is_journal"):
-            CheckRecordsCell.model_validate({**cell.model_dump(), "is_journal": True})
+            TasksCell.model_validate({**cell.model_dump(), "is_journal": True})
 
     @pytest.mark.parametrize("protocol", list(Protocol))
-    @pytest.mark.parametrize("fields", [None, (RecordField.check,)])
-    def test_render__empty_result(self, protocol: Protocol, fields: tuple[RecordField, ...] | None) -> None:
-        assert CheckRecordsCell(records=(), checks={}, fields=fields).render(protocol) == []
+    @pytest.mark.parametrize("fields", [None, (TaskField.policy,)])
+    def test_render__empty_result(self, protocol: Protocol, fields: tuple[TaskField, ...] | None) -> None:
+        assert TasksCell(tasks=(), policies={}, fields=fields).render(protocol) == []
 
     @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
     def test_render__projects_only_requested_columns_and_preserves_duplicate_rows(
-        self, cell: CheckRecordsCell, protocol: Protocol
+        self, cell: TasksCell, protocol: Protocol
     ) -> None:
-        projected = CheckRecordsCell(
-            records=cell.records, checks=cell.checks, fields=(RecordField.target, RecordField.source_state)
+        projected = TasksCell(
+            tasks=cell.tasks, policies=cell.policies, fields=(TaskField.target, TaskField.source_state)
         )
 
         (output,) = projected.render(protocol)
@@ -674,30 +670,30 @@ class TestCheckRecordsCell:
         ]
 
     @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
-    def test_render__projects_the_full_checked_id(self, cell: CheckRecordsCell, protocol: Protocol) -> None:
-        projected = CheckRecordsCell(
-            records=(cell.records[0].replace(record_id=RecordId(62)),),
-            checks=cell.checks,
-            fields=(RecordField.record_id,),
+    def test_render__projects_the_full_checked_id(self, cell: TasksCell, protocol: Protocol) -> None:
+        projected = TasksCell(
+            tasks=(cell.tasks[0].replace(task_id=TaskId(62)),),
+            policies=cell.policies,
+            fields=(TaskField.task_id,),
         )
 
         (output,) = projected.render(protocol)
 
         assert output.content is not None
-        assert output.content.splitlines() == ["record_id", "CR-62-ba"]
+        assert output.content.splitlines() == ["task_id", "T-62-ba"]
 
     @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
     def test_render__projects_descriptions_and_reports_in_their_own_rows(
-        self, cell: CheckRecordsCell, protocol: Protocol
+        self, cell: TasksCell, protocol: Protocol
     ) -> None:
-        fields = (RecordField.report, RecordField.check_description, RecordField.relation_description)
-        projected = CheckRecordsCell(records=cell.records, checks=cell.checks, fields=fields)
+        fields = (TaskField.report, TaskField.policy_description, TaskField.relation_description)
+        projected = TasksCell(tasks=cell.tasks, policies=cell.policies, fields=fields)
 
         (output,) = projected.render(protocol)
 
         assert output.content is not None
         assert [" ".join(line.split()) for line in output.content.splitlines()] == [
-            "report check_description relation_description",
+            "report policy_description relation_description",
             "null Check rules. Governed artifacts.",
             r'"Check the first line.\nSee the next line." Audit code. Governed artifacts.',
             "null Check rules. Governed artifacts.",
@@ -706,48 +702,46 @@ class TestCheckRecordsCell:
 
     @pytest.mark.parametrize("report", [None, "", "null", "line one\r\nline two\n"])
     def test_render__automation_keeps_exact_selected_values_and_omits_all_other_fields(
-        self, record: RecordDetails, report: str | None
+        self, task: TaskDetails, report: str | None
     ) -> None:
-        completed = record.replace(
-            status=CheckStatus("failed"), report=CheckReport(report) if report is not None else None
+        completed = task.replace(
+            status=TaskStatus("failed"), report=TaskReport(report) if report is not None else None
         )
-        projected = CheckRecordsCell(
-            records=(completed,),
-            checks={record.check: CheckRecordContext(description=None, relation=direction("governs", None))},
+        projected = TasksCell(
+            tasks=(completed,),
+            policies={task.policy: TaskContext(description=None, relation=direction("governs", None))},
             fields=(
-                RecordField.report,
-                RecordField.target_state,
-                RecordField.record_id,
-                RecordField.relation_description,
+                TaskField.report,
+                TaskField.target_state,
+                TaskField.task_id,
+                TaskField.relation_description,
             ),
         )
 
         assert cell_payloads([json.loads(render_one(projected, Protocol.automation))]) == [
             {
-                "type": "check_record",
+                "type": "task",
                 "report": report,
                 "target_state": "missing",
-                "record_id": "CR-17-r",
+                "task_id": "T-17-r",
                 "relation_description": None,
                 "content": None,
             }
         ]
 
     @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
-    def test_render__shares_descriptions_in_first_appearance_order(
-        self, cell: CheckRecordsCell, protocol: Protocol
-    ) -> None:
+    def test_render__shares_descriptions_in_first_appearance_order(self, cell: TasksCell, protocol: Protocol) -> None:
         (output,) = cell.render(protocol)
 
-        assert output.kind == "check_records"
+        assert output.kind == "tasks"
         assert output.media_type == "text/markdown"
-        assert output.model_dump()["meta"] == {"type": "check_records"}
+        assert output.model_dump()["meta"] == {"type": "tasks"}
         assert output.content is not None
         lines = output.content.splitlines()
-        assert [line for line in lines if line.startswith("Check ")] == [
-            "Check review (relation governs) — Check rules.",
-            "Check audit (relation governs) — Audit code.",
-            "Check coverage (relation covers)",
+        assert [line for line in lines if line.startswith("Policy ")] == [
+            "Policy review (relation governs) — Check rules.",
+            "Policy audit (relation governs) — Audit code.",
+            "Policy coverage (relation covers)",
         ]
         assert [line for line in lines if line.startswith("Relation ")] == [
             "Relation governs — Governed artifacts.",
@@ -755,33 +749,33 @@ class TestCheckRecordsCell:
         ]
 
     @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
-    def test_render__keeps_rows_in_query_order_and_indents_reports_under_their_record(
-        self, cell: CheckRecordsCell, protocol: Protocol
+    def test_render__keeps_rows_in_query_order_and_indents_reports_under_their_task(
+        self, cell: TasksCell, protocol: Protocol
     ) -> None:
         (output,) = cell.render(protocol)
 
         assert output.content is not None
         lines = output.content.splitlines()
-        header = [line.split() for line in lines].index(["ID", "Status", "Check", "Source", "Target"])
+        header = [line.split() for line in lines].index(["ID", "Status", "Policy", "Source", "Target"])
         rows = lines[header + 1 :]
         assert [" ".join(line.split()) for line in rows] == [
-            "CR-17-r pending review @/docs.md @/missing.py (missing)",
-            "CR-3-d failed audit @/docs.md @/missing.py (missing)",
+            "T-17-r pending review @/docs.md @/missing.py (missing)",
+            "T-3-d failed audit @/docs.md @/missing.py (missing)",
             "Report: Check the first line.",
             "See the next line.",
-            "CR-14-o pending review @/future.md (missing) @/app.py",
-            "CR-42-Q pending coverage @/docs.md @/missing.py (missing)",
+            "T-14-o pending review @/future.md (missing) @/app.py",
+            "T-42-Q pending coverage @/docs.md @/missing.py (missing)",
         ]
         assert rows[2].startswith(" ") and rows[3].startswith(" ")
 
     @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
     def test_render__preserves_a_long_path_without_padding_every_row_to_its_length(
-        self, record: RecordDetails, protocol: Protocol
+        self, task: TaskDetails, protocol: Protocol
     ) -> None:
         source = ProjectPathId("@/" + "a" * 200 + ".md")
-        cell = CheckRecordsCell(
-            records=(record, record.replace(record_id=RecordId(18), source=source)),
-            checks={record.check: CheckRecordContext(description=None, relation=direction("governs", None))},
+        cell = TasksCell(
+            tasks=(task, task.replace(task_id=TaskId(18), source=source)),
+            policies={task.policy: TaskContext(description=None, relation=direction("governs", None))},
             fields=None,
         )
 
@@ -800,14 +794,12 @@ class TestCheckRecordsCell:
         ],
     )
     def test_render__quotes_ambiguous_names_in_one_row_only_for_text(
-        self, record: RecordDetails, status: str, source: str, target: str
+        self, task: TaskDetails, status: str, source: str, target: str
     ) -> None:
-        ambiguous = record.replace(
-            source=ProjectPathId(source), target=ProjectPathId(target), status=CheckStatus(status)
-        )
-        cell = CheckRecordsCell(
-            records=(ambiguous,),
-            checks={record.check: CheckRecordContext(description=None, relation=direction("governs", None))},
+        ambiguous = task.replace(source=ProjectPathId(source), target=ProjectPathId(target), status=TaskStatus(status))
+        cell = TasksCell(
+            tasks=(ambiguous,),
+            policies={task.policy: TaskContext(description=None, relation=direction("governs", None))},
             fields=None,
         )
 
@@ -821,32 +813,30 @@ class TestCheckRecordsCell:
         (payload,) = cell_payloads([json.loads(render_one(cell, Protocol.automation))])
         assert (payload["status"], payload["source"], payload["target"]) == (status, source, target)
 
-    def test_render__automation_emits_individual_records_with_their_own_descriptions(
-        self, cell: CheckRecordsCell
-    ) -> None:
+    def test_render__automation_emits_individual_tasks_with_their_own_descriptions(self, cell: TasksCell) -> None:
         outputs = cell.render(Protocol.automation)
 
-        assert all(output.kind == "check_record" for output in outputs)
+        assert all(output.kind == "task" for output in outputs)
         assert len({output.id for output in outputs}) == 4
-        records = cell_payloads(
+        tasks = cell_payloads(
             [
                 json.loads(output.render(RenderContext(index=i, total=len(outputs), tool_name=ToolName("depmesh"))))
                 for i, output in enumerate(outputs)
             ]
         )
-        assert [(row["record_id"], row["check"], row["check_description"]) for row in records] == [
-            ("CR-17-r", "review", "Check rules."),
-            ("CR-3-d", "audit", "Audit code."),
-            ("CR-14-o", "review", "Check rules."),
-            ("CR-42-Q", "coverage", None),
+        assert [(row["task_id"], row["policy"], row["policy_description"]) for row in tasks] == [
+            ("T-17-r", "review", "Check rules."),
+            ("T-3-d", "audit", "Audit code."),
+            ("T-14-o", "review", "Check rules."),
+            ("T-42-Q", "coverage", None),
         ]
-        assert [(row["relation"], row["relation_description"]) for row in records] == [
+        assert [(row["relation"], row["relation_description"]) for row in tasks] == [
             ("governs", "Governed artifacts."),
             ("governs", "Governed artifacts."),
             ("governs", "Governed artifacts."),
             ("covers", "Covered artifacts."),
         ]
-        assert [row["report"] for row in records] == [None, "Check the first line.\nSee the next line.", None, None]
+        assert [row["report"] for row in tasks] == [None, "Check the first line.\nSee the next line.", None, None]
 
     @pytest.mark.parametrize(
         ("report", "display"),
@@ -858,11 +848,11 @@ class TestCheckRecordsCell:
         ],
     )
     def test_render__formats_report_lines_for_text_and_keeps_exact_automation_text(
-        self, record: RecordDetails, report: str, display: str
+        self, task: TaskDetails, report: str, display: str
     ) -> None:
-        completed = CheckRecordsCell(
-            records=(record.replace(status=CheckStatus("failed"), report=CheckReport(report)),),
-            checks={record.check: CheckRecordContext(description=None, relation=direction("governs", None))},
+        completed = TasksCell(
+            tasks=(task.replace(status=TaskStatus("failed"), report=TaskReport(report)),),
+            policies={task.policy: TaskContext(description=None, relation=direction("governs", None))},
             fields=None,
         )
 
@@ -872,9 +862,9 @@ class TestCheckRecordsCell:
             assert output.content.endswith(f"\n    Report: {display}")
         assert cell_payloads([json.loads(render_one(completed, Protocol.automation))]) == [
             {
-                "type": "check_record",
-                "record_id": "CR-17-r",
-                "check": "review",
+                "type": "task",
+                "task_id": "T-17-r",
+                "policy": "review",
                 "relation": "governs",
                 "source": "@/docs.md",
                 "source_state": "present",
@@ -882,7 +872,7 @@ class TestCheckRecordsCell:
                 "target_state": "missing",
                 "status": "failed",
                 "report": report,
-                "check_description": None,
+                "policy_description": None,
                 "relation_description": None,
                 "content": None,
             }
@@ -996,14 +986,14 @@ class TestFilesetMembersCell:
     def test_render__automation_emits_distinct_ids_and_preserves_exact_values(self, cell: FilesetMembersCell) -> None:
         outputs = cell.render(Protocol.automation)
         assert len({output.id for output in outputs}) == 2
-        records = cell_payloads(
+        tasks = cell_payloads(
             [
                 json.loads(output.render(RenderContext(index=i, total=len(outputs), tool_name=ToolName("depmesh"))))
                 for i, output in enumerate(outputs)
             ]
         )
 
-        assert records == [
+        assert tasks == [
             {
                 "type": "fileset_member",
                 "fileset": cell.fileset,

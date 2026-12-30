@@ -3,28 +3,28 @@ from typing import Annotated, ClassVar, NewType, Self
 import pydantic
 from llm_tool_cli.core.entities import BaseEntity
 
-from depmesh.checks.entities import (
+from depmesh.policies.entities import (
     PENDING,
     ActionRequest,
-    CheckReport,
-    CheckStatus,
     DispatchCount,
-    RecordCount,
-    RecordId,
-    RecordUpdate,
+    TaskCount,
+    TaskId,
+    TaskReport,
+    TaskStatus,
+    TaskUpdate,
 )
 
 BatchCount = NewType("BatchCount", int)
-type BatchDecisions = dict[RecordId, RecordUpdate]
+type BatchDecisions = dict[TaskId, TaskUpdate]
 
 
 class ProcessingResult(BaseEntity):
     """Committed work and the first request on the remaining frontier."""
 
-    records_processed: RecordCount
+    tasks_processed: TaskCount
     dispatches: DispatchCount
     batches: BatchCount
-    frontier_size: RecordCount
+    frontier_size: TaskCount
     action_request: ActionRequest | None
 
 
@@ -33,19 +33,19 @@ class ProcessorDecision(BaseEntity):
 
     model_config = pydantic.ConfigDict(revalidate_instances="always")
     unit: ClassVar[str] = "decision"
-    record_id: Annotated[RecordId, pydantic.Field(strict=True, gt=0)]
-    status: CheckStatus
-    report: CheckReport | None
+    task_id: Annotated[TaskId, pydantic.Field(strict=True, gt=0)]
+    status: TaskStatus
+    report: TaskReport | None
 
     @pydantic.model_validator(mode="after")
     def validate_pending(self) -> Self:
         if self.status == PENDING and self.report is not None:
-            raise ValueError("a pending record cannot carry a report")
+            raise ValueError("a pending task cannot carry a report")
         return self
 
     @pydantic.field_validator("report")
     @classmethod
-    def validate_report_text(cls, value: CheckReport | None) -> CheckReport | None:
+    def validate_report_text(cls, value: TaskReport | None) -> TaskReport | None:
         if value is not None:
             # Escaped unpaired surrogates survive JSON decoding but cannot be stored as UTF-8.
             value.encode("utf-8")

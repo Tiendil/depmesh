@@ -13,7 +13,7 @@ from llm_tool_cli.tool_cache import ToolCache
 from sqlite_utils import Database, Migrations
 
 from depmesh.storage.entities import Catalog
-from depmesh.storage.errors import CheckDatabaseError
+from depmesh.storage.errors import TaskDatabaseError
 from depmesh.storage.migrations import migrations
 
 
@@ -69,6 +69,6 @@ def connect(path: Path, migrations: Migrations) -> Result[Database]:
             database.execute("PRAGMA foreign_keys = ON")
             migrations.apply(database)
         except sqlite3.DatabaseError as error:
-            return Err([CheckDatabaseError(path=path, reason=str(error)).with_cause(error)])
+            return Err([TaskDatabaseError(path=path, reason=str(error)).with_cause(error)])
         cleanup.pop_all()
         return Ok(database)

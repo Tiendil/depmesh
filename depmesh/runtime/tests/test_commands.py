@@ -16,32 +16,6 @@ from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
 from pytest_mock import MockerFixture
 
-from depmesh.check_records import issue_action_request, mark_records, scan
-from depmesh.check_records.entities import FileCount, ScanResult
-from depmesh.check_records.errors import ActionRequestStatusNotAllowed
-from depmesh.check_records.tests.helpers import queue, resolve_checks
-from depmesh.checks.entities import (
-    PENDING,
-    ActionRequest,
-    ActionRequestId,
-    CheckName,
-    CheckReport,
-    CheckStatus,
-    JobCount,
-    PairSelectionPolicy,
-    ProcessingLimits,
-    RecordCutoff,
-    RecordDirectory,
-    RecordField,
-    RecordFilters,
-    RecordId,
-    RecordLimit,
-    RecordQueryScope,
-    RecordSelection,
-)
-from depmesh.checks.errors import UnknownCheck
-from depmesh.checks.errors import UnknownRelationFilter as UnknownCheckRelationFilter
-from depmesh.checks.tests.make import make_processing_options
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.domain.entities import ArtifactId, Dependency, FilesetName, FileState, RelationId
 from depmesh.filesets import (
@@ -51,21 +25,47 @@ from depmesh.filesets import (
     fileset_cache,
 )
 from depmesh.filesets.errors import FilesetCommandFailed, UnknownFilesetArgument
+from depmesh.policies.entities import (
+    PENDING,
+    ActionRequest,
+    ActionRequestId,
+    EndpointMatch,
+    JobCount,
+    PolicyName,
+    ProcessingLimits,
+    TaskCutoff,
+    TaskDirectory,
+    TaskField,
+    TaskFilters,
+    TaskId,
+    TaskLimit,
+    TaskQueryScope,
+    TaskReport,
+    TaskSelection,
+    TaskStatus,
+)
+from depmesh.policies.errors import UnknownPolicy
+from depmesh.policies.errors import UnknownRelationFilter as UnknownPolicyRelationFilter
+from depmesh.policies.tests.make import make_processing_options
 from depmesh.processing.errors import ActionRequestContinuationFailed
 from depmesh.processing.tests.helpers import processors
 from depmesh.protocol.cells import (
     ActionRequestCell,
-    CheckProcessCell,
-    CheckRecordsCell,
-    CheckScanCell,
-    CheckSummaryCell,
     DependenciesCell,
     FilesetMembersCell,
     FilesetMembershipsCell,
+    TaskProcessCell,
+    TaskScanCell,
+    TasksCell,
+    TaskSummaryCell,
 )
 from depmesh.runtime import commands
-from depmesh.storage.errors import CheckDatabaseError
-from depmesh.storage.tests.helpers import read_records, seed_completed_result, storage_scope
+from depmesh.storage.errors import TaskDatabaseError
+from depmesh.storage.tests.helpers import read_tasks, seed_completed_result, storage_scope
+from depmesh.tasks import issue_action_request, mark_tasks, scan
+from depmesh.tasks.entities import FileCount, ScanResult
+from depmesh.tasks.errors import ActionRequestStatusNotAllowed
+from depmesh.tasks.tests.helpers import queue, resolve_policies
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 from depmesh.workspace.tests.fixtures import project, workspace_scope
 
@@ -173,7 +173,7 @@ class TestSelectedRelationIds:
 
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
-class TestScanChecks:
+class TestScanTasks:
     def test_counts_only_paired_endpoints_including_missing_counterparts(
         self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:
@@ -181,19 +181,19 @@ class TestScanChecks:
         (project / "src/a.py").touch()
         (project / "changes.py").write_text("print('src/a.py')")
 
-        commands.scan_checks(check_names=(), relation_filters=()).unwrap()
+        commands.scan_tasks(policy_names=(), relation_filters=()).unwrap()
 
         (cell,) = collected_output.cells
-        assert isinstance(cell, CheckScanCell)
-        assert list(cell.statuses_by_check.items()) == [
+        assert isinstance(cell, TaskScanCell)
+        assert list(cell.statuses_by_policy.items()) == [
             ("documentation", {"pending": 1}),
             ("review", {"pending": 1}),
             ("coverage", {"pending": 2}),
         ]
         assert cell.files_examined == 4
-        assert cell.records_created == 4
-        assert cell.records_removed == 0
-        assert [(row.check, row.target) for row in read_records()] == [
+        assert cell.tasks_created == 4
+        assert cell.tasks_removed == 0
+        assert [(row.policy, row.target) for row in read_tasks()] == [
             ("documentation", "@/README.md"),
             ("review", "@/README.md"),
             ("coverage", "@/tests/a.py"),
@@ -203,28 +203,28 @@ class TestScanChecks:
     def test_reports_configured_statuses_before_sorted_removed_statuses(
         self, collected_output: CollectingEmitter, mocker: MockerFixture
     ) -> None:
-        check = CheckName("documentation")
+        policy = PolicyName("documentation")
         result = ScanResult(
-            statuses_by_check={
-                check: {
-                    CheckStatus("warn"): 1,
-                    CheckStatus("failed"): 1,
-                    CheckStatus("deferred"): 1,
-                    CheckStatus("passed"): 1,
+            statuses_by_policy={
+                policy: {
+                    TaskStatus("warn"): 1,
+                    TaskStatus("failed"): 1,
+                    TaskStatus("deferred"): 1,
+                    TaskStatus("passed"): 1,
                     PENDING: 1,
                 }
             },
             files_examined=FileCount(6),
-            records_created=1,
-            records_removed=2,
+            tasks_created=1,
+            tasks_removed=2,
         )
-        mocker.patch.object(commands, "scan_records", return_value=Ok(result))
+        mocker.patch("depmesh.tasks.scan", return_value=Ok(result))
 
-        commands.scan_checks(check_names=[check], relation_filters=()).unwrap()
+        commands.scan_tasks(policy_names=[policy], relation_filters=()).unwrap()
 
         (cell,) = collected_output.cells
-        assert isinstance(cell, CheckScanCell)
-        assert list(cell.statuses_by_check[check].items()) == [
+        assert isinstance(cell, TaskScanCell)
+        assert list(cell.statuses_by_policy[policy].items()) == [
             ("passed", 1),
             ("failed", 1),
             ("pending", 1),
@@ -232,15 +232,15 @@ class TestScanChecks:
             ("warn", 1),
         ]
         assert cell.files_examined == 6
-        assert cell.records_created == 1
-        assert cell.records_removed == 2
+        assert cell.tasks_created == 1
+        assert cell.tasks_removed == 2
 
-    def test_unknown_check_suppresses_summary(self, collected_output: CollectingEmitter) -> None:
-        check = CheckName("unknown")
+    def test_unknown_policy_suppresses_summary(self, collected_output: CollectingEmitter) -> None:
+        policy = PolicyName("unknown")
 
-        result = commands.scan_checks(check_names=[check], relation_filters=())
+        result = commands.scan_tasks(policy_names=[policy], relation_filters=())
 
-        assert result.unwrap_err() == [UnknownCheck(check=check)]
+        assert result.unwrap_err() == [UnknownPolicy(policy=policy)]
         assert collected_output.cells == []
 
     def test_fileset_failure_suppresses_summary_before_opening_the_cache(
@@ -248,7 +248,7 @@ class TestScanChecks:
     ) -> None:
         (project / "changes.py").write_text("raise SystemExit(7)")
 
-        result = commands.scan_checks(check_names=(), relation_filters=())
+        result = commands.scan_tasks(policy_names=(), relation_filters=())
 
         assert result.unwrap_err() == [FilesetCommandFailed(scope=("fileset `changes`",), returncode=7, stderr="")]
         assert not runtime_config.get().cache_dir.exists()
@@ -259,14 +259,14 @@ class TestScanChecks:
     ) -> None:
         (project / "src").symlink_to(project / "tests")
 
-        result = commands.scan_checks(check_names=[CheckName("documentation")], relation_filters=())
+        result = commands.scan_tasks(policy_names=[PolicyName("documentation")], relation_filters=())
 
         assert result.is_err(InvalidProjectPath)
         assert collected_output.cells == []
 
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
-class TestProcessChecks:
+class TestProcessTasks:
     def test_submits_counts_then_the_summary_and_request_for_the_same_selection(
         self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:
@@ -276,32 +276,32 @@ class TestProcessChecks:
             ("coverage", "@/a", "@/test"),
             ("review", "@/b", "@/doc"),
         )
-        selection = RecordSelection(files=frozenset({ProjectPathId("@/a")}), policy=PairSelectionPolicy.source)
+        selection = TaskSelection(files=frozenset({ProjectPathId("@/a")}), match=EndpointMatch.source)
 
-        commands.process_checks(
+        commands.process_tasks(
             limits=ProcessingLimits(
                 at_most=None, max_dispatches=None, frontier=True, jobs=JobCount(1), launch_window=None
             ),
             selection=selection,
             scan=False,
-            check_names=[CheckName("review"), CheckName("coverage")],
+            policy_names=[PolicyName("review"), PolicyName("coverage")],
             relation_filters=[RelationId("docs")],
         ).unwrap()
 
         cell, summary, request = collected_output.cells
-        assert isinstance(cell, CheckProcessCell)
+        assert isinstance(cell, TaskProcessCell)
         assert cell.result.frontier_size == 1
-        assert (cell.result.records_processed, cell.result.dispatches, cell.result.batches) == (0, 0, 0)
-        assert isinstance(summary, CheckSummaryCell)
-        assert summary.statuses_by_check == {"review": {PENDING: 1}}
+        assert (cell.result.tasks_processed, cell.result.dispatches, cell.result.batches) == (0, 0, 0)
+        assert isinstance(summary, TaskSummaryCell)
+        assert summary.statuses_by_policy == {"review": {PENDING: 1}}
         assert isinstance(request, ActionRequestCell)
         assert isinstance(request.action_request_id, ActionRequestId)
-        assert request.request.record_id == before[0].id
+        assert request.request.task_id == before[0].id
         assert request.request.text == "Check @/a against @/doc."
         assert request.request.transitions == ("passed", "failed")
         assert request.config_path == Path(project) / "depmesh.toml"
         assert request.cache_dir == runtime_config.get().cache_dir
-        assert read_records() == before
+        assert read_tasks() == before
 
     def test_scan_discovers_all_pairs_and_only_processes_and_counts_the_configured_files(
         self, project: PathInput, collected_output: CollectingEmitter
@@ -311,77 +311,77 @@ class TestProcessChecks:
         (project / "changes.py").write_text(
             "from pathlib import Path\nPath('ran').touch(exist_ok=False)\nprint('src/missing.py')"
         )
-        check = CheckName("coverage")
+        policy = PolicyName("coverage")
 
-        commands.process_checks(
+        commands.process_tasks(
             limits=ProcessingLimits(
                 at_most=None, max_dispatches=None, frontier=False, jobs=JobCount(1), launch_window=None
             ),
             selection=None,
             scan=True,
-            check_names=[check],
+            policy_names=[policy],
             relation_filters=(),
         ).unwrap()
 
-        rows = read_records()
-        assert [(row.check, row.source, row.target) for row in rows] == [
-            (check, "@/src/a.py", "@/tests/a.py"),
-            (check, "@/src/a.py", "@/tests/shared.py"),
-            (check, "@/src/missing.py", "@/tests/shared.py"),
+        rows = read_tasks()
+        assert [(row.policy, row.source, row.target) for row in rows] == [
+            (policy, "@/src/a.py", "@/tests/a.py"),
+            (policy, "@/src/a.py", "@/tests/shared.py"),
+            (policy, "@/src/missing.py", "@/tests/shared.py"),
         ]
         cell, summary, request = collected_output.cells
-        assert isinstance(cell, CheckProcessCell)
+        assert isinstance(cell, TaskProcessCell)
         assert cell.result.frontier_size == 1
-        assert isinstance(summary, CheckSummaryCell)
-        assert summary.statuses_by_check == {check: {PENDING: 1}}
+        assert isinstance(summary, TaskSummaryCell)
+        assert summary.statuses_by_policy == {policy: {PENDING: 1}}
         assert isinstance(request, ActionRequestCell)
-        assert request.request.record_id == rows[2].id
+        assert request.request.task_id == rows[2].id
 
     def test_summary_includes_completed_and_pending_matches_beyond_the_initial_frontier(
         self, collected_output: CollectingEmitter
     ) -> None:
-        first, next_record, other = queue(
+        first, next_task, other = queue(
             ("documentation", "@/a", "@/b"),
             ("documentation", "@/b", "@/c"),
             ("documentation", "@/x", "@/y"),
         )
-        selection = RecordSelection(
-            files=frozenset({ProjectPathId("@/a"), ProjectPathId("@/b")}), policy=PairSelectionPolicy.source
+        selection = TaskSelection(
+            files=frozenset({ProjectPathId("@/a"), ProjectPathId("@/b")}), match=EndpointMatch.source
         )
 
         with processors(accept={"kind": "constant", "input": ["pending"], "output": ["passed"]}):
-            commands.process_checks(
+            commands.process_tasks(
                 limits=ProcessingLimits(
                     at_most=None, max_dispatches=None, frontier=True, jobs=JobCount(1), launch_window=None
                 ),
                 selection=selection,
                 scan=False,
-                check_names=[CheckName("documentation")],
+                policy_names=[PolicyName("documentation")],
                 relation_filters=(),
             ).unwrap()
 
         cell, summary = collected_output.cells
-        assert isinstance(cell, CheckProcessCell)
+        assert isinstance(cell, TaskProcessCell)
         assert cell.result.frontier_size == 1
         assert cell.result.action_request is None
-        assert cell.result.records_processed == 1
-        assert isinstance(summary, CheckSummaryCell)
-        assert list(summary.statuses_by_check[CheckName("documentation")].items()) == [(PENDING, 1), ("passed", 1)]
-        assert {row.id: row.status for row in read_records()} == {
+        assert cell.result.tasks_processed == 1
+        assert isinstance(summary, TaskSummaryCell)
+        assert list(summary.statuses_by_policy[PolicyName("documentation")].items()) == [(PENDING, 1), ("passed", 1)]
+        assert {row.id: row.status for row in read_tasks()} == {
             first.id: "passed",
-            next_record.id: PENDING,
+            next_task.id: PENDING,
             other.id: PENDING,
         }
 
     def test_selection_failure_suppresses_output(self, collected_output: CollectingEmitter) -> None:
         missing = FilesetName("unknown")
-        result = commands.process_checks(
+        result = commands.process_tasks(
             limits=ProcessingLimits(
-                at_most=RecordLimit(1), max_dispatches=None, frontier=False, jobs=JobCount(1), launch_window=None
+                at_most=TaskLimit(1), max_dispatches=None, frontier=False, jobs=JobCount(1), launch_window=None
             ),
-            selection=RecordSelection(files=missing, policy=None),
+            selection=TaskSelection(files=missing, match=None),
             scan=True,
-            check_names=[CheckName("review")],
+            policy_names=[PolicyName("review")],
             relation_filters=(),
         )
 
@@ -396,35 +396,38 @@ class TestProcessChecks:
         (project / "src").symlink_to(project / "tests")
 
         with processors(accept={"kind": "constant", "input": ["pending"], "output": ["passed"]}):
-            result = commands.process_checks(
+            result = commands.process_tasks(
                 limits=ProcessingLimits(
                     at_most=None, max_dispatches=None, frontier=False, jobs=JobCount(1), launch_window=None
                 ),
                 selection=None,
                 scan=True,
-                check_names=[CheckName("documentation")],
+                policy_names=[PolicyName("documentation")],
                 relation_filters=(),
             )
 
         assert result.is_err(InvalidProjectPath)
         assert not collected_output.cells
-        assert read_records() == before
+        assert read_tasks() == before
 
-    @pytest.mark.parametrize("operation", ["process", "summarize_records", "issue_action_request"])
+    @pytest.mark.parametrize(
+        "operation",
+        ["depmesh.runtime.commands.process", "depmesh.tasks.summarize_tasks", "depmesh.tasks.issue_action_request"],
+    )
     def test_processing_summary_or_request_failure_suppresses_all_cells(
         self, operation: str, project: PathInput, collected_output: CollectingEmitter, mocker: MockerFixture
     ) -> None:
         queue(("documentation", "@/a", "@/doc"))
-        failure = CheckDatabaseError(path=project / "db.sqlite3", reason="unreadable")
-        mocker.patch.object(commands, operation, return_value=Err([failure]))
+        failure = TaskDatabaseError(path=project / "db.sqlite3", reason="unreadable")
+        mocker.patch(operation, return_value=Err([failure]))
 
-        result = commands.process_checks(
+        result = commands.process_tasks(
             limits=ProcessingLimits(
                 at_most=None, max_dispatches=None, frontier=False, jobs=JobCount(1), launch_window=None
             ),
             selection=None,
             scan=False,
-            check_names=[CheckName("documentation")],
+            policy_names=[PolicyName("documentation")],
             relation_filters=(),
         )
 
@@ -435,15 +438,15 @@ class TestProcessChecks:
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestCompleteActionRequest:
     @staticmethod
-    def issue(record_id: int) -> ActionRequestId:
+    def issue(task_id: int) -> ActionRequestId:
         request = ActionRequest(
-            record_id=RecordId(record_id),
+            task_id=TaskId(task_id),
             text="Check @/a against @/doc.",
-            transitions=(CheckStatus("passed"), CheckStatus("failed")),
+            transitions=(TaskStatus("passed"), TaskStatus("failed")),
         )
         options = make_processing_options(project_config.get().config_path).replace(
-            check_names=(CheckName("review"),),
-            selection=RecordSelection(files=FilesetName("changes"), policy=PairSelectionPolicy.source),
+            policy_names=(PolicyName("review"),),
+            selection=TaskSelection(files=FilesetName("changes"), match=EndpointMatch.source),
         )
         return issue_action_request(request, options).unwrap()
 
@@ -455,12 +458,12 @@ class TestCompleteActionRequest:
         (project / "changes.py").write_text("raise SystemExit(7)")
 
         commands.complete_action_request(
-            request_id, CheckStatus("failed"), report=CheckReport("details"), no_continue=True
+            request_id, TaskStatus("failed"), report=TaskReport("details"), no_continue=True
         ).unwrap()
 
         (cell,) = collected_output.cells
-        assert cell.model_dump()["meta"] == {"type": "check_mark", "records_changed": 1}
-        assert {row.id: (row.status, row.report) for row in read_records()} == {
+        assert cell.model_dump()["meta"] == {"type": "task_mark", "tasks_changed": 1}
+        assert {row.id: (row.status, row.report) for row in read_tasks()} == {
             selected.id: ("failed", "details"),
             other.id: (PENDING, None),
         }
@@ -474,18 +477,18 @@ class TestCompleteActionRequest:
         request_id = self.issue(selected.id)
         (project / "changes.py").write_text("print('a')\nprint('b')")
 
-        commands.complete_action_request(request_id, CheckStatus("passed"), report=None, no_continue=False).unwrap()
+        commands.complete_action_request(request_id, TaskStatus("passed"), report=None, no_continue=False).unwrap()
 
         marked, counts, summary, request = collected_output.cells
-        assert marked.model_dump()["meta"] == {"type": "check_mark", "records_changed": 1}
-        assert isinstance(counts, CheckProcessCell)
+        assert marked.model_dump()["meta"] == {"type": "task_mark", "tasks_changed": 1}
+        assert isinstance(counts, TaskProcessCell)
         assert counts.result.frontier_size == 1
-        assert isinstance(summary, CheckSummaryCell)
-        assert summary.statuses_by_check == {"review": {PENDING: 1, "passed": 1}}
+        assert isinstance(summary, TaskSummaryCell)
+        assert summary.statuses_by_policy == {"review": {PENDING: 1, "passed": 1}}
         assert isinstance(request, ActionRequestCell)
-        assert request.request.record_id == other.id
+        assert request.request.task_id == other.id
         assert request.action_request_id != request_id
-        assert {row.id: row.status for row in read_records()} == {
+        assert {row.id: row.status for row in read_tasks()} == {
             selected.id: "passed",
             other.id: PENDING,
             excluded.id: PENDING,
@@ -495,51 +498,51 @@ class TestCompleteActionRequest:
         self, collected_output: CollectingEmitter
     ) -> None:
         queue(("review", "@/a", "@/doc"))
-        review = CheckName("review")
-        checks = (CheckName("documentation"), CheckName("coverage"), review)
+        review = PolicyName("review")
+        policies = (PolicyName("documentation"), PolicyName("coverage"), review)
         relations = (RelationId("tests"), RelationId("tested_by"), RelationId("docs"))
-        selection = RecordSelection(files=frozenset({ProjectPathId("@/a")}), policy=PairSelectionPolicy.source)
+        selection = TaskSelection(files=frozenset({ProjectPathId("@/a")}), match=EndpointMatch.source)
         limits = make_processing_options(project_config.get().config_path).limits
-        for names, filters in ((checks * 2, relations * 2), (checks[::-1], relations[::-1])):
-            commands.process_checks(
-                limits=limits, selection=selection, scan=False, check_names=names, relation_filters=filters
+        for names, filters in ((policies * 2, relations * 2), (policies[::-1], relations[::-1])):
+            commands.process_tasks(
+                limits=limits, selection=selection, scan=False, policy_names=names, relation_filters=filters
             ).unwrap()
         first, repeated = (cell for cell in collected_output.cells if isinstance(cell, ActionRequestCell))
         assert first.action_request_id == repeated.action_request_id
         active = workspace.get()
         reduced = active.replace(
-            checks={review: active.checks[review]}, relations=(active.get_relation(RelationId("docs")),)
+            policies={review: active.policies[review]}, relations=(active.get_relation(RelationId("docs")),)
         )
 
         with workspace.scope(reduced):
             result = commands.complete_action_request(
-                first.action_request_id, CheckStatus("passed"), report=None, no_continue=False
+                first.action_request_id, TaskStatus("passed"), report=None, no_continue=False
             )
 
         assert result.unwrap_err() == [
-            UnknownCheck(check=CheckName("documentation")),
-            UnknownCheck(check=CheckName("coverage")),
-            UnknownCheckRelationFilter(relation=RelationId("tests")),
-            UnknownCheckRelationFilter(relation=RelationId("tested_by")),
+            UnknownPolicy(policy=PolicyName("documentation")),
+            UnknownPolicy(policy=PolicyName("coverage")),
+            UnknownPolicyRelationFilter(relation=RelationId("tests")),
+            UnknownPolicyRelationFilter(relation=RelationId("tested_by")),
             ActionRequestContinuationFailed(action_request_id=first.action_request_id),
         ]
-        assert read_records()[0].status == "passed"
+        assert read_tasks()[0].status == "passed"
 
     def test_failure_during_continuation_preserves_the_decision(
         self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:
-        (record,) = queue(("review", "@/a", "@/doc"))
-        request_id = self.issue(record.id)
+        (task,) = queue(("review", "@/a", "@/doc"))
+        request_id = self.issue(task.id)
         (project / "changes.py").write_text("raise SystemExit(7)")
 
-        result = commands.complete_action_request(request_id, CheckStatus("passed"), report=None, no_continue=False)
+        result = commands.complete_action_request(request_id, TaskStatus("passed"), report=None, no_continue=False)
 
         assert result.unwrap_err() == [
             FilesetCommandFailed(scope=("fileset `changes`",), returncode=7, stderr=""),
             ActionRequestContinuationFailed(action_request_id=request_id),
         ]
-        (saved,) = read_records()
-        assert (saved.id, saved.status) == (record.id, "passed")
+        (saved,) = read_tasks()
+        assert (saved.id, saved.status) == (task.id, "passed")
 
     def test_rejected_status_suppresses_the_acknowledgement(self, collected_output: CollectingEmitter) -> None:
         before = queue(("review", "@/a", "@/doc"))
@@ -549,20 +552,20 @@ class TestCompleteActionRequest:
 
         assert result.unwrap_err() == [ActionRequestStatusNotAllowed(action_request_id=request_id, status=PENDING)]
         assert collected_output.cells == []
-        assert read_records() == before
+        assert read_tasks() == before
 
 
 @pytest.mark.usefixtures("workspace_scope")
 class TestOrderedStatusCounts:
-    def test_orders_only_stored_statuses_and_keeps_empty_checks(self) -> None:
+    def test_orders_only_stored_statuses_and_keeps_empty_policies(self) -> None:
         counts = commands._ordered_status_counts(
             {
-                CheckName("review"): {},
-                CheckName("coverage"): {
-                    CheckStatus("z"): 2,
+                PolicyName("review"): {},
+                PolicyName("coverage"): {
+                    TaskStatus("z"): 2,
                     PENDING: 1,
-                    CheckStatus("a"): 3,
-                    CheckStatus("failed"): 4,
+                    TaskStatus("a"): 3,
+                    TaskStatus("failed"): 4,
                 },
             }
         )
@@ -574,13 +577,13 @@ class TestOrderedStatusCounts:
 
 
 class CommandFilters(TypedDict):
-    selection: RecordSelection | None
-    check_names: Sequence[CheckName]
+    selection: TaskSelection | None
+    policy_names: Sequence[PolicyName]
     relation_filters: Sequence[RelationId]
     sources: Sequence[ArtifactId]
     targets: Sequence[ArtifactId]
-    statuses: Sequence[CheckStatus]
-    record_ids: Sequence[RecordId]
+    statuses: Sequence[TaskStatus]
+    task_ids: Sequence[TaskId]
     older_than: timedelta | None
 
 
@@ -588,18 +591,18 @@ class CommandFilters(TypedDict):
 def command_filters() -> CommandFilters:
     return CommandFilters(
         selection=None,
-        check_names=(),
+        policy_names=(),
         relation_filters=(),
         sources=(),
         targets=(),
         statuses=(),
-        record_ids=(),
+        task_ids=(),
         older_than=None,
     )
 
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
-class TestSummarizeChecks:
+class TestSummarizeTasks:
     def test_normalizes_both_endpoints_and_submits_one_summary(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
@@ -609,18 +612,18 @@ class TestSummarizeChecks:
         command_filters["sources"] = [ArtifactId("../src/a.py")]
         command_filters["targets"] = [ArtifactId("./a.py"), ArtifactId("@/tests/a.py")]
 
-        commands.summarize_checks(cwd=PathInput(project / "tests"), **command_filters).unwrap()
+        commands.summarize_tasks(cwd=PathInput(project / "tests"), **command_filters).unwrap()
 
         (cell,) = collected_output.cells
-        assert isinstance(cell, CheckSummaryCell)
-        assert cell.statuses_by_check == {"coverage": {PENDING: 1}}
+        assert isinstance(cell, TaskSummaryCell)
+        assert cell.statuses_by_policy == {"coverage": {PENDING: 1}}
 
     def test_invalid_path_suppresses_summary(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         command_filters["sources"] = [ArtifactId("@/../outside")]
 
-        result = commands.summarize_checks(cwd=project, **command_filters)
+        result = commands.summarize_tasks(cwd=project, **command_filters)
 
         assert result.is_err(InvalidArguments)
         assert not collected_output.cells
@@ -628,43 +631,43 @@ class TestSummarizeChecks:
     def test_selection_failure_suppresses_summary(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
-        missing, check = FilesetName("missing"), CheckName("review")
-        command_filters["selection"] = RecordSelection(files=missing, policy=None)
-        command_filters["check_names"] = [check]
+        missing, policy = FilesetName("missing"), PolicyName("review")
+        command_filters["selection"] = TaskSelection(files=missing, match=None)
+        command_filters["policy_names"] = [policy]
 
-        result = commands.summarize_checks(cwd=project, **command_filters)
+        result = commands.summarize_tasks(cwd=project, **command_filters)
 
         assert result.unwrap_err() == [UnknownFilesetArgument(fileset=missing)]
         assert not collected_output.cells
 
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
-class TestQueryChecks:
+class TestQueryTasks:
     def test_passes_selected_fields_independently_of_order_and_limit(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         first, selected = queue(("coverage", "@/a", "@/z"), ("review", "@/b", "@/doc"))
         seed_completed_result(first.id, "passed", None)
         seed_completed_result(selected.id, "failed", "omitted")
-        fields = (RecordField.relation, RecordField.source)
+        fields = (TaskField.relation, TaskField.source)
 
-        commands.query_checks(
+        commands.query_tasks(
             cwd=project,
-            scope=RecordQueryScope.current,
+            scope=TaskQueryScope.current,
             fields=fields,
-            order_by=(RecordField.target,),
-            limit=RecordLimit(1),
+            order_by=(TaskField.target,),
+            limit=TaskLimit(1),
             **command_filters,
         ).unwrap()
 
         (cell,) = collected_output.cells
-        assert isinstance(cell, CheckRecordsCell)
+        assert isinstance(cell, TasksCell)
         assert cell.fields == fields
-        (record,) = cell.records
-        assert record.record_id == selected.id
-        assert record.report is None
-        assert set(cell.checks) == {"review"}
-        assert cell.checks[record.check].relation.id == "docs"
+        (task,) = cell.tasks
+        assert task.task_id == selected.id
+        assert task.report is None
+        assert set(cell.policies) == {"review"}
+        assert cell.policies[task.policy].relation.id == "docs"
 
     def test_emits_the_retained_version_with_the_active_relation(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
@@ -672,25 +675,25 @@ class TestQueryChecks:
         (project / "src").mkdir()
         source = project / "src/a.py"
         source.touch()
-        checks = [CheckName("documentation")]
-        scan(selection=resolve_checks(*checks)).unwrap()
-        (original,) = read_records()
-        mark_records(
-            CheckStatus("failed"),
-            report=CheckReport("details"),
+        policies = [PolicyName("documentation")]
+        scan(selection=resolve_policies(*policies)).unwrap()
+        (original,) = read_tasks()
+        mark_tasks(
+            TaskStatus("failed"),
+            report=TaskReport("details"),
             if_current=False,
             selection=None,
-            check_names=(),
+            policy_names=(),
             relation_filters=(),
-            filters=RecordFilters(),
+            filters=TaskFilters(),
         ).unwrap()
         source.write_text("changed")
         with fileset_cache.scope(FilesetCache()):
-            scan(selection=resolve_checks(*checks)).unwrap()
+            scan(selection=resolve_policies(*policies)).unwrap()
 
-        commands.query_checks(
+        commands.query_tasks(
             cwd=project,
-            scope=RecordQueryScope.obsolete,
+            scope=TaskQueryScope.obsolete,
             fields=None,
             order_by=None,
             limit=None,
@@ -698,21 +701,21 @@ class TestQueryChecks:
         ).unwrap()
 
         (cell,) = collected_output.cells
-        assert isinstance(cell, CheckRecordsCell)
-        (record,) = cell.records
-        assert (record.record_id, record.status, record.report) == (original.id, "failed", "details")
-        assert cell.checks[record.check].relation.id == "docs"
+        assert isinstance(cell, TasksCell)
+        (task,) = cell.tasks
+        assert (task.task_id, task.status, task.report) == (original.id, "failed", "details")
+        assert cell.policies[task.policy].relation.id == "docs"
 
-    def test_frontier_uses_check_direction_and_emits_only_ready_record_context(
+    def test_frontier_uses_policy_direction_and_emits_only_ready_task_context(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         _, ready = queue(("review", "@/a", "@/b"), ("review", "@/b", "@/c"))
 
         command_filters["relation_filters"] = [RelationId("docs")]
 
-        commands.query_checks(
+        commands.query_tasks(
             cwd=project,
-            scope=RecordQueryScope.frontier,
+            scope=TaskQueryScope.frontier,
             fields=None,
             order_by=None,
             limit=None,
@@ -720,48 +723,48 @@ class TestQueryChecks:
         ).unwrap()
 
         (cell,) = collected_output.cells
-        assert isinstance(cell, CheckRecordsCell)
-        (record,) = cell.records
-        assert (record.record_id, record.source, record.target) == (ready.id, "@/b", "@/c")
-        assert cell.checks[record.check].relation.id == "docs"
+        assert isinstance(cell, TasksCell)
+        (task,) = cell.tasks
+        assert (task.task_id, task.source, task.target) == (ready.id, "@/b", "@/c")
+        assert cell.policies[task.policy].relation.id == "docs"
 
-    def test_normalizes_endpoint_filters_and_emits_matching_records_in_order(
+    def test_normalizes_endpoint_filters_and_emits_matching_tasks_in_order(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         source = project / "src"
         source.mkdir()
         (source / "a.py").touch()
         (project / "changes.py").write_text("print('src/a.py')")
-        check = CheckName("coverage")
+        policy = PolicyName("coverage")
         with fileset_cache.scope(FilesetCache()):
-            scan(selection=resolve_checks(check)).unwrap()
-        first, second = read_records()
+            scan(selection=resolve_policies(policy)).unwrap()
+        first, second = read_tasks()
 
-        command_filters["check_names"] = [check]
+        command_filters["policy_names"] = [policy]
         command_filters["relation_filters"] = [RelationId("tested_by")]
         command_filters["sources"] = [ArtifactId("a.py"), ArtifactId("@/src/./a.py")]
         command_filters["targets"] = [ArtifactId("../tests/shared.py")]
         command_filters["statuses"] = [PENDING]
-        command_filters["record_ids"] = [RecordId(second.id), RecordId(first.id)]
+        command_filters["task_ids"] = [TaskId(second.id), TaskId(first.id)]
 
-        commands.query_checks(
+        commands.query_tasks(
             cwd=PathInput(source),
-            scope=RecordQueryScope.current,
+            scope=TaskQueryScope.current,
             fields=None,
             order_by=None,
-            limit=RecordLimit(1),
+            limit=TaskLimit(1),
             **command_filters,
         ).unwrap()
 
         (cell,) = collected_output.cells
-        assert isinstance(cell, CheckRecordsCell)
-        (record,) = cell.records
-        assert record.record_id == second.id
-        assert record.target_state == FileState.missing
-        assert set(cell.checks) == {check}
-        assert cell.checks[check].relation.id == "tests"
-        assert cell.checks[check].relation.description == "Related tests."
-        assert cell.checks[check].description is None
+        assert isinstance(cell, TasksCell)
+        (task,) = cell.tasks
+        assert task.task_id == second.id
+        assert task.target_state == FileState.missing
+        assert set(cell.policies) == {policy}
+        assert cell.policies[policy].relation.id == "tests"
+        assert cell.policies[policy].relation.description == "Related tests."
+        assert cell.policies[policy].description is None
 
     def test_submits_one_ordered_result_with_canonical_relations(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
@@ -770,11 +773,11 @@ class TestQueryChecks:
         (project / "src/a.py").touch()
         (project / "changes.py").write_text("print('src/a.py')\nprint('README.md')")
         with fileset_cache.scope(FilesetCache()):
-            scan(selection=resolve_checks()).unwrap()
+            scan(selection=resolve_policies()).unwrap()
 
-        commands.query_checks(
+        commands.query_tasks(
             cwd=project,
-            scope=RecordQueryScope.current,
+            scope=TaskQueryScope.current,
             fields=None,
             order_by=None,
             limit=None,
@@ -782,46 +785,46 @@ class TestQueryChecks:
         ).unwrap()
 
         (cell,) = collected_output.cells
-        assert isinstance(cell, CheckRecordsCell)
-        assert [(record.check, record.target) for record in cell.records] == [
+        assert isinstance(cell, TasksCell)
+        assert [(task.policy, task.target) for task in cell.tasks] == [
             ("documentation", "@/README.md"),
             ("review", "@/README.md"),
             ("coverage", "@/tests/a.py"),
             ("coverage", "@/tests/shared.py"),
         ]
-        assert {name: context.relation.id for name, context in cell.checks.items()} == {
+        assert {name: context.relation.id for name, context in cell.policies.items()} == {
             "documentation": "docs",
             "review": "docs",
             "coverage": "tests",
         }
 
-    @pytest.mark.parametrize("scope", list(RecordQueryScope))
+    @pytest.mark.parametrize("scope", list(TaskQueryScope))
     def test_no_matches_submit_an_empty_result(
         self,
         project: PathInput,
         collected_output: CollectingEmitter,
-        scope: RecordQueryScope,
+        scope: TaskQueryScope,
         command_filters: CommandFilters,
     ) -> None:
-        commands.query_checks(
+        commands.query_tasks(
             cwd=project, scope=scope, fields=None, order_by=None, limit=None, **command_filters
         ).unwrap()
 
         (cell,) = collected_output.cells
-        assert isinstance(cell, CheckRecordsCell)
-        assert cell.records == ()
-        assert cell.checks == {}
+        assert isinstance(cell, TasksCell)
+        assert cell.tasks == ()
+        assert cell.policies == {}
 
     def test_propagates_selection_failure_without_emitting_cells(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
-        missing, check = FilesetName("missing"), CheckName("review")
-        command_filters["selection"] = RecordSelection(files=missing, policy=None)
-        command_filters["check_names"] = [check]
+        missing, policy = FilesetName("missing"), PolicyName("review")
+        command_filters["selection"] = TaskSelection(files=missing, match=None)
+        command_filters["policy_names"] = [policy]
 
-        result = commands.query_checks(
+        result = commands.query_tasks(
             cwd=project,
-            scope=RecordQueryScope.current,
+            scope=TaskQueryScope.current,
             fields=None,
             order_by=None,
             limit=None,
@@ -839,9 +842,9 @@ class TestQueryChecks:
         command_filters["sources"] = [invalid] if endpoint == "source" else []
         command_filters["targets"] = [invalid] if endpoint == "target" else []
 
-        result = commands.query_checks(
+        result = commands.query_tasks(
             cwd=project,
-            scope=RecordQueryScope.current,
+            scope=TaskQueryScope.current,
             fields=None,
             order_by=None,
             limit=None,
@@ -853,120 +856,114 @@ class TestQueryChecks:
 
 
 @pytest.mark.usefixtures("workspace_scope")
-class TestNormalizeRecordArtifacts:
-    @pytest.mark.parametrize("policy", [None, PairSelectionPolicy.both])
+class TestNormalizeTaskArtifacts:
+    @pytest.mark.parametrize("match", [None, EndpointMatch.both])
     def test_normalizes_and_deduplicates_paths_even_when_missing(
-        self, project: PathInput, policy: PairSelectionPolicy | None
+        self, project: PathInput, match: EndpointMatch | None
     ) -> None:
         paths = [ArtifactId("../src/a.py"), ArtifactId("@/src/./a.py"), ArtifactId(str(project / "tests/a.py"))]
 
-        selection = commands.normalize_record_artifacts(
-            paths, policy=policy, cwd=PathInput(project / "tests")
-        ).unwrap()
+        selection = commands.normalize_task_artifacts(paths, match=match, cwd=PathInput(project / "tests")).unwrap()
 
-        assert selection == RecordSelection(
-            files=frozenset({ProjectPathId("@/src/a.py"), ProjectPathId("@/tests/a.py")}), policy=policy
+        assert selection == TaskSelection(
+            files=frozenset({ProjectPathId("@/src/a.py"), ProjectPathId("@/tests/a.py")}), match=match
         )
 
     def test_empty_input_selects_no_files(self, project: PathInput) -> None:
-        selection = commands.normalize_record_artifacts([], policy=PairSelectionPolicy.source, cwd=project).unwrap()
+        selection = commands.normalize_task_artifacts([], match=EndpointMatch.source, cwd=project).unwrap()
 
         assert selection.files == frozenset()
 
     def test_invalid_path_rejects_the_whole_selection(self, project: PathInput) -> None:
         invalid = ArtifactId("@/../outside")
 
-        result = commands.normalize_record_artifacts(
-            [ArtifactId("README.md"), invalid], policy=PairSelectionPolicy.either, cwd=project
+        result = commands.normalize_task_artifacts(
+            [ArtifactId("README.md"), invalid], match=EndpointMatch.either, cwd=project
         )
 
         assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path=invalid).format_message())]
 
 
 @pytest.mark.usefixtures("workspace_scope")
-class TestNormalizeRecordDirectory:
+class TestNormalizeTaskDirectory:
     @pytest.mark.parametrize(
         ("directory", "expected"),
         [(".", "@/tests"), ("../src/", "@/src"), ("@/src//", "@/src"), ("@/tests/../src/", "@/src"), ("@/", "@/")],
     )
-    @pytest.mark.parametrize("policy", [None, PairSelectionPolicy.target])
+    @pytest.mark.parametrize("match", [None, EndpointMatch.target])
     def test_normalizes_existing_and_missing_directories(
-        self, project: PathInput, directory: str, expected: str, policy: PairSelectionPolicy | None
+        self, project: PathInput, directory: str, expected: str, match: EndpointMatch | None
     ) -> None:
-        selection = commands.normalize_record_directory(
-            ArtifactId(directory), policy=policy, cwd=PathInput(project / "tests")
+        selection = commands.normalize_task_directory(
+            ArtifactId(directory), match=match, cwd=PathInput(project / "tests")
         ).unwrap()
 
-        assert selection == RecordSelection(files=RecordDirectory(directory=ProjectPathId(expected)), policy=policy)
+        assert selection == TaskSelection(files=TaskDirectory(directory=ProjectPathId(expected)), match=match)
 
     @pytest.mark.parametrize("invalid", ["", "@/../outside", "../outside", "/"])
     def test_rejects_empty_or_outside_paths(self, project: PathInput, invalid: str) -> None:
-        result = commands.normalize_record_directory(
-            ArtifactId(invalid), policy=PairSelectionPolicy.source, cwd=project
-        )
+        result = commands.normalize_task_directory(ArtifactId(invalid), match=EndpointMatch.source, cwd=project)
 
         assert result.is_err(InvalidArguments)
 
     def test_rejects_a_symlink_in_the_project(self, project: PathInput) -> None:
         (project / "link").symlink_to(project / "tests")
 
-        result = commands.normalize_record_directory(
-            ArtifactId("link"), policy=PairSelectionPolicy.target, cwd=project
-        )
+        result = commands.normalize_task_directory(ArtifactId("link"), match=EndpointMatch.target, cwd=project)
 
         assert result.is_err(InvalidArguments)
 
 
-class TestNormalizeRecordFilters:
+class TestNormalizeTaskFilters:
     def test_age_uses_one_reference_time_and_preserves_microseconds(
         self, tmp_path: Path, mocker: MockerFixture
     ) -> None:
         now = time.time_ns() // 1000
         clock = mocker.patch.object(time, "time_ns", return_value=now * 1000 + 999)
 
-        filters = commands.normalize_record_filters(
+        filters = commands.normalize_task_filters(
             root=ProjectRootPath(tmp_path.resolve()),
             cwd=PathInput(tmp_path),
             sources=[],
             targets=[],
             statuses=[],
-            record_ids=[],
+            task_ids=[],
             older_than=timedelta(days=200_000, seconds=17, microseconds=1),
         ).unwrap()
 
         clock.assert_called_once_with()
-        assert filters.updated_before == RecordCutoff(now - (200_000 * 86_400 + 17) * 1_000_000 - 1)
+        assert filters.updated_before == TaskCutoff(now - (200_000 * 86_400 + 17) * 1_000_000 - 1)
 
     def test_normalizes_and_deduplicates_endpoints_and_preserves_exact_statuses(self, tmp_path: Path) -> None:
         root = ProjectRootPath(tmp_path.resolve())
-        status = CheckStatus(" needs review ")
-        filters = commands.normalize_record_filters(
+        status = TaskStatus(" needs review ")
+        filters = commands.normalize_task_filters(
             root=root,
             cwd=PathInput(root / "src"),
             sources=[ArtifactId("a.py"), ArtifactId("@/src/./a.py")],
             targets=[ArtifactId("../README.md"), ArtifactId(str(root / "README.md"))],
             statuses=[PENDING, status, status],
-            record_ids=[RecordId(7), RecordId(7)],
+            task_ids=[TaskId(7), TaskId(7)],
             older_than=None,
         ).unwrap()
 
-        assert filters == RecordFilters(
+        assert filters == TaskFilters(
             sources=frozenset({ProjectPathId("@/src/a.py")}),
             targets=frozenset({ProjectPathId("@/README.md")}),
             statuses=frozenset({PENDING, status}),
-            record_ids=frozenset({RecordId(7)}),
+            task_ids=frozenset({TaskId(7)}),
         )
 
     @pytest.mark.parametrize("endpoint", ["source", "target"])
     def test_rejects_invalid_endpoints(self, tmp_path: Path, endpoint: str) -> None:
         invalid = ArtifactId("@/../outside")
-        result = commands.normalize_record_filters(
+        result = commands.normalize_task_filters(
             root=ProjectRootPath(tmp_path.resolve()),
             cwd=PathInput(tmp_path),
             sources=[invalid] if endpoint == "source" else [],
             targets=[invalid] if endpoint == "target" else [],
             statuses=[],
-            record_ids=[],
+            task_ids=[],
             older_than=None,
         )
 
@@ -974,7 +971,7 @@ class TestNormalizeRecordFilters:
 
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
-class TestMarkChecks:
+class TestMarkTasks:
     def test_marks_normalized_matches_and_emits_the_committed_count(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
@@ -982,26 +979,26 @@ class TestMarkChecks:
         source.mkdir()
         (source / "a.py").touch()
         (source / "b.py").touch()
-        check = CheckName("documentation")
-        scan(selection=resolve_checks(check)).unwrap()
+        policy = PolicyName("documentation")
+        scan(selection=resolve_policies(policy)).unwrap()
 
-        command_filters["check_names"] = [check]
+        command_filters["policy_names"] = [policy]
         command_filters["relation_filters"] = [RelationId("docs_for")]
         command_filters["sources"] = [ArtifactId("b.py")]
         command_filters["targets"] = [ArtifactId("../README.md")]
         command_filters["statuses"] = [PENDING]
 
-        commands.mark_checks(
-            CheckStatus("failed"),
+        commands.mark_tasks(
+            TaskStatus("failed"),
             cwd=PathInput(source),
-            report=CheckReport("details"),
+            report=TaskReport("details"),
             if_current=False,
             **command_filters,
         ).unwrap()
 
         (cell,) = collected_output.cells
-        assert cell.model_dump()["meta"] == {"type": "check_mark", "records_changed": 1}
-        assert [(row.source, row.status, row.report) for row in read_records()] == [
+        assert cell.model_dump()["meta"] == {"type": "task_mark", "tasks_changed": 1}
+        assert [(row.source, row.status, row.report) for row in read_tasks()] == [
             ("@/src/a.py", PENDING, None),
             ("@/src/b.py", "failed", "details"),
         ]
@@ -1014,12 +1011,12 @@ class TestMarkChecks:
         if_current: bool,
         command_filters: CommandFilters,
     ) -> None:
-        command_filters["record_ids"] = [RecordId(17)] if if_current else []
+        command_filters["task_ids"] = [TaskId(17)] if if_current else []
 
-        commands.mark_checks(PENDING, cwd=project, report=None, if_current=if_current, **command_filters).unwrap()
+        commands.mark_tasks(PENDING, cwd=project, report=None, if_current=if_current, **command_filters).unwrap()
 
         (cell,) = collected_output.cells
-        assert cell.model_dump()["meta"] == {"type": "check_mark", "records_changed": 0}
+        assert cell.model_dump()["meta"] == {"type": "task_mark", "tasks_changed": 0}
 
     def test_invalid_filter_suppresses_summary(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
@@ -1027,7 +1024,7 @@ class TestMarkChecks:
         invalid = ArtifactId("@/../outside")
         command_filters["targets"] = [invalid]
 
-        result = commands.mark_checks(PENDING, cwd=project, report=None, if_current=False, **command_filters)
+        result = commands.mark_tasks(PENDING, cwd=project, report=None, if_current=False, **command_filters)
 
         assert result.unwrap_err() == [InvalidArguments(reason=InvalidProjectPath(path=invalid).format_message())]
         assert not collected_output.cells
@@ -1035,18 +1032,18 @@ class TestMarkChecks:
     def test_selection_failure_suppresses_summary(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
-        missing, check = FilesetName("missing"), CheckName("review")
-        command_filters["selection"] = RecordSelection(files=missing, policy=None)
-        command_filters["check_names"] = [check]
+        missing, policy = FilesetName("missing"), PolicyName("review")
+        command_filters["selection"] = TaskSelection(files=missing, match=None)
+        command_filters["policy_names"] = [policy]
 
-        result = commands.mark_checks(PENDING, cwd=project, report=None, if_current=False, **command_filters)
+        result = commands.mark_tasks(PENDING, cwd=project, report=None, if_current=False, **command_filters)
 
         assert result.unwrap_err() == [UnknownFilesetArgument(fileset=missing)]
         assert not collected_output.cells
 
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
-class TestDeleteChecks:
+class TestDeleteTasks:
     def test_normalizes_both_endpoints_and_reports_only_committed_removals(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
@@ -1056,65 +1053,65 @@ class TestDeleteChecks:
         command_filters["targets"] = [ArtifactId("a.py"), ArtifactId("@/tests/a.py")]
         command_filters["relation_filters"] = [RelationId("tested_by")]
 
-        commands.delete_checks(cwd=PathInput(project / "tests"), obsolete=False, **command_filters).unwrap()
+        commands.delete_tasks(cwd=PathInput(project / "tests"), obsolete=False, **command_filters).unwrap()
 
         (cell,) = collected_output.cells
-        assert cell.model_dump()["meta"] == {"type": "check_delete", "records_removed": 1}
-        assert read_records() == [survivor]
+        assert cell.model_dump()["meta"] == {"type": "task_delete", "tasks_removed": 1}
+        assert read_tasks() == [survivor]
 
-    def test_invalid_path_leaves_records_intact_and_suppresses_count(
+    def test_invalid_path_leaves_tasks_intact_and_suppresses_count(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
         before = queue(("review", "@/a", "@/doc"))
 
         command_filters["targets"] = [ArtifactId("@/../outside")]
 
-        result = commands.delete_checks(cwd=project, obsolete=False, **command_filters)
+        result = commands.delete_tasks(cwd=project, obsolete=False, **command_filters)
 
         assert result.is_err(InvalidArguments)
         assert not collected_output.cells
-        assert read_records() == before
+        assert read_tasks() == before
 
     def test_selection_error_suppresses_count(
         self, project: PathInput, collected_output: CollectingEmitter, command_filters: CommandFilters
     ) -> None:
-        missing, check = FilesetName("missing"), CheckName("review")
-        before = queue((check, "@/a", "@/doc"))
+        missing, policy = FilesetName("missing"), PolicyName("review")
+        before = queue((policy, "@/a", "@/doc"))
 
-        command_filters["selection"] = RecordSelection(files=missing, policy=None)
-        command_filters["check_names"] = [check]
+        command_filters["selection"] = TaskSelection(files=missing, match=None)
+        command_filters["policy_names"] = [policy]
 
-        result = commands.delete_checks(cwd=project, obsolete=False, **command_filters)
+        result = commands.delete_tasks(cwd=project, obsolete=False, **command_filters)
 
         assert result.unwrap_err() == [UnknownFilesetArgument(fileset=missing)]
         assert not collected_output.cells
-        assert read_records() == before
+        assert read_tasks() == before
 
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
-class TestDeleteUnconfiguredChecks:
+class TestDeleteUnconfiguredTasks:
     def test_reports_removals_and_empty_retries(self, collected_output: CollectingEmitter) -> None:
         survivor, _ = queue(("review", "@/a", "@/doc"), ("hidden", "@/a", "@/doc"))
 
-        commands.delete_unconfigured_checks().unwrap()
-        commands.delete_unconfigured_checks().unwrap()
+        commands.delete_unconfigured_tasks().unwrap()
+        commands.delete_unconfigured_tasks().unwrap()
 
         assert [cell.model_dump()["meta"] for cell in collected_output.cells] == [
-            {"type": "check_delete", "records_removed": 1},
-            {"type": "check_delete", "records_removed": 0},
+            {"type": "task_delete", "tasks_removed": 1},
+            {"type": "task_delete", "tasks_removed": 0},
         ]
-        assert read_records() == [survivor]
+        assert read_tasks() == [survivor]
 
     def test_failed_cleanup_suppresses_count(
         self, collected_output: CollectingEmitter, project: PathInput, mocker: MockerFixture
     ) -> None:
         before = queue(("hidden", "@/a", "@/doc"))
-        failure = CheckDatabaseError(path=project / "db.sqlite3", reason="write failed")
-        mocker.patch.object(commands, "delete_unconfigured_records", return_value=Err([failure]))
+        failure = TaskDatabaseError(path=project / "db.sqlite3", reason="write failed")
+        mocker.patch("depmesh.tasks.delete_unconfigured_tasks", return_value=Err([failure]))
 
-        assert commands.delete_unconfigured_checks().unwrap_err() == [failure]
+        assert commands.delete_unconfigured_tasks().unwrap_err() == [failure]
         assert not collected_output.cells
-        assert read_records() == before
+        assert read_tasks() == before
 
 
 @pytest.mark.usefixtures("workspace_scope")

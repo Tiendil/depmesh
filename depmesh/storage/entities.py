@@ -2,16 +2,16 @@ from typing import NamedTuple
 
 from llm_tool_cli.core.entities import BaseEntity
 
-from depmesh.checks.entities import (
-    ActionRequestDigest,
-    CheckName,
-    CheckStatus,
-    ProcessingOptions,
-    RecordId,
-)
 from depmesh.discovery.entities import RelationPair
+from depmesh.policies.entities import (
+    ActionRequestDigest,
+    PolicyName,
+    ProcessingOptions,
+    TaskId,
+    TaskStatus,
+)
 
-type CurrentRecordPairs = dict[CheckName, dict[RecordId, RelationPair]]
+type CurrentTaskPairs = dict[PolicyName, dict[TaskId, RelationPair]]
 
 
 class Catalog(NamedTuple):
@@ -22,15 +22,15 @@ class Catalog(NamedTuple):
 
 
 class StoredActionRequest(BaseEntity):
-    """The offered decision and processing inputs for a current record."""
+    """The offered decision and processing inputs for a current task."""
 
-    record_id: RecordId
+    task_id: TaskId
     digest: ActionRequestDigest
     options: ProcessingOptions
 
 
-class StoredRecord(BaseEntity):
-    """The database ID and status belonging to a stored record identity."""
+class StoredTask(BaseEntity):
+    """The database ID and status belonging to a stored task identity."""
 
-    id: RecordId
-    status: CheckStatus
+    id: TaskId
+    status: TaskStatus

@@ -6,8 +6,8 @@ from importlib import import_module
 import pydantic
 from llm_tool_cli.core.result import Err, Ok, Result
 
-from depmesh.checks import BUILTIN_PROCESSORS, processor_module_name
-from depmesh.checks.entities import CheckedRecordId, ProcessorConfig, ProcessorName, RecordDetails
+from depmesh.policies import BUILTIN_PROCESSORS, processor_module_name
+from depmesh.policies.entities import CheckedTaskId, ProcessorConfig, ProcessorName, TaskDetails
 from depmesh.processing.entities import BatchDecisions, ProcessorDecision
 from depmesh.processing.errors import InvalidProcessorResponse, ProcessorError, ProcessorExecutionFailed
 from depmesh.workspace import workspace
@@ -15,18 +15,18 @@ from depmesh.workspace import workspace
 __all__ = ["dispatch"]
 
 
-def dispatch(processor: ProcessorConfig, batch: Sequence[RecordDetails]) -> Result[BatchDecisions]:
+def dispatch(processor: ProcessorConfig, batch: Sequence[TaskDetails]) -> Result[BatchDecisions]:
     """Run a nonempty batch and return its decisions without accessing storage."""
     first = batch[0]
-    check = workspace.get().checks[first.check]
-    name = next(name for name, definition in check.processors.items() if definition == processor)
+    policy = workspace.get().policies[first.policy]
+    name = next(name for name, definition in policy.processors.items() if definition == processor)
     path = processor_module_name(processor.kind)
     module = import_module(path)
     try:
         result = module.run(name, processor, tuple(batch))
         if isinstance(result, Result):
             if result.is_ok():
-                # Custom sequences may perform part of the assessment during iteration.
+                # Custom sequences may process tasks during iteration.
                 return collect_decisions(name, processor, batch, result.unwrap())
             errors = result.unwrap_err()
             if (
@@ -34,7 +34,7 @@ def dispatch(processor: ProcessorConfig, batch: Sequence[RecordDetails]) -> Resu
                 and errors
                 and all(
                     isinstance(issue, ProcessorError)
-                    and (issue.check, issue.processor, issue.record_id) == (first.check, name, first.record_id)
+                    and (issue.policy, issue.processor, issue.task_id) == (first.policy, name, first.task_id)
                     for issue in errors
                 )
             ):
@@ -43,16 +43,16 @@ def dispatch(processor: ProcessorConfig, batch: Sequence[RecordDetails]) -> Resu
         if path.startswith(f"{BUILTIN_PROCESSORS}."):
             raise
         failure = ProcessorExecutionFailed(
-            check=first.check, processor=name, record_id=first.record_id, reason=str(error)
+            policy=first.policy, processor=name, task_id=first.task_id, reason=str(error)
         )
         return Err([failure.with_cause(error)])
 
     return Err(
         [
             InvalidProcessorResponse(
-                check=first.check,
+                policy=first.policy,
                 processor=name,
-                record_id=first.record_id,
+                task_id=first.task_id,
                 reason="run must return Ok with decisions or Err with a nonempty list of errors for this batch",
             )
         ]
@@ -62,19 +62,19 @@ def dispatch(processor: ProcessorConfig, batch: Sequence[RecordDetails]) -> Resu
 def collect_decisions(
     name: ProcessorName,
     processor: ProcessorConfig,
-    batch: Sequence[RecordDetails],
+    batch: Sequence[TaskDetails],
     decisions: Sequence[ProcessorDecision],
 ) -> Result[BatchDecisions]:
     """Require one unambiguous decision per dispatched ID in any order."""
 
     def invalid(reason: str) -> InvalidProcessorResponse:
         return InvalidProcessorResponse(
-            check=batch[0].check, processor=name, record_id=batch[0].record_id, reason=reason
+            policy=batch[0].policy, processor=name, task_id=batch[0].task_id, reason=reason
         )
 
     if not isinstance(decisions, Sequence) or isinstance(decisions, (str, bytes)):
         return Err([invalid("expected a sequence of processor decisions")])
-    expected = {record.record_id for record in batch}
+    expected = {task.task_id for task in batch}
     updates: BatchDecisions = {}
     for number, item in enumerate(decisions, start=1):
         if not isinstance(item, ProcessorDecision):
@@ -85,16 +85,16 @@ def collect_decisions(
         except pydantic.ValidationError as error:
             issue = error.errors(include_input=False, include_url=False)[0]
             return Err([invalid(f"{unit} {number}: {issue['msg']}").with_cause(error)])
-        record_id = decision.record_id
-        if record_id not in expected:
-            return Err([invalid(f"{unit} {number}: unexpected record_id {CheckedRecordId.build(record_id)}")])
-        if record_id in updates:
-            return Err([invalid(f"{unit} {number}: duplicate record_id {CheckedRecordId.build(record_id)}")])
+        task_id = decision.task_id
+        if task_id not in expected:
+            return Err([invalid(f"{unit} {number}: unexpected task_id {CheckedTaskId.build(task_id)}")])
+        if task_id in updates:
+            return Err([invalid(f"{unit} {number}: duplicate task_id {CheckedTaskId.build(task_id)}")])
         if decision.status not in processor.output:
             return Err([invalid(f"{unit} {number}: status {decision.status!r} is outside the processor's output")])
-        updates[record_id] = decision.status, decision.report
+        updates[task_id] = decision.status, decision.report
 
     if len(updates) != len(expected):
-        missing = ", ".join(CheckedRecordId.build(record_id) for record_id in sorted(expected.difference(updates)))
-        return Err([invalid(f"missing decisions for record IDs {missing}")])
+        missing = ", ".join(CheckedTaskId.build(task_id) for task_id in sorted(expected.difference(updates)))
+        return Err([invalid(f"missing decisions for task IDs {missing}")])
     return Ok(updates)

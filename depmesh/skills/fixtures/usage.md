@@ -14,9 +14,9 @@ Configuration versions are independent of Depmesh releases. When a release requi
 
 Depmesh searches the current directory and its parents for `depmesh.toml`. Use `--config PATH` to select a configuration file directly. Its directory is the project root.
 
-Use a trusted configuration. Loading it imports every configured Python processor and runs module initialization code, even for `dependencies` and `checks scan`. Both `checks process` and automatic continuation after `complete-action-request` can send records to processors.
+Use a trusted configuration. Loading it imports every configured Python processor and runs module initialization code, even for `dependencies` and `tasks scan`. Both `tasks process` and automatic continuation after `complete-action-request` can send tasks to processors.
 
-A fileset can run a command or Git to obtain paths. A dependency query, check or fileset inspection can run the sources needed to evaluate its filesets. Each named source runs at most once per invocation. A later invocation evaluates it again.
+A fileset can run a command or Git to obtain paths. A dependency query, task command or fileset inspection can run the sources needed to evaluate its filesets. Each named source runs at most once per invocation. A later invocation evaluates it again.
 
 `@/` anchors paths at the project root. Relative arguments start at the current directory. Place global options such as `-p llm` and `--config PATH` before the command.
 
@@ -92,252 +92,254 @@ Suppose `production` contains only `@/src/app.py` with no properties. Then `depm
 {"artifact":"@/src/app.py","content":null,"fileset":"production","id":"<id>","properties":{},"state":"present","type":"fileset_member"}
 ```
 
-## Check Records and the Cache
+## Tasks and the Cache
 
-Each project root has one database in the selected cache. Configuration files in the same directory share that database. Checks share a queue, but each check keeps its own results for a given pair of files.
+Each project root has one database in the selected cache. Configuration files in the same directory share that database.
 
-For an independent run, use a fresh cache directory outside scanned filesets. Put `--cache-dir DIRECTORY` before the command and repeat it for every operation on those records. Record IDs are unique within one database.
+A **link** is a source and target connected by a relation. A **policy** defines how to process links of one relation. A **task** tracks the work for one policy and specific versions of the two files. Policies share a queue and keep separate results for the same link.
 
-## Scan Check Pairs
+For an independent run, use a fresh cache directory outside scanned filesets. Put `--cache-dir DIRECTORY` before the command and repeat it for every operation on those tasks. Task IDs are unique within one database.
 
-`checks scan` refreshes all pairs for the selected checks. It examines both files of each pair and updates the queue without running processors. Use `--check` and `--relation` to choose which checks to scan. Use [file filters](#select-records-by-file) on record commands after the scan.
+## Scan for Tasks
+
+`tasks scan` refreshes tasks for all links of the selected policies. It examines both files of each link and updates the queue without running processors. Use `--policy` and `--relation` to choose which policies to scan. Use [file filters](#select-tasks-by-file) on task commands after the scan.
 
 ```bash
-depmesh -p llm checks scan
-depmesh -p llm checks scan --check strict_consistency --relation governs
+depmesh -p llm tasks scan
+depmesh -p llm tasks scan --policy strict_consistency --relation governs
 ```
 
-With no filters, the scan includes every configured check. It evaluates the filesets needed by the rules and uses each check's configured fileset for additional discovery paths. A Git diff can supply a deleted file that a glob alone would miss. If that diff is empty, the scan still refreshes every pair.
+With no filters, the scan includes every configured policy. It evaluates the filesets needed by the rules and uses each policy's configured fileset for additional discovery paths. A Git diff can supply a deleted file that a glob alone would miss. If that diff is empty, the scan still refreshes every link.
 
-Repeat `--check` or `--relation` to allow several values. Each check must match both filters when you supply both. Either ID of a relation selects the same checks.
+Repeat `--policy` or `--relation` to allow several values. Each policy must match both filters when you supply both. Either ID of a relation selects the same policies.
 
-A new combination of check name, ordered paths and file versions enters the queue as `pending`. A matching record keeps its ID. Work already in the queue keeps its position.
+Each new combination of policy name, ordered paths and file versions enters the queue as a `pending` task. A matching task keeps its ID. Work already in the queue keeps its position.
 
-When a scan observes a changed file, records for the old version become obsolete across all configured checks, even outside the scan filters. Pending records leave the queue and can receive a result by ID until deletion. Only pairs of participating checks that still match the rules get replacements. Depmesh applies all record changes together. A fileset failure leaves records and queue order unchanged.
+When a scan observes a changed file, tasks for the old version become obsolete across all configured policies, even outside the scan filters. Pending tasks leave the queue and can receive a result by ID until deletion. Depmesh creates replacement tasks only for links that still match a rule of a participating policy's relation. Depmesh applies all task changes together. A fileset failure leaves tasks and queue order unchanged.
 
-If a scan matches retained versions again, it reuses the result or returns the pending record to the end of the queue. After matching, the scan deletes obsolete pending records whose age exceeds the configured period (one day by default). Age starts at creation or when you reset a result to `pending`. Scans preserve that age, so a record can be deleted in the scan that makes it obsolete.
+If a scan matches retained versions again, it reuses the result or returns the pending task to the end of the queue. After matching, the scan deletes obsolete pending tasks whose age exceeds the configured period (one day by default). Age starts at creation or when you reset a result to `pending`. Scans preserve that age, so a task can be deleted in the scan that makes it obsolete.
 
-Invalidation and cleanup cover all configured checks. A scan with no participating checks leaves the cache untouched.
+Invalidation and cleanup cover all configured policies. A scan with no participating policies leaves the cache untouched.
 
 ### Read the Scan Summary
 
-The pair and status counts cover the current records matched by this scan, including previously queued records and reused results. Each check counts its own pairs. Only statuses with a positive count appear.
+The task and status counts cover the current tasks matched by this scan, including previously queued tasks and reused results. Each policy counts its own tasks. Only statuses with a positive count appear.
 
-- `files_examined` counts each distinct path examined once across all checks, including missing paths and counterparts outside the selection.
-- `records_created` counts new IDs. Returning a retained record to the queue keeps its ID and adds nothing to this count.
-- `records_removed` counts obsolete pending records deleted during cleanup, including those outside the selection. Leaving the queue counts only if the scan also deletes the record.
+- `files_examined` counts each distinct path examined once across all policies, including missing paths and counterparts outside the selection.
+- `tasks_created` counts new IDs. Returning a retained task to the queue keeps its ID and adds nothing to this count.
+- `tasks_removed` counts obsolete pending tasks deleted during cleanup, including those outside the selection. Leaving the queue counts only if the scan also deletes the task.
 
-A check listed with zero pairs participated in the scan but matched no pairs. If no checks participate, the scan succeeds with zero totals and no check rows.
+A policy listed with zero tasks participated in the scan but matched no links. If no policies participate, the scan succeeds with zero totals and no policy rows.
 
-Suppose `strict_consistency` selects one pair connecting `@/specs/python.md` and `@/src/app.py`. Running the second command with `-p automation` on an empty cache gives this summary.
-
-```jsonl
-{"checks":[{"check":"strict_consistency","pairs":1,"statuses":{"pending":1}}],"content":null,"files_examined":2,"id":"<id>","pairs":1,"records_created":1,"records_removed":0,"statuses":{"pending":1},"type":"check_scan"}
-```
-
-Repeat the scan with unchanged inputs in the same cache. The pair stays pending and both `records_created` and `records_removed` are zero.
-
-## Summarize Check Records
-
-`checks summary` counts current records of configured checks across scans. It leaves the queue unchanged. Use the same filters as a query of current records to count the matches before applying `--frontier` or `--limit`.
-
-```bash
-depmesh -p llm checks summary
-depmesh -p llm checks summary --fileset branch_changes --match target
-depmesh -p llm checks summary --check strict_consistency --status pending
-```
-
-Suppose a scan queues 500 records and the `branch_changes` fileset includes the targets of 20 of them. The first summary counts all 500, even if processing is configured to cover only changed targets. The second evaluates the fileset and counts 20.
-
-Each check counts its own pairs. Only statuses with positive counts appear. Without a status filter, a positive total with no `pending` records means every match has a result. A result can still need review when a processor accepts its status.
-
-A check with zero pairs participated but had no matching records. A total with no check rows means no checks participated.
-
-For the single pending pair in the scan example, the last command with `-p automation` returns the following summary.
+Suppose the `strict_consistency` policy applies to one link connecting `@/specs/python.md` and `@/src/app.py`. Running the second command with `-p automation` on an empty cache gives this summary.
 
 ```jsonl
-{"checks":[{"check":"strict_consistency","pairs":1,"statuses":{"pending":1}}],"content":null,"id":"<id>","pairs":1,"statuses":{"pending":1},"type":"check_summary"}
+{"content":null,"files_examined":2,"id":"<id>","policies":[{"policy":"strict_consistency","statuses":{"pending":1},"tasks":1}],"statuses":{"pending":1},"tasks":1,"tasks_created":1,"tasks_removed":0,"type":"task_scan"}
 ```
 
-## Query Check Records
+Repeat the scan with unchanged inputs in the same cache. The task stays pending and both `tasks_created` and `tasks_removed` are zero.
 
-`checks query` reads current records for configured checks across all scans by default. It leaves the queue unchanged. File states reflect the scan that matched each record. A file edit alone does not update a record.
+## Summarize Tasks
+
+`tasks summary` counts current tasks of configured policies across scans. It leaves the queue unchanged. Use the same filters as a query of current tasks to count the matches before applying `--frontier` or `--limit`.
 
 ```bash
-depmesh -p llm checks query --status pending --limit 10
-depmesh -p llm checks query --check strict_consistency --target @/src/app.py
-depmesh -p llm checks query --record CR-1-b
+depmesh -p llm tasks summary
+depmesh -p llm tasks summary --fileset branch_changes --match target
+depmesh -p llm tasks summary --policy strict_consistency --status pending
 ```
 
-Combine filters to narrow the results. Repeat `--check`, `--relation`, `--source`, `--target`, `--status` or `--record` to accept any of that filter's values. A query with no matches succeeds and prints nothing.
+Suppose a scan queues 500 tasks and the `branch_changes` fileset includes the targets of 20 of them. The first summary counts all 500, even if processing is configured to cover only changed targets. The second evaluates the fileset and counts 20.
 
-Both relation IDs select the same records. The `source` and `target` always follow the canonical rule, even when the check uses the reverse ID.
+Each policy counts its own tasks. Only statuses with positive counts appear. Without a status filter, a positive total with no `pending` tasks means every match has a result. A result can still need review when a processor accepts its status.
 
-A query never discovers new pairs. Use a [file selection](#select-records-by-file) to restrict it to stored pairs involving specific files.
+A policy with zero tasks participated but had no matches. A total with no policy rows means no policies participated.
 
-By default, current pending records appear in queue order when all matches are pending. With `--outdated --status pending`, Depmesh orders records by last update, oldest first. When any match has a result, each status takes its position in its check's declaration order. Removed statuses remain searchable and come last in this default order. The limit applies after ordering. With `--older-than`, a later query can return a different batch as more results cross the age threshold.
+For the single pending task in the scan example, the last command with `-p automation` returns the following summary.
 
-In `human` and `llm`, one `check_records` cell lists the matches in processing order. In the full output, each check names its canonical relation above the table. Descriptions appear once per check and relation. A ` (missing)` suffix marks a file that was missing at scan time. Each report appears indented below its row.
+```jsonl
+{"content":null,"id":"<id>","policies":[{"policy":"strict_consistency","statuses":{"pending":1},"tasks":1}],"statuses":{"pending":1},"tasks":1,"type":"task_summary"}
+```
 
-For the example pair above, `depmesh -p llm checks query --status pending --limit 10` can show this table.
+## Query Tasks
+
+`tasks query` reads current tasks for configured policies across all scans by default. It leaves the queue unchanged. File states reflect the scan that matched each task. A file edit alone does not update a task.
+
+```bash
+depmesh -p llm tasks query --status pending --limit 10
+depmesh -p llm tasks query --policy strict_consistency --target @/src/app.py
+depmesh -p llm tasks query --task T-1-b
+```
+
+Combine filters to narrow the results. Repeat `--policy`, `--relation`, `--source`, `--target`, `--status` or `--task` to accept any of that filter's values. A query with no matches succeeds and prints nothing.
+
+Both relation IDs select the same tasks. The `source` and `target` always follow the canonical rule, even when the policy uses the reverse ID.
+
+A query never discovers new links. Use a [file selection](#select-tasks-by-file) to restrict it to tasks involving specific files.
+
+By default, current pending tasks appear in queue order when all matches are pending. With `--outdated --status pending`, Depmesh orders tasks by last update, oldest first. When any match has a result, each status takes its position in its policy's declaration order. Removed statuses remain searchable and come last in this default order. The limit applies after ordering. With `--older-than`, a later query can return a different batch as more results cross the age threshold.
+
+In `human` and `llm`, one `tasks` cell lists the matches in processing order. In the full output, each policy names its canonical relation above the table. Descriptions appear once per policy and relation. A ` (missing)` suffix marks a file that was missing at scan time. Each report appears indented below its row.
+
+For the example task above, `depmesh -p llm tasks query --status pending --limit 10` can show this table.
 
 ```text
-Check strict_consistency (relation governs) — Check for all inconsistencies between an artifact and its specification.
+Policy strict_consistency (relation governs) — Check for all inconsistencies between an artifact and its specification.
 Relation governs — Artifacts governed by the specification.
 
-ID      Status   Check               Source             Target
-CR-1-b  pending  strict_consistency  @/specs/python.md  @/src/app.py
+ID     Status   Policy              Source             Target
+T-1-b  pending  strict_consistency  @/specs/python.md  @/src/app.py
 ```
 
-Automation emits one `check_record` per match. For example, `depmesh -p automation checks query --check strict_consistency --status pending --limit 1` can return this record.
+Automation emits one `task` per match. For example, `depmesh -p automation tasks query --policy strict_consistency --status pending --limit 1` can return this task.
 
 ```jsonl
-{"check":"strict_consistency","check_description":"Check for all inconsistencies between an artifact and its specification.","content":null,"id":"<id>","record_id":"CR-1-b","relation":"governs","relation_description":"Artifacts governed by the specification.","report":null,"source":"@/specs/python.md","source_state":"present","status":"pending","target":"@/src/app.py","target_state":"present","type":"check_record"}
+{"content":null,"id":"<id>","policy":"strict_consistency","policy_description":"Check for all inconsistencies between an artifact and its specification.","relation":"governs","relation_description":"Artifacts governed by the specification.","report":null,"source":"@/specs/python.md","source_state":"present","status":"pending","target":"@/src/app.py","target_state":"present","task_id":"T-1-b","type":"task"}
 ```
 
-Copy the full `ID` from the table or the `record_id` string from automation into `--record` in the same project and cache. Depmesh checks the `CR-` prefix and case-sensitive suffix to catch typing mistakes. A number alone is invalid. The generated `id` identifies only the output cell. Querying the same record again produces a new cell ID.
+Copy the full `ID` from the table or the `task_id` string from automation into `--task` in the same project and cache. Depmesh checks the `T-` prefix and case-sensitive suffix to catch typing mistakes. A number alone is invalid. The generated `id` identifies only the output cell. Querying the same task again produces a new cell ID.
 
 ### Choose Query Fields and Order
 
 Use `--fields` to choose which values to show and `--order-by` to sort the matches. Each takes one comma-separated list. Both accept these names.
 
-- `record_id`, `check`, `relation`, `status`
+- `task_id`, `policy`, `relation`, `status`
 - `source`, `source_state`, `target`, `target_state`
-- `check_description`, `relation_description`, `report`
+- `policy_description`, `relation_description`, `report`
 
-For example, get up to ten pending records that can run first, ordered by target path and then by check name. The table shows only the ID and target, even though the query also uses the status and check name.
+For example, get up to ten pending tasks that can run first, ordered by target path and then by policy name. The table shows only the ID and target, even though the query also uses the status and policy name.
 
 ```bash
-depmesh -p llm checks query --status pending --frontier --order-by target,check --limit 10 --fields record_id,target
+depmesh -p llm tasks query --status pending --frontier --order-by target,policy --limit 10 --fields task_id,target
 ```
 
-For the single pair above, the table contains one row.
+For the single task above, the table contains one row.
 
 ```text
-record_id  target
-CR-1-b     @/src/app.py
+task_id  target
+T-1-b    @/src/app.py
 ```
 
-Depmesh applies filters and the frontier before sorting, then takes the limit. Sorts are ascending. Record IDs sort by their numeric part, so `CR-2-c` precedes `CR-10-k`. Other fields sort by exact text, including `--order-by status`. Absent values come last. Ties keep the default order.
+Depmesh applies filters and the frontier before sorting, then takes the limit. Sorts are ascending. Task IDs sort by their numeric part, so `T-2-c` precedes `T-10-k`. Other fields sort by exact text, including `--order-by status`. Absent values come last. Ties keep the default order.
 
 With `--fields`, human and LLM tables use the requested column order. Request file states separately to see whether paths were missing. Absent text appears as `null`, an empty report as `""` and literal null text as `"null"`. Multiline text uses JSON escapes on one line.
 
-Automation includes the requested fields plus `type`, `id` and null `content` in each JSON record. Include `record_id` if you need to mark or delete the returned records.
+Automation includes the requested fields plus `type`, `id` and null `content` in each JSON record. Include `task_id` if you need to mark or delete the returned tasks.
 
-### Select Records by File
+### Select Tasks by File
 
-To filter by file, choose one input for `checks summary`, `query`, `process`, `mark` or `delete`. It applies to every selected check. Only `process` uses the check's configured fileset by default. Supplying files replaces that default.
+To filter by file, choose one input for `tasks summary`, `query`, `process`, `mark` or `delete`. It applies to every selected policy. Only `process` uses the policy's configured fileset by default. Supplying files replaces that default.
 
 - Pass one or more paths to select those files. For `mark`, put the new status first.
 - Use `--directory PATH` for all stored paths below a directory, including missing files. For example, `@/src` includes `@/src/lib/old.py` even after deletion and excludes `@/src2/old.py`.
 - Use `--fileset NAME` to select the paths discovered for any named fileset, including one based on commands or Git. A glob alone discovers existing files. An exact path, command or Git diff can also supply a missing path.
 - Use `--files-from -` to read one UTF-8 path per line from standard input. Supply a report as text if needed. Only one option can read standard input.
 
-Relative file and directory arguments start at the current directory. Paths from a fileset command or standard input start at the configuration root. All forms accept `@/` paths. In a path list, spaces are literal. An empty stream or empty fileset matches no records.
+Relative file and directory arguments start at the current directory. Paths from a fileset command or standard input start at the configuration root. All forms accept `@/` paths. In a path list, spaces are literal. An empty stream or empty fileset matches no tasks.
 
-Each check uses its own policy, which defaults to `either`. Optionally pass `--match` to override the policy for all checks. Choose `source` or `target` to require that canonical endpoint, `both` to require both endpoints, or `either` to require at least one. Other filters still apply.
-
-```bash
-depmesh -p llm checks query --status pending @/src/app.py
-depmesh -p llm checks summary --directory @/src --match target
-depmesh -p llm checks query --fileset production --match target
-printf 'specs/python.md\nsrc/app.py\n' | depmesh -p llm checks query --files-from - --match both
-```
-
-For the single pending pair above, each command matches one record when `production` contains `@/src/app.py`. The first uses the check's default `either` policy. With only `src/app.py` on standard input, the last command matches nothing.
-
-To keep dependencies through unchanged files, scan all pairs for the check and filter the query by changed targets. With the `branch_changes` fileset and `strict_consistency` check from `depmesh -p llm skill configuration`, these commands show which changed targets are ready for assessment.
+Each policy specifies which endpoints must match. The default is `either`. Pass `--match` to override this setting for all selected policies. Choose `source` or `target` to require that canonical endpoint, `both` to require both endpoints, or `either` to require at least one. Other filters still apply.
 
 ```bash
-depmesh -p llm checks scan --check strict_consistency
-depmesh -p llm checks query --check strict_consistency --status pending --frontier --fileset branch_changes --match target
+depmesh -p llm tasks query --status pending @/src/app.py
+depmesh -p llm tasks summary --directory @/src --match target
+depmesh -p llm tasks query --fileset production --match target
+printf 'specs/python.md\nsrc/app.py\n' | depmesh -p llm tasks query --files-from - --match both
 ```
 
-`--fileset` on a query only filters stored pairs. On the first scan for a check, a glob alone cannot discover a deleted target. To include such targets, configure the Git fileset on the check or supply it to `checks process --scan`. Later scans can recheck the stored pair.
+Each command matches the pending task above when `production` contains `@/src/app.py`. The first uses the policy's default `either` setting. With only `src/app.py` on standard input, the last command matches nothing.
 
-### Find Records That Can Run First
-
-Add `--frontier` to return the matches that can run first. Your filters decide which records count as unresolved, regardless of processor declarations. Without `--status`, even results with no further processor can block dependent work in a query. The first query considers only pending work. The second also counts failed checks.
+To keep dependencies through unchanged files, scan all links for the policy and filter the query by changed targets. With the `branch_changes` fileset and `strict_consistency` policy from `depmesh -p llm skill configuration`, these commands show which changed targets are ready for assessment.
 
 ```bash
-depmesh -p llm checks query --status pending --frontier --limit 10
-depmesh -p llm checks query --status pending --status failed --frontier
+depmesh -p llm tasks scan --policy strict_consistency
+depmesh -p llm tasks query --policy strict_consistency --status pending --frontier --fileset branch_changes --match target
 ```
 
-Within a check, its configured relation direction sets precedence. Across checks, a prerequisite takes precedence when the records share a file. Include both checks in the query if you want the prerequisite to block work. Records in a cycle can run together.
+`--fileset` on a query only filters stored tasks. On the first scan for a policy, a glob alone cannot discover a deleted target. To include such targets, configure the Git fileset on the policy or supply it to `tasks process --scan`. Later scans can recheck the stored pair.
 
-Suppose a check follows `a → b → c → d` in that direction. The first and last pairs are pending and the middle pair has passed. The pending frontier contains only `(a, b)`. The middle record still connects the two matches. If `(b, c)` has no current record, both pending pairs can run.
+### Find Tasks That Can Run First
 
-Depmesh applies the requested or default order and the limit after finding the frontier. The query leaves the queue unchanged. To mark only the returned records, repeat `--record` with their IDs.
+Add `--frontier` to return the matches that can run first. Your filters decide which tasks count as unresolved, regardless of processor declarations. Without `--status`, even results with no further processor can block dependent work in a query. The first query considers only pending work. The second also counts failed tasks.
+
+```bash
+depmesh -p llm tasks query --status pending --frontier --limit 10
+depmesh -p llm tasks query --status pending --status failed --frontier
+```
+
+Within a policy, its configured relation direction sets precedence. Across policies, a prerequisite takes precedence when the tasks share a file. Include both policies in the query if you want the prerequisite to block work. Tasks in a cycle can run together.
+
+Suppose a policy follows `a → b → c → d` in that direction. The first and last tasks are pending and the middle task has passed. The pending frontier contains only the task for `(a, b)`. The middle task still connects the two matches. If `(b, c)` has no current task, both pending tasks can run.
+
+Depmesh applies the requested or default order and the limit after finding the frontier. The query leaves the queue unchanged. To mark only the returned tasks, repeat `--task` with their IDs.
 
 ### Handle a Missing File on the Frontier
 
-Suppose a check named `review` allows the custom status `skipped` and follows `rules.md → guide.md → app.py`. Both pairs are pending. The scan found `rules.md` missing.
+Suppose a policy named `review` allows the custom status `skipped` and follows `rules.md → guide.md → app.py`. Both tasks are pending. The scan found `rules.md` missing.
 
 ```bash
-depmesh -p llm checks query --check review --status pending --frontier
+depmesh -p llm tasks query --policy review --status pending --frontier
 ```
 
-Only the first pair is ready. Its source appears as `@/rules.md (missing)`. Automation reports `source_state` as `missing`.
+Only the first task is ready. Its source appears as `@/rules.md (missing)`. Automation reports `source_state` as `missing`.
 
-If your policy allows skipping this pair and its record ID is `CR-21-v`, record the reason and request the frontier again.
+If you can skip this task and its ID is `T-21-v`, record the reason and request the frontier again.
 
 ```bash
-depmesh -p llm checks mark skipped --check review --record CR-21-v --status pending --report "The source file was missing."
-depmesh -p llm checks query --check review --status pending --frontier
+depmesh -p llm tasks mark skipped --policy review --task T-21-v --status pending --report "The source file was missing."
+depmesh -p llm tasks query --policy review --status pending --frontier
 ```
 
-The pending frontier now contains `guide.md → app.py`. Adding `--status skipped` to that query would include the first pair as unresolved again, so only that pair would appear. If `rules.md` appears, scan again to check the new file versions.
+The pending frontier now contains the task for `guide.md → app.py`. Adding `--status skipped` to that query would count the first task as unresolved again, so only that task would appear. If `rules.md` appears, scan again to check the new file versions.
 
-## Process Check Records
+## Process Tasks
 
-`checks process` advances current records from earlier scans. Add `--scan` to refresh all pairs of participating checks once before processing. A scan failure prevents any processor from starting. Use `checks scan` separately to see scan statistics.
+`tasks process` advances current tasks from earlier scans. Add `--scan` to refresh all links of participating policies once before processing. A scan failure prevents any processor from starting. Use `tasks scan` separately to see scan statistics.
 
-A `constant` processor assigns a status without assessing the files. A `command` processor runs an external program. A `codex_cli` processor starts a fresh ephemeral session per batch and needs an authenticated `codex` on `PATH` where Depmesh runs. Both external processors can return a different status and report per record.
+A `constant` processor assigns a status without assessing the files. A `command` processor runs an external program. A `codex_cli` processor starts a fresh ephemeral session per batch and needs an authenticated `codex` on `PATH` where Depmesh runs. Both external processors can return a different status and report per task.
 
-This example uses the two-stage `bootstrap` check from `depmesh -p llm skill configuration`.
+This example uses the two-stage `bootstrap` policy from `depmesh -p llm skill configuration`.
 
 ```bash
-depmesh -p llm checks process --check bootstrap --scan --at-most 2 --max-dispatches 3
+depmesh -p llm tasks process --policy bootstrap --scan --at-most 2 --max-dispatches 3
 ```
 
-Suppose the scan queued two independent pairs. Both advance to `ready` in one batch. Only one can advance to `skipped` in the next batch. The `-p automation` result shows three dispatches across two batches.
+Suppose the scan queued two independent tasks. Both advance to `ready` in one batch. Only one can advance to `skipped` in the next batch. The `-p automation` result shows three dispatches across two batches.
 
 ```jsonl
-{"batches":2,"content":null,"dispatches":3,"frontier_size":1,"id":"<id-1>","records_processed":2,"type":"check_process"}
-{"checks":[{"check":"bootstrap","pairs":2,"statuses":{"ready":1,"skipped":1}}],"content":null,"id":"<id-2>","pairs":2,"statuses":{"ready":1,"skipped":1},"type":"check_summary"}
+{"batches":2,"content":null,"dispatches":3,"frontier_size":1,"id":"<id-1>","tasks_processed":2,"type":"task_process"}
+{"content":null,"id":"<id-2>","policies":[{"policy":"bootstrap","statuses":{"ready":1,"skipped":1},"tasks":2}],"statuses":{"ready":1,"skipped":1},"tasks":2,"type":"task_summary"}
 ```
 
-Every successful run returns `check_process` followed by `check_summary`, even when no records were processed. The first reports work counts and the size of the remaining processing frontier. The second counts **all current records in the same selection** after processing, including those outside the frontier. A single `action_request` cell follows when a decision is needed. Even with `--scan`, there is no `check_scan` cell.
+Every successful run returns `task_process` followed by `task_summary`, even when no tasks were processed. The first reports work counts and the size of the remaining processing frontier. The second counts **all current tasks in the same selection** after processing, including those outside the frontier. A single `action_request` cell follows when a decision is needed. Even with `--scan`, there is no `task_scan` cell.
 
 By default, processing continues until the selection has no more work, a decision is needed or an error occurs. To limit work, combine any of these options.
 
-- `--at-most N` counts distinct record IDs. An admitted record can advance several times.
-- `--max-dispatches N` counts each record once per batch. A second transition costs another dispatch.
+- `--at-most N` counts distinct task IDs. An admitted task can advance several times.
+- `--max-dispatches N` counts each task once per batch. A second transition costs another dispatch.
 - `--launch-window DURATION` limits when new batches can start. For example, `--launch-window 5m` starts the clock at the first dispatch. After five minutes Depmesh waits for active batches to finish and saves their valid results. A review that has yet to start waits for the next invocation.
 - `--frontier` admits only IDs on the initial processing frontier, including through later transitions.
 
 Automatic cycles can run indefinitely, even with `--frontier` or `--at-most`. Use `--max-dispatches` or `--launch-window` to bound repeated transitions.
 
-Use `--jobs N` to run up to N batches at once across all selected checks. It overrides the project's `jobs` setting, which defaults to one. Work counts against the bounds as soon as a batch starts.
+Use `--jobs N` to run up to N batches at once across all selected policies. It overrides the project's `jobs` setting, which defaults to one. Work counts against the bounds as soon as a batch starts.
 
-As batches finish, Depmesh saves their results and recalculates the frontier. Newly eligible records can start while unrelated batches are still running, unless `--frontier` excludes their IDs. Active records still block their dependents.
+As batches finish, Depmesh saves their results and recalculates the frontier. Newly eligible tasks can start while unrelated batches are still running, unless `--frontier` excludes their IDs. Active tasks still block their dependents.
 
-Choose checks with `--check` and `--relation`. By default, each check processes records matching its configured fileset and policy. A [direct file selection](#select-records-by-file) replaces the fileset and `--match` overrides the policy independently. Use `--directory @/` to include every file. Only `process` accepts `--match` without a file input. In that case a check without a configured fileset still covers all files.
+Choose policies with `--policy` and `--relation`. By default, each policy processes tasks according to its configured fileset and endpoint selection. A [direct file selection](#select-tasks-by-file) replaces the fileset and `--match` overrides the endpoint selection independently. Use `--directory @/` to include every file. Only `process` accepts `--match` without a file input. In that case a policy without a configured fileset still covers all files.
 
-With `--scan`, file paths from the processing selection help discover missing files. A directory filter supplies no paths. The scan still refreshes every pair, even if the processing selection is empty. In the [summary example](#summarize-check-records), `--scan --fileset branch_changes --match target` refreshes all 500 pairs. Processing and its summary cover the 20 matches.
+With `--scan`, file paths from the processing selection help discover missing files. A directory filter supplies no paths. The scan still refreshes tasks for every link, even if the processing selection is empty. In the [summary example](#summarize-tasks), `--scan --fileset branch_changes --match target` refreshes all 500 tasks. Processing and its summary cover the 20 matches.
 
-Processing respects precedence among selected records with an accepting processor. A declared status with no processor ends processing for that record. A removed status remains queryable but prevents processing if selected.
+Processing respects precedence among selected tasks with an accepting processor. A declared status with no processor ends processing for that task. A removed status remains queryable but prevents processing if selected.
 
 - If you receive an action request, handle it first. It takes priority over all bounds, even if a previous invocation saved the finding.
 - If there is no request and `frontier_size` is positive, repeat processing to continue work left by a bound.
-- If `frontier_size` is zero, the selection has no more work. Check the summary to see which statuses the records reached.
+- If `frontier_size` is zero, the selection has no more work. Check the summary to see which statuses the tasks reached.
 
 ### Complete an Action Request
 
 When a request reaches the frontier, Depmesh starts no more batches. It waits for active batches to finish and saves their valid results. Completion order can affect how much work starts before the pause. Depmesh then prints the first request in processing order. Other requests remain available on the next run. Presenting a request costs no dispatch.
 
-For example, the `incremental_consistency` check in the configuration skill can ask you to verify a report. Human and LLM output include commands for the allowed statuses. Automation supplies the instructions and allowed transitions in a separate record.
+For example, the `incremental_consistency` policy in the configuration skill can ask you to verify a report. Human and LLM output include commands for the allowed statuses. Automation supplies the instructions and allowed transitions in a separate record.
 
 ```jsonl
 {"action_request_id":"AR-42-Q","content":"Verify the finding for @/src/app.py against @/specs/python.md.\nFix the issue and rescan, dismiss with consistent and a reason, or retry with pending.\n\nReport from the previous assessment\nMissing input validation.\n","id":"<id-3>","transitions":["consistent","pending"],"type":"action_request"}
@@ -349,149 +351,149 @@ For a dismissal, copy the full `action_request_id` from the request and supply a
 depmesh -p llm complete-action-request AR-42-Q consistent --report "The caller validates this input."
 ```
 
-Completion accepts only a status offered by the current request. It returns a `check_mark` cell with `records_changed`. Omit `--report` to preserve a report or use `--report -` to replace it from UTF-8 standard input. Choosing `pending` clears the report and takes no `--report`.
+Completion accepts only a status offered by the current request. It returns a `task_mark` cell with `tasks_changed`. Omit `--report` to preserve a report or use `--report -` to replace it from UTF-8 standard input. Choosing `pending` clears the report and takes no `--report`.
 
-After saving the decision, Depmesh automatically runs the original `checks process` operation again. It keeps the original concurrency limit, resets work bounds, reevaluates named filesets and repeats the scan if you used `--scan`. It reuses explicit paths, including those read from `--files-from -`. The usual `check_process` and `check_summary` cells follow `check_mark`. Handle any new `action_request` that follows them.
+After saving the decision, Depmesh automatically runs the original `tasks process` operation again. It keeps the original concurrency limit, resets work bounds, reevaluates named filesets and repeats the scan if you used `--scan`. It reuses explicit paths, including those read from `--files-from -`. The usual `task_process` and `task_summary` cells follow `task_mark`. Handle any new `action_request` that follows them.
 
-Add `--no-continue` to the completion command when you want to stop after `check_mark`, for example when a workflow runs the next scan itself. If you fixed the files, rerun processing with `--scan` to check the new versions. Leave the old request unanswered.
+Add `--no-continue` to the completion command when you want to stop after `task_mark`, for example when a workflow runs the next scan itself. If you fixed the files, rerun processing with `--scan` to check the new versions. Leave the old request unanswered.
 
-Each current record can have one outstanding request. Repeating processing for the same decision with the same effective options reuses its ID. For example, specifying `--jobs 2` keeps the ID if the project already uses two jobs. Reordering filters or changing the output protocol keeps the ID.
+Each current task can have one outstanding request. Repeating processing for the same decision with the same effective options reuses its ID. For example, specifying `--jobs 2` keeps the ID if the project already uses two jobs. Reordering filters or changing the output protocol keeps the ID.
 
-Selecting a different configuration file or changing the processing options, instructions or ordered choices replaces the request when processing presents it again. Use the latest ID. Completion consumes it even when `records_changed` is zero. Changing the record's status or report, deleting it or making it obsolete also retires the ID.
+Selecting a different configuration file or changing the processing options, instructions or ordered choices replaces the request when processing presents it again. Use the latest ID. Completion consumes it even when `tasks_changed` is zero. Changing the task's status or report, deleting it or making it obsolete also retires the ID.
 
 ### Pause Before Independent Review and Resume
 
-Configure `incremental_consistency` as shown in “Assess and Review With Codex” in `depmesh -p llm skill configuration`. These commands select one target explicitly, replacing the default fileset. To cover all changed targets, configure `branch_changes` and the `target` policy as shown in “Select Files for Processing” before omitting the path. Without either file restriction, processing can send every pending pair in the check to Codex.
+Configure `incremental_consistency` as shown in “Assess and Review With Codex” in `depmesh -p llm skill configuration`. These commands select one target explicitly, replacing the default fileset. To process all changed targets, set `branch_changes` as the default for targets as shown in “Select Files for Processing” in the same skill, then omit the path. Without either file restriction, processing can send every pending task for that policy to Codex.
 
 For one newly queued target, limit the first invocation to one dispatch. Inspect the validator's report, then resume processing the target.
 
 ```bash
-depmesh -p llm checks process --check incremental_consistency --scan --max-dispatches 1 --match target @/src/app.py
-depmesh -p llm checks query --check incremental_consistency --target @/src/app.py
-depmesh -p llm checks process --check incremental_consistency --match target @/src/app.py
+depmesh -p llm tasks process --policy incremental_consistency --scan --max-dispatches 1 --match target @/src/app.py
+depmesh -p llm tasks query --policy incremental_consistency --target @/src/app.py
+depmesh -p llm tasks process --policy incremental_consistency --match target @/src/app.py
 ```
 
-A `suspected` result sends the saved report to an independent reviewer in a fresh session. A new report replaces the saved text. A null Codex report or an omitted command report preserves it unless the record returns to `pending`.
+A `suspected` result sends the saved report to an independent reviewer in a fresh session. A new report replaces the saved text. A null Codex report or an omitted command report preserves it unless the task returns to `pending`.
 
 ### Resume After a Failure
 
-If you see `action_request_continuation_failed`, Depmesh already saved your decision. Fix the reported problem and rerun the original `checks process` command. The completed ID is no longer available.
+If you see `action_request_continuation_failed`, Depmesh already saved your decision. Fix the reported problem and rerun the original `tasks process` command. The completed ID is no longer available.
 
 If either external processor cannot start, times out, exits unsuccessfully or returns an invalid response, its entire batch stays unchanged. An `assessment_failed` error means Codex could not assess the batch. Check the reason and retry. A failed review leaves the suspected result and its report available for retry.
 
 A custom Python processor runs inside Depmesh. An exception in its batch operation produces `processor_execution_failed`. An invalid batch result produces `invalid_processor_response`. Both leave the batch unchanged.
 
-On any failure, Depmesh dispatches no further batches and still saves valid results from active batches. It reports all failures in batch dispatch order, even if another batch reached an action request. Use `checks query` to inspect saved results.
+On any failure, Depmesh dispatches no further batches and still saves valid results from active batches. It reports all failures in batch dispatch order, even if another batch reached an action request. Use `tasks query` to inspect saved results.
 
-On `stale_record`, one or both files differed from the scan when Depmesh checked the response. Depmesh skipped each reported ID, saved the other decisions and stopped. Repeat the processing command with `--scan`.
+On `stale_task`, one or both files differed from the scan when Depmesh checked the response. Depmesh skipped each reported ID, saved the other decisions and stopped. Repeat the processing command with `--scan`.
 
 ## Record a Result or Requeue Work
 
-Use `checks mark` to record a result, including one that needs further review. You can assign any status allowed by the check, independently of its processor transitions. Supply the new status after `mark`. Use `--status` to restrict the update to records with a particular previous status.
+Use `tasks mark` to record a result, including one that needs further review. You can assign any status allowed by the policy, independently of its processor transitions. Supply the new status after `mark`. Use `--status` to restrict the update to tasks with a particular previous status.
 
-For example, suppose the checker found missing validation for record `CR-1-b` above and the check allows `failed`. Preview the selection, then record the finding in the same project and cache.
+For example, suppose you found missing validation for task `T-1-b` above and the policy allows `failed`. Preview the selection, then record the finding in the same project and cache.
 
 ```bash
-depmesh -p llm checks query --record CR-1-b --status pending
-depmesh -p automation checks mark failed --record CR-1-b --status pending --report "Missing validation"
+depmesh -p llm tasks query --task T-1-b --status pending
+depmesh -p automation tasks mark failed --task T-1-b --status pending --report "Missing validation"
 ```
 
 ```jsonl
-{"content":null,"id":"<id>","records_changed":1,"type":"check_mark"}
+{"content":null,"id":"<id>","tasks_changed":1,"type":"task_mark"}
 ```
 
-`records_changed` counts records whose status or report changed. Repeating this command returns zero because the record is no longer pending. Repeating an identical result also leaves its age unchanged.
+`tasks_changed` counts tasks whose status or report changed. Repeating this command returns zero because the task is no longer pending. Repeating an identical result also leaves its age unchanged.
 
-Use the same filters as a query of current records. Marking does not accept `--frontier`, `--order-by`, `--limit` or `--fields`. To update just the records you reviewed, repeat `--record` with their IDs.
+Use the same filters as a query of current tasks. Marking does not accept `--frontier`, `--order-by`, `--limit` or `--fields`. To update just the tasks you reviewed, repeat `--task` with their IDs.
 
-**Batch records that share a result.** If you already have the same decision for several records, repeat `--record` in one command so the CLI starts only once. In one benchmark, marking ten IDs together was about 10× faster than running ten commands. This example marks two reviewed records that both passed.
+**Batch tasks that share a result.** If you already have the same decision for several tasks, repeat `--task` in one command so the CLI starts only once. In one benchmark, marking ten IDs together was about 10× faster than running ten commands. This example marks two reviewed tasks that both passed.
 
 ```bash
-depmesh -p llm checks mark passed --record CR-2-c --record CR-3-d --status pending
+depmesh -p llm tasks mark passed --task T-2-c --task T-3-d --status pending
 ```
 
-With `--status pending`, Depmesh skips current records that already have results. By default, every supplied ID must belong to a configured check and identify a current record or an obsolete pending record eligible for a late result. With `--if-current`, Depmesh skips IDs outside the current selection. In both cases, every matching check must allow the new status. A failed update leaves the entire batch unchanged.
+With `--status pending`, Depmesh skips current tasks that already have results. By default, every supplied ID must belong to a configured policy and identify a current task or an obsolete pending task eligible for a late result. With `--if-current`, Depmesh skips IDs outside the current selection. In both cases, every matching policy must allow the new status. A failed update leaves the entire batch unchanged.
 
-Supply at least one filter or use `--all` for all visible current records. A direct file selection counts as a filter and cannot be combined with `--all`. Other filters still narrow the selection. Marking uses stored file versions without scanning.
+Supply at least one filter or use `--all` for all visible current tasks. A direct file selection counts as a filter and cannot be combined with `--all`. Other filters still narrow the selection. Marking uses stored file versions without scanning.
 
-One supplied report applies to every match. Use separate commands for different statuses or different new reports. When assigning a result, omit `--report` to keep each record's report, even when changing its status. Use `--report -` to read a UTF-8 report from standard input.
+One supplied report applies to every match. Use separate commands for different statuses or different new reports. When assigning a result, omit `--report` to keep each task's report, even when changing its status. Use `--report -` to read a UTF-8 report from standard input.
 
-To withdraw a current result and remove its report, mark the record pending without `--report`.
+To withdraw a current result and remove its report, mark the task pending without `--report`.
 
 ```bash
-depmesh -p llm checks mark pending --record CR-1-b
+depmesh -p llm tasks mark pending --task T-1-b
 ```
 
-Requeued records go to the end of the queue in ascending record ID order. Already pending records keep their positions.
+Requeued tasks go to the end of the queue in ascending task ID order. Already pending tasks keep their positions.
 
-### Update Only Current Records
+### Update Only Current Tasks
 
-If a checker read live files, scan the assessed pairs again before submitting their original IDs. This example submits results only if the scan succeeds.
+If you read live files, rescan before marking the original tasks by ID. This example submits results only if the scan succeeds.
 
 ```bash
-depmesh -p llm checks scan &&
-    depmesh -p llm checks mark passed --record CR-16-q --record CR-17-r --if-current --status pending
+depmesh -p llm tasks scan &&
+    depmesh -p llm tasks mark passed --task T-16-q --task T-17-r --if-current --status pending
 ```
 
-Suppose the scan replaced `CR-17-r` with `CR-18-s` and left `CR-16-q` current and pending. Only `CR-16-q` receives the result. Depmesh skips the obsolete record even if it is still pending and leaves its replacement untouched. If neither original ID matches, the command succeeds with zero changes.
+Suppose the scan replaced `T-17-r` with `T-18-s` and left `T-16-q` current and pending. Only `T-16-q` receives the result. Depmesh skips the obsolete task even if it is still pending and leaves its replacement untouched. If neither original ID matches, the command succeeds with zero changes.
 
-Use `--if-current` with one or more `--record` IDs. It uses stored records and cannot detect a file edit until a scan observes it. Keep `--status pending` to avoid replacing an existing result. A record with a result can still be current.
+Use `--if-current` with one or more `--task` IDs. It uses stored tasks and cannot detect a file edit until a scan observes it. Keep `--status pending` to avoid replacing an existing result. A task with a result can still be current.
 
 ### Record a Late Result
 
-Suppose a checker assessed the versions in record `CR-17-r`. Before it reports the result, a scan observes a change to `src/app.py`, retains the original record and queues `CR-18-s`. Use the original ID in the same project and cache. The same `mark` command works whether `CR-17-r` is still current or has become obsolete.
+Suppose you assessed the versions in task `T-17-r`. Before you report the result, a scan observes a change to `src/app.py`, retains the original task and queues `T-18-s`. Use the original ID in the same project and cache. The same `mark` command works whether `T-17-r` is still current or has become obsolete.
 
 ```bash
-depmesh -p llm checks mark passed --record CR-17-r --status pending
-depmesh -p llm checks query --outdated --record CR-17-r
-depmesh -p llm checks query --record CR-18-s
+depmesh -p llm tasks mark passed --task T-17-r --status pending
+depmesh -p llm tasks query --outdated --task T-17-r
+depmesh -p llm tasks query --task T-18-s
 ```
 
-Record `CR-17-r` stays obsolete with its result. Record `CR-18-s` stays pending. A later scan that matches the original versions can reuse `CR-17-r` and its result.
+Task `T-17-r` stays obsolete with its result. Task `T-18-s` stays pending. A later scan that matches the original versions can reuse `T-17-r` and its result.
 
-Only an explicit `--record` without `--if-current` can give an obsolete pending record a result. Other filters still apply. The ID remains eligible until deletion, even after the retention period has elapsed. By default, Depmesh rejects attempts to mark an obsolete record that already has a result or to requeue an obsolete record.
+Only an explicit `--task` without `--if-current` can give an obsolete pending task a result. Other filters still apply. The ID remains eligible until deletion, even after the retention period has elapsed. By default, Depmesh rejects attempts to mark an obsolete task that already has a result or to requeue an obsolete task.
 
-If a retry fails, inspect the original ID with `checks query --record CR-17-r` and `checks query --outdated --record CR-17-r`. The first update may already have succeeded. If neither query finds the ID, verify that you selected the same project and cache and that the check is still configured. A scan may already have deleted the record. Never transfer its result to a replacement ID.
+If a retry fails, inspect the original ID with `tasks query --task T-17-r` and `tasks query --outdated --task T-17-r`. The first update may already have succeeded. If neither query finds the ID, verify that you selected the same project and cache and that the policy is still configured. A scan may already have deleted the task. Never transfer its result to a replacement ID.
 
-## Preview and Delete Check Records
+## Preview and Delete Tasks
 
-`checks delete` permanently removes matching records and their reports **without confirmation**. For configured checks, preview the selection with `checks query` in the same project and cache. Use the same filters and omit `--all` from the query. Each command evaluates its filters independently, so a fileset's members can change between preview and deletion.
+`tasks delete` permanently removes matching tasks and their reports **without confirmation**. For configured policies, preview the selection with `tasks query` in the same project and cache. Use the same filters and omit `--all` from the query. Each command evaluates its filters independently, so a fileset's members can change between preview and deletion.
 
-To delete only reviewed records, repeat `--record` with their IDs. Depmesh skips missing, hidden or otherwise excluded IDs and still deletes every matching record. The query options `--limit` and `--frontier` cannot restrict a deletion.
+To delete only reviewed tasks, repeat `--task` with their IDs. Depmesh skips missing, hidden or otherwise excluded IDs and still deletes every matching task. The query options `--limit` and `--frontier` cannot restrict a deletion.
 
-By default, both commands select current records of configured checks. To clear pending work for `strict_consistency` only, keep `--check` on both commands. Omitting it here selects pending records across all configured checks.
+By default, both commands select current tasks of configured policies. To clear pending work for `strict_consistency` only, keep `--policy` on both commands. Omitting it here selects pending tasks across all configured policies.
 
 ```bash
-depmesh -p llm checks query --check strict_consistency --status pending
-depmesh -p llm checks delete --check strict_consistency --status pending
+depmesh -p llm tasks query --policy strict_consistency --status pending
+depmesh -p llm tasks delete --policy strict_consistency --status pending
 ```
 
-Add `--outdated` to both commands to select only obsolete records, including those still awaiting results. Several versions of the same pair can have different record IDs. Summaries and the frontier cover only current records.
+Add `--outdated` to both commands to select only obsolete tasks, including those still awaiting results. A single link can have several tasks with different file versions and IDs. Summaries and the frontier cover only current tasks.
 
-For a separate example, start with record `CR-1-b` still marked `failed`. Edit `src/app.py` and scan again. The record becomes obsolete. Preview it and remove it while keeping its replacement.
+For a separate example, start with task `T-1-b` still marked `failed`. Edit `src/app.py` and scan again. The task becomes obsolete. Preview it and remove it while keeping its replacement.
 
 ```bash
-depmesh -p llm checks query --outdated --record CR-1-b
-depmesh -p automation checks delete --outdated --record CR-1-b
+depmesh -p llm tasks query --outdated --task T-1-b
+depmesh -p automation tasks delete --outdated --task T-1-b
 ```
 
 ```jsonl
-{"content":null,"id":"<id>","records_removed":1,"type":"check_delete"}
+{"content":null,"id":"<id>","tasks_removed":1,"type":"task_delete"}
 ```
 
-`records_removed` counts deleted records. Repeating the deletion returns zero. If a later scan finds the deleted inputs again, it queues a fresh pending record with a new ID.
+`tasks_removed` counts deleted tasks. Repeating the deletion returns zero. If a later scan finds the deleted inputs again, it queues a fresh pending task with a new ID.
 
-To invalidate a checker's results after changing the checker, mark its current records pending and delete its obsolete records. Use the same `--check` filter for both commands.
+To invalidate a policy's results after changing its processors, mark its current tasks pending and delete its obsolete tasks. Use the same `--policy` filter for both commands.
 
-Supply a filter or `--all`. A direct file selection counts as a filter and cannot be combined with `--all`. Use `--all` alone to remove all visible current records, or `--outdated` alone to remove all visible obsolete records. Deleted IDs cannot receive late results. If selection or deletion fails, the entire batch stays unchanged.
+Supply a filter or `--all`. A direct file selection counts as a filter and cannot be combined with `--all`. Use `--all` alone to remove all visible current tasks, or `--outdated` alone to remove all visible obsolete tasks. Deleted IDs cannot receive late results. If selection or deletion fails, the entire batch stays unchanged.
 
-**Hidden records** belong to checks absent from the selected configuration. Ordinary queries and deletions skip them. Restoring a check makes its retained records visible again.
+**Hidden tasks** belong to policies absent from the selected configuration. Ordinary queries and deletions skip them. Restoring a policy makes its retained tasks visible again.
 
-`depmesh -p llm checks delete --unconfigured` removes every hidden record, including pending work and obsolete results, even for temporarily absent checks. Omit all record filters. With no checks configured, it deletes every check record for the project in the selected cache.
+`depmesh -p llm tasks delete --unconfigured` removes every hidden task, including pending work and obsolete results, even for temporarily absent policies. Omit all task filters. With no policies configured, it deletes every task for the project in the selected cache.
 
 ## Filter by Result Age
 
-Use `--older-than DURATION` with `checks summary`, `checks query`, `checks mark` or `checks delete`. A result matches only when the time since its status or report last changed exceeds the duration. Pending records never match.
+Use `--older-than DURATION` with `tasks summary`, `tasks query`, `tasks mark` or `tasks delete`. A result matches only when the time since its status or report last changed exceeds the duration. Pending tasks never match.
 
 Supply a positive duration such as `30m`, `1.5h`, `1d12h`, `2w` or `3y`. Use `m` for minutes and `mm` for months. A day is 24 hours, a week is 7 days, a month is 30 days and a year is 365 days.
 
@@ -500,15 +502,15 @@ Repeating an identical result or scanning again preserves its age. Suppose you r
 To preview and then delete obsolete results older than 30 days for `strict_consistency`, keep `--outdated` on both commands. Omitting it selects current results.
 
 ```bash
-depmesh -p llm checks query --check strict_consistency --outdated --older-than 30d
-depmesh -p llm checks delete --check strict_consistency --outdated --older-than 30d
+depmesh -p llm tasks query --policy strict_consistency --outdated --older-than 30d
+depmesh -p llm tasks delete --policy strict_consistency --outdated --older-than 30d
 ```
 
-Each command evaluates age independently. More results can cross the threshold after the preview. To delete only reviewed results, add their IDs with `--record` to the deletion command.
+Each command evaluates age independently. More results can cross the threshold after the preview. To delete only reviewed results, add their IDs with `--task` to the deletion command.
 
 ## Clean the Cache
 
-`cache clean` deletes all current and obsolete check records for the current project **without confirmation**. It locates the configuration file without reading its contents. Use the same `--cache-dir` as the scan if you selected a custom cache.
+`cache clean` deletes all current and obsolete tasks for the current project **without confirmation**. It locates the configuration file without reading its contents. Use the same `--cache-dir` as the scan if you selected a custom cache.
 
 ```bash
 depmesh -p llm cache clean
@@ -544,6 +546,6 @@ For `filesets inspect`, `memberships` maps each fileset name to its resolved pro
 
 Depmesh writes results, warnings, and errors to stdout in every protocol. The argument parser may report errors as plain text on stderr.
 
-On success, Depmesh prints results and exits with `0`. On failure, it suppresses ordinary output, reports errors and exits with a nonzero status. For `checks process`, saved results remain available even when the command prints no summary. Warnings follow the results or errors and do not affect the exit status.
+On success, Depmesh prints results and exits with `0`. On failure, it suppresses ordinary output, reports errors and exits with a nonzero status. For `tasks process`, saved results remain available even when the command prints no summary. Warnings follow the results or errors and do not affect the exit status.
 
 In `llm` and `automation`, check `type` for `warning` or `error`. Error messages include suggested fixes when available.

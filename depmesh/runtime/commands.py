@@ -14,34 +14,7 @@ from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, normal
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
 
-from depmesh.check_records import complete_action_request as complete_request
-from depmesh.check_records import (
-    delete_records,
-    delete_unconfigured_records,
-    issue_action_request,
-    mark_records,
-    query_records,
-    resolve_record_selection,
-)
-from depmesh.check_records import scan as scan_records
-from depmesh.check_records import summarize_records
-from depmesh.checks.entities import (
-    ActionRequestId,
-    CheckName,
-    CheckReport,
-    CheckStatus,
-    PairSelectionPolicy,
-    ProcessingLimits,
-    ProcessingOptions,
-    RecordCutoff,
-    RecordDirectory,
-    RecordField,
-    RecordFilters,
-    RecordId,
-    RecordLimit,
-    RecordQueryScope,
-    RecordSelection,
-)
+from depmesh import tasks
 from depmesh.discovery.entities import DependencyMatches
 from depmesh.discovery.errors import UnknownRelationFilter
 from depmesh.discovery.query import collect_dependency_matches, resolve_dependency_matches
@@ -49,21 +22,38 @@ from depmesh.domain.entities import ArtifactId, RelationDirection, RelationId
 from depmesh.filesets import fileset_cache
 from depmesh.filesets.entities import FilesetName, ResolvedProperties
 from depmesh.filesets.errors import UnknownFilesetArgument
+from depmesh.policies.entities import (
+    ActionRequestId,
+    EndpointMatch,
+    PolicyName,
+    ProcessingLimits,
+    ProcessingOptions,
+    TaskCutoff,
+    TaskDirectory,
+    TaskField,
+    TaskFilters,
+    TaskId,
+    TaskLimit,
+    TaskQueryScope,
+    TaskReport,
+    TaskSelection,
+    TaskStatus,
+)
 from depmesh.processing import process
 from depmesh.processing.errors import ActionRequestContinuationFailed
 from depmesh.protocol.cells import (
     ActionRequestCell,
-    CheckProcessCell,
-    CheckRecordsCell,
-    CheckScanCell,
-    CheckSummaryCell,
     DependenciesCell,
     FilesetMembersCell,
     FilesetMembershipsCell,
-    check_delete_cell,
-    check_mark_cell,
+    TaskProcessCell,
+    TaskScanCell,
+    TasksCell,
+    TaskSummaryCell,
     fileset_cell,
     relation_cells,
+    task_delete_cell,
+    task_mark_cell,
 )
 from depmesh.workspace import Workspace, workspace
 
@@ -92,58 +82,58 @@ def dependencies(
 
 
 @unwrap_to_error
-def scan_checks(
+def scan_tasks(
     *,
-    check_names: Sequence[CheckName],
+    policy_names: Sequence[PolicyName],
     relation_filters: Sequence[RelationId],
 ) -> Result[None]:
     """Present the committed scan statistics in configured status order."""
-    selection = resolve_record_selection(
-        selection=RecordSelection(files=None, policy=None), check_names=check_names, relation_filters=relation_filters
+    selection = tasks.resolve_task_selection(
+        selection=TaskSelection(files=None, match=None), policy_names=policy_names, relation_filters=relation_filters
     ).unwrap()
-    result = scan_records(selection=selection).unwrap()
-    summary = CheckScanCell(
-        statuses_by_check=_ordered_status_counts(result.statuses_by_check),
+    result = tasks.scan(selection=selection).unwrap()
+    summary = TaskScanCell(
+        statuses_by_policy=_ordered_status_counts(result.statuses_by_policy),
         files_examined=result.files_examined,
-        records_created=result.records_created,
-        records_removed=result.records_removed,
+        tasks_created=result.tasks_created,
+        tasks_removed=result.tasks_removed,
     )
     return output.get().emit([summary])
 
 
 @unwrap_to_error
-def process_checks(
+def process_tasks(
     *,
     scan: bool,
     limits: ProcessingLimits,
-    selection: RecordSelection | None,
-    check_names: Sequence[CheckName],
+    selection: TaskSelection | None,
+    policy_names: Sequence[PolicyName],
     relation_filters: Sequence[RelationId],
 ) -> Result[None]:
-    selection = selection or RecordSelection(files=None, policy=None)
-    resolved = resolve_record_selection(
+    selection = selection or TaskSelection(files=None, match=None)
+    resolved = tasks.resolve_task_selection(
         selection=selection,
-        check_names=check_names,
+        policy_names=policy_names,
         relation_filters=relation_filters,
     ).unwrap()
     if scan:
-        scan_records(selection=resolved).unwrap()
+        tasks.scan(selection=resolved).unwrap()
     result = process(limits=limits, selection=resolved).unwrap()
-    counts = summarize_records(selection=resolved, filters=RecordFilters()).unwrap()
+    counts = tasks.summarize_tasks(selection=resolved, filters=TaskFilters()).unwrap()
     cells: list[LogicCell] = [
-        CheckProcessCell(result=result),
-        CheckSummaryCell(statuses_by_check=_ordered_status_counts(counts)),
+        TaskProcessCell(result=result),
+        TaskSummaryCell(statuses_by_policy=_ordered_status_counts(counts)),
     ]
     if result.action_request is not None:
         options = ProcessingOptions(
             config_path=project_config.get().config_path,
-            check_names=tuple(dict.fromkeys(check_names)),
+            policy_names=tuple(dict.fromkeys(policy_names)),
             relation_filters=tuple(dict.fromkeys(relation_filters)),
             selection=selection,
             scan=scan,
             limits=limits,
         )
-        request_id = issue_action_request(result.action_request, options).unwrap()
+        request_id = tasks.issue_action_request(result.action_request, options).unwrap()
         cells.append(
             ActionRequestCell(
                 action_request_id=request_id,
@@ -157,21 +147,21 @@ def process_checks(
 
 @unwrap_to_error
 def complete_action_request(
-    action_request_id: ActionRequestId, status: CheckStatus, *, report: CheckReport | None, no_continue: bool
+    action_request_id: ActionRequestId, status: TaskStatus, *, report: TaskReport | None, no_continue: bool
 ) -> Result[None]:
-    completion = complete_request(
+    completion = tasks.complete_action_request(
         action_request_id, status, report=report, config_path=project_config.get().config_path
     ).unwrap()
-    output.get().emit([check_mark_cell(completion.records_changed)]).unwrap()
+    output.get().emit([task_mark_cell(completion.tasks_changed)]).unwrap()
     if no_continue:
         return Ok(None)
 
     options = completion.options
-    result = process_checks(
+    result = process_tasks(
         scan=options.scan,
         limits=options.limits,
         selection=options.selection,
-        check_names=options.check_names,
+        policy_names=options.policy_names,
         relation_filters=options.relation_filters,
     )
     if result.is_err():
@@ -180,80 +170,80 @@ def complete_action_request(
 
 
 @unwrap_to_error
-def summarize_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds RecordFilters.
+def summarize_tasks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds TaskFilters.
     *,
     cwd: PathInput,
-    selection: RecordSelection | None,
-    check_names: Sequence[CheckName],
+    selection: TaskSelection | None,
+    policy_names: Sequence[PolicyName],
     relation_filters: Sequence[RelationId],
     sources: Sequence[ArtifactId],
     targets: Sequence[ArtifactId],
-    statuses: Sequence[CheckStatus],
-    record_ids: Sequence[RecordId],
+    statuses: Sequence[TaskStatus],
+    task_ids: Sequence[TaskId],
     older_than: timedelta | None,
 ) -> Result[None]:
-    """Present current record counts across scans, including an empty selection."""
+    """Present current task counts across scans, including an empty selection."""
     _, root = _artifact_query_context().unwrap()
-    filters = normalize_record_filters(
+    filters = normalize_task_filters(
         root=root,
         cwd=cwd,
         sources=sources,
         targets=targets,
         statuses=statuses,
-        record_ids=record_ids,
+        task_ids=task_ids,
         older_than=older_than,
     ).unwrap()
-    resolved = resolve_record_selection(
-        selection=selection, check_names=check_names, relation_filters=relation_filters
+    resolved = tasks.resolve_task_selection(
+        selection=selection, policy_names=policy_names, relation_filters=relation_filters
     ).unwrap()
-    counts = summarize_records(selection=resolved, filters=filters).unwrap()
-    return output.get().emit([CheckSummaryCell(statuses_by_check=_ordered_status_counts(counts))])
+    counts = tasks.summarize_tasks(selection=resolved, filters=filters).unwrap()
+    return output.get().emit([TaskSummaryCell(statuses_by_policy=_ordered_status_counts(counts))])
 
 
 def _ordered_status_counts(
-    counts_by_check: Mapping[CheckName, Mapping[CheckStatus, int]],
-) -> dict[CheckName, dict[CheckStatus, int]]:
-    """Keep check order and list removed statuses alphabetically after configured ones."""
-    checks = workspace.get().checks
-    statuses_by_check = {}
-    for name, counts in counts_by_check.items():
-        configured = checks[name].statuses
+    counts_by_policy: Mapping[PolicyName, Mapping[TaskStatus, int]],
+) -> dict[PolicyName, dict[TaskStatus, int]]:
+    """Keep policy order and list removed statuses alphabetically after configured ones."""
+    policies = workspace.get().policies
+    statuses_by_policy = {}
+    for name, counts in counts_by_policy.items():
+        configured = policies[name].statuses
         order = (*configured, *sorted(counts.keys() - set(configured)))
-        statuses_by_check[name] = {status: counts[status] for status in order if status in counts}
-    return statuses_by_check
+        statuses_by_policy[name] = {status: counts[status] for status in order if status in counts}
+    return statuses_by_policy
 
 
 @unwrap_to_error
-def query_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds RecordFilters.
+def query_tasks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds TaskFilters.
     *,
     cwd: PathInput,
-    selection: RecordSelection | None,
-    check_names: Sequence[CheckName],
+    selection: TaskSelection | None,
+    policy_names: Sequence[PolicyName],
     relation_filters: Sequence[RelationId],
     sources: Sequence[ArtifactId],
     targets: Sequence[ArtifactId],
-    statuses: Sequence[CheckStatus],
-    record_ids: Sequence[RecordId],
+    statuses: Sequence[TaskStatus],
+    task_ids: Sequence[TaskId],
     older_than: timedelta | None,
-    scope: RecordQueryScope,
-    fields: tuple[RecordField, ...] | None,
-    order_by: tuple[RecordField, ...] | None,
-    limit: RecordLimit | None,
+    scope: TaskQueryScope,
+    fields: tuple[TaskField, ...] | None,
+    order_by: tuple[TaskField, ...] | None,
+    limit: TaskLimit | None,
 ) -> Result[None]:
-    """Normalize endpoint filters and describe each stored record using the active configuration."""
+    """Normalize endpoint filters and describe each stored task using the active configuration."""
     project, root = _artifact_query_context().unwrap()
-    filters = normalize_record_filters(
+    filters = normalize_task_filters(
         root=root,
         cwd=cwd,
         sources=sources,
         targets=targets,
         statuses=statuses,
-        record_ids=record_ids,
+        task_ids=task_ids,
         older_than=older_than,
     ).unwrap()
-    records = query_records(
+    matches = tasks.query_tasks(
         selection=selection,
-        check_names=check_names,
+        policy_names=policy_names,
         relation_filters=relation_filters,
         filters=filters,
         scope=scope,
@@ -261,129 +251,129 @@ def query_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint nor
         order_by=order_by,
         limit=limit,
     ).unwrap()
-    checks = project.check_record_contexts(record.check for record in records)
-    return output.get().emit([CheckRecordsCell(records=tuple(records), checks=checks, fields=fields)])
+    policies = project.task_contexts(task.policy for task in matches)
+    return output.get().emit([TasksCell(tasks=tuple(matches), policies=policies, fields=fields)])
 
 
 @unwrap_to_error
-def mark_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds RecordFilters.
-    status: CheckStatus,
+def mark_tasks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds TaskFilters.
+    status: TaskStatus,
     *,
     cwd: PathInput,
-    report: CheckReport | None,
+    report: TaskReport | None,
     if_current: bool,
-    selection: RecordSelection | None,
-    check_names: Sequence[CheckName],
+    selection: TaskSelection | None,
+    policy_names: Sequence[PolicyName],
     relation_filters: Sequence[RelationId],
     sources: Sequence[ArtifactId],
     targets: Sequence[ArtifactId],
-    statuses: Sequence[CheckStatus],
-    record_ids: Sequence[RecordId],
+    statuses: Sequence[TaskStatus],
+    task_ids: Sequence[TaskId],
     older_than: timedelta | None,
 ) -> Result[None]:
     """Report only the changes committed for this selection."""
     _, root = _artifact_query_context().unwrap()
-    filters = normalize_record_filters(
+    filters = normalize_task_filters(
         root=root,
         cwd=cwd,
         sources=sources,
         targets=targets,
         statuses=statuses,
-        record_ids=record_ids,
+        task_ids=task_ids,
         older_than=older_than,
     ).unwrap()
-    changed = mark_records(
+    changed = tasks.mark_tasks(
         status,
         report=report,
         if_current=if_current,
         selection=selection,
-        check_names=check_names,
+        policy_names=policy_names,
         relation_filters=relation_filters,
         filters=filters,
     ).unwrap()
-    return output.get().emit([check_mark_cell(changed)])
+    return output.get().emit([task_mark_cell(changed)])
 
 
 @unwrap_to_error
-def delete_checks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds RecordFilters.
+def delete_tasks(  # noqa: CFQ002 - Keep raw options separate until endpoint normalization builds TaskFilters.
     *,
     cwd: PathInput,
-    selection: RecordSelection | None,
-    check_names: Sequence[CheckName],
+    selection: TaskSelection | None,
+    policy_names: Sequence[PolicyName],
     relation_filters: Sequence[RelationId],
     sources: Sequence[ArtifactId],
     targets: Sequence[ArtifactId],
-    statuses: Sequence[CheckStatus],
-    record_ids: Sequence[RecordId],
+    statuses: Sequence[TaskStatus],
+    task_ids: Sequence[TaskId],
     older_than: timedelta | None,
     obsolete: bool,
 ) -> Result[None]:
     """Apply the same filters as the query preview and report committed deletions."""
     _, root = _artifact_query_context().unwrap()
-    filters = normalize_record_filters(
+    filters = normalize_task_filters(
         root=root,
         cwd=cwd,
         sources=sources,
         targets=targets,
         statuses=statuses,
-        record_ids=record_ids,
+        task_ids=task_ids,
         older_than=older_than,
     ).unwrap()
-    removed = delete_records(
+    removed = tasks.delete_tasks(
         selection=selection,
-        check_names=check_names,
+        policy_names=policy_names,
         relation_filters=relation_filters,
         filters=filters,
         obsolete=obsolete,
     ).unwrap()
-    return output.get().emit([check_delete_cell(removed)])
+    return output.get().emit([task_delete_cell(removed)])
 
 
 @unwrap_to_error
-def delete_unconfigured_checks() -> Result[None]:
-    """Report removals for check names absent from the active configuration."""
-    removed = delete_unconfigured_records().unwrap()
-    return output.get().emit([check_delete_cell(removed)])
+def delete_unconfigured_tasks() -> Result[None]:
+    """Report removals for policy names absent from the active configuration."""
+    removed = tasks.delete_unconfigured_tasks().unwrap()
+    return output.get().emit([task_delete_cell(removed)])
 
 
 @unwrap_to_error
-def normalize_record_artifacts(
-    artifacts: Sequence[ArtifactId], *, policy: PairSelectionPolicy | None, cwd: PathInput
-) -> Result[RecordSelection]:
+def normalize_task_artifacts(
+    artifacts: Sequence[ArtifactId], *, match: EndpointMatch | None, cwd: PathInput
+) -> Result[TaskSelection]:
     """Resolve explicit file arguments relative to the invocation directory."""
     _, root = _artifact_query_context().unwrap()
     paths = normalize_input_artifacts(artifacts, root, cwd=cwd, allow_trailing_separator=False).unwrap()
-    return Ok(RecordSelection(files=frozenset(paths), policy=policy))
+    return Ok(TaskSelection(files=frozenset(paths), match=match))
 
 
 @unwrap_to_error
-def normalize_record_directory(
-    directory: ArtifactId, *, policy: PairSelectionPolicy | None, cwd: PathInput
-) -> Result[RecordSelection]:
+def normalize_task_directory(
+    directory: ArtifactId, *, match: EndpointMatch | None, cwd: PathInput
+) -> Result[TaskSelection]:
     """Allow a trailing directory separator without requiring the directory to exist."""
     _, root = _artifact_query_context().unwrap()
     (path,) = normalize_input_artifacts([directory], root, cwd=cwd, allow_trailing_separator=True).unwrap()
-    return Ok(RecordSelection(files=RecordDirectory(directory=path), policy=policy))
+    return Ok(TaskSelection(files=TaskDirectory(directory=path), match=match))
 
 
 @unwrap_to_error
-def normalize_record_filters(  # noqa: CFQ002 - Path resolution needs both root and cwd alongside the five filters.
+def normalize_task_filters(  # noqa: CFQ002 - Path resolution needs both root and cwd alongside the five filters.
     *,
     root: ProjectRootPath,
     cwd: PathInput,
     sources: Sequence[ArtifactId],
     targets: Sequence[ArtifactId],
-    statuses: Sequence[CheckStatus],
-    record_ids: Sequence[RecordId],
+    statuses: Sequence[TaskStatus],
+    task_ids: Sequence[TaskId],
     older_than: timedelta | None,
-) -> Result[RecordFilters]:
-    """Match stored values identically for all commands that filter records."""
+) -> Result[TaskFilters]:
+    """Match stored values identically for all commands that filter tasks."""
     updated_before = None
     if older_than is not None:
         age_us = older_than // timedelta(microseconds=1)
-        updated_before = RecordCutoff(time.time_ns() // 1000 - age_us)
+        updated_before = TaskCutoff(time.time_ns() // 1000 - age_us)
     return Ok(
-        RecordFilters(
+        TaskFilters(
             sources=frozenset(
                 normalize_input_artifacts(sources, root, cwd=cwd, allow_trailing_separator=False).unwrap()
             ),
@@ -391,7 +381,7 @@ def normalize_record_filters(  # noqa: CFQ002 - Path resolution needs both root 
                 normalize_input_artifacts(targets, root, cwd=cwd, allow_trailing_separator=False).unwrap()
             ),
             statuses=frozenset(statuses),
-            record_ids=frozenset(record_ids),
+            task_ids=frozenset(task_ids),
             updated_before=updated_before,
         )
     )

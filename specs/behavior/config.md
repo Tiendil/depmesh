@@ -7,8 +7,8 @@ This document describes Depmesh configuration and the rules that establish relat
 ## Scope
 
 This specification applies to the configuration file and its validation.
-It covers the observable behavior of check selection, fileset sources and dependency discovery.
-It also covers file digests for project paths and the identity of check records.
+It covers the observable behavior of policy selection, fileset sources and dependency discovery.
+It also covers file digests for project paths and the identity of tasks.
 
 ## Configuration file discovery
 
@@ -25,11 +25,11 @@ Configuration failures MUST preserve the diagnostic information specified by the
 The configuration MUST accept these top-level fields.
 
 - `version` — the required integer `3`, validated under the Version contract in `specs/behavior/config.md` in `llm-tool-cli`.
-- `jobs` — an optional positive integer limiting [concurrent batches](./processing.md#scheduling) across all selected checks, defaulting to `1`.
-- `obsolete_pending_retention` — the optional [retention period](#obsolete-pending-retention) for obsolete pending records, defaulting to `"1d"`.
+- `jobs` — an optional positive integer limiting [concurrent batches](./processing.md#scheduling) across all selected policies, defaulting to `1`.
+- `obsolete_pending_retention` — the optional [retention period](#obsolete-pending-retention) for obsolete pending tasks, defaulting to `"1d"`.
 - `filesets` — a table of named fileset definitions, defaulting to an empty table.
 - `relations` — a table of relation declarations keyed by canonical ID, defaulting to an empty table.
-- `checks` — a table of [check definitions](#check-definitions) keyed by name, defaulting to an empty table.
+- `policies` — a table of [policy definitions](#policy-definitions) keyed by name, defaulting to an empty table.
 
 Validation MUST reject unknown schema fields.
 
@@ -50,16 +50,16 @@ rules = [
   "python_spec => python_files",
 ]
 
-[checks.conformance]
+[policies.conformance]
 relation = "governed_by"
 description = "Check that each Python file follows its specification."
 
-[checks.conformance.statuses]
+[policies.conformance.statuses]
 needs_changes = "The file contradicts the specification."
-pending = "The pair has no result yet."
+pending = "The task has no result yet."
 approved = "The file follows the specification."
 
-[checks.conformance.processors.assess]
+[policies.conformance.processors.assess]
 kind = "action_request"
 input = ["pending"]
 output = ["approved", "needs_changes"]
@@ -68,7 +68,7 @@ text = "Check {target} against {source}."
 
 ## Obsolete pending retention
 
-The top-level `obsolete_pending_retention` setting MUST apply to [cleanup](./check_records.md#retention-of-obsolete-pending-records) across all configured checks.
+The top-level `obsolete_pending_retention` setting MUST apply to [cleanup](./tasks.md#retention-of-obsolete-pending-tasks) across all configured policies.
 Its value MUST be a string in [durationpy syntax](https://github.com/icholy/durationpy#parse), including fractional values and adjacent components such as `1d12h`.
 A day MUST equal 24 hours and a week MUST equal 7 days.
 A month (`mm`) MUST equal 30 days and a year (`y`) MUST equal 365 days.
@@ -76,7 +76,7 @@ Configuration loading MUST reject invalid durations, values outside the supporte
 
 ## Identifier syntax
 
-Relation IDs, check names, and property names MUST start with an ASCII letter or underscore.
+Relation IDs, policy names, and property names MUST start with an ASCII letter or underscore.
 Each subsequent character MUST be an ASCII letter, an ASCII digit, or an underscore.
 Depmesh MUST compare these identifiers case-sensitively.
 
@@ -105,7 +105,7 @@ A reference to such a fileset MUST work wherever a fileset reference is allowed.
 
 **Example:** If Git reports a deleted file `src/old.py`, the intersection `changed & python_files` can include it even when the glob in `python_files` cannot discover it alone.
 Using this intersection in a rule makes the relation depend on the diff.
-Using it as a check filter leaves the relation unchanged.
+Using it as a policy filter leaves the relation unchanged.
 
 ### Command arguments
 
@@ -137,7 +137,7 @@ File states and digests MUST still refer to the working tree.
 
 Configuration loading MUST validate each declaration without checking executable availability, resolving revisions or running commands.
 Depmesh MUST run a command or Git source only on the first request for that fileset in an invocation.
-Every later request MUST reuse the selected paths or the failure across matching, discovery and checks.
+Every later request MUST reuse the selected paths or the failure across matching, discovery and policies.
 Different names MUST resolve independently even when their commands are identical.
 Depmesh MUST NOT run unused sources or reuse results across invocations.
 
@@ -173,53 +173,54 @@ If a line contains invalid UTF-8 or an invalid path, Depmesh MUST reject the ent
 The diagnostic MUST identify the first invalid line, counting from one, and distinguish invalid encoding from an invalid path.
 For an invalid path, the diagnostic MUST include its original spelling.
 
-## Check definitions
+## Policy definitions
 
-Each entry in `checks` MUST name one check definition.
-Several checks MAY assess the same relation independently.
+Each entry in `policies` MUST name one policy definition.
+Several policies MAY apply to the same relation independently.
+For each link, a scan maintains a separate [task](./tasks.md) per participating policy and combination of file versions.
 
 Each definition MUST specify `relation` using the canonical or reverse ID of a declared relation.
-The declared ID sets the processing order within the check.
+The declared ID sets the processing order within the policy.
 For a chain `a → b → c`, the canonical ID gives `(a, b)` precedence over `(b, c)` and the reverse ID gives `(b, c)` precedence over `(a, b)`.
-The source and target of each pair MUST follow the [canonical rule](#rules) in both directions.
-An optional `description` MUST be a nonempty string describing what the check assesses.
+The source and target of each link MUST follow the [canonical rule](#rules) in both directions.
+An optional `description` MUST be a nonempty string describing the purpose of the policy.
 
-Each check MAY list other checks by name in a `prerequisites` array.
+Each policy MAY list other policies by name in a `prerequisites` array.
 Omitting the array MUST be equivalent to specifying `prerequisites = []`.
-A prerequisite declares that the named check takes precedence when the two assessments share an artifact.
-Neither the order of the names in the array nor the order of check definitions gives a check precedence.
+A prerequisite declares that the named policy takes precedence when tasks from both policies share an artifact.
+Neither the order of the names in the array nor the order of policy definitions gives a policy precedence.
 
-Each name MUST refer to a declared check, which MAY appear later in the configuration.
-The array MUST NOT contain duplicate names or the declaring check's own name.
-Depmesh MUST accept cycles between distinct checks.
+Each name MUST refer to a declared policy, which MAY appear later in the configuration.
+The array MUST NOT contain duplicate names or the declaring policy's own name.
+Depmesh MUST accept cycles between distinct policies.
 
-Depmesh MUST validate check definitions when loading the configuration without running the checks.
-For each unknown relation reference, the diagnostic MUST identify the check name and the supplied relation ID.
-For each unknown prerequisite or self-reference, the diagnostic MUST identify the declaring check and the offending name.
-Declaring a check MUST leave relation rules and dependency query results unchanged.
+Depmesh MUST validate policy definitions when loading the configuration without running the policies.
+For each unknown relation reference, the diagnostic MUST identify the policy name and the supplied relation ID.
+For each unknown prerequisite or self-reference, the diagnostic MUST identify the declaring policy and the offending name.
+Declaring a policy MUST leave relation rules and dependency query results unchanged.
 
 ### Status definitions
 
-Every check MUST declare a `statuses` table mapping nonempty status names to nonempty text descriptions.
+Every policy MUST declare a `statuses` table mapping nonempty status names to nonempty text descriptions.
 Depmesh MUST preserve declaration order and the exact text of names and descriptions, including case and surrounding whitespace.
 Status references MUST match names exactly.
 Each table MUST include `pending` in any position and at least one other status.
-Only `pending` denotes the absence of a [check result](./check_records.md#visibility-and-currency).
+Only `pending` denotes the absence of a [task result](./tasks.md#visibility-and-currency).
 
 ### Processor definitions
 
-Each check MUST declare a `processors` table keyed by names local to that check.
+Each policy MUST declare a `processors` table keyed by names local to that policy.
 Processor names MUST follow the case-sensitive [identifier syntax](#identifier-syntax).
 Each processor MUST declare a case-sensitive `kind`.
-It MUST declare `input` and `output` as nonempty arrays of distinct status names from the check's `statuses` table.
+It MUST declare `input` and `output` as nonempty arrays of distinct status names from the policy's `statuses` table.
 
-The reserved kind `action_request` asks the caller to choose an output for one record.
+The reserved kind `action_request` asks the caller to choose an output for one task.
 It MUST accept only the shared fields and a required `text` template containing at least one non-whitespace character.
 Depmesh MUST validate the template during configuration loading.
-The following placeholders refer to the current record.
+The following placeholders refer to the current task.
 
-- `{record_id}` — the [checked record ID](#checked-record-ids).
-- `{check}` and `{status}` — check name and stored status.
+- `{task_id}` — the [checked task ID](#checked-task-ids).
+- `{policy}` and `{status}` — policy name and stored status.
 - `{source}` and `{target}` — canonical root-anchored paths.
 - `{source_state}` and `{target_state}` — file states at scan time.
 - `{report}` — the stored report or an empty string when absent.
@@ -236,7 +237,7 @@ For example, `codex_cli` and `depmesh.lib.processors.codex_cli` select the same 
 If only `my_project.processors.review` exists, `review` fails and the project must supply the dotted name.
 
 Configuration loading MUST import each configured module and validate the processor table against that module's configuration model.
-An invalid kind, import failure, missing or incompatible interface, or invalid settings MUST fail configuration loading and identify the check and processor.
+An invalid kind, import failure, missing or incompatible interface, or invalid settings MUST fail configuration loading and identify the policy and processor.
 Importing a module runs its Python initialization code, including for commands that only query dependencies.
 Projects SHOULD use only trusted modules.
 
@@ -255,65 +256,65 @@ For these two processors, configuration loading MUST reject a `timeout` longer t
 The configured timeout MUST apply separately to each batch.
 Omitting `timeout` MUST allow unlimited execution time.
 
-For automatic processors the optional `batch_by` policy MUST be one of the following values.
-Grouping refers to records of the same check and processor on one frontier.
+For automatic processors the optional `batch_by` setting MUST be one of the following values.
+Grouping refers to tasks of the same policy and processor on one frontier.
 
-- `pair` — one record, the default.
-- `source` — records sharing the canonical source.
-- `target` — records sharing the canonical target.
-- `frontier` — records grouped without requiring a shared endpoint.
+- `pair` — one task, the default.
+- `source` — tasks sharing the canonical source.
+- `target` — tasks sharing the canonical target.
+- `frontier` — tasks grouped without requiring a shared endpoint.
 
-The optional `max_batch_size` MUST be a positive integer limiting the number of records per batch.
+The optional `max_batch_size` MUST be a positive integer limiting the number of tasks per batch.
 Omission imposes no additional limit.
-Neither setting changes [record identity](#check-record-identity).
-Depmesh MUST validate declarations without looking up executables, calling a batch operation or accessing check records.
+Neither setting changes [task identity](#task-identity).
+Depmesh MUST validate declarations without looking up executables, calling a batch operation or accessing tasks.
 
 ### Processor transitions
 
-Within a check, a status MUST occur in the input of at most one processor.
+Within a policy, a status MUST occur in the input of at most one processor.
 Exactly one processor MUST accept `pending`.
-A declared status with no accepting processor ends processing for that record.
+A declared status with no accepting processor ends processing for that task.
 Different processors MAY declare the same output status.
 A status MAY have no processor that produces it.
-Diagnostics MUST identify the check and the offending declaration, including both processors and the status in an input conflict.
+Diagnostics MUST identify the policy and the offending declaration, including both processors and the status in an input conflict.
 
 A processor MAY transition from any of its input statuses to any of its output statuses.
 Depmesh MUST accept cycles, including self-transitions.
 
-**Example:** An automatic review can send a record to an action request.
+**Example:** An automatic review can send a task to an action request.
 The caller can return it to `pending` to repeat the review.
 
-### Filtering checks by name and relation
+### Filtering policies by name and relation
 
-Depmesh MUST accept check names and relation IDs as independent filters on configured checks.
+Depmesh MUST accept policy names and relation IDs as independent filters on configured policies.
 An omitted or empty filter MUST impose no restriction.
-With neither filter, Depmesh MUST select all configured checks.
-Otherwise, a check MUST match at least one value in each nonempty filter to be selected.
-The canonical and reverse IDs MUST match the same checks, regardless of which ID each check declares.
+With neither filter, Depmesh MUST select all configured policies.
+Otherwise, a policy MUST match at least one value in each nonempty filter to be selected.
+The canonical and reverse IDs MUST match the same policies, regardless of which ID each policy declares.
 
-Depmesh MUST return each matching check once in declaration order and preserve its declared relation ID.
-A declared relation with no checks MUST contribute no matches.
-When no check satisfies all supplied filters, Depmesh MUST return an empty selection if the filters are valid.
+Depmesh MUST return each matching policy once in declaration order and preserve its declared relation ID.
+A declared relation with no policies MUST contribute no matches.
+When no policy satisfies all supplied filters, Depmesh MUST return an empty selection if the filters are valid.
 
 Depmesh MUST validate each filter against the full configuration, independently of the other filter.
-Depmesh MUST report unknown check names first, followed by unknown relation IDs.
+Depmesh MUST report unknown policy names first, followed by unknown relation IDs.
 Within each filter, Depmesh MUST report each distinct unknown value once in order of first occurrence.
 Any unknown value MUST fail the entire selection as an argument error without returning partial results.
-Filtering checks MUST NOT evaluate filesets.
+Filtering policies MUST NOT evaluate filesets.
 
-### Check file selection
+### Policy file selection
 
-A check MAY specify `files` and `policy` independently.
+A policy MAY specify `files` and `match` independently.
 When present, `files` MUST name a declared [fileset](#filesets), which MAY appear later in the configuration.
-For each unknown fileset, the diagnostic MUST identify the check and supplied fileset name.
+For each unknown fileset, the diagnostic MUST identify the policy and supplied fileset name.
 [Processing](./processing.md#processing-frontier) MUST use this fileset by default.
 Omitting `files` MUST leave processing unrestricted by file unless the caller supplies a selection.
 
-The `policy` value MUST default to `either` and accept the following strings.
+The `match` value MUST default to `either` and accept the following strings.
 Depmesh MUST evaluate it against the original file selection.
 Discovering a related file MUST NOT add it to that selection.
 
-| Policy | Endpoints required in the file selection |
+| Mode | Endpoints required in the file selection |
 |---|---|
 | `source` | The source, whether or not the target is selected |
 | `target` | The target, whether or not the source is selected |
@@ -322,35 +323,35 @@ Discovering a related file MUST NOT add it to that selection.
 
 ### Resolving file selections
 
-Depmesh MUST [filter checks by name and relation](#filtering-checks-by-name-and-relation) before resolving their file selections.
+Depmesh MUST [filter policies by name and relation](#filtering-policies-by-name-and-relation) before resolving their file selections.
 If filtering fails, Depmesh MUST return its diagnostics unchanged without evaluating filesets.
-Depmesh MUST resolve one file selection per participating check in declaration order.
-A file selection and a policy supplied by the caller MUST override the corresponding check settings independently.
-Checks using the same fileset MUST retain their own policies unless the caller overrides the policy.
-With no participating checks, Depmesh MUST return an empty result without evaluating filesets.
+Depmesh MUST resolve one file selection per participating policy in declaration order.
+A file selection and a matching mode supplied by the caller MUST override the corresponding policy settings independently.
+Policies using the same fileset MUST retain their own matching modes unless the caller overrides `match`.
+With no participating policies, Depmesh MUST return an empty result without evaluating filesets.
 
-When neither the caller nor the check supplies files, Depmesh MUST return an unrestricted selection without enumerating files.
+When neither the caller nor the policy supplies files, Depmesh MUST return an unrestricted selection without enumerating files.
 For a named fileset, Depmesh MUST use the normalized paths [discovered](#file-existence) by its selection, without rendering its own property templates.
 An empty set MUST select no files.
 Resolving file selections MUST leave relation discovery and pair matching to separate operations.
 
-Depmesh MUST resolve filesets in the order of the participating checks and stop at the first failure.
+Depmesh MUST resolve filesets in the order of the participating policies and stop at the first failure.
 It MUST return the fileset's diagnostics unchanged without returning partial selections.
 
 ### Matching a pair against a file selection
 
-Depmesh MUST match the supplied source and target paths in [canonical rule order](#rules), even when the check uses the reverse relation ID.
+Depmesh MUST match the supplied source and target paths in [canonical rule order](#rules), even when the policy uses the reverse relation ID.
 An unrestricted selection MUST match every supplied pair.
-For a set of selected paths, Depmesh MUST apply the [pair selection policy](#check-file-selection) to each endpoint's membership in that set.
+For a set of selected paths, Depmesh MUST apply the [endpoint matching mode](#policy-file-selection) to each endpoint's membership in that set.
 An empty set MUST match no pairs.
 When both endpoints have the same path, selecting that path MUST count as selecting both endpoints.
 
-### Discovering pairs for a check
+### Discovering pairs for a policy
 
 Depmesh MUST discover all pairs from the [paths discovered for the relation](#discovering-relation-paths).
 For a [resolved file selection](#resolving-file-selections) with explicit paths, Depmesh MUST also include [pairs discovered from those paths](#discovering-relation-pairs-from-supplied-paths).
 This can recover a deleted path that a glob alone cannot enumerate.
-An empty selection or a pair selection policy MUST NOT restrict discovery.
+An empty selection or an endpoint matching mode MUST NOT restrict discovery.
 A directory filter supplies no additional paths.
 
 When the caller supplies previously known pairs, Depmesh MUST also test each such pair against the relation with both paths supplied explicitly.
@@ -359,61 +360,61 @@ Matching one rule MUST NOT suppress an error from another rule.
 This additional matching MUST NOT expand the original selection or discover unrelated pairs from the supplied pairs.
 If path or pair discovery fails, Depmesh MUST propagate the failure without returning partial results.
 
-### Discovering pairs across checks
+### Discovering pairs across policies
 
-Given [resolved file selections](#resolving-file-selections) for configured checks, Depmesh MUST [discover pairs for each check](#discovering-pairs-for-a-check) in the supplied order.
-Each check MUST use the canonical endpoints of its declared relation, whichever relation ID it uses.
-Depmesh MUST return one set of pairs per supplied check in that order, including empty sets.
-A pair that matches several checks MUST appear once under each matching check.
-With no participating checks, Depmesh MUST return an empty result.
+Given [resolved file selections](#resolving-file-selections) for configured policies, Depmesh MUST [discover pairs for each policy](#discovering-pairs-for-a-policy) in the supplied order.
+Each policy MUST use the canonical endpoints of its declared relation, whichever relation ID it uses.
+Depmesh MUST return one set of pairs per supplied policy in that order, including empty sets.
+A pair that matches several policies MUST appear once under each matching policy.
+With no participating policies, Depmesh MUST return an empty result.
 
 Depmesh MUST stop at the first discovery failure and return its diagnostics unchanged without returning partial results.
 
-### Observing check pairs
+### Observing policy pairs
 
-Given the [pairs discovered across checks](#discovering-pairs-across-checks), Depmesh MUST produce one [record identity](#check-record-identity) per pair for each participating check.
-It MUST preserve the order of the checks and include checks with no pairs.
+Given the [pairs discovered across policies](#discovering-pairs-across-policies), Depmesh MUST produce one [task identity](#task-identity) per pair for each participating policy.
+It MUST preserve the order of the policies and include policies with no pairs.
 
 Depmesh MUST obtain [file digests](#file-digests) for both endpoints of every pair, including counterparts outside the original file selection.
-It MUST determine the file digest or missing value for each distinct endpoint path once across all checks and use that observation wherever the path occurs.
-It MUST also observe [paths required for invalidation](./check_records.md#scan-scope) and share each observation across all pairs and checks.
+It MUST determine the file digest or missing value for each distinct endpoint path once across all policies and use that observation wherever the path occurs.
+It MUST also observe [paths required for invalidation](./tasks.md#scan-scope) and share each observation across all pairs and policies.
 It MUST NOT read the contents of any other selected files.
 
 Depmesh MUST propagate digest failures unchanged without returning partial observations.
 If an endpoint has become a directory or another nonregular entry since discovery, Depmesh MUST fail the observation with an environment error identifying the first such path in lexicographic order.
-For paths examined solely because a current record references them, Depmesh MUST distinguish ineligible paths from missing files for [invalidation](./check_records.md#invalidation).
-An eligible missing path MUST still contribute a record identity.
+For paths examined solely because a current task references them, Depmesh MUST distinguish ineligible paths from missing files for [invalidation](./tasks.md#invalidation).
+An eligible missing path MUST still contribute a task identity.
 
-### Check record identity
+### Task identity
 
-Two assessments MUST have the same record identity exactly when all of the following match.
+Two tasks MUST have the same identity exactly when all of the following match.
 
-- The check name.
+- The policy name.
 - The canonical source path and its [file digest](#file-digests).
 - The canonical target path and its [file digest](#file-digests).
 
-Both paths MUST be normalized and follow [canonical rule order](#rules), whichever relation ID the check declares.
+Both paths MUST be normalized and follow [canonical rule order](#rules), whichever relation ID the policy declares.
 Each endpoint MUST supply its digest or an explicit `None` for a missing file.
 Two missing values at the same endpoint MUST compare equal.
 A missing value MUST differ from every file digest, including the digest of an empty file.
 
-The record identity MUST depend only on those inputs, regardless of the check's file selection or other settings.
-Restoring the same file contents at the same paths MUST restore the previous identity for that check.
+The task identity MUST depend only on those inputs, regardless of the policy's file selection or other settings.
+Restoring the same file contents at the same paths MUST restore the previous identity for that policy.
 
-The database MUST assign each new check record a unique positive integer record ID.
-The database MUST allow at most one stored record per identity, including identities with missing files.
-A retained record MUST keep its ID.
-The database MUST NOT reassign a deleted record's ID, even when the same identity is stored again.
+The database MUST assign each new task a unique positive integer task ID.
+The database MUST allow at most one stored task per identity, including identities with missing files.
+A retained task MUST keep its ID.
+The database MUST NOT reassign a deleted task's ID, even when the same identity is stored again.
 
-### Checked record IDs
+### Checked task IDs
 
-The checked form of a record ID MUST use the same format as an [action request ID](./processing.md#action-requests) with the prefix `CR`.
-It MUST consist of `CR-`, the positive record ID in decimal without leading zeros, a hyphen and the same number in Base62 using the alphabet `abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789` in that order.
+The checked form of a task ID MUST use the same format as an [action request ID](./processing.md#action-requests) with the prefix `T`.
+It MUST consist of `T-`, the positive task ID in decimal without leading zeros, a hyphen and the same number in Base62 using the alphabet `abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789` in that order.
 The whole string MUST match exactly, including case.
 
-**Example:** Record 42 has the checked ID `CR-42-Q`.
-Changing only the number to `CR-43-Q` leaves an invalid suffix.
-Record 62 has the checked ID `CR-62-ba`.
+**Example:** Task 42 has the checked ID `T-42-Q`.
+Changing only the number to `T-43-Q` leaves an invalid suffix.
+Task 62 has the checked ID `T-62-ba`.
 
 ## Filesets
 
@@ -493,7 +494,7 @@ A rule MUST connect two identities exactly when they match their endpoints and t
 When a rule has no variables, endpoint membership is sufficient.
 Depmesh MUST establish the unambiguous match at each endpoint independently of the other endpoint's bindings.
 All applicable rules MUST contribute their results.
-Repeated discoveries of the same pair under the same relation MUST contribute one result.
+Each distinct pair connected by a relation forms one link, even when several rules establish it.
 
 ### Discovering relation paths
 
@@ -593,10 +594,10 @@ If Depmesh cannot open or read a file it identified as regular, it MUST report a
 
 ## Validation and errors
 
-Depmesh MUST perform all declaration checks when loading a configuration.
+Depmesh MUST perform all declaration validation when loading a configuration.
 A violation MUST fail configuration loading with a configuration error.
 Declaration checks MUST be independent of current fileset membership.
-Depmesh MUST accept unused filesets and selections with no current matches when they pass all declaration checks.
+Depmesh MUST accept unused filesets and selections with no current matches when they pass all declaration validation.
 
 ### Schema, declarations, and bindings
 
@@ -606,8 +607,8 @@ Configuration loading MUST enforce the declaration constraints in the following 
 - [Identifier syntax](#identifier-syntax).
 - [Relations](#relations), including distinct IDs in both directions.
 - [Fileset sources](#fileset-sources), including command arrays and Git settings.
-- [Check definitions](#check-definitions), including [status definitions](#status-definitions), [processor definitions](#processor-definitions) and [processor transitions](#processor-transitions).
-- [Check file selection](#check-file-selection) and check references to relations, prerequisite checks and filesets.
+- [Policy definitions](#policy-definitions), including [status definitions](#status-definitions), [processor definitions](#processor-definitions) and [processor transitions](#processor-transitions).
+- [Policy file selection](#policy-file-selection) and policy references to relations, prerequisite policies and filesets.
 - [Filesets](#filesets), including declared names and acyclic references.
 - [Selection and rule expressions](./expressions.md), including context restrictions and binding availability.
 - [Property definitions and values](#property-definitions-and-values), including template references to available bindings.
@@ -615,7 +616,7 @@ Configuration loading MUST enforce the declaration constraints in the following 
 
 ### Duplicate physical selectors
 
-This check MUST compare exact-path and glob selectors declared in different filesets, including selectors nested within set operations.
+This validation MUST compare exact-path and glob selectors declared in different filesets, including selectors nested within set operations.
 It MUST compare exact paths by their normalized identities and compare globs by their canonical path matchers.
 Exact paths and globs are distinct selector forms because they have different discovery behavior for missing files.
 
@@ -623,7 +624,7 @@ To compare globs, Depmesh MUST use the normalized matcher structure under the co
 Captured and uncaptured forms of the same wildcard MUST contribute the same matching operation to this comparison, regardless of capture names.
 The comparison MUST preserve wildcard boundaries, character classes, and recursive wildcard behavior.
 
-The check MUST report an error when different filesets declare the same normalized exact path as a selector.
+Depmesh MUST report an error when different filesets declare the same normalized exact path as a selector.
 It MUST also report an error when different filesets declare globs with the same canonical matcher, including captured and uncaptured forms.
 The error MUST name the fileset and locate the selector for each occurrence.
 Each error requires one named fileset to define the shared selector, with references at the other occurrences involved in the error.

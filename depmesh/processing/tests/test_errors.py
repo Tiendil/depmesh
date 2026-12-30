@@ -2,7 +2,7 @@ from datetime import timedelta
 
 import pytest
 
-from depmesh.checks.entities import ActionRequestId, CheckName, ProcessorName, RecordId
+from depmesh.policies.entities import ActionRequestId, PolicyName, ProcessorName, TaskId
 from depmesh.processing.errors import (
     ActionRequestContinuationFailed,
     AssessmentFailed,
@@ -25,60 +25,60 @@ class TestActionRequestContinuationFailed:
         assert record["action_request_id"] == "AR-42-Q"
         assert "AR-42-Q" in error.format_message()
         assert "saved" in error.format_message()
-        assert any("checks process" in hint for hint in error.ways_to_fix)
+        assert any("tasks process" in hint for hint in error.ways_to_fix)
 
 
 class TestAssessmentFailed:
-    def test_as_record__identifies_the_selected_processor_and_record(self) -> None:
+    def test_as_record__identifies_the_selected_processor_and_task(self) -> None:
         error = AssessmentFailed(
-            check=CheckName("audit"),
+            policy=PolicyName("audit"),
             processor=ProcessorName("review"),
             reason="Missing data.",
-            record_id=RecordId(17),
+            task_id=TaskId(17),
         )
 
         record = error.as_record()
         assert record["code"] == "assessment_failed"
-        assert record["check"] == "audit"
+        assert record["policy"] == "audit"
         assert record["processor"] == "review"
         assert record["reason"] == "Missing data."
-        assert record["record_id"] == "CR-17-r"
-        assert all(value in error.format_message() for value in ("audit", "review", "Missing data.", "CR-17-r"))
+        assert record["task_id"] == "T-17-r"
+        assert all(value in error.format_message() for value in ("audit", "review", "Missing data.", "T-17-r"))
         assert error.ways_to_fix
 
 
 class TestProcessorExecutionFailed:
     def test_as_record__identifies_the_failing_processor_and_reason(self) -> None:
         error = ProcessorExecutionFailed(
-            check=CheckName("audit"), processor=ProcessorName("review"), record_id=RecordId(17), reason="crashed"
+            policy=PolicyName("audit"), processor=ProcessorName("review"), task_id=TaskId(17), reason="crashed"
         )
 
         record = error.as_record()
         assert (record["code"], record["reason"]) == ("processor_execution_failed", "crashed")
-        assert all(value in error.format_message() for value in ("audit", "review", "CR-17-r", "crashed"))
+        assert all(value in error.format_message() for value in ("audit", "review", "T-17-r", "crashed"))
 
 
 class TestProcessorIOFailed:
     def test_as_record__reports_the_file_error(self) -> None:
         error = ProcessorIOFailed(
-            check=CheckName("audit"), processor=ProcessorName("review"), record_id=RecordId(17), reason="denied"
+            policy=PolicyName("audit"), processor=ProcessorName("review"), task_id=TaskId(17), reason="denied"
         )
 
         record = error.as_record()
         assert (record["code"], record["reason"]) == ("processor_io_failed", "denied")
-        assert all(value in error.format_message() for value in ("audit", "review", "CR-17-r", "denied"))
+        assert all(value in error.format_message() for value in ("audit", "review", "T-17-r", "denied"))
         assert error.ways_to_fix
 
 
 class TestProcessorStartFailed:
     def test_as_record__reports_the_start_failure(self) -> None:
         error = ProcessorStartFailed(
-            check=CheckName("audit"), processor=ProcessorName("review"), record_id=RecordId(17), reason="denied"
+            policy=PolicyName("audit"), processor=ProcessorName("review"), task_id=TaskId(17), reason="denied"
         )
 
         record = error.as_record()
         assert (record["code"], record["reason"]) == ("processor_start_failed", "denied")
-        assert all(value in error.format_message() for value in ("audit", "review", "CR-17-r", "denied"))
+        assert all(value in error.format_message() for value in ("audit", "review", "T-17-r", "denied"))
 
 
 class TestProcessorError:
@@ -88,9 +88,9 @@ class TestProcessorError:
     )
     def test_serialize_diagnostic__keeps_stderr_and_reason_on_one_line(self, stderr: str, metadata: str) -> None:
         error = ProcessorFailed(
-            check=CheckName("audit"),
+            policy=PolicyName("audit"),
             processor=ProcessorName("review"),
-            record_id=RecordId(17),
+            task_id=TaskId(17),
             returncode=9,
             stderr=stderr,
         )
@@ -100,7 +100,7 @@ class TestProcessorError:
         assert error.format_message().isprintable()
 
         assessment = AssessmentFailed(
-            check=error.check, processor=error.processor, record_id=error.record_id, reason=stderr
+            policy=error.policy, processor=error.processor, task_id=error.task_id, reason=stderr
         )
         assert assessment.as_record()["reason"] == metadata
         assert assessment.reason == stderr
@@ -110,39 +110,39 @@ class TestProcessorError:
 class TestProcessorFailed:
     def test_as_record__reports_the_exit_code_and_stderr(self) -> None:
         error = ProcessorFailed(
-            check=CheckName("audit"),
+            policy=PolicyName("audit"),
             processor=ProcessorName("review"),
-            record_id=RecordId(17),
+            task_id=TaskId(17),
             returncode=9,
             stderr="failed",
         )
 
         record = error.as_record()
         assert (record["code"], record["returncode"], record["stderr"]) == ("processor_failed", 9, "failed")
-        assert all(value in error.format_message() for value in ("audit", "review", "CR-17-r", "9"))
+        assert all(value in error.format_message() for value in ("audit", "review", "T-17-r", "9"))
 
 
 class TestProcessorTimedOut:
     def test_as_record__identifies_the_timed_out_batch(self) -> None:
         error = ProcessorTimedOut(
-            check=CheckName("audit"),
+            policy=PolicyName("audit"),
             processor=ProcessorName("review"),
-            record_id=RecordId(17),
+            task_id=TaskId(17),
             timeout=timedelta(seconds=5),
         )
 
         record = error.as_record()
         assert record["code"] == "processor_timed_out"
-        assert (record["check"], record["processor"], record["record_id"]) == ("audit", "review", "CR-17-r")
-        assert all(value in error.format_message() for value in ("audit", "review", "CR-17-r"))
+        assert (record["policy"], record["processor"], record["task_id"]) == ("audit", "review", "T-17-r")
+        assert all(value in error.format_message() for value in ("audit", "review", "T-17-r"))
 
 
 class TestInvalidProcessorResponse:
     def test_as_record__identifies_why_the_response_was_rejected(self) -> None:
         error = InvalidProcessorResponse(
-            check=CheckName("audit"), processor=ProcessorName("review"), record_id=RecordId(17), reason="invalid ID"
+            policy=PolicyName("audit"), processor=ProcessorName("review"), task_id=TaskId(17), reason="invalid ID"
         )
 
         record = error.as_record()
         assert (record["code"], record["reason"]) == ("invalid_processor_response", "invalid ID")
-        assert all(value in error.format_message() for value in ("audit", "review", "CR-17-r", "invalid ID"))
+        assert all(value in error.format_message() for value in ("audit", "review", "T-17-r", "invalid ID"))
