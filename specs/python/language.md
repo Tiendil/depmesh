@@ -37,6 +37,10 @@ Code MAY omit the fallback when the matched value's type or an earlier check in 
 
 Code that exhaustively branches over an enum or another statically closed union SHOULD pass the remaining value to `typing.assert_never()` when the type checker can prove that value is unreachable.
 
+## Runtime type checks
+
+Each `isinstance()` or `issubclass()` check SHOULD have an adjacent comment explaining why the check is necessary and why a more general approach, such as a common interface or base class, cannot replace it.
+
 ## Assertions
 
 Production code MAY use `assert` solely for static type narrowing when prior validation or a documented caller precondition already guarantees the asserted type.
