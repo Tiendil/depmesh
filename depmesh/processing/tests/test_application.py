@@ -29,7 +29,6 @@ from depmesh.policies.entities import (
     ProcessorName,
     TaskDetails,
     TaskId,
-    TaskLimit,
     TaskReport,
     TaskSelection,
     TaskStatus,
@@ -64,7 +63,7 @@ from depmesh.workspace.tests.fixtures import project, workspace_scope
 
 __all__ = ["custom_processor", "project", "runtime_settings", "storage_scope", "workspace_scope"]
 
-ALL = ProcessingLimits(at_most=None, max_dispatches=None, jobs=JobCount(1), soft_stop_after=None)
+ALL = ProcessingLimits(max_dispatches=None, jobs=JobCount(1), soft_stop_after=None)
 PARALLEL = ALL.replace(jobs=JobCount(2))
 FINISH = {"kind": "constant", "input": ["pending"], "output": ["passed"], "batch_by": "frontier"}
 COMMAND = {**FINISH, "kind": "command", "command": ["./assess"], "batch_by": "pair"}
@@ -141,12 +140,12 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         assert second.tasks_processed == 1
         assert {row.source: row.status for row in read_tasks()} == {"@/src/a.py": "passed", "@/src/b.py": "passed"}
 
-    def test_task_budget_allows_admitted_tasks_to_finish(self) -> None:
-        first, second = queue(("documentation", "@/a", "@/b"), ("documentation", "@/x", "@/y"))
+    def test_two_dispatches_for_one_task_leave_its_dependent_pending_at_the_limit(self) -> None:
+        first, second = queue(("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"))
 
         with processors(review=REVIEW, decide=DECIDE):
             result = process(
-                limits=PARALLEL.replace(at_most=TaskLimit(1)),
+                limits=PARALLEL.replace(max_dispatches=DispatchCount(2)),
                 selection=unrestricted_selection(),
             ).unwrap()
 
@@ -277,43 +276,34 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         assert (result.tasks_processed, result.dispatches, result.batches) == (4, 4, 4)
         assert statuses() == {row.id: "passed" for row in (slow, fast, blocked, ready)}
 
-    def test_charges_concurrent_batches_at_dispatch_and_leaves_one_review_for_later(
-        self, mocker: MockerFixture
-    ) -> None:
-        rows = queue(*(("documentation", f"@/src{i}", f"@/doc{i}") for i in range(11)))
-        reviews = {rows[i].id for i in (0, 1, 7)}
+    def test_dispatch_limit_splits_the_second_concurrent_batch(self, mocker: MockerFixture) -> None:
+        rows = queue(*(("documentation", f"@/src{i}", f"@/doc{i}") for i in range(4)))
         started = Barrier(2, timeout=5)
 
         def assess(
             name: ProcessorName, processor: ProcessorConfig, batch: Sequence[TaskDetails]
         ) -> Result[Sequence[ProcessorDecision]]:
-            assert len(batch) == 5
             started.wait()
             return Ok(
                 [
-                    ProcessorDecision(
-                        task_id=row.task_id,
-                        status=TaskStatus("review" if row.task_id in reviews else "passed"),
-                        report=TaskReport(row.source) if row.task_id in reviews else None,
-                    )
+                    ProcessorDecision(task_id=row.task_id, status=TaskStatus("review"), report=TaskReport(row.source))
                     for row in batch
                 ]
             )
 
         mocker.patch("depmesh.lib.processors.command.run", side_effect=assess)
-        assess_batch = {**COMMAND, "batch_by": "frontier", "max_batch_size": 5, "output": ["passed", "review"]}
-        limits = PARALLEL.replace(at_most=TaskLimit(10), max_dispatches=DispatchCount(12))
-        with processors(assess=assess_batch, decide={**DECIDE, "batch_by": "pair"}):
+        assess_batch = {**COMMAND, "batch_by": "frontier", "max_batch_size": 2, "output": ["review"]}
+        limits = PARALLEL.replace(max_dispatches=DispatchCount(3))
+        with processors(assess=assess_batch, decide=DECIDE):
             result = process(limits=limits, selection=unrestricted_selection()).unwrap()
 
-        assert result.frontier_size == 2
-        assert (result.tasks_processed, result.dispatches, result.batches) == (10, 12, 4)
+        assert result.frontier_size == 4
+        assert (result.tasks_processed, result.dispatches, result.batches) == (3, 3, 2)
         stored = read_tasks()
         assert rows[-1] in stored
-        assert sum(row.status == "passed" for row in stored) == 9
-        (remaining,) = [row for row in stored if row.status == "review"]
-        assert remaining.id in reviews
-        assert remaining.report == remaining.source
+        assert {row.id: row.report for row in stored if row.status == "review"} == {
+            row.id: row.source for row in rows[:3]
+        }
 
     @pytest.mark.parametrize("stale", [False, True], ids=["action-request", "stale"])
     def test_drains_in_reverse_completion_order_and_reports_errors_in_dispatch_order(
@@ -470,10 +460,10 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
             assert done.action_request is None
             assert statuses() == {first.id: "passed", next_task.id: "passed"}
 
-    def test_newly_unblocked_request_preempts_exhausted_limits(self) -> None:
+    def test_newly_unblocked_request_preempts_the_dispatch_limit(self) -> None:
         first, blocked = queue(("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"))
         seed_completed_result(blocked.id, "manual", "Decide.")
-        limits = ALL.replace(at_most=TaskLimit(1), max_dispatches=DispatchCount(1))
+        limits = ALL.replace(max_dispatches=DispatchCount(1))
 
         with processors(finish=FINISH, resolve=REQUEST):
             result = process(limits=limits, selection=unrestricted_selection()).unwrap()
@@ -543,7 +533,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         self, processors_for_cycle: dict[str, object], status: str
     ) -> None:
         (task,) = queue(("documentation", "@/a", "@/b"))
-        limits = ALL.replace(at_most=TaskLimit(1), max_dispatches=DispatchCount(3))
+        limits = ALL.replace(max_dispatches=DispatchCount(3))
 
         with processors(**processors_for_cycle):
             result = process(limits=limits, selection=unrestricted_selection()).unwrap()
@@ -836,7 +826,7 @@ class TestNextBatch:
         with processors(finish={**FINISH, "batch_by": batch_by, "max_batch_size": size}):
             selection = unrestricted_selection()
             ready = processing_frontier(selection=selection).unwrap()
-            selected = _next_batch(ready, set(), 0, ALL)
+            selected = _next_batch(ready, 0, ALL)
 
         assert selected is not None
         processor, batch = selected
@@ -855,7 +845,7 @@ class TestNextBatch:
         with processors(start=REVIEW, finish=DECIDE):
             selection = unrestricted_selection()
             ready = processing_frontier(selection=selection).unwrap()
-            selected = _next_batch(ready, set(), 0, ALL)
+            selected = _next_batch(ready, 0, ALL)
 
         assert selected is not None
         processor, batch = selected

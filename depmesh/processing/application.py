@@ -1,6 +1,6 @@
 """Schedule concurrent batches on the current processing frontier."""
 
-from collections.abc import Iterable, Set
+from collections.abc import Iterable
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextvars import copy_context
 from time import monotonic
@@ -43,7 +43,7 @@ def process(
     if scan:
         scan_tasks(selection=selection).unwrap()
 
-    admitted: set[TaskId] = set()
+    processed_ids: set[TaskId] = set()
     dispatches = batches = 0
     active: _ActiveBatches = {}
     with ThreadPoolExecutor(max_workers=limits.jobs) as pool:
@@ -68,7 +68,7 @@ def process(
             busy = {task.task_id for _, batch in active.values() for task in batch}
             while len(active) < limits.jobs:
                 available = (entry for entry in frontier if entry[0].task_id not in busy)
-                selected = _next_batch(available, admitted, dispatches, limits)
+                selected = _next_batch(available, dispatches, limits)
                 if selected is None or any(future.done() for future in active):
                     break
                 if deadline is not None and monotonic() >= deadline:
@@ -77,7 +77,7 @@ def process(
                 future = pool.submit(copy_context().run, dispatch, processor, batch)
                 active[future] = selected
                 busy.update(task.task_id for task in batch)
-                admitted.update(task.task_id for task in batch)
+                processed_ids.update(task.task_id for task in batch)
                 dispatches += len(batch)
                 batches += 1
 
@@ -87,7 +87,7 @@ def process(
 
     return Ok(
         ProcessingResult(
-            tasks_processed=TaskCount(len(admitted)),
+            tasks_processed=TaskCount(len(processed_ids)),
             dispatches=DispatchCount(dispatches),
             batches=BatchCount(batches),
             frontier_size=TaskCount(len(frontier)),
@@ -127,20 +127,15 @@ def _finish_batches(active: _ActiveBatches, *, drain: bool) -> Result[None]:
 
 def _next_batch(
     ready: Iterable[tuple[TaskDetails, ProcessorDefinition]],
-    admitted: Set[TaskId],
     dispatches: int,
     limits: ProcessingLimits,
 ) -> tuple[ProcessorConfig, list[TaskDetails]] | None:
     """The first eligible task determines the policy, processor and grouping for this batch."""
     processor = None
     batch: list[TaskDetails] = []
-    distinct = len(admitted)
     for task, candidate in ready:
         if limits.max_dispatches is not None and dispatches + len(batch) >= limits.max_dispatches:
             break
-        is_new = task.task_id not in admitted
-        if is_new and limits.at_most is not None and distinct >= limits.at_most:
-            continue
         if processor is None:
             assert isinstance(candidate, ProcessorConfig)  # Requests pause scheduling before batch selection.
             processor = candidate
@@ -149,7 +144,6 @@ def _next_batch(
         elif not _same_group(processor.batch_by, batch[0], task):
             continue
         batch.append(task)
-        distinct += is_new
         if processor.batch_by == BatchPolicy.pair or len(batch) == processor.max_batch_size:
             break
     return None if processor is None else (processor, batch)

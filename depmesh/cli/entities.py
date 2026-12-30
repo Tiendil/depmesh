@@ -289,11 +289,6 @@ FrontierOption = Annotated[
     ),
 ]
 
-AtMostOption = Annotated[
-    int | None,
-    typer.Option("--at-most", metavar="N", min=1, help="Process at most N distinct task IDs across all batches."),
-]
-
 MaxDispatchesOption = Annotated[
     int | None,
     typer.Option(

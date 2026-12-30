@@ -3031,10 +3031,10 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
     @pytest.mark.parametrize(
         "arguments",
         [
-            ["--at-most", "0"],
-            ["--at-most", "1.5"],
+            ["--at-most", "1"],
             ["--max-dispatches", "-1"],
             ["--max-dispatches", "0"],
+            ["--max-dispatches", "1.5"],
             ["--soft-stop-after", "0s"],
             ["--soft-stop-after", "-1s"],
             ["--soft-stop-after", "1"],
@@ -3080,7 +3080,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         first, second = task_payloads(cli, automatic, "query", *args)
         (tmp_path / "src/b.py").write_text("changed since scan")
 
-        limited = task_payloads(cli, automatic, "process", *args, "--at-most", "2", "--max-dispatches", "3")
+        limited = task_payloads(cli, automatic, "process", *args, "--max-dispatches", "3")
 
         assert limited == [
             {
@@ -3244,18 +3244,6 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         assert result["frontier_size"] == 0
         assert (result["tasks_processed"], result["dispatches"], result["batches"]) == (2, 4, 2)
 
-    def test_at_most_limits_distinct_tasks_across_both_stages(self, cli: click.Command, automatic: list[str]) -> None:
-        first, second = task_payloads(cli, automatic, "query", "--policy", "audit")
-
-        result, _ = task_payloads(cli, automatic, "process", "--policy", "audit", "--at-most", "1")
-
-        assert result["frontier_size"] == 1
-        assert (result["tasks_processed"], result["dispatches"]) == (1, 2)
-        assert task_payloads(cli, automatic, "query", "--policy", "audit", "--order-by", "task_id") == [
-            {**first, "status": "passed"},
-            second,
-        ]
-
     def test_advances_dependent_tasks_as_prerequisites_finish(
         self, cli: click.Command, dependent_policies: list[str], tmp_path: Path
     ) -> None:
@@ -3316,8 +3304,6 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             "process",
             "--policy",
             "audit",
-            "--at-most",
-            "1",
             "--max-dispatches",
             "1",
             "--soft-stop-after",
@@ -3412,7 +3398,6 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
     @pytest.mark.parametrize(
         "options",
         [
-            ["--at-most", "1"],
             ["--max-dispatches", "2"],
             ["--soft-stop-after", "1m"],
             ["--jobs", "2"],
@@ -3649,7 +3634,9 @@ Path("tests/test_b.py").write_text("changed")
 
         assert result.exit_code == 0
         help_text = " ".join(result.stdout.split())
+        assert "--max-dispatches" in help_text
         assert "--soft-stop-after" in help_text
+        assert "--at-most" not in help_text
         assert "--launch-window" not in help_text
         assert "--scan" in help_text
         assert "--jobs" in help_text
@@ -3889,8 +3876,6 @@ class TestCompleteActionRequest:
             "-",
             "--match",
             "target",
-            "--at-most",
-            "1",
             "--max-dispatches",
             "1",
             "--soft-stop-after",

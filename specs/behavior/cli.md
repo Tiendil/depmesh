@@ -384,14 +384,13 @@ The command MUST use the [configured `jobs` value](./config.md#toml-structure) u
 `--jobs` MUST accept only positive integers.
 
 By default, the command MUST process the selection without a work bound and still pause for an action request.
-The caller MAY combine any of the following [work bounds](./processing.md#work-bounds).
+The caller MAY use either or both [work bounds](./processing.md#work-bounds).
 
-- `--at-most N` limits distinct task IDs.
 - `--max-dispatches N` limits the total number of dispatches.
 - `--soft-stop-after DURATION` stops new batches after the specified duration, including time spent on `--scan`.
   Depmesh waits for active batches to finish and saves their valid results.
 
-`--at-most` and `--max-dispatches` MUST accept only positive integers.
+`--max-dispatches` MUST accept only positive integers.
 `--soft-stop-after` MUST accept positive durations using the [retention duration rules](./config.md#obsolete-pending-retention).
 
 The command MUST reject invalid bounds or `--jobs` values as argument errors before reading standard input, evaluating filesets or accessing tasks.

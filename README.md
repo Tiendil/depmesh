@@ -155,13 +155,7 @@ If you already checked these file versions, processing resumes from the saved st
 Depmesh reports the work counts and remaining frontier size, then summarizes all selected current tasks.
 If the query shows `consistent`, you're done.
 For `suspected`, read the validator's evidence under `Report`.
-Run the following commands to have a fresh Codex session review that report and inspect its decision.
-
-```bash
-depmesh tasks process --policy strict_consistency \
-    --at-most 1 --match target @/README.md
-depmesh tasks query --policy strict_consistency --target @/README.md
-```
+Then repeat the same two commands. The next dispatch sends the saved report to a fresh Codex session for independent review. The query shows the reviewer's decision.
 
 If the reviewer rejects every claim, the status becomes `consistent`.
 If it confirms a contradiction, the status becomes `inconsistent` and Depmesh prints one action request with the report.

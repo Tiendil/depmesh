@@ -460,7 +460,6 @@ class TestFindActionRequest:
             selection=TaskSelection(files=files, match=EndpointMatch.target),
             scan=True,
             limits=ProcessingLimits(
-                at_most=TaskLimit(2),
                 max_dispatches=DispatchCount(5),
                 jobs=JobCount(3),
                 soft_stop_after=timedelta(days=2, microseconds=1),

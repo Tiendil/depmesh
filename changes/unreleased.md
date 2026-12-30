@@ -13,6 +13,7 @@
 - Required one processor per policy to accept `pending`. Processing ended for a task when no processor accepted its allowed status.
 - Added named `constant`, `command`, `codex_cli` and `action_request` processors. Allowed transition cycles, including retries.
 - Added `tasks process` to advance selected tasks without a work limit by default and resume from saved batches. Added `--scan` to refresh tasks for all links before processing selected tasks.
+- Added `tasks process --max-dispatches N` to limit total dispatches across all batches. Each task counted once per batch, including repeated transitions of the same task.
 - Reported work counts, frontier size and a summary of all selected current tasks. Paused on the first action request after saving active batches.
 - Added `complete-action-request ID STATUS` to save an allowed decision with an optional report and continue processing with the original options and fresh limits. Added `--no-continue` to stop after saving the decision.
 - Assigned a separate ID to each action request. Repeating the same request reused its ID. Changing the processing options or the decision offered for that task replaced the outstanding request.

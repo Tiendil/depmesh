@@ -109,8 +109,6 @@ Any bounds the caller supplies MUST apply together and only to this invocation.
 Depmesh MUST count each batch against the bounds at dispatch, including all tasks still active.
 The concurrency limit MUST NOT count as a work bound.
 
-- A positive task limit MUST cap the number of distinct IDs dispatched.
-  Reaching it MUST leave previously dispatched IDs eligible for later transitions.
 - A positive dispatch limit MUST cap the total number of dispatches.
   Each task in each batch MUST count once, including subsequent transitions of the same task.
 - A soft stop MUST use a positive duration measured from the start of processing, after file selection and before any requested scan or frontier calculation.
@@ -119,7 +117,7 @@ The concurrency limit MUST NOT count as a work bound.
   It MUST let the scan and any active batches finish and apply the usual result and failure rules.
   Without a soft stop, elapsed time MUST NOT limit dispatch.
 
-**Warning:** An automatic cycle can run indefinitely with unbounded work or a task limit alone.
+**Warning:** An automatic cycle can run indefinitely without a work bound.
 A dispatch limit or soft stop bounds new dispatches even when processors keep returning the same status.
 
 **Example:** With a soft stop after five minutes, a scan takes four minutes and a validator starts immediately afterward.
