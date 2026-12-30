@@ -146,11 +146,12 @@ The query leaves all current tasks available when Depmesh determines processing 
 
 The following `tasks process` commands can start live Codex sessions.
 You need an authenticated `codex` on `PATH` with access to the configured models.
+After `tasks process`, name one or more policies separated by spaces. Only those policies run.
 The `strict_consistency` policy uses the default matching mode, `either`. In this repository, the README appears only as the target of its [governing specification](./specs/documentation/readme.md), so selecting it matches one task.
 For a new task, pause before independent review to inspect the validator's result.
 
 ```bash
-depmesh tasks process --policy strict_consistency \
+depmesh tasks process strict_consistency \
     --max-dispatches 1 --fileset @/README.md
 depmesh tasks query --policy strict_consistency --target @/README.md
 ```
@@ -190,7 +191,7 @@ See `depmesh skill configuration` for processor settings and the [processing spe
 The incremental policy compares tracked targets with the local `main` branch. It looks for contradictions introduced by those changes.
 
 ```bash
-depmesh tasks process --policy incremental_consistency --scan
+depmesh tasks process incremental_consistency --scan
 ```
 
 The scan refreshes tasks for every link covered by this policy. Processing covers only changed targets and continues until it needs a decision, runs out of work or encounters an error.

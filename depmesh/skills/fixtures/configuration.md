@@ -378,7 +378,7 @@ Every input can lead to any output of its processor, including a return to the s
 
 Batch settings apply only to automatic processors. By default, `batch_by = "pair"` means one task. Within the same policy and processor on one frontier, `source` or `target` groups tasks by that canonical endpoint. Use `frontier` to group without a shared endpoint. An optional positive integer `max_batch_size` caps each batch. Each task keeps its own result.
 
-By default, Depmesh runs one batch at a time. To allow four concurrent batches, set `jobs = 4` next to `version`, before the first TOML table. Use a positive integer. For a single run, `tasks process --jobs 2` overrides that setting and allows up to two concurrent batches.
+By default, Depmesh runs one batch at a time. To allow four concurrent batches, set `jobs = 4` next to `version`, before the first TOML table. Use a positive integer. For a single run, `depmesh -p llm tasks process incremental_consistency --jobs 2` overrides that setting and allows up to two concurrent batches.
 
 ### Write a Python Processor
 
@@ -512,13 +512,13 @@ List each prerequisite once by its case-sensitive policy name. Omitting `prerequ
 
 Use `depmesh -p llm tasks scan --relation governs` to scan both consistency policies in the example above. Filtering policies by `governed_by` selects the same policies. For `dependencies`, each ID selects a single query direction.
 
-Omit `--policy` or `--relation` to leave that filter unrestricted. With neither filter, the scan includes every configured policy.
+For `tasks scan`, `query`, `summary`, `mark` and `delete`, omit `--policy` or `--relation` to leave that filter unrestricted. With neither filter, a standalone scan includes every configured policy.
 
 Values within one filter are alternatives. When you supply both policy names and relation IDs, each policy must match both filters. For example, requesting `strict_consistency` and `test_coverage` with `governed_by` selects only `strict_consistency`.
 
 Requesting only `test_coverage` with `governed_by` selects no policies because `test_coverage` assesses `tested_by`. An unknown policy name or relation ID fails the whole request.
 
-For `tasks process`, select policies by name, even with `--scan`. For example, `--policy strict_consistency --policy incremental_consistency` selects just those two policies. Omit `--policy` to include every configured policy.
+For `tasks process`, supply one or more policy names as separate arguments. For example, `depmesh -p llm tasks process strict_consistency test_coverage --scan` scans and processes just those two policies. An unknown name stops the command before scanning or processing.
 
 ### Select Files for Processing
 

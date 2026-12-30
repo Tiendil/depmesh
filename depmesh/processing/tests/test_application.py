@@ -440,7 +440,9 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
 
     def test_completing_one_request_reveals_the_next_for_the_same_frontier(self) -> None:
         first, next_task = queue(("documentation", "@/a", "@/b"), ("documentation", "@/c", "@/d"))
-        options = make_processing_options(project_config.get().config_path)
+        options = make_processing_options(
+            project_config.get().config_path, policy_names=(PolicyName("documentation"),)
+        )
         with processors(assess=ASSESS):
             for expected, size in [(first.id, 2), (next_task.id, 1)]:
                 result = process(limits=ALL, selection=unrestricted_selection()).unwrap()

@@ -16,7 +16,7 @@ The version 3 starter defines one relation with two directions, `governs` and `g
 
 To try the example, uncomment the `[filesets]` table and the `rules` array. Adjust the paths to your project so the rules connect files. Each connected source and target pair forms a link.
 
-Uncomment the top-level `[statuses]` table and the entire `conformance` policy, including its `statuses` array and `processors.assess` table. Run `depmesh -p llm tasks process --policy conformance --scan` to create a task for each link and see the first action request. Choose `passed` or `failed` with the supplied command. Depmesh rescans and shows the next request, if any.
+Uncomment the top-level `[statuses]` table and the entire `conformance` policy, including its `statuses` array and `processors.assess` table. Run `depmesh -p llm tasks process conformance --scan` to create a task for each link and see the first action request. Choose `passed` or `failed` with the supplied command. Depmesh rescans and shows the next request, if any.
 
 For fileset, property, rule, and policy syntax with TOML examples, run `depmesh -p llm skill configuration`.
 

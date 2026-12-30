@@ -245,6 +245,20 @@ class TestScanTasks:
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestProcessTasks:
+    def test_requires_policy_names_before_resolving_files_or_opening_the_cache(
+        self, collected_output: CollectingEmitter
+    ) -> None:
+        result = commands.process_tasks(
+            limits=ProcessingLimits(max_dispatches=None, jobs=JobCount(1), soft_stop_after=None),
+            files=FilesetExpression("unknown"),
+            scan=True,
+            policy_names=(),
+        )
+
+        assert result.is_err(InvalidArguments)
+        assert not runtime_config.get().cache_dir.exists()
+        assert not collected_output.cells
+
     def test_submits_counts_then_the_summary_and_request_for_the_same_selection(
         self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:
@@ -424,16 +438,14 @@ class TestProcessTasks:
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestCompleteActionRequest:
     @staticmethod
-    def issue(task_id: int) -> ActionRequestId:
+    def issue(task_id: int, *, policy_names: tuple[PolicyName, ...] = (PolicyName("review"),)) -> ActionRequestId:
         request = ActionRequest(
             task_id=TaskId(task_id),
             text="Check @/a against @/doc.",
             transitions=(TaskStatus("passed"), TaskStatus("failed")),
         )
-        options = make_processing_options(project_config.get().config_path).replace(
-            policy_names=(PolicyName("review"),),
-            files=FilesetExpression("changes"),
-        )
+        options = make_processing_options(project_config.get().config_path, policy_names=policy_names)
+        options = options.replace(files=FilesetExpression("changes"))
         return issue_action_request(request, options).unwrap()
 
     def test_no_continue_emits_only_the_count_without_evaluating_selection(
@@ -480,6 +492,22 @@ class TestCompleteActionRequest:
             excluded.id: PENDING,
         }
 
+    def test_empty_saved_policy_selection_stops_continuation_after_saving_the_decision(
+        self, project: PathInput, collected_output: CollectingEmitter
+    ) -> None:
+        selected, other = queue(("review", "@/a", "@/doc"), ("review", "@/b", "@/doc"))
+        request_id = self.issue(selected.id, policy_names=())
+        (project / "changes.py").write_text("raise SystemExit(7)")
+
+        result = commands.complete_action_request(request_id, TaskStatus("passed"), report=None, no_continue=False)
+
+        invalid, failed = result.unwrap_err()
+        assert isinstance(invalid, InvalidArguments)
+        assert failed == ActionRequestContinuationFailed(action_request_id=request_id)
+        (cell,) = collected_output.cells
+        assert cell.model_dump()["meta"] == {"type": "task_mark", "tasks_changed": 1}
+        assert {row.id: row.status for row in read_tasks()} == {selected.id: "passed", other.id: PENDING}
+
     def test_reused_request_reports_removed_policies_in_original_argument_order(
         self, collected_output: CollectingEmitter
     ) -> None:
@@ -487,7 +515,7 @@ class TestCompleteActionRequest:
         review = PolicyName("review")
         policies = (PolicyName("documentation"), PolicyName("coverage"), review)
         files = frozenset({ProjectPathId("@/doc")})
-        limits = make_processing_options(project_config.get().config_path).limits
+        limits = ProcessingLimits(max_dispatches=None, jobs=JobCount(1), soft_stop_after=None)
         for names in (policies * 2, policies[::-1]):
             commands.process_tasks(limits=limits, files=files, scan=False, policy_names=names).unwrap()
         first, repeated = (cell for cell in collected_output.cells if isinstance(cell, ActionRequestCell))

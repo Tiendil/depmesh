@@ -257,7 +257,7 @@ depmesh -p llm tasks scan --policy strict_consistency
 depmesh -p llm tasks query --policy strict_consistency --status pending --frontier --fileset 'branch_changes & @/src/**' --match target
 ```
 
-The intersection includes deleted paths under `src/` supplied by Git. A query only filters stored tasks. To discover deleted targets on the first scan, configure the Git fileset on the policy or pass the expression to `tasks process --scan`. Later scans can recheck the stored pair.
+The intersection includes deleted paths under `src/` supplied by Git. A query only filters stored tasks. To discover deleted targets on the first scan, configure the Git fileset on the policy or pass the expression to `tasks process strict_consistency --scan` with `--fileset`. Later scans can recheck the stored pair.
 
 ### Find Tasks That Can Run First
 
@@ -295,14 +295,16 @@ The pending frontier now contains the task for `guide.md → app.py`. Adding `--
 
 ## Process Tasks
 
-`tasks process` advances current tasks from earlier scans. Add `--scan` to refresh all links of participating policies once before processing. A scan failure prevents any processor from starting. Use `tasks scan` separately to see scan statistics.
+`tasks process` advances current tasks from earlier scans. Give at least one configured policy name. Separate multiple names with spaces, as in `depmesh -p llm tasks process strict_consistency test_coverage`. Depmesh runs only the named policies. An unknown name stops the entire command before any scan or processing.
+
+Add `--scan` to refresh all links of the named policies once before processing. A scan failure prevents any processor from starting. Use `tasks scan` separately to see scan statistics.
 
 A `constant` processor assigns a status without assessing the files. A `command` processor runs an external program. A `codex_cli` processor starts a fresh ephemeral session per batch and needs an authenticated `codex` on `PATH` where Depmesh runs. Both external processors can return a different status and report per task.
 
 This example uses the two-stage `bootstrap` policy from `depmesh -p llm skill configuration`.
 
 ```bash
-depmesh -p llm tasks process --policy bootstrap --scan --max-dispatches 3
+depmesh -p llm tasks process bootstrap --scan --max-dispatches 3
 ```
 
 Suppose the scan queued two independent tasks. Both advance to `ready` in one batch. Only one can advance to `skipped` in the next batch. The `-p automation` result shows three dispatches across two batches.
@@ -324,8 +326,6 @@ For example, with `--scan --soft-stop-after 5m`, a scan that takes five minutes 
 Use `--jobs N` to run up to N batches at once across all selected policies. It overrides the project's `jobs` setting, which defaults to one. Work counts against the bounds as soon as a batch starts.
 
 As batches finish, Depmesh saves their results and recalculates the frontier. Newly eligible tasks can start while unrelated batches are still running. Active tasks still block their dependents.
-
-Use `--policy NAME` to choose a policy. Repeat it to include several policies. Omitting it includes all configured policies. This selection also applies to `--scan`.
 
 Each policy uses its configured fileset by default, or all files if it has no fileset. A [direct file selection](#select-tasks-by-file) replaces the fileset. Each policy keeps its own matching mode. For example, a policy that matches targets skips a task if you supply only its source.
 
@@ -372,9 +372,9 @@ Configure `incremental_consistency` as shown in “Assess and Review With Codex�
 For one newly queued target, limit the first invocation to one dispatch. Inspect the validator's report, then resume processing the target.
 
 ```bash
-depmesh -p llm tasks process --policy incremental_consistency --scan --max-dispatches 1 --fileset @/src/app.py
+depmesh -p llm tasks process incremental_consistency --scan --max-dispatches 1 --fileset @/src/app.py
 depmesh -p llm tasks query --policy incremental_consistency --target @/src/app.py
-depmesh -p llm tasks process --policy incremental_consistency --fileset @/src/app.py
+depmesh -p llm tasks process incremental_consistency --fileset @/src/app.py
 ```
 
 A `suspected` result sends the saved report to an independent reviewer in a fresh session. A new report replaces the saved text. A null Codex report or an omitted command report preserves it unless the task returns to `pending`.

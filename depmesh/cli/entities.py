@@ -90,6 +90,15 @@ RelationOption = Annotated[
     ),
 ]
 
+PoliciesArgument = Annotated[
+    list[PolicyName],
+    typer.Argument(
+        metavar="POLICY...",
+        parser=lambda value: _parse_identifier(PolicyName, value),
+        help="One or more configured policy names, separated by spaces.",
+    ),
+]
+
 PolicyOption = Annotated[
     list[PolicyName] | None,
     typer.Option(

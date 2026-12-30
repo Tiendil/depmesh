@@ -43,7 +43,7 @@ Each command MUST have a single accepted name.
 - `filesets members NAME` — List one fileset's members, states and resolved properties.
 - `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
 - `tasks scan [--policy NAME]... [--relation ID]...` — Create or reuse tasks for the selected policies.
-- `tasks process [--scan] [OPTIONS]` — Advance current tasks through configured processors.
+- `tasks process [OPTIONS] POLICY...` — Advance current tasks for the named policies through configured processors.
 - `tasks summary [OPTIONS]` — Count current tasks across scans by policy and status.
 - `tasks query [OPTIONS]` — Read current or obsolete tasks of configured policies across scans.
 - `tasks mark STATUS [OPTIONS]` — Save a result or return selected tasks to the queue.
@@ -372,14 +372,15 @@ If `changes` includes a deleted file there, the intersection can select it even 
 ### Process tasks
 
 `tasks process` MUST apply the [scheduling rules](./processing.md#scheduling) to current tasks.
-It MUST accept repeatable `--policy NAME` and select all configured policies when omitted.
-It MUST reject `--relation` and `-r`, including with `--scan`.
+It MUST require one or more configured policy names as separate positional arguments.
+It MUST reject missing, malformed or unknown policy names as argument errors before reading standard input, evaluating filesets or accessing tasks.
+It MUST reject `--policy`, `--relation` and `-r`, including with `--scan`.
 By default, it MUST use each policy's [configured fileset](./config.md#policy-file-selection).
 A [direct file selection](#direct-file-selection) MUST replace the configured files.
 The command MUST use each policy's matching mode for both configured and directly selected files.
 It MUST reject `--match`.
 
-The optional flag `--scan` MUST [scan all pairs of the participating policies](./tasks.md#scan-scope) before processing, using the same resolved file selections.
+The optional flag `--scan` MUST [scan all pairs of the named policies](./tasks.md#scan-scope) before processing, using the same resolved file selections.
 The command MUST omit the `task_scan` cell.
 Without `--scan`, the command MUST use stored tasks without a scan.
 The command MUST reject `--all`, other task filters and query-only options.

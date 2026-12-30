@@ -40,7 +40,9 @@ class AssessmentFailed(ProcessorError):
         "Codex could not assess the batch starting at task {error.checked_task_id} "
         "for `{error.policy}.{error.processor}` ({error.reason!r})."
     )
-    ways_to_fix: list[str] = ["Check the reported obstacle, file access and processor prompt. Rerun `tasks process`."]
+    ways_to_fix: list[str] = [
+        "Check the reported obstacle, file access and processor prompt. Rerun the original `tasks process` command."
+    ]
     reason: core_errors.DiagnosticText
 
 
@@ -50,7 +52,7 @@ class ProcessorExecutionFailed(ProcessorError):
         "Processor `{error.policy}.{error.processor}` raised an exception for the batch starting at "
         "task {error.checked_task_id} ({error.reason!r})."
     )
-    ways_to_fix: list[str] = ["Check the Python processor module and rerun `tasks process`."]
+    ways_to_fix: list[str] = ["Check the Python processor module and rerun the original `tasks process` command."]
     reason: core_errors.DiagnosticText
 
 
@@ -80,7 +82,7 @@ class ProcessorFailed(ProcessorError):
         "Processor `{error.policy}.{error.processor}` failed for the batch starting at "
         "task {error.checked_task_id} with exit code {error.returncode} (stderr {error.stderr!r})."
     )
-    ways_to_fix: list[str] = ["Fix the reported failure and rerun `tasks process`."]
+    ways_to_fix: list[str] = ["Fix the reported failure and rerun the original `tasks process` command."]
     returncode: int
     stderr: core_errors.DiagnosticText
 

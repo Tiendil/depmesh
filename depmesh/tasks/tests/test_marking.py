@@ -517,7 +517,9 @@ class TestMarkTasks:
 class TestCompleteActionRequest:
     @pytest.fixture
     def options(self, workspace_scope: None) -> ProcessingOptions:
-        return make_processing_options(project_config.get().config_path)
+        return make_processing_options(
+            project_config.get().config_path, policy_names=(PolicyName("documentation"), PolicyName("review"))
+        )
 
     @staticmethod
     def issue_review(task_id: int, report: str, options: ProcessingOptions) -> ActionRequestId:

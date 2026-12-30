@@ -38,6 +38,7 @@ from depmesh.cli.entities import (
     OlderThanOption,
     OrderByOption,
     OutdatedOption,
+    PoliciesArgument,
     PolicyOption,
     RelationOption,
     ReportOption,
@@ -190,17 +191,17 @@ def scan_tasks(
 @tasks_app.command("process")
 def process_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each option.
     context: typer.Context,
+    policies: PoliciesArgument,
     fileset: FilesetOption = None,
     scan: ScanOption = False,
-    policy: PolicyOption = None,
     max_dispatches: MaxDispatchesOption = None,
     soft_stop_after: SoftStopAfterOption = None,
     jobs: JobsOption = None,
 ) -> None:
     """Advance current tasks until an action request, a work bound or an empty frontier.
 
-    By default, all configured policies participate. Repeat --policy NAME to select specific policies.
-    Use --scan to refresh all pairs for the selected policies first or omit it to resume from stored tasks.
+    Name one or more policies, as in depmesh tasks process review audit.
+    Use --scan to refresh all pairs for those policies first or omit it to resume from stored tasks.
     Use --fileset to replace each policy's configured fileset.
     Each policy keeps its matching mode (source, target, both or either). The default is either.
     After processing, the summary counts all matching current tasks, including those outside the work bounds.
@@ -229,12 +230,15 @@ def process_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
             max_dispatches=DispatchCount(max_dispatches) if max_dispatches is not None else None,
             soft_stop_after=soft_stop_after,
         )
+        if fileset == ["-"]:
+            # Report unknown names before waiting for a path list on stdin.
+            workspace.get().select_policies(policy_names=policies, relation_filters=()).unwrap()
         selection = _task_selection(fileset=fileset, match=None, all_tasks=False).unwrap()
         commands.process_tasks(
             scan=scan,
             limits=limits,
             files=selection.files if selection is not None else None,
-            policy_names=policy or (),
+            policy_names=policies,
         ).unwrap()
 
 

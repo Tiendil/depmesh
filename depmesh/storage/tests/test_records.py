@@ -109,7 +109,7 @@ def review(task_id: int) -> ActionRequest:
 
 @pytest.fixture
 def options(project_settings: None) -> ProcessingOptions:
-    return make_processing_options(project_config.get().config_path)
+    return make_processing_options(project_config.get().config_path, policy_names=(AUDIT, REVIEW))
 
 
 @pytest.fixture
@@ -435,7 +435,6 @@ class TestFindActionRequest:
         self, files: TaskFiles | None, options: ProcessingOptions
     ) -> None:
         settings = options.replace(
-            policy_names=(AUDIT, REVIEW),
             files=files,
             scan=True,
             limits=ProcessingLimits(

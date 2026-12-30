@@ -39,7 +39,7 @@ Usage MUST describe:
 - listing filesets, enumerating members and inspecting artifact memberships, including which commands can run external sources.
 - how to [scan all pairs of participating policies](./cli.md#scan-tasks), filter policies by name and relation and interpret the per-policy counts and totals.
 - when a scan evaluates filesets, queues work and reuses results without running processors.
-- how to [process current tasks](./cli.md#process-tasks) from earlier scans or refresh all pairs first with `--scan`.
+- how to name one or more policies to [process current tasks](./cli.md#process-tasks) from earlier scans or refresh all pairs of those policies first with `--scan`.
 - how to override the files for processing while keeping each policy's matching mode.
 - when processing stops by default, how to combine [work bounds](./processing.md#work-bounds) and how to resume automatic cycles safely.
 - how `--jobs` overrides the project's limit on concurrent batches, when newly eligible tasks can start and how work bounds apply to active batches.

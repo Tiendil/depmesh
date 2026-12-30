@@ -191,7 +191,9 @@ class TestProcessingLimits:
 
 
 class TestProcessingOptions:
-    options = make_processing_options(ProjectConfigPath(Path("/project/depmesh.toml")))
+    options = make_processing_options(
+        ProjectConfigPath(Path("/project/depmesh.toml")), policy_names=(PolicyName("audit"),)
+    )
 
     def test_is_equivalent_to__ignores_policy_order_and_duplicates(self) -> None:
         policies = (PolicyName("review"), PolicyName("coverage"))

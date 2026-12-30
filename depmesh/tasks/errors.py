@@ -47,7 +47,9 @@ class StaleTask(_TaskError):
         "Files for task {error.checked_task_id} no longer match the scan. Depmesh skipped this decision "
         "and saved decisions for matching tasks."
     )
-    ways_to_fix: list[str] = ["Run `depmesh tasks process` again with `--scan` to refresh the affected pairs."]
+    ways_to_fix: list[str] = [
+        "Rerun the original `depmesh tasks process` command with `--scan` to refresh the affected pairs."
+    ]
 
 
 class ActionRequestUnavailable(EnvironmentError):
@@ -55,7 +57,7 @@ class ActionRequestUnavailable(EnvironmentError):
     message: str = "No current action request matches {error.action_request_id}."
     ways_to_fix: list[str] = [
         "Look for the latest request for this task. Use its configuration file and cache.",
-        "If needed, run `depmesh tasks process` with the intended options. "
+        "If needed, run `depmesh tasks process` with the intended policy names and options. "
         "Review any new request before choosing a status.",
     ]
     action_request_id: ActionRequestId

@@ -108,6 +108,9 @@ def process_tasks(
     files: TaskFiles | None,
     policy_names: Sequence[PolicyName],
 ) -> Result[None]:
+    # An empty filter would select every policy, including when resuming a saved request.
+    if not policy_names:
+        return Err([cli_errors.InvalidArguments(reason="tasks process requires at least one policy name.")])
     resolved = tasks.resolve_task_selection(
         selection=TaskSelection(files=files, match=None),
         policy_names=policy_names,
