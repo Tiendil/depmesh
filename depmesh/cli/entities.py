@@ -105,7 +105,7 @@ OptionalPoliciesArgument = Annotated[
     typer.Argument(
         metavar="[POLICY...]",
         parser=lambda value: _parse_identifier(PolicyName, value),
-        help="Configured policy names separated by spaces. Use tasks summary to list them.",
+        help="Configured policy names separated by spaces. Use depmesh policies to list them.",
     ),
 ]
 
@@ -210,14 +210,6 @@ ObsoleteOption = Annotated[
     ),
 ]
 
-UnconfiguredOption = Annotated[
-    bool,
-    typer.Option(
-        "--unconfigured",
-        help="Delete tasks of absent policies, including pending work. Omit all task filters.",
-    ),
-]
-
 StatusOption = Annotated[
     list[str] | None,
     typer.Option(
@@ -253,12 +245,15 @@ TaskOption = Annotated[
 ]
 
 OlderThanOption = Annotated[
-    timedelta | None,
+    list[timedelta] | None,
     typer.Option(
         "--older-than",
         metavar="DURATION",
         parser=_parse_duration,
-        help=f"Match results whose status or report last changed more than DURATION ago. {_DURATION_HINT}",
+        help=(
+            "Match results whose status or report last changed more than DURATION ago. "
+            f"Pending tasks never match. {_DURATION_HINT}"
+        ),
     ),
 ]
 
@@ -266,22 +261,22 @@ FrontierOption = Annotated[
     bool,
     typer.Option(
         "--frontier",
-        help="Show which matches can run first, before --limit. Use --status pending to consider only pending work.",
+        help="Apply precedence to all matches before --limit. Use --status pending to consider only pending work.",
     ),
 ]
 
 MaxDispatchesOption = Annotated[
-    int | None,
+    list[int] | None,
     typer.Option(
         "--max-dispatches",
         metavar="N",
         min=1,
-        help="Allow at most N transitions. Count each task once per batch, including later transitions.",
+        help="Allow at most N dispatches. Count each task once per batch, including later transitions.",
     ),
 ]
 
 SoftStopAfterOption = Annotated[
-    timedelta | None,
+    list[timedelta] | None,
     typer.Option(
         "--soft-stop-after",
         metavar="DURATION",
@@ -294,7 +289,7 @@ SoftStopAfterOption = Annotated[
 ]
 
 JobsOption = Annotated[
-    int | None,
+    list[int] | None,
     typer.Option(
         "--jobs",
         metavar="N",
@@ -329,6 +324,6 @@ OrderByOption = Annotated[
 ]
 
 LimitOption = Annotated[
-    int | None,
+    list[int] | None,
     typer.Option("--limit", metavar="N", min=1, help="Return the first N tasks after selection and ordering."),
 ]

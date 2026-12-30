@@ -1043,9 +1043,10 @@ The following modules are its direct children.
   It counts matching current tasks by policy and status.
   It supplies current task IDs and canonical endpoints by policy without storing or computing precedence.
   It MUST remain independent of `depmesh.tasks`, the active workspace, CLI and output.
-- `depmesh.protocol` owns dependency, relation, fileset and task cells and their application-specific projections.
+- `depmesh.protocol` owns dependency, relation, policy, fileset and task cells and their application-specific projections.
   It MUST apply any [field selection](../behavior/tasks.md#task-contents) when projecting query results in each protocol.
-- `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation listing.
+- `depmesh.runtime` owns command-level input normalization, relation selection, cross-input aggregation and ordering, result-cell submission, and relation and policy listings.
+  It MUST use the compiled workspace's policy selection for the [policy listing](../behavior/cli.md#policies-command).
   It coordinates fileset listing, member discovery and inspection.
   It invokes `depmesh.tasks` and orders statuses for both scan statistics and task summaries.
   It MUST reuse one resolved selection for the optional scan, processing and the resulting task summary.
@@ -1058,6 +1059,7 @@ The following modules are its direct children.
   It MUST NOT parse CLI arguments, select the output protocol, or write output.
 - `depmesh.skills` owns skill document definitions and packaged Markdown under `depmesh/skills/fixtures/`.
 - `depmesh.cli` owns argument parsing, reading reports or file lists from standard input, runtime invocation, and integration with shared output and error handling.
+  It MUST check supplied policy names against the compiled workspace before reading standard input.
   It MUST validate field lists for ordering and projection before consuming selection input.
   It MUST validate [processing bounds and the job count](../behavior/cli.md#process-tasks) before consuming selection input.
   It MUST validate the choice of input before reading standard input and use the path list parser from `depmesh.filesets`.

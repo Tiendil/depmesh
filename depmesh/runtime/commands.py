@@ -45,6 +45,7 @@ from depmesh.protocol.cells import (
     DependenciesCell,
     FilesetMembersCell,
     FilesetMembershipsCell,
+    PolicyCell,
     TaskProcessCell,
     TaskScanCell,
     TasksCell,
@@ -347,6 +348,13 @@ def normalize_task_filters(  # noqa: CFQ002 - Path resolution needs both root an
 def relations() -> Result[None]:
     directions = tuple(workspace.get().directions_by_id.values())
     return output.get().emit(list(relation_cells(directions)))
+
+
+@unwrap_to_error
+def list_policies(*, policy_names: Sequence[PolicyName]) -> Result[None]:
+    """Describe the selected definitions without evaluating their filesets or accessing tasks."""
+    policies = workspace.get().select_policies(policy_names=policy_names).unwrap()
+    return output.get().emit([PolicyCell(name=name, definition=policy) for name, policy in policies.items()])
 
 
 def list_filesets() -> Result[None]:

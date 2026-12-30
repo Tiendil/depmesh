@@ -84,7 +84,7 @@ depmesh -p llm filesets inspect @/src/app.py
 
 - `list` shows names and property templates without running fileset commands.
 - `members NAME` lists the paths discovered for one fileset in path order. Each path shows its resolved properties as `name=value` pairs. A ` (missing)` suffix marks an absent file. An empty fileset prints nothing.
-- `inspect` checks each supplied path against all filesets and can run every fileset command. It shows each matching artifact's file state, memberships and resolved properties per fileset. A supplied missing path can match a glob that would omit it from `members`.
+- `inspect` checks each supplied path against all filesets and can run every fileset command. It shows each matching artifact's file state and one line per membership with any resolved `name=value` pairs. A supplied missing path can match a glob that would omit it from `members`.
 
 Suppose `production` contains only `@/src/app.py` with no properties. Then `depmesh -p automation filesets members production` returns one record.
 
@@ -102,7 +102,22 @@ For an independent run, use a fresh cache directory outside scanned filesets. Pu
 
 ### Choose Policies
 
-Pass configured policy names as separate arguments, as in `depmesh -p llm tasks query strict_consistency test_coverage`. An unknown name fails the whole command.
+Use `policies` to inspect definitions before a scan. Omit names to list every configured policy or pass names as separate arguments. Depmesh lists each selected policy once in declaration order. It loads the configuration without evaluating filesets, running processors or opening the task database.
+
+```bash
+depmesh -p llm policies
+depmesh -p llm policies strict_consistency test_coverage
+```
+
+Each entry shows the policy's description, declared relation direction, default fileset, matching mode, statuses and prerequisites. Each processor lists its name, kind and possible transitions. Processor settings such as prompts and commands stay in the configuration.
+
+For example, `depmesh -p automation policies strict_consistency` returns one record for the policy in `depmesh -p llm skill configuration`. Here `files` is null, so processing has no default file restriction. Only `pending` has a processor.
+
+```jsonl
+{"content":null,"description":"Check for all inconsistencies between an artifact and its specification.","files":null,"id":"<id>","match":"either","policy":"strict_consistency","prerequisites":[],"processors":[{"input":["pending"],"kind":"action_request","name":"assess","output":["passed","failed"]}],"relation":"governs","statuses":["passed","failed","pending"],"type":"policy"}
+```
+
+Use the same names in task commands, as in `depmesh -p llm tasks query strict_consistency test_coverage`. An unknown policy name fails the whole command before Depmesh reads a path list or a report from standard input.
 
 | Command | How to select policies |
 |---|---|
@@ -183,7 +198,7 @@ depmesh -p llm tasks query strict_consistency --target @/src/app.py
 depmesh -p llm tasks query --task T-1-b
 ```
 
-Combine filters to narrow the results. Repeat `--source`, `--target`, `--status` or `--task` to accept any of that filter's values. A query with no matches succeeds and prints nothing.
+Combine filters to narrow the results. Repeat `--source`, `--target`, `--status` or `--task` to accept any of that filter's values. Supply `--limit` and `--older-than` at most once each. A query with no matches succeeds and prints nothing.
 
 The `source` and `target` always follow the canonical rule, even when the policy uses the reverse ID.
 
@@ -273,12 +288,14 @@ The intersection includes deleted paths under `src/` supplied by Git. A query on
 
 ### Find Tasks That Can Run First
 
-Add `--frontier` to return the matches that can run first. Your filters decide which tasks count as unresolved, regardless of processor declarations. Without `--status`, even results with no further processor can block dependent work in a query. The first query considers only pending work. The second also counts failed tasks.
+Add `--frontier` to find the first matches under the precedence rules. A query treats every match as unresolved. Without `--status`, even results with no further processor can block dependent work in a query. The first query considers only pending work. The second also counts failed tasks.
 
 ```bash
 depmesh -p llm tasks query --status pending --frontier --limit 10
 depmesh -p llm tasks query --status pending --status failed --frontier
 ```
+
+`tasks process` uses each policy's default fileset unless you supply `--fileset`. It counts a task as unresolved only when a processor accepts its status. A query limited to `pending` can therefore include files outside the processing selection and omit results waiting for review.
 
 Within a policy, its configured relation direction sets precedence. Across policies, a prerequisite takes precedence when the tasks share a file. Include both policies in the query if you want the prerequisite to block work. Tasks in a cycle can run together.
 
@@ -335,7 +352,7 @@ By default, processing continues until the selection has no more work, a decisio
 
 For example, with `--scan --soft-stop-after 5m`, a scan that takes five minutes or longer leaves no time to start a batch. Depmesh finishes the scan and reports the frontier size, summary and any action request. If work remains and no request needs a decision, repeat the command without `--scan` to process the scanned tasks with a fresh timer.
 
-Use `--jobs N` to run up to N batches at once across all selected policies. It overrides the project's `jobs` setting, which defaults to one. Work counts against the bounds as soon as a batch starts.
+Use `--jobs N` to run up to N batches at once across all selected policies. It overrides the project's `jobs` setting, which defaults to one. Supply `--jobs`, `--max-dispatches` and `--soft-stop-after` at most once each. Work counts against the bounds as soon as a batch starts.
 
 As batches finish, Depmesh saves their results and recalculates the frontier. Newly eligible tasks can start while unrelated batches are still running. Active tasks still block their dependents.
 
@@ -402,7 +419,7 @@ A custom Python processor runs inside Depmesh. An exception in its batch operati
 
 On any failure, Depmesh dispatches no further batches and still saves valid results from active batches. It reports all failures in batch dispatch order, even if another batch reached an action request. Use `tasks query` to inspect saved results.
 
-On `stale_task`, one or both files differed from the scan when Depmesh checked the response. Depmesh skipped each reported ID, saved the other decisions and stopped. Repeat the processing command with `--scan`.
+Before saving automatic decisions, Depmesh checks both files against the scan for every processor except the built-in `constant`. On `stale_task`, one or both files differed from the scan when Depmesh checked the response. Depmesh skipped each reported ID, saved the other decisions and stopped. Repeat the processing command with `--scan`.
 
 ## Record a Result or Requeue Work
 
@@ -504,7 +521,7 @@ Use `tasks delete --all` to remove every current task of configured policies or 
 
 **Hidden tasks** belong to policies absent from the selected configuration. Ordinary queries and deletions skip them. Restoring a policy makes its retained tasks visible again.
 
-`depmesh -p llm tasks delete --unconfigured` removes every hidden task, including pending work and obsolete results, even for temporarily absent policies. Use `--unconfigured` alone. With no policies configured, it deletes every task for the project in the selected cache.
+`depmesh -p llm tasks delete-unconfigured` permanently removes every hidden task without confirmation, including pending work and obsolete results, even for temporarily absent policies. This command accepts no policy names or filters. With no policies configured, it deletes every task for the project in the selected cache.
 
 ## Filter by Result Age
 

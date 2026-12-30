@@ -18,7 +18,7 @@ from llm_tool_cli.config import load_project_config, project_context
 from llm_tool_cli.core import settings
 from llm_tool_cli.core.entities import ToolName
 from llm_tool_cli.core.errors import error_scope
-from llm_tool_cli.core.result import Err, Ok, Result
+from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.paths import PathInput, ProjectPathId
 
 from depmesh.cli.entities import (
@@ -49,7 +49,6 @@ from depmesh.cli.entities import (
     StatusOption,
     TargetOption,
     TaskOption,
-    UnconfiguredOption,
 )
 from depmesh.cli.errors import FileListReadFailed, ReportReadFailed
 from depmesh.filesets import FilesetCache, fileset_cache, parse_selected_paths
@@ -80,7 +79,7 @@ filesets_app = typer.Typer(
 )
 app.add_typer(filesets_app, name="filesets")
 tasks_app = typer.Typer(
-    help="Manage tasks in the project cache. Use tasks summary to list configured policies and task counts.",
+    help="Manage tasks in the project cache. Use depmesh policies to inspect policies and tasks summary for counts.",
     no_args_is_help=True,
 )
 app.add_typer(tasks_app, name="tasks")
@@ -147,7 +146,8 @@ def dependencies(
     """Find dependencies of one or more artifacts in the selected relation directions.
 
     Use paths relative to the current directory or start with @/ for the project root.
-    Omit -r to query both directions of every relation.
+    Run depmesh relations to list IDs. Omit -r to query both directions of every relation.
+    Results merge across artifacts. Query each path separately to see its dependencies.
     """
     with _workspace_command_context(context) as cwd:
         commands.dependencies(artifacts, relation or [], cwd=cwd).unwrap()
@@ -182,6 +182,18 @@ def relations(context: typer.Context) -> None:
     """List both directions of each configured relation and their descriptions."""
     with _workspace_command_context(context):
         commands.relations().unwrap()
+
+
+@app.command("policies")
+def list_policies(context: typer.Context, policies: OptionalPoliciesArgument = None) -> None:
+    """Show configured policies and their processor transitions.
+
+    Omit names to list every policy in declaration order. Use depmesh policies review audit to select two.
+    This reads the configuration without evaluating filesets, running processors or opening the task database.
+    If depmesh policies succeeds and prints nothing, no policies are configured.
+    """
+    with _workspace_command_context(context):
+        commands.list_policies(policy_names=policies or ()).unwrap()
 
 
 @tasks_app.command("scan")
@@ -221,39 +233,22 @@ def process_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
     """Advance current tasks until an action request, a work bound or an empty frontier.
 
     Name one or more policies, as in depmesh tasks process review audit.
-    Use --scan to refresh all pairs for those policies first or omit it to resume from stored tasks.
-    Use --fileset to replace each policy's configured fileset.
-    Each policy keeps its matching mode (source, target, both or either). The default is either.
-    After processing, the summary counts all matching current tasks, including those outside the work bounds.
-
-    Constant processors assign a status without assessment.
-    Command processors receive one batch as JSON Lines.
-    The codex_cli processor starts a fresh ephemeral session per batch and needs an authenticated codex on PATH.
-    Set an optional timeout per batch for command or codex_cli processors in depmesh.toml.
-    See depmesh skill configuration for examples of a Python module and a two-stage review.
-
-    Depmesh verifies both files before saving decisions from every automatic processor except the built-in constant.
-    If files no longer match the scan, Depmesh skips affected decisions, saves the rest and stops with an error.
-    Rescan before resuming.
-
-    Processing has no work limit by default.
-    Automatic cycles can run indefinitely. To limit work, use --max-dispatches, --soft-stop-after or both.
-    Use --jobs N to override the project's concurrency limit. Each completion can unlock new work on the frontier.
-    On an action request or error, Depmesh starts no more batches and saves valid results from active batches.
-    Follow the first request with depmesh complete-action-request ID STATUS to save the decision and continue.
-    Repeating the same request reuses its ID. Changing processing options replaces the ID for that task.
-    With no request, resume if the frontier size is positive.
+    Resume stored tasks or use --scan to refresh all pairs first.
+    Use --fileset to replace each policy's configured fileset and keep its matching mode.
+    Processing has no work limit by default. Automatic cycles can run indefinitely.
+    Use --max-dispatches, --soft-stop-after or both to limit work.
+    Follow any action request. Otherwise, resume if the frontier size is positive.
+    See depmesh skill usage for details and depmesh policies for processor transitions.
     """
     with _workspace_command_context(context):
+        job_count = _single_option("--jobs", jobs).unwrap()
+        dispatch_limit = _single_option("--max-dispatches", max_dispatches).unwrap()
         limits = ProcessingLimits(
-            jobs=workspace.get().jobs if jobs is None else JobCount(jobs),
-            max_dispatches=DispatchCount(max_dispatches) if max_dispatches is not None else None,
-            soft_stop_after=soft_stop_after,
+            jobs=workspace.get().jobs if job_count is None else JobCount(job_count),
+            max_dispatches=DispatchCount(dispatch_limit) if dispatch_limit is not None else None,
+            soft_stop_after=_single_option("--soft-stop-after", soft_stop_after).unwrap(),
         )
-        if fileset == ["-"]:
-            # Report unknown names before waiting for a path list on stdin.
-            workspace.get().select_policies(policy_names=policies).unwrap()
-        selection = _task_selection(fileset=fileset, match=None).unwrap()
+        selection = _task_selection(policies=policies, fileset=fileset, match=None).unwrap()
         commands.process_tasks(
             scan=scan,
             limits=limits,
@@ -303,7 +298,8 @@ def summarize_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each
     Use --status pending to count all pending work, including tasks waiting on other policies.
     """
     with _workspace_command_context(context) as cwd:
-        selection = _task_selection(fileset=fileset, match=match).unwrap()
+        result_age = _single_option("--older-than", older_than).unwrap()
+        selection = _task_selection(policies=policies, fileset=fileset, match=match).unwrap()
         commands.summarize_tasks(
             cwd=cwd,
             selection=selection,
@@ -312,7 +308,7 @@ def summarize_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each
             sources=source or (),
             targets=target or (),
             task_ids=task or (),
-            older_than=older_than,
+            older_than=result_age,
         ).unwrap()
 
 
@@ -341,7 +337,8 @@ def query_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
     A query with no matches succeeds and prints nothing.
     Use --status pending --limit 10 for the first ten current pending tasks in queue order.
     Use --obsolete --status pending to find IDs that can receive late results, oldest update first.
-    Add --frontier for current tasks that can run first. Tasks in a cycle can run together.
+    With --frontier, your filters decide which current tasks count as unresolved.
+    Processing uses each policy's fileset and accepted processor inputs, so its frontier can differ.
     Use --order-by target --fields task_id,target for IDs and paths in target order.
     """
     with _workspace_command_context(context) as cwd:
@@ -349,12 +346,14 @@ def query_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
             Err([cli_errors.InvalidArguments(reason="--obsolete and --frontier cannot be used together.")]).unwrap()
         selected_fields = _task_fields("--fields", fields).unwrap()
         ordering = _task_fields("--order-by", order_by).unwrap()
+        result_age = _single_option("--older-than", older_than).unwrap()
+        task_limit = _single_option("--limit", limit).unwrap()
         scope = TaskQueryScope.current
         if obsolete:
             scope = TaskQueryScope.obsolete
         elif frontier:
             scope = TaskQueryScope.frontier
-        selection = _task_selection(fileset=fileset, match=match).unwrap()
+        selection = _task_selection(policies=policies, fileset=fileset, match=match).unwrap()
         commands.query_tasks(
             cwd=cwd,
             selection=selection,
@@ -363,11 +362,11 @@ def query_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each opt
             sources=source or (),
             targets=target or (),
             task_ids=task or (),
-            older_than=older_than,
+            older_than=result_age,
             scope=scope,
             fields=selected_fields,
             order_by=ordering,
-            limit=TaskLimit(limit) if limit is not None else None,
+            limit=TaskLimit(task_limit) if task_limit is not None else None,
         ).unwrap()
 
 
@@ -429,11 +428,10 @@ def mark_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each opti
             reason = "--allow-late requires a --task ID and a new status other than pending."
             Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
         _validate_report(report, status=new_status).unwrap()
-        if fileset == ["-"] and report == ["-"]:
-            reason = "--report - and --fileset - cannot both read standard input."
-            Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
-
-        selection = _task_selection(fileset=fileset, match=match).unwrap()
+        result_age = _single_option("--older-than", older_than).unwrap()
+        selection = _task_selection(
+            policies=policies, fileset=fileset, match=match, report_from_stdin=report == ["-"]
+        ).unwrap()
         commands.mark_tasks(
             TaskStatus(new_status),
             cwd=cwd,
@@ -445,7 +443,7 @@ def mark_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each opti
             sources=source or (),
             targets=target or (),
             task_ids=task or (),
-            older_than=older_than,
+            older_than=result_age,
         ).unwrap()
 
 
@@ -462,7 +460,6 @@ def delete_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
     older_than: OlderThanOption = None,
     all_policies: AllPoliciesOption = False,
     obsolete: ObsoleteOption = False,
-    unconfigured: UnconfiguredOption = False,
 ) -> None:
     """Permanently delete tasks and their reports without confirmation.
 
@@ -473,20 +470,12 @@ def delete_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
     Repeat --task to delete just the IDs you reviewed. IDs outside the selection are skipped.
     Use --all --obsolete to delete all visible obsolete tasks, including those still awaiting a result.
     Deleted IDs cannot receive late results.
-    Use --unconfigured without filters to delete all tasks of absent policies, even temporarily removed ones.
-    These tasks are hidden from tasks query.
-    If no policies are configured, --unconfigured deletes every task in the project's cache.
+    For policies absent from the configuration, see tasks delete-unconfigured.
     """
     with _workspace_command_context(context) as cwd:
-        if unconfigured:
-            if any((policies, status, source, target, task, older_than, all_policies, obsolete, fileset, match)):
-                reason = "Use --unconfigured alone, without policy names, task filters or --all."
-                Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
-            commands.delete_unconfigured_tasks().unwrap()
-            return
-
         _validate_update_scope(policies=policies, task_ids=task, all_policies=all_policies).unwrap()
-        selection = _task_selection(fileset=fileset, match=match).unwrap()
+        result_age = _single_option("--older-than", older_than).unwrap()
+        selection = _task_selection(policies=policies, fileset=fileset, match=match).unwrap()
         commands.delete_tasks(
             cwd=cwd,
             selection=selection,
@@ -495,9 +484,30 @@ def delete_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
             sources=source or (),
             targets=target or (),
             task_ids=task or (),
-            older_than=older_than,
+            older_than=result_age,
             obsolete=obsolete,
         ).unwrap()
+
+
+@tasks_app.command("delete-unconfigured")
+def delete_unconfigured_tasks(context: typer.Context) -> None:
+    """Permanently delete all tasks of absent policies without confirmation.
+
+    This includes pending work and all results, even for temporarily removed policies.
+    These tasks are hidden from tasks query. Check the active policies with depmesh policies first.
+    If no policies are configured, this deletes every task in the project's cache.
+    """
+    with _workspace_command_context(context):
+        commands.delete_unconfigured_tasks().unwrap()
+
+
+def _single_option[T](option: str, values: list[T] | None) -> Result[T | None]:
+    """Keep all occurrences during parsing so a later value cannot silently replace an earlier one."""
+    if not values:
+        return Ok(None)
+    if len(values) > 1:
+        return Err([cli_errors.InvalidArguments(reason=f"Supply {option} at most once.")])
+    return Ok(values[0])
 
 
 def _validate_update_scope(
@@ -512,27 +522,28 @@ def _validate_update_scope(
     return Ok(None)
 
 
+@unwrap_to_error
 def _task_selection(
     *,
+    policies: list[PolicyName] | None,
     fileset: list[str] | None,
     match: list[EndpointMatch] | None,
+    report_from_stdin: bool = False,
 ) -> Result[TaskSelection | None]:
-    """Validate the fileset options before reading standard input."""
-    if fileset and len(fileset) > 1:
-        return Err([cli_errors.InvalidArguments(reason="Supply --fileset at most once.")])
-    if match and len(match) > 1:
-        return Err([cli_errors.InvalidArguments(reason="Supply --match at most once.")])
-    if not fileset:
-        if match:
-            return Err([cli_errors.InvalidArguments(reason="--match requires --fileset.")])
+    """Validate the selection before either paths or a report can consume standard input."""
+    expression = _single_option("--fileset", fileset).unwrap()
+    mode = _single_option("--match", match).unwrap()
+    if mode is not None and expression is None:
+        return Err([cli_errors.InvalidArguments(reason="--match requires --fileset.")])
+    if expression == "-" and report_from_stdin:
+        reason = "--report - and --fileset - cannot both read standard input."
+        return Err([cli_errors.InvalidArguments(reason=reason)])
+    if policies and (expression == "-" or report_from_stdin):
+        workspace.get().select_policies(policy_names=policies).unwrap()
+    if expression is None:
         return Ok(None)
-    mode = match[0] if match else None
-    if fileset[0] != "-":
-        return Ok(TaskSelection(files=FilesetExpression(fileset[0]), match=mode))
-    paths = _read_file_list()
-    if paths.is_err():
-        return Err(paths.unwrap_err())
-    return Ok(TaskSelection(files=paths.unwrap(), match=mode))
+    files = _read_file_list().unwrap() if expression == "-" else FilesetExpression(expression)
+    return Ok(TaskSelection(files=files, match=mode))
 
 
 def _read_file_list() -> Result[frozenset[ProjectPathId]]:

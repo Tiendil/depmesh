@@ -28,6 +28,7 @@ from depmesh.policies.entities import (
     ActionRequest,
     ActionRequestId,
     DispatchCount,
+    PolicyDefinition,
     PolicyDescription,
     PolicyName,
     TaskContext,
@@ -38,12 +39,14 @@ from depmesh.policies.entities import (
     TaskReport,
     TaskStatus,
 )
+from depmesh.policies.tests.make import make_policy
 from depmesh.processing.entities import BatchCount, ProcessingResult
 from depmesh.protocol.cells import (
     ActionRequestCell,
     DependenciesCell,
     FilesetMembersCell,
     FilesetMembershipsCell,
+    PolicyCell,
     TaskProcessCell,
     TaskScanCell,
     TasksCell,
@@ -51,6 +54,8 @@ from depmesh.protocol.cells import (
     _bash_argument,
     _display_detail,
     _display_name,
+    _display_properties,
+    _display_status_names,
     _display_statuses,
     _display_task_value,
     fileset_cell,
@@ -902,6 +907,127 @@ class TestRelationCells:
         assert relation_cells(()) == []
 
 
+class TestDisplayStatusNames:
+    def test_preserves_order_and_quotes_separators_and_line_breaks(self) -> None:
+        statuses = (PENDING, TaskStatus("passed,failed"), TaskStatus("first → second"), TaskStatus("a\nb"))
+
+        assert _display_status_names(statuses) == r'pending, "passed,failed", "first \u2192 second", "a\nb"'
+
+
+class TestPolicyCell:
+    @pytest.fixture
+    def cell(self) -> PolicyCell:
+        definition = PolicyDefinition.model_validate(
+            {
+                "relation": "tested_by",
+                "description": "Check coverage.",
+                "files": "changes",
+                "match": "target",
+                "statuses": ["passed", "needs review", "pending"],
+                "prerequisites": ["setup", "build"],
+                "processors": {
+                    "verify": {
+                        "kind": "command",
+                        "command": ["private-program"],
+                        "input": ["pending"],
+                        "output": ["passed", "needs review"],
+                    },
+                    "decide": {
+                        "kind": "action_request",
+                        "text": "Private instructions for {source}",
+                        "input": ["needs review"],
+                        "output": ["passed", "pending"],
+                    },
+                },
+            }
+        )
+        return PolicyCell(name=PolicyName("audit"), definition=definition)
+
+    def test_model_validate__rejects_journal_delivery(self, cell: PolicyCell) -> None:
+        assert not cell.is_journal
+        with pytest.raises(pydantic.ValidationError, match="is_journal"):
+            PolicyCell.model_validate({**cell.model_dump(), "is_journal": True})
+
+    def test_render__text_groups_ordered_transitions_without_processor_settings(self, cell: PolicyCell) -> None:
+        human = cell.render(Protocol.human)
+        llm = cell.render(Protocol.llm)
+
+        assert payloads(human) == payloads(llm)
+        (output,) = human
+        assert output.kind == "policy"
+        assert output.media_type == "text/markdown"
+        assert output.model_dump()["meta"] == {"type": "policy", "policy": "audit"}
+        assert output.content is not None
+        assert [" ".join(line.split()) for line in output.content.splitlines() if line] == [
+            "Check coverage.",
+            "Relation tested_by",
+            "Fileset changes",
+            "Match target",
+            'Statuses passed, "needs review", pending',
+            "Prerequisites setup, build",
+            "Processors",
+            '- verify (command) pending → passed, "needs review"',
+            '- decide (action_request) "needs review" → passed, pending',
+        ]
+
+    def test_render__automation_preserves_order_and_omits_processor_settings(self, cell: PolicyCell) -> None:
+        assert cell_payloads([json.loads(render_one(cell, Protocol.automation))]) == [
+            {
+                "type": "policy",
+                "policy": "audit",
+                "description": "Check coverage.",
+                "relation": "tested_by",
+                "files": "changes",
+                "match": "target",
+                "statuses": ["passed", "needs review", "pending"],
+                "prerequisites": ["setup", "build"],
+                "processors": [
+                    {"name": "verify", "kind": "command", "input": ["pending"], "output": ["passed", "needs review"]},
+                    {
+                        "name": "decide",
+                        "kind": "action_request",
+                        "input": ["needs review"],
+                        "output": ["passed", "pending"],
+                    },
+                ],
+                "content": None,
+            }
+        ]
+
+    def test_render__describes_unrestricted_defaults_without_a_description(self) -> None:
+        cell = PolicyCell(name=PolicyName("review"), definition=make_policy(relation=RelationId("tests")))
+
+        for protocol in (Protocol.human, Protocol.llm):
+            (output,) = cell.render(protocol)
+            assert output.content is not None
+            lines = [" ".join(line.split()) for line in output.content.splitlines()]
+            assert lines[:3] == ["Relation tests", "Fileset all files", "Match either"]
+            assert "Prerequisites (none)" in lines
+        (record,) = cell_payloads([json.loads(render_one(cell, Protocol.automation))])
+        assert record["description"] is None
+        assert record["files"] is None
+        assert record["match"] == "either"
+        assert record["prerequisites"] == []
+
+
+class TestDisplayProperties:
+    def test_omits_an_empty_property_list(self) -> None:
+        assert _display_properties("sources", {}) == "- sources"
+
+    def test_quotes_the_separator_in_a_property_value(self) -> None:
+        properties = {DeclaredPropertyName("note"): PropertyValue("primary  role=review")}
+
+        assert _display_properties("sources", properties) == '- sources  note="primary  role=review"'
+
+    def test_appends_properties_in_name_order_and_quotes_ambiguous_values(self) -> None:
+        properties = {
+            DeclaredPropertyName("module"): PropertyValue("app"),
+            DeclaredPropertyName("kind"): PropertyValue("one\ntwo"),
+        }
+
+        assert _display_properties("sources", properties) == r'- sources  kind="one\ntwo"  module=app'
+
+
 class TestFilesetCell:
     @pytest.mark.parametrize("protocol", list(Protocol))
     def test_projects_sorted_property_definitions(self, protocol: Protocol) -> None:
@@ -944,6 +1070,17 @@ class TestFilesetCell:
 
 
 class TestFilesetMembersCell:
+    @pytest.mark.parametrize("protocol", [Protocol.human, Protocol.llm])
+    def test_render__quotes_a_path_containing_the_property_separator(self, protocol: Protocol) -> None:
+        cell = FilesetMembersCell(
+            fileset=FilesetName("docs"),
+            members={ProjectPathId("@/notes  role=review"): (FileState.present, {})},
+        )
+
+        (output,) = cell.render(protocol)
+
+        assert output.content == '- "@/notes  role=review"'
+
     @pytest.fixture
     def cell(self) -> FilesetMembersCell:
         return FilesetMembersCell(
@@ -1027,7 +1164,7 @@ class TestFilesetMembershipsCell:
         for protocol, separator in ((Protocol.human, ": "), (Protocol.llm, "=")):
             lines = render_one(cell, protocol).splitlines()
             assert f"artifact{separator}{json.dumps(artifact)}" in lines
-            assert lines[lines.index("") + 1 : -1] == [r"- module.v-1 ['kind=a\nb\rc\td\\n']"]
+            assert lines[lines.index("") + 1 : -1] == [r'- module.v-1  kind="a\nb\rc\td\\n"']
 
         assert cell_payloads([json.loads(render_one(cell, Protocol.automation))]) == [
             {
@@ -1075,7 +1212,7 @@ class TestFilesetMembershipsCell:
                 {
                     "kind": "fileset_memberships",
                     "media_type": "text/markdown",
-                    "content": "- application []\n- modules ['kind= detail = value ', 'module=api']",
+                    "content": '- application\n- modules  kind=" detail = value "  module=api',
                     "meta": metadata,
                 }
             ]

@@ -39,6 +39,7 @@ Each command MUST have a single accepted name.
 
 - `dependencies [OPTIONS] ARTIFACT...` — Query one or more artifacts.
 - `relations` — List both directions of each configured relation.
+- `policies [POLICY...]` — Describe configured policies and their processors.
 - `filesets list` — List fileset names and their property definitions.
 - `filesets members NAME` — List one fileset's members, states and resolved properties.
 - `filesets inspect ARTIFACT...` — Show fileset memberships and resolved properties.
@@ -47,7 +48,8 @@ Each command MUST have a single accepted name.
 - `tasks summary [OPTIONS] [POLICY...]` — Count current tasks across scans by policy and status.
 - `tasks query [OPTIONS] [POLICY...]` — Read current or obsolete tasks of configured policies across scans.
 - `tasks mark STATUS [POLICY...] [OPTIONS]` — Save a result or return selected tasks to the queue.
-- `tasks delete [OPTIONS] [POLICY...]` — Remove selected tasks or all tasks of unconfigured policies.
+- `tasks delete [OPTIONS] [POLICY...]` — Remove selected tasks of configured policies.
+- `tasks delete-unconfigured` — Remove all tasks of policies absent from the configuration.
 - `complete-action-request ID STATUS [--report TEXT] [--no-continue]` — Apply an allowed status and continue processing by default.
 - `cache clean [--global | --all]` — Clear the current project's cache by default.
 - `skill [DOCUMENT]` — Read built-in documentation.
@@ -175,6 +177,7 @@ Each filter MUST name the canonical or reverse ID of a configured relation.
 The option MAY repeat.
 Output MUST include matches for every selected direction.
 Omitting the filter MUST query both directions of every relation.
+For an unknown relation ID, the diagnostic MUST direct the caller to `depmesh relations`.
 
 For example, `depmesh dependencies -r governed_by -r tested_by @/src/main.py` selects both named directions.
 
@@ -231,7 +234,30 @@ An automation record for a reverse direction can look like this.
 {"content":"Artifacts verified by the test.","id":"<id-1>","relation":"tests","type":"relation"}
 ```
 
+## Policies Command
+
+`policies` MUST list all [configured policies](./config.md#policy-definitions) or [select policies by name](./config.md#selecting-policies-by-name) when given one or more names as separate arguments.
+The command MUST use the validated configuration without opening the task database, evaluating filesets or running processors.
+It MUST emit one `policy` cell per selected policy in declaration order and no cells when no policies are configured.
+
+Each cell MUST include the following information.
+
+- `policy` — the policy name.
+- `description` — the policy description, when present.
+- `relation` — the relation ID as declared, including a reverse ID when the policy uses one.
+- `files` — the default fileset or an indication that processing has no file restriction.
+- `match` — the effective endpoint matching mode.
+- `statuses` — the allowed statuses in declaration order.
+- `prerequisites` — the prerequisite policy names in declaration order.
+- `processors` — the processors in declaration order, each with only its name, kind and ordered input and output statuses.
+
+Human and LLM output MUST show each processor's transitions together.
+Automation MUST use the field names above, with null `content`, null for an absent description or fileset and arrays for the ordered lists.
+Each processor object MUST have `name`, `kind`, `input` and `output` fields.
+
 ## Filesets Command
+
+For both `members` and `inspect`, human and LLM output MUST show each resolved property as `name=value` and omit the property list when it is empty.
 
 ### List filesets
 
@@ -279,8 +305,10 @@ Each entry in `memberships` MUST be that fileset's resolved property map, includ
 
 ### Policy selection
 
-Task commands MUST accept [configured policy names](./config.md#selecting-policies-by-name) as separate positional arguments.
+Task commands for configured policies MUST accept [policy names](./config.md#selecting-policies-by-name) as separate positional arguments.
 They MUST reject `--policy`, `--relation` and `-r`.
+They MUST reject unknown policy names before reading standard input, evaluating filesets or accessing tasks.
+The diagnostic for an unknown policy MUST direct the caller to `depmesh policies`.
 The following rules apply to configured policies.
 
 | Command | Without policy names |
@@ -296,7 +324,7 @@ All other task commands MUST reject it.
 The command MUST reject `--all` with policy names or `--task`.
 Callers MAY combine policy names with `--task` to restrict the supplied IDs to those policies.
 Invalid scope combinations MUST fail as argument errors before reading standard input, evaluating filesets or accessing tasks.
-Deleting [unconfigured policies' tasks](#delete-tasks) is a separate operation.
+Deleting [unconfigured policies' tasks](#delete-unconfigured-tasks) is a separate operation.
 
 **Example:** `depmesh tasks delete review --status pending` deletes current pending tasks of `review`.
 Use `depmesh tasks delete --all --status pending` to apply the same filter across all configured policies.
@@ -342,7 +370,7 @@ The following commands MUST apply the same [task filters](./tasks.md#task-select
 - `tasks summary`
 - `tasks query`
 - `tasks mark`
-- `tasks delete` without `--unconfigured`
+- `tasks delete`
 
 Each command MUST accept the following repeatable filters.
 
@@ -352,7 +380,8 @@ Each command MUST accept the following repeatable filters.
 
 These commands MUST ignore configured file restrictions and apply only the requested filters.
 
-Each command MUST accept `--older-than DURATION` to filter by [result age](./tasks.md#result-age).
+Each command MUST accept an optional `--older-than DURATION` to filter by [result age](./tasks.md#result-age).
+Repeating the option MUST fail as an argument error before reading standard input or evaluating filesets.
 The duration MUST use the same syntax, units and precision as [obsolete pending retention](./config.md#obsolete-pending-retention).
 The command MUST report an argument error if the duration is invalid, out of range or nonpositive at microsecond precision.
 
@@ -414,7 +443,7 @@ The caller MAY use either or both [work bounds](./processing.md#work-bounds).
 `--max-dispatches` MUST accept only positive integers.
 `--soft-stop-after` MUST accept positive durations using the [retention duration rules](./config.md#obsolete-pending-retention).
 
-The command MUST reject invalid bounds or `--jobs` values as argument errors before reading standard input, evaluating filesets or accessing tasks.
+The command MUST reject repeated or invalid uses of `--max-dispatches`, `--soft-stop-after` or `--jobs` as argument errors before reading standard input, evaluating filesets or accessing tasks.
 
 On success every protocol MUST emit one `task_process` cell followed by one [`task_summary` cell](#summarize-tasks), even when no work ran.
 The summary MUST count all current tasks in the processing selection after processing ends, regardless of work bounds.
@@ -484,6 +513,7 @@ The command MUST reject `--frontier` with `--obsolete` as an argument error.
 Without `--frontier`, precedence MUST NOT restrict the results.
 The policy's declared relation ID MUST determine precedence within the policy.
 The optional `--limit N` MUST accept a positive integer and apply after [processing order](./tasks.md#processing-order).
+The command MUST reject repeated `--limit` options as an argument error before reading standard input or evaluating filesets.
 
 **Example:** `depmesh tasks query --status pending --status failed --frontier --limit 10` treats pending and failed tasks as unresolved and returns up to ten tasks that can be processed first.
 
@@ -590,9 +620,6 @@ Adding `--allow-late` saves the result if the obsolete task is still pending.
 For visible tasks, the command MUST apply the [task filters](#task-filters) within the [selected policies](#policy-selection).
 Deleting every visible obsolete task MUST require `--all --obsolete` when no policies or IDs are named.
 The command MUST reject query-only or mark-only options.
-
-`tasks delete --unconfigured` MUST delete all tasks whose policies are absent from the loaded configuration.
-The command MUST reject `--unconfigured` with policy names, any task filter or `--all`.
 Invalid selections MUST be argument errors.
 
 On success, every protocol MUST emit one metadata-only cell of kind and type `task_delete`.
@@ -601,6 +628,12 @@ Its `tasks_removed` field MUST count the tasks deleted, including zero when no t
 ```jsonl
 {"content":null,"id":"<id-1>","tasks_removed":1,"type":"task_delete"}
 ```
+
+### Delete unconfigured tasks
+
+`tasks delete-unconfigured` MUST [delete every task](./tasks.md#deleting-tasks) whose policy is absent from the loaded configuration, without confirmation.
+It MUST reject positional arguments and command-specific options.
+It MUST return the same [deletion acknowledgement](#delete-tasks) as `tasks delete`.
 
 ## Complete an action request
 

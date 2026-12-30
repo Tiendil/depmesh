@@ -53,6 +53,7 @@ from depmesh.protocol.cells import (
     DependenciesCell,
     FilesetMembersCell,
     FilesetMembershipsCell,
+    PolicyCell,
     TaskProcessCell,
     TaskScanCell,
     TasksCell,
@@ -1254,6 +1255,39 @@ class TestRelations:
             commands.relations().unwrap()
 
         assert collected_output.cells == []
+
+
+@pytest.mark.usefixtures("workspace_scope")
+class TestListPolicies:
+    @pytest.mark.parametrize(
+        ("requested", "expected"),
+        [
+            ([], ["documentation", "review", "coverage"]),
+            (["coverage", "review", "coverage"], ["review", "coverage"]),
+        ],
+    )
+    def test_emits_complete_definitions_once_in_declaration_order(
+        self, collected_output: CollectingEmitter, requested: list[str], expected: list[str]
+    ) -> None:
+        commands.list_policies(policy_names=[PolicyName(name) for name in requested]).unwrap()
+
+        definitions = workspace.get().policies
+        assert collected_output.cells == [
+            PolicyCell(name=PolicyName(name), definition=definitions[PolicyName(name)]) for name in expected
+        ]
+
+    def test_empty_configuration_emits_nothing(self, collected_output: CollectingEmitter) -> None:
+        with workspace.scope(construct_workspace(Config(version=3))):
+            commands.list_policies(policy_names=()).unwrap()
+
+        assert not collected_output.cells
+
+    def test_unknown_names_suppress_the_whole_listing(self, collected_output: CollectingEmitter) -> None:
+        missing = PolicyName("absent")
+        result = commands.list_policies(policy_names=[PolicyName("review"), missing])
+
+        assert result.unwrap_err() == [UnknownPolicy(policy=missing)]
+        assert not collected_output.cells
 
 
 class TestListFilesets:

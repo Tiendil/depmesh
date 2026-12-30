@@ -82,4 +82,4 @@ class TestUnknownPolicy:
         assert record["code"] == "unknown_policy"
         assert record["policy"] == "review"
         assert "`review`" in error.format_message()
-        assert error.ways_to_fix
+        assert "depmesh policies" in " ".join(error.ways_to_fix)

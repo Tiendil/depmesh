@@ -8,7 +8,7 @@ class EnvironmentError(core_errors.EnvironmentError):
 class FileListReadFailed(EnvironmentError):
     code: str = "file_list_read_failed"
     message: str = "Could not read paths from standard input ({error.reason})."
-    ways_to_fix: list[str] = ["Supply UTF-8 paths on standard input or pass the paths as arguments."]
+    ways_to_fix: list[str] = ["Supply one UTF-8 path per line on standard input or use --fileset EXPR."]
     reason: str
 
 

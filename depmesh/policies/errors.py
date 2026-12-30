@@ -55,5 +55,5 @@ class UnknownPolicy(EnvironmentError):
     cli_exit_code: ClassVar[ExitCode] = ExitCode.invalid_arguments
     code: str = "unknown_policy"
     message: str = "unknown policy `{error.policy}`"
-    ways_to_fix: list[str] = ["Run `depmesh tasks summary` to list configured policies."]
+    ways_to_fix: list[str] = ["Run `depmesh policies` to list configured policies."]
     policy: PolicyName

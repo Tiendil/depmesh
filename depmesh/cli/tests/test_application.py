@@ -40,6 +40,7 @@ from depmesh.cli.application import (
     _read_file_list,
     _read_report,
     _report_value,
+    _single_option,
     _task_fields,
     _task_selection,
     _validate_config,
@@ -210,6 +211,7 @@ class TestCommandContext:
         [
             ["dependencies", "@/src/a.py"],
             ["relations"],
+            ["policies"],
             ["filesets", "list"],
             ["filesets", "members", "sources"],
             ["filesets", "inspect", "@/src/a.py"],
@@ -219,6 +221,7 @@ class TestCommandContext:
             ["tasks", "query"],
             ["tasks", "mark", "pending", "--all"],
             ["tasks", "delete", "--all"],
+            ["tasks", "delete-unconfigured"],
             ["cache", "clean"],
             ["cache", "clean", "--global"],
             ["cache", "clean", "--all"],
@@ -233,7 +236,7 @@ class TestCommandContext:
         path = tmp_path / "depmesh.toml"
         cache_dir = tmp_path / "cache"
         command = arguments[0]
-        uses_workspace = command in ("dependencies", "relations", "filesets", "tasks")
+        uses_workspace = command in ("dependencies", "relations", "policies", "filesets", "tasks")
         uses_project = uses_workspace or command == "init" or arguments == ["cache", "clean"]
         processing = arguments[:2] == ["tasks", "process"]
         if uses_workspace:
@@ -273,8 +276,8 @@ class TestCommandContext:
         assert not workspace.is_set()
         assert not fileset_cache.is_set()
         assert not storage.is_set()
-        # Only the processing case has a configured policy that requires a task database.
-        assert cache_dir.exists() == processing
+        # Hidden tasks can exist even when the configuration has no policies.
+        assert cache_dir.exists() == (processing or arguments == ["tasks", "delete-unconfigured"])
 
     def test_scan_holds_storage_through_output_and_releases_it_after_success_or_failure(
         self, cli: click.Command, tmp_path: Path, mocker: MockerFixture
@@ -585,7 +588,7 @@ reverse_id = "linked_by"
         failures: EnvironmentErrors = [
             cli_errors.InvalidArguments(reason="invalid argument"),
             config_errors.Unreadable(path=Path("/config.toml"), reason="denied"),
-            discovery_errors.UnknownRelationFilter(relation=RelationId("missing")),
+            ProjectFailure(message="project failure", context="local"),
         ]
         if reverse:
             failures.reverse()
@@ -635,7 +638,6 @@ reverse_id = "linked_by"
                 2,
             ),
             (cli_errors.InvalidArguments(reason="invalid argument"), 1),
-            (discovery_errors.UnknownRelationFilter(relation=RelationId("missing")), 3),
             (InvalidProjectPath(path="@/../outside.py"), 3),
             (PathResolutionFailed(path="/project", reason="denied"), 3),
             (SharedFailure(message="shared failure", context="shared"), 3),
@@ -733,6 +735,7 @@ class TestApp:
             ("init", "configuration"),
             ("dependencies", "artifacts"),
             ("relations", "directions"),
+            ("policies", "processor"),
         ]:
             assert any(name in line.split() and description in line for line in commands.splitlines())
 
@@ -741,7 +744,7 @@ class TestApp:
         result = CliRunner().invoke(cli, ["tasks", command, "--help"])
 
         assert result.exit_code == 0
-        help_text = " ".join(result.stdout.split())
+        help_text = " ".join(result.stdout.replace("│", " ").split())
         assert ("STATUS [POLICY...]" if command == "mark" else "[POLICY...]") in help_text
         assert "--policy" not in help_text
         assert "--relation" not in help_text
@@ -749,6 +752,12 @@ class TestApp:
         assert ("--all" in options) == (command in {"scan", "mark", "delete"})
         assert ("--allow-late" in options) == (command == "mark")
         assert ("--obsolete" in options) == (command in {"query", "delete"})
+        assert "--unconfigured" not in options
+        if command != "scan":
+            assert "Pending tasks never match" in help_text
+        if command == "query":
+            assert "count as unresolved" in help_text
+            assert "processor inputs" in help_text
 
     def test_skill_completion_uses_local_documents(self, cli: click.Command) -> None:
         result = CliRunner().invoke(
@@ -1436,8 +1445,9 @@ target = 'glob("~/tests/*.py")'
         assert "--relation" in result.stderr
         assert f"Invalid RelationId {relation_filter!r}" in result.stderr
 
+    @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
     def test_unknown_relation_filter_is_a_query_error(
-        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol: str
     ) -> None:
         write_project(tmp_path)
         monkeypatch.chdir(tmp_path)
@@ -1446,11 +1456,15 @@ target = 'glob("~/tests/*.py")'
         )
 
         with workspace.scope(previous):
-            result = CliRunner().invoke(cli, ["dependencies", "--relation", "Tests", "./src/a.py"])
+            result = CliRunner().invoke(cli, ["-p", protocol, "dependencies", "--relation", "Tests", "./src/a.py"])
             assert workspace.get() is previous
 
         assert result.exit_code == 3
+        if protocol == "automation":
+            (error,) = cell_payloads(json_lines(result.stdout))
+            assert (error["type"], error["code"], error["relation"]) == ("error", "unknown_relation", "Tests")
         assert "unknown relation `Tests`" in result.stdout
+        assert "depmesh relations" in result.stdout
         assert not result.stderr
 
     def test_automation_error_is_stdout_json(self, cli: click.Command, tmp_path: Path) -> None:
@@ -2034,6 +2048,100 @@ docs = "@/guide.md | @/./README.md"
         assert result.stderr == ""
 
 
+class TestListPolicies:
+    @pytest.mark.parametrize(
+        ("names", "expected"),
+        [
+            ([], ["audit", "review"]),
+            (["review", "audit", "review"], ["audit", "review"]),
+            (["audit"], ["audit"]),
+        ],
+    )
+    def test_lists_only_requested_policies_without_running_commands_or_opening_the_cache(
+        self, cli: click.Command, configured_policies: list[str], tmp_path: Path, names: list[str], expected: list[str]
+    ) -> None:
+        path = tmp_path / "depmesh.toml"
+        script = "from pathlib import Path; Path('ran').touch()"
+        config = path.read_text().replace("print('src/b.py')", script)
+        command = json.dumps([sys.executable, "-c", script])
+        custom = f"""{STATUS_LIST}
+files = "changes"
+prerequisites = ["review"]
+processors.check.kind = "command"
+processors.check.command = {command}
+processors.check.input = ["pending"]
+processors.check.output = ["failed", "passed"]
+"""
+        path.write_text(config.replace(POLICY_STATUSES, custom, 1))
+
+        result = CliRunner().invoke(cli, [*configured_policies, "-p", "automation", "policies", *names])
+
+        assert result.exit_code == 0, result.stdout
+        assert not result.stderr
+        assert not (tmp_path / "cache").exists()
+        assert not (tmp_path / "ran").exists()
+        records = cell_payloads(json_lines(result.stdout))
+        assert [row["policy"] for row in records] == expected
+        assert records[0] == {
+            "type": "policy",
+            "policy": "audit",
+            "relation": "tested_by",
+            "description": "Check coverage.",
+            "files": "changes",
+            "match": "source",
+            "statuses": ["passed", "failed", "pending"],
+            "prerequisites": ["review"],
+            "processors": [{"name": "check", "kind": "command", "input": ["pending"], "output": ["failed", "passed"]}],
+            "content": None,
+        }
+
+    @pytest.mark.parametrize(("protocol", "separator"), [("human", ": "), ("llm", "=")])
+    def test_text_identifies_the_selected_policy_and_its_transitions(
+        self, cli: click.Command, configured_policies: list[str], protocol: str, separator: str
+    ) -> None:
+        result = CliRunner().invoke(cli, [*configured_policies, "-p", protocol, "policies", "review"])
+
+        assert result.exit_code == 0, result.stdout
+        lines = result.stdout.splitlines()
+        assert f"policy{separator}review" in lines
+        assert f"policy{separator}audit" not in lines
+        assert "assess (action_request) pending → passed, failed" in " ".join(result.stdout.split())
+        assert "{task_id}" not in result.stdout
+
+    def test_unknown_names_suppress_known_policies(self, cli: click.Command, configured_policies: list[str]) -> None:
+        args = [*configured_policies, "-p", "automation", "policies", "missing", "review", "absent", "missing"]
+
+        result = CliRunner().invoke(cli, args)
+
+        assert result.exit_code == 1
+        assert not result.stderr
+        records = cell_payloads(json_lines(result.stdout))
+        assert [(row["code"], row["policy"]) for row in records] == [
+            ("unknown_policy", "missing"),
+            ("unknown_policy", "absent"),
+        ]
+        assert all("depmesh policies" in str(record["content"]) for record in records)
+
+    @pytest.mark.parametrize("argument", ["2_bad", "--all", "--policy", "--relation"])
+    def test_rejects_malformed_names_and_options(self, cli: click.Command, argument: str) -> None:
+        result = CliRunner().invoke(cli, ["policies", argument])
+
+        assert result.exit_code == 2
+        assert not result.stdout
+        assert argument in result.stderr
+
+    @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
+    def test_empty_configuration_emits_nothing(self, cli: click.Command, tmp_path: Path, protocol: str) -> None:
+        config = tmp_path / "depmesh.toml"
+        config.write_text("version = 3\n")
+
+        result = CliRunner().invoke(cli, ["--config", str(config), "-p", protocol, "policies"])
+
+        assert result.exit_code == 0
+        assert not result.stdout
+        assert not result.stderr
+
+
 class TestFilesets:
     def test_inspects_a_missing_member_through_deep_references(
         self, cli: click.Command, deep_reference_config: Path
@@ -2341,7 +2449,7 @@ properties = { module = "{command}", package = "{package?}", kind = "command=too
         lines = result.stdout.splitlines()
         assert f"artifact{separator}@/src/future.py" in lines
         assert f"state{separator}missing" in lines
-        assert "- python []" in lines
+        assert "- python" in lines
 
     @pytest.mark.parametrize(("protocol", "separator"), [("human", ": "), ("llm", "="), ("automation", "")])
     def test_inspects_path_with_trailing_space(
@@ -2938,6 +3046,51 @@ class TestReadFileList:
         assert isinstance(error.cause, PermissionError)
 
 
+class TestSingleOption:
+    @pytest.mark.parametrize(("values", "expected"), [(None, None), ([], None), ([3], 3)])
+    def test_returns_the_optional_value(self, values: list[int] | None, expected: int | None) -> None:
+        assert _single_option("--limit", values).unwrap() == expected
+
+    @pytest.mark.parametrize("values", [[1, 1], [1, 2]])
+    def test_rejects_repeated_values(self, values: list[int]) -> None:
+        result = _single_option("--limit", values)
+
+        assert result.is_err(cli_errors.InvalidArguments)
+
+    @pytest.mark.parametrize(
+        ("command", "repeated_option"),
+        [
+            (["process", "--scan"], ("--jobs", "2", "2")),
+            (["process", "--scan"], ("--max-dispatches", "1", "3")),
+            (["process", "--scan"], ("--soft-stop-after", "5m", "5m")),
+            (["query"], ("--limit", "2", "2")),
+            (["query"], ("--older-than", "1h", "2h")),
+            (["summary"], ("--older-than", "1d", "1d")),
+            (["mark", "passed"], ("--older-than", "1d", "2d")),
+            (["delete"], ("--older-than", "2w", "2w")),
+        ],
+    )
+    def test_repeats_fail_before_reading_input_or_opening_the_cache(
+        self,
+        cli: click.Command,
+        configured_policies: list[str],
+        tmp_path: Path,
+        command: list[str],
+        repeated_option: tuple[str, str, str],
+    ) -> None:
+        option, first, second = repeated_option
+        args = [*configured_policies, "-p", "automation", "tasks", *command, "audit", "--fileset", "-"]
+
+        result = CliRunner().invoke(cli, [*args, option, first, option, second], input=b"\xff")
+
+        assert result.exit_code == 1
+        assert not result.stderr
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert error["code"] == "invalid_arguments"
+        assert option in str(error["content"])
+        assert not (tmp_path / "cache").exists()
+
+
 class TestValidateUpdateScope:
     @pytest.mark.parametrize(
         ("policies", "task_ids", "all_policies"),
@@ -2997,20 +3150,29 @@ class TestValidateUpdateScope:
 
 
 class TestTaskSelection:
-    @pytest.mark.parametrize("command", [["summary"], ["query"], ["mark", "passed"], ["delete"]])
-    def test_unknown_policy_rejects_the_entire_selection(
+    @pytest.mark.parametrize(
+        "command",
+        [
+            ["summary", "--fileset", "-"],
+            ["query", "--fileset", "-"],
+            ["mark", "passed", "--fileset", "-"],
+            ["mark", "passed", "--report", "-"],
+            ["delete", "--fileset", "-"],
+        ],
+    )
+    def test_unknown_policy_rejects_the_entire_selection_before_reading_input(
         self, cli: click.Command, scanned: list[str], command: list[str]
     ) -> None:
         before = task_payloads(cli, scanned, "query")
         args = [*scanned, "-p", "automation", "tasks", *command, "audit", "unknown"]
 
-        result = CliRunner().invoke(cli, args)
+        result = CliRunner().invoke(cli, args, input=b"\xff")
 
         assert result.exit_code == 1
         assert not result.stderr
         (error,) = cell_payloads(json_lines(result.stdout))
         assert (error["code"], error["policy"]) == ("unknown_policy", "unknown")
-        assert "tasks summary" in str(error["content"])
+        assert "depmesh policies" in str(error["content"])
         assert task_payloads(cli, scanned, "query") == before
 
     @pytest.mark.parametrize(
@@ -3073,7 +3235,7 @@ class TestTaskSelection:
         assert deleted["tasks_removed"] == 4
 
     def test_omitting_inputs_leaves_the_selection_unspecified(self) -> None:
-        selection = _task_selection(fileset=None, match=None)
+        selection = _task_selection(policies=None, fileset=None, match=None)
 
         assert selection.unwrap() is None
 
@@ -3082,19 +3244,19 @@ class TestTaskSelection:
         self, match: EndpointMatch | None
     ) -> None:
         fileset = FilesetExpression("changes & sources")
-        selection = _task_selection(fileset=[fileset], match=None if match is None else [match])
+        selection = _task_selection(policies=None, fileset=[fileset], match=None if match is None else [match])
 
         assert selection.unwrap() == TaskSelection(files=fileset, match=match)
 
     def test_match_requires_a_direct_selection(self) -> None:
-        selection = _task_selection(fileset=None, match=[EndpointMatch.both])
+        selection = _task_selection(policies=None, fileset=None, match=[EndpointMatch.both])
 
         assert selection.is_err(cli_errors.InvalidArguments)
 
     def test_conflict_precedes_reading_stdin(self, mocker: MockerFixture) -> None:
         stdin = mocker.patch.object(sys, "stdin")
 
-        result = _task_selection(fileset=["changes", "-"], match=[EndpointMatch.source])
+        result = _task_selection(policies=None, fileset=["changes", "-"], match=[EndpointMatch.source])
 
         assert result.is_err(cli_errors.InvalidArguments)
         stdin.buffer.read.assert_not_called()
@@ -3778,7 +3940,7 @@ Path("tests/test_b.py").write_text("changed")
         (replacement,) = task_payloads(cli, command_processors, "query", *args, "--source", "@/src/b.py")
         assert replacement["task_id"] != stale["task_id"]
 
-    def test_process_help_explains_codex_requirements(self, cli: click.Command) -> None:
+    def test_process_help_covers_work_bounds_and_continuation(self, cli: click.Command) -> None:
         result = CliRunner().invoke(cli, ["tasks", "process", "--help"])
 
         assert result.exit_code == 0
@@ -3795,7 +3957,10 @@ Path("tests/test_b.py").write_text("changed")
         assert "--relation" not in help_text
         assert "POLICY..." in help_text
         assert "--policy" not in help_text
-        assert all(fragment in help_text for fragment in ("codex_cli", "ephemeral", "codex on PATH", "timeout"))
+        assert "Automatic cycles can run indefinitely" in help_text
+        assert "resume if the frontier size is positive" in help_text
+        assert "depmesh skill usage" in help_text
+        assert "depmesh policies" in help_text
 
     @pytest.fixture
     def codex_cli_processors(self, tmp_path: Path, scanned: list[str]) -> list[str]:
@@ -5097,6 +5262,7 @@ processors.review = { kind = "command", command = ["./unused"], input = ["suspec
             ["passed", "--all", "--report", "-", "--report", "text"],
             ["passed", "--all", "--report", "text", "--report", "-"],
             ["passed", "--all", "--report", "one", "--report", "two", "--fileset", "-"],
+            ["passed", "--all", "--older-than", "1d", "--older-than", "1d", "--report", "-"],
             ["passed", "--all", "--fileset", "-", "--fileset", "changes"],
             ["pending", "--all", "--report", ""],
             ["pending", "--all", "--report", "-"],
@@ -5364,6 +5530,7 @@ class TestDeleteTasks:
             ["--status", ""],
             ["2_bad"],
             ["--outdated"],
+            ["--unconfigured"],
         ],
     )
     def test_rejects_malformed_filters_and_unsupported_arguments(
@@ -5383,26 +5550,12 @@ class TestDeleteTasks:
             ["audit", "--fileset", "-", "--fileset", "-", "--match", "source"],
             ["audit", "--fileset", "@/src/a.py", "--match", "target", "--match", "either"],
             ["--all", "--match", "either"],
-            ["--unconfigured", "--fileset", "changes", "--match", "source"],
-            ["--unconfigured", "--fileset", "-", "--match", "source"],
-            ["--unconfigured", "--all"],
-            ["--unconfigured", "--obsolete"],
-            ["--unconfigured", "--match", "source"],
-            ["--unconfigured", "audit"],
-            ["--unconfigured", "--task", "T-1-b"],
-            ["--unconfigured", "--source", "@/src/a.py"],
-            ["--unconfigured", "--target", "@/tests/test_a.py"],
-            ["--unconfigured", "--status", "pending"],
-            ["--unconfigured", "--older-than", "1d"],
         ],
     )
     def test_rejects_unsafe_combinations_before_deletion(
-        self, cli: click.Command, scanned: list[str], tmp_path: Path, arguments: list[str]
+        self, cli: click.Command, scanned: list[str], arguments: list[str]
     ) -> None:
         before = task_payloads(cli, scanned, "query")
-        path = tmp_path / "depmesh.toml"
-        original = path.read_text()
-        path.write_text(original.partition("[policies.review]")[0])
 
         result = CliRunner().invoke(cli, [*scanned, "-p", "automation", "tasks", "delete", *arguments], input=b"\xff")
 
@@ -5410,7 +5563,6 @@ class TestDeleteTasks:
         assert not result.stderr
         (error,) = cell_payloads(json_lines(result.stdout))
         assert (error["type"], error["code"]) == ("error", "invalid_arguments")
-        path.write_text(original)
         assert task_payloads(cli, scanned, "query") == before
 
     @staticmethod
@@ -5568,28 +5720,6 @@ class TestDeleteTasks:
             ]
             assert task_payloads(cli, scanned, "query") == others
 
-    def test_unconfigured_removes_hidden_versions_and_keeps_tasks_of_configured_policies(
-        self, cli: click.Command, scanned: list[str], tmp_path: Path
-    ) -> None:
-        task_payloads(cli, scanned, "mark", "failed", "--all", "--report", "details")
-        (tmp_path / "src/a.py").write_text("changed")
-        task_payloads(cli, scanned, "scan", "--all")
-        path = tmp_path / "depmesh.toml"
-        original = path.read_text()
-        path.write_text(original.partition("[policies.review]")[0])
-        current = task_payloads(cli, scanned, "query")
-        obsolete = task_payloads(cli, scanned, "query", "--obsolete")
-        assert len(current) == 2 and len(obsolete) == 1
-
-        for expected in [3, 0]:
-            assert task_payloads(cli, scanned, "delete", "--unconfigured") == [
-                {"type": "task_delete", "tasks_removed": expected, "content": None}
-            ]
-
-        path.write_text(original)
-        assert task_payloads(cli, scanned, "query") == current
-        assert task_payloads(cli, scanned, "query", "--obsolete") == obsolete
-
     @pytest.mark.parametrize(("protocol", "separator"), [("human", ": "), ("llm", "=")])
     def test_shows_removed_count_even_after_retry(
         self, cli: click.Command, scanned: list[str], protocol: str, separator: str
@@ -5603,6 +5733,74 @@ class TestDeleteTasks:
                 assert result.stdout.count(" BEGIN--\n") == 1
                 assert "type=task_delete" in result.stdout.splitlines()
         assert task_payloads(cli, scanned, "query", "audit") == []
+
+
+class TestDeleteUnconfiguredTasks:
+    def test_help_explains_which_tasks_are_permanently_deleted(self, cli: click.Command) -> None:
+        group = CliRunner().invoke(cli, ["tasks", "--help"])
+        result = CliRunner().invoke(cli, ["tasks", "delete-unconfigured", "--help"])
+
+        assert group.exit_code == result.exit_code == 0
+        assert "depmesh policies" in " ".join(group.stdout.split())
+        assert "delete-unconfigured" in group.stdout.partition("Commands")[2].split()
+        help_text = " ".join(result.stdout.split())
+        assert "without confirmation" in help_text
+        assert "temporarily removed policies" in help_text
+        assert "no policies are configured" in help_text
+        assert "every task" in help_text
+
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            ["audit"],
+            ["--all"],
+            ["--obsolete"],
+            ["--task", "T-1-b"],
+            ["--fileset", "-"],
+            ["--match", "source"],
+            ["--source", "@/src/a.py"],
+            ["--target", "@/tests/test_a.py"],
+            ["--status", "pending"],
+            ["--older-than", "1d"],
+        ],
+    )
+    def test_rejects_names_and_filters_before_deleting_hidden_tasks(
+        self, cli: click.Command, scanned: list[str], tmp_path: Path, arguments: list[str]
+    ) -> None:
+        before = task_payloads(cli, scanned, "query")
+        path = tmp_path / "depmesh.toml"
+        original = path.read_text()
+        path.write_text("version = 3\n")
+
+        result = CliRunner().invoke(cli, [*scanned, "tasks", "delete-unconfigured", *arguments], input=b"\xff")
+
+        assert result.exit_code == 2
+        assert not result.stdout
+        assert arguments[0] in result.stderr
+        path.write_text(original)
+        assert task_payloads(cli, scanned, "query") == before
+
+    @pytest.mark.parametrize(("removed_policy", "expected_count"), [("review", 3), ("audit", 6)])
+    def test_removes_hidden_versions_and_keeps_tasks_of_configured_policies(
+        self, cli: click.Command, scanned: list[str], tmp_path: Path, removed_policy: str, expected_count: int
+    ) -> None:
+        task_payloads(cli, scanned, "mark", "failed", "--all", "--report", "details")
+        (tmp_path / "src/a.py").write_text("changed")
+        task_payloads(cli, scanned, "scan", "--all")
+        path = tmp_path / "depmesh.toml"
+        original = path.read_text()
+        path.write_text(original.partition(f"[policies.{removed_policy}]")[0])
+        current = task_payloads(cli, scanned, "query")
+        obsolete = task_payloads(cli, scanned, "query", "--obsolete")
+
+        for expected in [expected_count, 0]:
+            assert task_payloads(cli, scanned, "delete-unconfigured") == [
+                {"type": "task_delete", "tasks_removed": expected, "content": None}
+            ]
+
+        path.write_text(original)
+        assert task_payloads(cli, scanned, "query") == current
+        assert task_payloads(cli, scanned, "query", "--obsolete") == obsolete
 
 
 class TestCacheClean:
@@ -5806,6 +6004,12 @@ class TestSkill:
 
         task_options = ["--config", str(path), "--cache-dir", str(tmp_path / "cache")]
         options = [*task_options, "-p", "automation"]
+        (expected_policy,) = [record for record in records if record["type"] == "policy"]
+        del expected_policy["id"]
+        listing = CliRunner().invoke(cli, [*options, "policies", "strict_consistency"])
+        assert listing.exit_code == 0, listing.stdout
+        assert cell_payloads(json_lines(listing.stdout)) == [expected_policy]
+
         result = CliRunner().invoke(cli, [*options, "tasks", "scan", "strict_consistency"])
 
         assert result.exit_code == 0, result.stdout

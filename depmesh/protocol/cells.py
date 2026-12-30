@@ -21,6 +21,7 @@ from depmesh.policies.entities import (
     ActionRequest,
     ActionRequestId,
     CheckedTaskId,
+    PolicyDefinition,
     PolicyName,
     TaskContext,
     TaskCount,
@@ -31,6 +32,7 @@ from depmesh.policies.entities import (
 from depmesh.processing.entities import ProcessingResult
 
 _MISSING_SUFFIX = " (missing)"
+_PROPERTY_SEPARATOR = "  "
 
 
 class DependenciesCell(LogicCell):
@@ -90,10 +92,79 @@ def relation_cells(directions: tuple[RelationDirection, ...]) -> list[ContentCel
     return cells
 
 
+class PolicyCell(LogicCell):
+    """Describe processor transitions without exposing commands, prompts or other processor settings."""
+
+    is_journal: Literal[False] = pydantic.Field(default=False, exclude=True)
+    name: PolicyName
+    definition: PolicyDefinition
+
+    def render_human(self) -> list[OutputCell]:
+        return self._render_text(HumanOutputCell)
+
+    def render_llm(self) -> list[OutputCell]:
+        return self._render_text(LLMOutputCell)
+
+    def _render_text(self, cell_type: type[OutputCell]) -> list[OutputCell]:
+        policy = self.definition
+        lines = [_display_detail(policy.description), ""] if policy.description is not None else []
+        lines.extend(
+            [
+                f"Relation       {policy.relation}",
+                f"Fileset        {policy.files or 'all files'}",
+                f"Match          {policy.match.value}",
+                f"Statuses       {_display_status_names(policy.statuses)}",
+                f"Prerequisites  {', '.join(policy.prerequisites) or '(none)'}",
+                "",
+                "Processors",
+            ]
+        )
+        for name, processor in policy.processors.items():
+            inputs = _display_status_names(processor.input)
+            outputs = _display_status_names(processor.output)
+            lines.append(f"- {name} ({processor.kind})  {inputs} → {outputs}")
+        return [cell_type.build_markdown(kind="policy", type="policy", policy=self.name, content="\n".join(lines))]
+
+    def render_automation(self) -> list[OutputCell]:
+        policy = self.definition
+        return [
+            AutomationOutputCell(
+                kind="policy",
+                media_type=None,
+                content=None,
+                record={
+                    "type": "policy",
+                    "policy": self.name,
+                    "description": policy.description,
+                    "relation": policy.relation,
+                    "files": policy.files,
+                    "match": policy.match.value,
+                    "statuses": list(policy.statuses),
+                    "prerequisites": list(policy.prerequisites),
+                    "processors": [
+                        {
+                            "name": name,
+                            "kind": processor.kind,
+                            "input": list(processor.input),
+                            "output": list(processor.output),
+                        }
+                        for name, processor in policy.processors.items()
+                    ],
+                },
+            )
+        ]
+
+
+def _display_status_names(statuses: tuple[TaskStatus, ...]) -> str:
+    """Quote names that could be mistaken for separators or other parts of a transition."""
+    return ", ".join(status if status.isidentifier() else json.dumps(status) for status in statuses)
+
+
 def fileset_cell(fileset: FilesetName, properties: PropertyDefinitions) -> ContentCell:
+    templates = [f"{name}={value}" for name, value in sorted(properties.items())]
     return ContentCell(
         kind="fileset",
-        meta={"type": "fileset", "fileset": fileset, "properties": _property_metadata(properties)},
+        meta={"type": "fileset", "fileset": fileset, "properties": templates},
     )
 
 
@@ -113,9 +184,7 @@ class FilesetMembersCell(LogicCell):
             return []
         lines = []
         for path, (state, properties) in self.members.items():
-            fields = [_display_file(path, state, separator=None)]
-            fields.extend(f"{key}={_display_name(value, separator=None)}" for key, value in sorted(properties.items()))
-            lines.append("- " + "  ".join(fields))
+            lines.append(_display_properties(_display_file(path, state, separator=_PROPERTY_SEPARATOR), properties))
         return [
             cell_type.build_markdown(
                 kind="fileset_members",
@@ -159,7 +228,7 @@ class FilesetMembershipsCell(LogicCell):
 
     def _render_text(self, cell_type: type[OutputCell]) -> list[OutputCell]:
         content = "\n".join(
-            f"- {name} {_property_metadata(properties)}" for name, properties in sorted(self.memberships.items())
+            _display_properties(name, properties) for name, properties in sorted(self.memberships.items())
         )
         return [
             cell_type.build_markdown(
@@ -504,5 +573,9 @@ def _display_file(artifact: str, state: FileState, *, separator: str | None) -> 
     return name + _MISSING_SUFFIX if state is FileState.missing else name
 
 
-def _property_metadata(properties: PropertyDefinitions | ResolvedProperties) -> list[str]:
-    return [f"{name}={value}" for name, value in sorted(properties.items())]
+def _display_properties(name: str, properties: ResolvedProperties) -> str:
+    fields = [name]
+    fields.extend(
+        f"{key}={_display_name(value, separator=_PROPERTY_SEPARATOR)}" for key, value in sorted(properties.items())
+    )
+    return "- " + _PROPERTY_SEPARATOR.join(fields)

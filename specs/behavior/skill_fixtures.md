@@ -37,6 +37,7 @@ Usage MUST describe:
 - command invocation/output and protocols.
 - canonical and reverse relation queries.
 - listing filesets, enumerating members and inspecting artifact memberships, including which commands can run external sources.
+- how to [inspect configured policies](./cli.md#policies-command) and their processor transitions without evaluating filesets or opening the task database.
 - how to [scan all pairs](./cli.md#scan-tasks) for named policies or use `--all` for every configured policy and interpret the per-policy counts and totals.
 - when a scan evaluates filesets, queues work and reuses results without running processors.
 - how to name one or more policies to [process current tasks](./cli.md#process-tasks) from earlier scans or refresh all pairs of those policies first with `--scan`.
@@ -59,7 +60,7 @@ Usage MUST describe:
 - which commands ignore configured file restrictions and how to [select stored tasks directly](./cli.md#direct-file-selection) with a fileset expression or paths from standard input.
 - which commands allow a matching mode override.
 - which base directory applies to each input, how missing paths and empty file lists affect matches, and when standard input can supply a report.
-- how to request the [frontier](./tasks.md#frontier), choose which tasks count as unresolved and interpret dependencies through nonmatching tasks.
+- how the [query frontier](./tasks.md#frontier) differs from the [processing frontier](./processing.md#processing-frontier), how to choose which tasks count as unresolved and how to interpret dependencies through nonmatching tasks.
 - how a caller can save a configured result for a pair with a missing file and how the status filter affects the next frontier.
 - how to interpret canonical endpoints, stored file states and task IDs in query results.
 - how to specify a duration for [result age](./tasks.md#result-age) and preview and delete obsolete results older than that duration.
@@ -68,7 +69,7 @@ Usage MUST describe:
 - how marking current tasks by default works with a status filter after a scan and which IDs it skips in a batch.
 - when to use `--allow-late` to submit a result by ID, which IDs cause the update to fail and how to inspect a late result separately from the current task.
 - how to preview and delete current tasks or select obsolete tasks with `--obsolete`, interpret the removal count and prevent reuse of a deleted result.
-- which tasks `tasks delete --unconfigured` removes, including when a policy is temporarily absent.
+- which tasks [`tasks delete-unconfigured`](./cli.md#delete-unconfigured-tasks) removes, including when a policy is temporarily absent.
 - how the project root and `--cache-dir` select the shared task database and queue.
 - what `cache clean` removes by default, with `--global` and with `--all`.
 - missing dependency markers in text output and file state in automation records.

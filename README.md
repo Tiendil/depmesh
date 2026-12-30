@@ -123,7 +123,14 @@ This repository's [`depmesh.toml`](./depmesh.toml) defines a `strict_consistency
 Try it from the repository root with the [development setup](#development).
 For the working-tree CLI, replace `depmesh` at the start of each command with `mise run depmesh:cli --`.
 
-First, scan all links for this policy to create or reuse tasks without starting Codex.
+Run `depmesh policies` to see all configured policies or name one to inspect its file selection, statuses, prerequisites and processors.
+This reads the configuration without evaluating filesets or opening the task database.
+
+```bash
+depmesh policies strict_consistency
+```
+
+Scan all links for this policy to create or reuse tasks without starting Codex.
 
 ```bash
 depmesh tasks scan strict_consistency
@@ -214,6 +221,9 @@ If you read live files, rescan the policy before marking the original ID. By def
 If you assessed the exact versions in an obsolete pending task, add `--allow-late` to record the result for that ID before deletion.
 By default, scans delete obsolete pending tasks last updated more than one day ago. This can happen in the scan that makes them obsolete.
 Set `obsolete_pending_retention` at the top of `depmesh.toml` to change the age threshold.
+
+`depmesh tasks delete-unconfigured` permanently removes tasks for policies absent from the configuration, even if you removed a policy temporarily.
+If the configuration defines no policies, it deletes every task in this project's cache.
 
 `depmesh cache clean` deletes all current and obsolete tasks for the current project **without confirmation**.
 Use `--global` for shared data only or `--all` for shared data and every project in the selected cache.

@@ -510,7 +510,9 @@ List each prerequisite once by its case-sensitive policy name. Omitting `prerequ
 
 ### Select Policies by Name
 
-Pass policy names as separate arguments. This command scans both consistency policies, even though they use opposite directions of the same relation.
+Run `depmesh -p llm policies` to check the policy definitions before scanning. For example, `depmesh -p llm policies incremental_consistency strict_consistency` shows their declared relation directions and the statuses each processor accepts and can produce. This loads and validates the configuration without evaluating filesets, running processors or opening the task database.
+
+To scan both consistency policies, pass their names as separate arguments to `tasks scan`. The two policies use opposite directions of the same relation.
 
 ```bash
 depmesh -p llm tasks scan incremental_consistency strict_consistency
