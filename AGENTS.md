@@ -962,7 +962,7 @@ The following modules are its direct children.
   It MUST represent the immutable task identity and the integer task ID as distinct types.
   It owns the shared types for task query scope, stored task details, per-task updates and filters on stored values.
   It defines the positive duration type that the configuration schema MUST use for [obsolete pending retention](../behavior/config.md#obsolete-pending-retention) and [processor timeouts](../behavior/config.md#processor-definitions).
-  The CLI MUST use the same type for [`--older-than`](../behavior/cli.md#task-filters) and [`--launch-window`](../behavior/cli.md#process-tasks).
+  The CLI MUST use the same type for [`--older-than`](../behavior/cli.md#task-filters) and [`--soft-stop-after`](../behavior/cli.md#process-tasks).
   It defines the [query fields](../behavior/cli.md#query-fields) and their values for both ordering and projection.
   It validates each policy's references to [project-wide status definitions](../behavior/config.md#status-definitions).
   It also validates references to relations, other policies and filesets.
@@ -1031,7 +1031,7 @@ The following modules are its direct children.
   It owns the shared decision model and MUST validate each complete response against the dispatched tasks and allowed outputs.
   It MUST remain independent of storage, CLI invocation and output projection.
   A single coordinator MUST enforce the concurrency limit and work bounds across all selected policies.
-  It MUST obtain the processing frontier and commit each batch through `depmesh.tasks`.
+  It MUST run any requested scan, obtain the processing frontier and commit each batch through `depmesh.tasks`.
   Concurrent processor calls MUST return decisions or failures to the coordinator without accessing the task database.
 - `depmesh.storage` owns the [task database](./storage.md), including cache access and transactions.
   It resolves outstanding requests by ID for completion.

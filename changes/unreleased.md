@@ -21,7 +21,7 @@
 - Started newly eligible work as batches finished and saved valid results from active batches after a stop or failure.
 - Added `codex_cli` execution with a fresh ephemeral session and a required JSON Schema per batch. Supported optional model and reasoning effort settings. Independent reviews resumed from saved reports.
 - Allowed per-batch timeouts of up to 24 days for `command` and `codex_cli` processors. Omitting `timeout` allowed unlimited execution time.
-- Added `tasks process --launch-window DURATION` to limit when new batches could start while allowing active batches to finish.
+- Added `tasks process --soft-stop-after DURATION` to stop starting new batches after the specified duration. The timer included the optional scan. Active batches finished and Depmesh saved their valid results.
 - Replaced the repository's Donna inconsistency workflow with direct `tasks process` commands for the incremental and strict consistency policies. Set `jobs = 20` in the repository's `depmesh.toml`.
 - Checked missing and non-text artifacts and compared tracked targets directly with local `main` with the incremental policy. Saved suspected inconsistencies for independent review across runs and presented confirmed findings as action requests.
 - Added optional `prerequisites` to policy definitions and validated references to other policies during configuration loading.

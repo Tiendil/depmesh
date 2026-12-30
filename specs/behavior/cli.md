@@ -388,10 +388,11 @@ The caller MAY combine any of the following [work bounds](./processing.md#work-b
 
 - `--at-most N` limits distinct task IDs.
 - `--max-dispatches N` limits the total number of dispatches.
-- `--launch-window DURATION` limits how long Depmesh can start new batches after the first dispatch.
+- `--soft-stop-after DURATION` stops new batches after the specified duration, including time spent on `--scan`.
+  Depmesh waits for active batches to finish and saves their valid results.
 
 `--at-most` and `--max-dispatches` MUST accept only positive integers.
-`--launch-window` MUST accept positive durations using the [retention duration rules](./config.md#obsolete-pending-retention).
+`--soft-stop-after` MUST accept positive durations using the [retention duration rules](./config.md#obsolete-pending-retention).
 
 The command MUST reject invalid bounds or `--jobs` values as argument errors before reading standard input, evaluating filesets or accessing tasks.
 

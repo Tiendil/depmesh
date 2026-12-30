@@ -34,7 +34,6 @@ from depmesh.cli.entities import (
     FrontierOption,
     IfCurrentOption,
     JobsOption,
-    LaunchWindowOption,
     LimitOption,
     MatchOption,
     MaxDispatchesOption,
@@ -46,6 +45,7 @@ from depmesh.cli.entities import (
     RelationOption,
     ReportOption,
     ScanOption,
+    SoftStopAfterOption,
     SourceOption,
     StatusArgument,
     StatusOption,
@@ -204,7 +204,7 @@ def process_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
     relation: RelationOption = None,
     at_most: AtMostOption = None,
     max_dispatches: MaxDispatchesOption = None,
-    launch_window: LaunchWindowOption = None,
+    soft_stop_after: SoftStopAfterOption = None,
     jobs: JobsOption = None,
 ) -> None:
     """Advance current tasks until an action request, a work bound or an empty frontier.
@@ -225,8 +225,8 @@ def process_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
     Rescan before resuming.
 
     Processing has no work limit by default.
-    To limit work, use any combination of --at-most, --max-dispatches and --launch-window.
-    Automatic cycles can run indefinitely without --max-dispatches or --launch-window.
+    To limit work, use any combination of --at-most, --max-dispatches and --soft-stop-after.
+    Automatic cycles can run indefinitely without --max-dispatches or --soft-stop-after.
     Use --jobs N to override the project's concurrency limit. Each completion can unlock new work on the frontier.
     On an action request or error, Depmesh starts no more batches and saves valid results from active batches.
     Follow the first request with depmesh complete-action-request ID STATUS to save the decision and continue.
@@ -238,7 +238,7 @@ def process_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
             jobs=workspace.get().jobs if jobs is None else JobCount(jobs),
             at_most=TaskLimit(at_most) if at_most is not None else None,
             max_dispatches=DispatchCount(max_dispatches) if max_dispatches is not None else None,
-            launch_window=launch_window,
+            soft_stop_after=soft_stop_after,
         )
         selection = _task_selection(
             cwd=cwd,

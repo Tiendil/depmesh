@@ -25,6 +25,7 @@ from depmesh.policies.entities import (
 from depmesh.processing.entities import BatchCount, BatchDecisions, ProcessingResult
 from depmesh.processing.processors import dispatch
 from depmesh.tasks import apply_decisions, processing_frontier
+from depmesh.tasks import scan as scan_tasks
 from depmesh.tasks.entities import ResolvedTaskSelection
 
 type _ActiveBatches = dict[Future[Result[BatchDecisions]], tuple[ProcessorConfig, list[TaskDetails]]]
@@ -35,10 +36,14 @@ def process(
     *,
     limits: ProcessingLimits,
     selection: ResolvedTaskSelection,
+    scan: bool = False,
 ) -> Result[ProcessingResult]:
-    """Keep task selection, work limits and commits on the coordinating thread."""
+    """Advance stored tasks, counting any requested scan toward the soft stop."""
+    deadline = monotonic() + limits.soft_stop_after.total_seconds() if limits.soft_stop_after is not None else None
+    if scan:
+        scan_tasks(selection=selection).unwrap()
+
     admitted: set[TaskId] = set()
-    deadline: float | None = None
     dispatches = batches = 0
     active: _ActiveBatches = {}
     with ThreadPoolExecutor(max_workers=limits.jobs) as pool:
@@ -66,11 +71,8 @@ def process(
                 selected = _next_batch(available, admitted, dispatches, limits)
                 if selected is None or any(future.done() for future in active):
                     break
-                if limits.launch_window is not None:
-                    if deadline is None:
-                        deadline = monotonic() + limits.launch_window.total_seconds()
-                    elif monotonic() >= deadline:
-                        break
+                if deadline is not None and monotonic() >= deadline:
+                    break
                 processor, batch = selected
                 future = pool.submit(copy_context().run, dispatch, processor, batch)
                 active[future] = selected

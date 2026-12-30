@@ -3035,10 +3035,11 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             ["--at-most", "1.5"],
             ["--max-dispatches", "-1"],
             ["--max-dispatches", "0"],
-            ["--launch-window", "0s"],
-            ["--launch-window", "-1s"],
-            ["--launch-window", "1"],
-            ["--launch-window", "1ns"],
+            ["--soft-stop-after", "0s"],
+            ["--soft-stop-after", "-1s"],
+            ["--soft-stop-after", "1"],
+            ["--soft-stop-after", "1ns"],
+            ["--launch-window", "1m"],
             ["--all"],
             ["--frontier"],
             ["--stop-on", "passed"],
@@ -3231,15 +3232,15 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
                 "type=task_summary",
             ]
 
-    def test_launch_window_alone_bounds_processing_with_a_compound_duration(
+    def test_soft_stop_after_accepts_a_compound_duration(
         self, cli: click.Command, automatic: list[str], mocker: MockerFixture
     ) -> None:
         process = mocker.spy(commands, "process_tasks")
 
-        result, _ = task_payloads(cli, automatic, "process", "--policy", "audit", "--launch-window", "1m0.5s")
+        result, _ = task_payloads(cli, automatic, "process", "--policy", "audit", "--soft-stop-after", "1m0.5s")
 
         assert process.call_args is not None
-        assert process.call_args.kwargs["limits"].launch_window == timedelta(seconds=60.5)
+        assert process.call_args.kwargs["limits"].soft_stop_after == timedelta(seconds=60.5)
         assert result["frontier_size"] == 0
         assert (result["tasks_processed"], result["dispatches"], result["batches"]) == (2, 4, 2)
 
@@ -3319,7 +3320,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             "1",
             "--max-dispatches",
             "1",
-            "--launch-window",
+            "--soft-stop-after",
             "1m",
             "--jobs",
             "2",
@@ -3377,7 +3378,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             "audit",
             "-r",
             "tests",
-            "--launch-window",
+            "--soft-stop-after",
             "1m",
             "b.py",
             "./a.py",
@@ -3398,7 +3399,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
             "audit",
             "--relation",
             "tests",
-            "--launch-window",
+            "--soft-stop-after",
             "60s",
             "--files-from",
             "-",
@@ -3413,7 +3414,7 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         [
             ["--at-most", "1"],
             ["--max-dispatches", "2"],
-            ["--launch-window", "1m"],
+            ["--soft-stop-after", "1m"],
             ["--jobs", "2"],
             ["--scan"],
             ["--policy", "audit"],
@@ -3648,7 +3649,8 @@ Path("tests/test_b.py").write_text("changed")
 
         assert result.exit_code == 0
         help_text = " ".join(result.stdout.split())
-        assert "--launch-window" in help_text
+        assert "--soft-stop-after" in help_text
+        assert "--launch-window" not in help_text
         assert "--scan" in help_text
         assert "--jobs" in help_text
         assert "--all" not in help_text
@@ -3875,8 +3877,9 @@ class TestCompleteActionRequest:
         assert following["action_request_id"] != task_payloads(cli, scanned, "process")[-1]["action_request_id"]
 
     def test_continuation_reuses_stdin_paths_with_fresh_processing_limits(
-        self, cli: click.Command, action_policies: list[str]
+        self, cli: click.Command, action_policies: list[str], mocker: MockerFixture
     ) -> None:
+        clock = mocker.patch("depmesh.processing.application.monotonic", return_value=0.0)
         args = [
             "process",
             "--scan",
@@ -3890,13 +3893,14 @@ class TestCompleteActionRequest:
             "1",
             "--max-dispatches",
             "1",
-            "--launch-window",
+            "--soft-stop-after",
             "1m",
         ]
         initial, _, request = task_payloads(cli, action_policies, *args, stdin=b"tests/test_a.py\ntests/test_b.py\n")
         assert initial["dispatches"] == 1
         options = [*action_policies, "-p", "automation", "complete-action-request"]
         report = "Check completed.\n"
+        clock.return_value = 120.0
 
         completed = CliRunner().invoke(
             cli, [*options, str(request["action_request_id"]), "passed", "--report", "-"], input=report

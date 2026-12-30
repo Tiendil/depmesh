@@ -304,13 +304,16 @@ MaxDispatchesOption = Annotated[
     ),
 ]
 
-LaunchWindowOption = Annotated[
+SoftStopAfterOption = Annotated[
     timedelta | None,
     typer.Option(
-        "--launch-window",
+        "--soft-stop-after",
         metavar="DURATION",
         parser=_parse_duration,
-        help=f"Limit new batches from the first dispatch. Active batches finish. {_DURATION_HINT}",
+        help=(
+            "Stop starting new batches after DURATION, including time spent on --scan. "
+            f"Wait for active batches to finish and save their valid results. {_DURATION_HINT}"
+        ),
     ),
 ]
 

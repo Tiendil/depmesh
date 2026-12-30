@@ -9,7 +9,7 @@ from llm_tool_cli.cli.errors import InvalidArguments
 from llm_tool_cli.config.project import project_config
 from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.config.tests.fixtures import runtime_settings
-from llm_tool_cli.core.result import Err, Ok
+from llm_tool_cli.core.result import Err, Ok, Result
 from llm_tool_cli.output.tests.helpers import CollectingEmitter
 from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, resolve_project_path
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
@@ -63,7 +63,7 @@ from depmesh.runtime import commands
 from depmesh.storage.errors import TaskDatabaseError
 from depmesh.storage.tests.helpers import read_tasks, seed_completed_result, storage_scope
 from depmesh.tasks import issue_action_request, mark_tasks, scan
-from depmesh.tasks.entities import FileCount, ScanResult
+from depmesh.tasks.entities import FileCount, ResolvedTaskSelection, ScanResult
 from depmesh.tasks.errors import ActionRequestStatusNotAllowed
 from depmesh.tasks.tests.helpers import queue, resolve_policies
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
@@ -279,7 +279,7 @@ class TestProcessTasks:
         selection = TaskSelection(files=frozenset({ProjectPathId("@/a")}), match=EndpointMatch.source)
 
         commands.process_tasks(
-            limits=ProcessingLimits(at_most=None, max_dispatches=None, jobs=JobCount(1), launch_window=None),
+            limits=ProcessingLimits(at_most=None, max_dispatches=None, jobs=JobCount(1), soft_stop_after=None),
             selection=selection,
             scan=False,
             policy_names=[PolicyName("review"), PolicyName("coverage")],
@@ -312,7 +312,7 @@ class TestProcessTasks:
         policy = PolicyName("coverage")
 
         commands.process_tasks(
-            limits=ProcessingLimits(at_most=None, max_dispatches=None, jobs=JobCount(1), launch_window=None),
+            limits=ProcessingLimits(at_most=None, max_dispatches=None, jobs=JobCount(1), soft_stop_after=None),
             selection=None,
             scan=True,
             policy_names=[policy],
@@ -333,6 +333,39 @@ class TestProcessTasks:
         assert isinstance(request, ActionRequestCell)
         assert request.request.task_id == rows[2].id
 
+    def test_soft_stop_during_scan_reports_new_pending_tasks_without_dispatch(
+        self, project: PathInput, collected_output: CollectingEmitter, mocker: MockerFixture
+    ) -> None:
+        (project / "src").mkdir()
+        (project / "src/a.py").touch()
+        policy = PolicyName("documentation")
+        clock = mocker.patch("depmesh.processing.application.monotonic", return_value=10.0)
+
+        def slow_scan(*, selection: ResolvedTaskSelection) -> Result[ScanResult]:
+            clock.return_value = 12.0
+            return scan(selection=selection)
+
+        mocker.patch("depmesh.processing.application.scan_tasks", side_effect=slow_scan)
+        with processors(accept={"kind": "constant", "input": ["pending"], "output": ["passed"]}):
+            commands.process_tasks(
+                limits=ProcessingLimits(
+                    at_most=None, max_dispatches=None, jobs=JobCount(1), soft_stop_after=timedelta(seconds=1)
+                ),
+                selection=None,
+                scan=True,
+                policy_names=[policy],
+                relation_filters=(),
+            ).unwrap()
+
+        counts, summary = collected_output.cells
+        assert isinstance(counts, TaskProcessCell)
+        assert counts.result.frontier_size == 1
+        assert (counts.result.tasks_processed, counts.result.dispatches, counts.result.batches) == (0, 0, 0)
+        assert isinstance(summary, TaskSummaryCell)
+        assert summary.statuses_by_policy == {policy: {PENDING: 1}}
+        (saved,) = read_tasks()
+        assert (saved.source, saved.target, saved.status) == ("@/src/a.py", "@/README.md", PENDING)
+
     def test_summary_includes_completed_and_pending_matches_after_reaching_the_task_limit(
         self, collected_output: CollectingEmitter
     ) -> None:
@@ -348,7 +381,7 @@ class TestProcessTasks:
         with processors(accept={"kind": "constant", "input": ["pending"], "output": ["passed"]}):
             commands.process_tasks(
                 limits=ProcessingLimits(
-                    at_most=TaskLimit(1), max_dispatches=None, jobs=JobCount(1), launch_window=None
+                    at_most=TaskLimit(1), max_dispatches=None, jobs=JobCount(1), soft_stop_after=None
                 ),
                 selection=selection,
                 scan=False,
@@ -372,7 +405,7 @@ class TestProcessTasks:
     def test_selection_failure_suppresses_output(self, collected_output: CollectingEmitter) -> None:
         missing = FilesetName("unknown")
         result = commands.process_tasks(
-            limits=ProcessingLimits(at_most=TaskLimit(1), max_dispatches=None, jobs=JobCount(1), launch_window=None),
+            limits=ProcessingLimits(at_most=TaskLimit(1), max_dispatches=None, jobs=JobCount(1), soft_stop_after=None),
             selection=TaskSelection(files=missing, match=None),
             scan=True,
             policy_names=[PolicyName("review")],
@@ -391,7 +424,7 @@ class TestProcessTasks:
 
         with processors(accept={"kind": "constant", "input": ["pending"], "output": ["passed"]}):
             result = commands.process_tasks(
-                limits=ProcessingLimits(at_most=None, max_dispatches=None, jobs=JobCount(1), launch_window=None),
+                limits=ProcessingLimits(at_most=None, max_dispatches=None, jobs=JobCount(1), soft_stop_after=None),
                 selection=None,
                 scan=True,
                 policy_names=[PolicyName("documentation")],
@@ -414,7 +447,7 @@ class TestProcessTasks:
         mocker.patch(operation, return_value=Err([failure]))
 
         result = commands.process_tasks(
-            limits=ProcessingLimits(at_most=None, max_dispatches=None, jobs=JobCount(1), launch_window=None),
+            limits=ProcessingLimits(at_most=None, max_dispatches=None, jobs=JobCount(1), soft_stop_after=None),
             selection=None,
             scan=False,
             policy_names=[PolicyName("documentation")],

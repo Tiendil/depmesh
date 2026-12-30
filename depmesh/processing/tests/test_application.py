@@ -57,14 +57,14 @@ from depmesh.tasks import (
     resolve_task_selection,
     scan,
 )
-from depmesh.tasks.entities import FrontierListing
+from depmesh.tasks.entities import FrontierListing, ResolvedTaskSelection
 from depmesh.tasks.errors import StaleTask
 from depmesh.tasks.tests.helpers import queue, resolve_policies, unrestricted_selection
 from depmesh.workspace.tests.fixtures import project, workspace_scope
 
 __all__ = ["custom_processor", "project", "runtime_settings", "storage_scope", "workspace_scope"]
 
-ALL = ProcessingLimits(at_most=None, max_dispatches=None, jobs=JobCount(1), launch_window=None)
+ALL = ProcessingLimits(at_most=None, max_dispatches=None, jobs=JobCount(1), soft_stop_after=None)
 PARALLEL = ALL.replace(jobs=JobCount(2))
 FINISH = {"kind": "constant", "input": ["pending"], "output": ["passed"], "batch_by": "frontier"}
 COMMAND = {**FINISH, "kind": "command", "command": ["./assess"], "batch_by": "pair"}
@@ -155,21 +155,33 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         assert result.action_request is None
         assert statuses() == {first.id: "passed", second.id: "pending"}
 
+    def test_soft_stop_can_expire_during_the_first_frontier_read(self, mocker: MockerFixture) -> None:
+        before = queue(("documentation", "@/a", "@/b"))
+        clock = mocker.patch("depmesh.processing.application.monotonic", return_value=0.0)
+
+        def read_frontier(*, selection: ResolvedTaskSelection) -> Result[FrontierListing]:
+            clock.return_value = 0.5
+            return processing_frontier(selection=selection)
+
+        mocker.patch("depmesh.processing.application.processing_frontier", side_effect=read_frontier)
+        limits = ALL.replace(soft_stop_after=timedelta(milliseconds=500))
+        with processors(finish=FINISH):
+            result = process(limits=limits, selection=unrestricted_selection()).unwrap()
+
+        assert result.frontier_size == 1
+        assert (result.tasks_processed, result.dispatches, result.batches) == (0, 0, 0)
+        assert result.action_request is None
+        assert read_tasks() == before
+
     @pytest.mark.parametrize(
         ("elapsed", "frontier_size", "dispatches", "status"),
         [(0.25, 0, 2, "passed"), (0.5, 1, 1, "review")],
     )
-    def test_launch_window_starts_at_first_dispatch_and_excludes_review_at_the_deadline(
+    def test_soft_stop_allows_review_only_before_the_deadline(
         self, mocker: MockerFixture, elapsed: float, frontier_size: int, dispatches: int, status: str
     ) -> None:
         (task,) = queue(("documentation", "@/a", "@/b"))
         clock = mocker.patch("depmesh.processing.application.monotonic", return_value=0.0)
-
-        def frontiers() -> Iterator[Result[FrontierListing]]:
-            clock.return_value = 10.0  # Initial selection takes longer than the launch window.
-            selection = unrestricted_selection()
-            while True:
-                yield processing_frontier(selection=selection)
 
         def assess(
             name: ProcessorName, processor: ProcessorConfig, batch: Sequence[TaskDetails]
@@ -183,9 +195,8 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
                 ]
             )
 
-        mocker.patch("depmesh.processing.application.processing_frontier", side_effect=frontiers())
         mocker.patch("depmesh.lib.processors.command.run", side_effect=assess)
-        limits = ALL.replace(launch_window=timedelta(milliseconds=500))
+        limits = ALL.replace(soft_stop_after=timedelta(milliseconds=500))
         with processors(assess={**COMMAND, "output": ["review"]}, decide=DECIDE):
             result = process(limits=limits, selection=unrestricted_selection()).unwrap()
 
@@ -196,7 +207,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         assert (stored.id, stored.status, stored.report) == (task.id, status, "Evidence.")
 
     @pytest.mark.parametrize(("status", "frontier_size"), [("review", 2), ("manual", 2), ("passed", 0)])
-    def test_expired_launch_window_drains_active_batches_before_reporting_the_frontier(
+    def test_soft_stop_drains_active_batches_before_reporting_the_frontier(
         self, mocker: MockerFixture, status: str, frontier_size: int
     ) -> None:
         tasks = queue(("documentation", "@/a", "@/b"), ("documentation", "@/x", "@/y"))
@@ -211,7 +222,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
             return Ok([ProcessorDecision(task_id=batch[0].task_id, status=TaskStatus(status), report=None)])
 
         mocker.patch("depmesh.lib.processors.command.run", side_effect=assess)
-        limits = PARALLEL.replace(launch_window=timedelta(seconds=1))
+        limits = PARALLEL.replace(soft_stop_after=timedelta(seconds=1))
         with processors(assess={**COMMAND, "output": [status]}, decide=DECIDE, resolve=REQUEST):
             result = process(limits=limits, selection=unrestricted_selection()).unwrap()
             assert result.frontier_size == frontier_size

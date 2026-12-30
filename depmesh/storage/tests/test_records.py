@@ -463,7 +463,7 @@ class TestFindActionRequest:
                 at_most=TaskLimit(2),
                 max_dispatches=DispatchCount(5),
                 jobs=JobCount(3),
-                launch_window=timedelta(days=2, microseconds=1),
+                soft_stop_after=timedelta(days=2, microseconds=1),
             ),
         )
         with closing(Storage()) as first, storage.scope(first):

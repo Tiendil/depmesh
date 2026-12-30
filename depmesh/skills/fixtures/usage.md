@@ -316,9 +316,11 @@ By default, processing continues until the selection has no more work, a decisio
 
 - `--at-most N` counts distinct task IDs. An admitted task can advance several times.
 - `--max-dispatches N` counts each task once per batch. A second transition costs another dispatch.
-- `--launch-window DURATION` limits when new batches can start. For example, `--launch-window 5m` starts the clock at the first dispatch. After five minutes Depmesh waits for active batches to finish and saves their valid results. A review that has yet to start waits for the next invocation.
+- `--soft-stop-after DURATION` stops new batches from starting when the duration expires. The timer starts after file selection, before any scan. Depmesh waits for running batches to finish and saves their valid results, so the command can take longer than the duration.
 
-Automatic cycles can run indefinitely, even with `--at-most`. Use `--max-dispatches` or `--launch-window` to bound repeated transitions.
+For example, with `--scan --soft-stop-after 5m`, a scan that takes five minutes or longer leaves no time to start a batch. Depmesh finishes the scan and reports the frontier size, summary and any action request. If work remains and no request needs a decision, repeat the command without `--scan` to process the scanned tasks with a fresh timer.
+
+Automatic cycles can run indefinitely, even with `--at-most`. Use `--max-dispatches` or `--soft-stop-after` to bound repeated transitions.
 
 Use `--jobs N` to run up to N batches at once across all selected policies. It overrides the project's `jobs` setting, which defaults to one. Work counts against the bounds as soon as a batch starts.
 

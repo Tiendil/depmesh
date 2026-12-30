@@ -116,9 +116,7 @@ def process_tasks(
         policy_names=policy_names,
         relation_filters=relation_filters,
     ).unwrap()
-    if scan:
-        tasks.scan(selection=resolved).unwrap()
-    result = process(limits=limits, selection=resolved).unwrap()
+    result = process(limits=limits, selection=resolved, scan=scan).unwrap()
     counts = tasks.summarize_tasks(selection=resolved, filters=TaskFilters()).unwrap()
     cells: list[LogicCell] = [
         TaskProcessCell(result=result),

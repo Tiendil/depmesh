@@ -373,7 +373,7 @@ For `command` and `codex_cli`, `timeout` limits each batch separately. Set it to
 
 Each `input` and `output` list must be nonempty and contain only distinct names from that policy's `statuses` array. The example assigns `pending` to `validate` and `suspected` to `review`. Each input has at most one processor. Both processors can produce `consistent`. A result of `inconsistent` or `needs_decision` pauses for `resolve`.
 
-Every input can lead to any output of its processor, including a return to the same status. Cycles are allowed. Use `--max-dispatches` or `--launch-window` if an automatic cycle could keep running. Manual `tasks mark` updates can assign any status the policy lists, even one that no processor produces.
+Every input can lead to any output of its processor, including a return to the same status. Cycles are allowed. Use `--max-dispatches` or `--soft-stop-after` if an automatic cycle could keep running. Manual `tasks mark` updates can assign any status the policy lists, even one that no processor produces.
 
 Batch settings apply only to automatic processors. By default, `batch_by = "pair"` means one task. Within the same policy and processor on one frontier, `source` or `target` groups tasks by that canonical endpoint. Use `frontier` to group without a shared endpoint. An optional positive integer `max_batch_size` caps each batch. Each task keeps its own result.
 

@@ -43,7 +43,7 @@ Usage MUST describe:
 - how to override the files and matching mode for processing independently.
 - when processing stops by default, how to combine [work bounds](./processing.md#work-bounds) and how to resume automatic cycles safely.
 - how `--jobs` overrides the project's limit on concurrent batches, when newly eligible tasks can start and how work bounds apply to active batches.
-- how `--launch-window` limits new batches, when it starts and how to resume work after it expires.
+- when the `--soft-stop-after` timer starts, how it affects a scan and active batches, and how to resume work after it expires.
 - how completion order can affect work before a stop, which results are saved and how concurrent failures are reported.
 - how to interpret work counts and frontier size alongside the [task summary](./tasks.md#task-summaries) and resume from committed batches.
 - when processing pauses for an action request and how to complete it with an allowed status and optional report.
