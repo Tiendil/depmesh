@@ -37,7 +37,10 @@ from depmesh.policies.entities import (
     TaskReport,
     TaskStatus,
     _duration_input,
+    _validate_template,
+    parse_processor_prompt_template,
 )
+from depmesh.policies.errors import ActionRequestTextFailed
 from depmesh.policies.tests.make import STATUS_FIELDS, make_processing_options
 
 EMPTY_FILE_DIGEST = hashlib.sha256(b"").digest()
@@ -487,32 +490,96 @@ class TestProcessorConfig:
         assert error["loc"][:2] == ("processors", "review")
 
 
+class TestValidateTemplate:
+    @pytest.mark.parametrize("text", ["{{unknown}}", "{source.upper}", "{source[0]!r:>{target[0]}}"])
+    def test_accepts_python_formatting_without_evaluating_fields(self, text: str) -> None:
+        _validate_template(text, fields=("source", "target"))
+
+    @pytest.mark.parametrize("text", ["{", "}", "{prompt:{batch}"])
+    def test_rejects_unbalanced_braces(self, text: str) -> None:
+        with pytest.raises(ValueError):
+            _validate_template(text, fields=("prompt", "batch"))
+
+    @pytest.mark.parametrize("text", ["{other}", "{other[0]}", "{other.name}", "{prompt:.{other}}"])
+    def test_identifies_unknown_arguments_including_nested_fields(self, text: str) -> None:
+        with pytest.raises(ValueError) as caught:
+            _validate_template(text, fields=("prompt", "batch"))
+
+        assert all(fragment in str(caught.value) for fragment in ("other", "prompt", "batch"))
+
+
+class TestParseProcessorPromptTemplate:
+    @pytest.mark.parametrize(
+        "text", ["", "Literal", "{prompt:.5}", "{batch}", "  {batch}\n{{literal}} {prompt!r} {prompt}  "]
+    )
+    def test_preserves_templates_using_each_argument_zero_or_more_times(self, text: str) -> None:
+        assert parse_processor_prompt_template(text) == text
+
+    def test_rejects_action_request_arguments(self) -> None:
+        with pytest.raises(ValueError, match="task_id"):
+            parse_processor_prompt_template("{task_id}")
+
+
 class TestActionRequest:
-    def test_from_task__renders_the_instructions_and_preserves_choice_order(self) -> None:
+    @pytest.fixture
+    def task(self) -> TaskDetails:
+        return TaskDetails(
+            task_id=TaskId(12),
+            policy=PolicyName("review"),
+            source=ProjectPathId("@/src/{report}.py"),
+            source_state=FileState.present,
+            target=ProjectPathId("@/guide.md"),
+            target_state=FileState.missing,
+            status=TaskStatus("review"),
+            report=TaskReport("Evidence"),
+        )
+
+    def test_from_task__formats_the_instructions_and_preserves_choice_order(self, task: TaskDetails) -> None:
         processor = ActionRequestConfig.model_validate(
             {
                 **ACTION_REQUEST,
                 "input": ["review"],
-                "text": "Assess {source} ({report})",
+                "text": "Assess {target!r} ({report:.3})",
                 "output": ["passed", "failed"],
             }
         )
-        task = TaskDetails(
-            task_id=TaskId(12),
-            policy=PolicyName("review"),
-            source=ProjectPathId("@/src/a.py"),
-            source_state=FileState.present,
-            target=ProjectPathId("@/guide.md"),
-            target_state=FileState.missing,
-            status=processor.input[0],
-            report=TaskReport("Evidence"),
-        )
 
-        request = ActionRequest.from_task(task, processor)
+        request = ActionRequest.from_task(task, processor).unwrap()
 
         assert request.task_id == 12
-        assert request.text == "Assess @/src/a.py (Evidence)"
+        assert request.text == "Assess '@/guide.md' (Evi)"
         assert request.transitions == ("passed", "failed")
+
+    @pytest.mark.parametrize(
+        ("report", "expected"),
+        [(None, ""), (TaskReport(""), ""), (TaskReport(" {task_id}\n{{end}} "), " {task_id}\n{{end}} ")],
+    )
+    def test_from_task__substitutes_task_values_once_and_preserves_literal_braces(
+        self, task: TaskDetails, report: TaskReport | None, expected: str
+    ) -> None:
+        text = (
+            "  {{policy}} {policy} #{task_id} [{status}]\n"
+            "{source} ({source_state}) to {target} ({target_state})\n"
+            "{{{report}}}  "
+        )
+        processor = ActionRequestConfig.model_validate({**ACTION_REQUEST, "input": [" Needs review "], "text": text})
+        task = task.replace(status=TaskStatus(" Needs review "), report=report)
+
+        assert ActionRequest.from_task(task, processor).unwrap().text == (
+            "  {policy} review #T-12-m [ Needs review ]\n"
+            "@/src/{report}.py (present) to @/guide.md (missing)\n"
+            "{" + expected + "}  "
+        )
+
+    @pytest.mark.parametrize("text", ["{report[99]}", "{status.name}", "{task_id:03d}"])
+    def test_from_task__identifies_the_task_when_formatting_fails(self, task: TaskDetails, text: str) -> None:
+        processor = ActionRequestConfig.model_validate({**ACTION_REQUEST, "input": ["review"], "text": text})
+
+        (error,) = ActionRequest.from_task(task, processor).unwrap_err()
+
+        assert isinstance(error, ActionRequestTextFailed)
+        assert (error.policy, error.task_id) == ("review", 12)
+        assert error.reason
 
     def test_digest__distinguishes_task_instructions_and_ordered_choices(self) -> None:
         request = ActionRequest(
@@ -562,12 +629,7 @@ class TestActionRequestConfig:
             "{check}",
             "{record_id}",
             "{Source}",
-            "{source!r}",
-            "{target:}",
-            "{task_id:03d}",
-            "{source[0]}",
-            "{status.name}",
-            "{task_id:{source}}",
+            "{source:{prompt}}",
         ],
     )
     def test_validate_text__rejects_invalid_placeholders(self, text: str) -> None:
@@ -588,36 +650,6 @@ class TestActionRequestConfig:
         (error,) = caught.value.errors()
         assert error["loc"] == tuple(extra)
         assert error["type"] == "extra_forbidden"
-
-    @pytest.mark.parametrize(
-        ("report", "expected"),
-        [(None, ""), (TaskReport(""), ""), (TaskReport(" {task_id}\n{{end}} "), " {task_id}\n{{end}} ")],
-    )
-    def test_render__substitutes_task_values_once_and_preserves_literal_braces(
-        self, report: TaskReport | None, expected: str
-    ) -> None:
-        text = (
-            "  {{policy}} {policy} #{task_id} [{status}]\n"
-            "{source} ({source_state}) to {target} ({target_state})\n"
-            "{{{report}}}  "
-        )
-        processor = ActionRequestConfig.model_validate({**ACTION_REQUEST, "text": text})
-        task = TaskDetails(
-            task_id=TaskId(12),
-            policy=PolicyName("review"),
-            source=ProjectPathId("@/src/{report}.py"),
-            source_state=FileState.present,
-            target=ProjectPathId("@/guide.md"),
-            target_state=FileState.missing,
-            status=TaskStatus(" Needs review "),
-            report=report,
-        )
-
-        assert processor.render(task) == (
-            "  {policy} review #T-12-m [ Needs review ]\n"
-            "@/src/{report}.py (present) to @/guide.md (missing)\n"
-            "{" + expected + "}  "
-        )
 
 
 class TestPolicyDefinition:

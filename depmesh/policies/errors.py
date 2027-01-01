@@ -7,7 +7,9 @@ from llm_tool_cli.core.entities import ExitCode
 
 from depmesh.core import errors as core_errors
 from depmesh.domain.entities import FilesetName, RelationId
-from depmesh.policies.entities import PolicyName, TaskStatus
+from depmesh.policies.entities import CheckedTaskId, JsonTaskId, PolicyName, TaskStatus
+
+TEMPLATE_FORMAT_ERRORS = (AttributeError, LookupError, OverflowError, TypeError, ValueError)
 
 DiagnosticStatus = Annotated[TaskStatus, pydantic.PlainSerializer(core_errors.diagnostic_text, when_used="json")]
 
@@ -15,6 +17,22 @@ DiagnosticStatus = Annotated[TaskStatus, pydantic.PlainSerializer(core_errors.di
 class EnvironmentError(core_errors.EnvironmentError):
     cli_exit_code: ClassVar[ExitCode] = ExitCode.configuration_error
     code: str = "policy_error"
+
+
+class ActionRequestTextFailed(EnvironmentError):
+    code: str = "action_request_text_failed"
+    message: str = (
+        "Could not format the action request text for task {error.checked_task_id} "
+        "in policy `{error.policy}` ({error.reason!r})."
+    )
+    ways_to_fix: list[str] = ["Check the `text` template against the task's values and retry."]
+    policy: PolicyName
+    task_id: JsonTaskId
+    reason: core_errors.DiagnosticText
+
+    @property
+    def checked_task_id(self) -> CheckedTaskId:
+        return CheckedTaskId.build(self.task_id)
 
 
 class UnknownRelation(EnvironmentError):

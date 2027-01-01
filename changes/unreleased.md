@@ -26,6 +26,9 @@
 - Added the top-level `jobs` setting to limit concurrent batches across selected policies. It defaulted to one. `tasks process POLICY... --jobs N` overrode it for a run.
 - Started newly eligible work as batches finished and saved valid results from active batches after a stop or failure.
 - Added `codex_cli` execution with a fresh ephemeral session and a required JSON Schema per batch. Supported optional model and reasoning effort settings. Independent reviews resumed from saved reports.
+- Added the project-wide `processor_prompt_template` setting for Codex. Each task used the same five fields and relative paths as a `command` task.
+- Supported Python string formatting in `processor_prompt_template` and action request `text`. Both templates allowed repeated and omitted fields.
+- Allowed processors to edit project files. Moved read-only instructions into this repository's assessment prompts. Changes to a task's source or target still triggered `stale_task`.
 - Allowed per-batch timeouts of up to 24 days for `command` and `codex_cli` processors. Omitting `timeout` allowed unlimited execution time.
 - Added `tasks process POLICY... --soft-stop-after DURATION` to stop starting new batches after the specified duration. The timer included the optional scan. Active batches finished and Depmesh saved their valid results.
 - Replaced the repository's Donna inconsistency workflow with direct `tasks process` commands for the incremental and strict consistency policies. Set `jobs = 20` in the repository's `depmesh.toml`.

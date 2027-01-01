@@ -27,6 +27,7 @@ from depmesh.filesets.entities import BindingName, FilesetName
 from depmesh.filesets.tests.make import reference
 from depmesh.policies import errors as policy_errors
 from depmesh.policies.entities import (
+    DEFAULT_PROCESSOR_PROMPT_TEMPLATE,
     PENDING,
     ActionRequestConfig,
     EndpointMatch,
@@ -274,6 +275,16 @@ class TestConstructWorkspace:
         assert compiled_workspace.policies == {}
         assert compiled_workspace.obsolete_pending_retention == timedelta(days=1)
         assert compiled_workspace.jobs == 1
+        assert compiled_workspace.processor_prompt_template == DEFAULT_PROCESSOR_PROMPT_TEMPLATE
+
+    def test_preserves_the_project_processor_prompt_template(self, tmp_path: Path) -> None:
+        path = tmp_path / "depmesh.toml"
+        template = "  {{literal}} {batch}\n{prompt}\n{prompt}  "
+        path.write_text(f'version = 3\nprocessor_prompt_template = """{template}"""\n', encoding="utf-8")
+
+        config = load_config(path, Config).unwrap()
+
+        assert construct_workspace(config).processor_prompt_template == template
 
     @pytest.mark.parametrize("jobs", [1, 20])
     def test_preserves_configured_job_count(self, jobs: int) -> None:

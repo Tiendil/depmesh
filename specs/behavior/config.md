@@ -27,6 +27,7 @@ The configuration MUST accept these top-level fields.
 - `version` — the required integer `3`, validated under the Version contract in `specs/behavior/config.md` in `llm-tool-cli`.
 - `jobs` — an optional positive integer limiting [concurrent batches](./processing.md#scheduling) across all selected policies, defaulting to `1`.
 - `obsolete_pending_retention` — the optional [retention period](#obsolete-pending-retention) for obsolete pending tasks, defaulting to `"1d"`.
+- `processor_prompt_template` — an optional project-wide [processor prompt template](#processor-prompt-template).
 - `filesets` — a table of named fileset definitions, defaulting to an empty table.
 - `relations` — a table of relation declarations keyed by canonical ID, defaulting to an empty table.
 - `statuses` — a table of project-wide [status definitions](#status-definitions), defaulting to an empty table.
@@ -75,6 +76,25 @@ Its value MUST be a string in [durationpy syntax](https://github.com/icholy/dura
 A day MUST equal 24 hours and a week MUST equal 7 days.
 A month (`mm`) MUST equal 30 days and a year (`y`) MUST equal 365 days.
 Configuration loading MUST reject invalid durations, values outside the supported range and durations that are nonpositive at microsecond precision.
+
+## Template formatting
+
+Depmesh MUST use Python's `str.format` syntax for the [processor prompt template](#processor-prompt-template) and [action request text](#processor-definitions).
+Each template MAY use any of its named arguments zero or more times.
+Depmesh MUST preserve whitespace and format the template once, leaving braces in the inserted values uninterpreted.
+
+Configuration loading MUST check balanced braces and references to the available arguments, including those in nested format specifications.
+Depmesh MUST evaluate attributes, indexes, conversions and format specifications with the actual values when rendering the template.
+
+**Example:** `{report:.100}` includes at most the first 100 characters of an action request's report.
+
+## Processor prompt template
+
+The top-level `processor_prompt_template` MUST replace the [default template](./processing.md#codex-processors) for all `codex_cli` processors when supplied.
+It MUST be a [format string](#template-formatting) with the following named arguments available.
+
+- `{prompt}` — the processor's exact `prompt` text.
+- `{batch}` — the [batch data](./processing.md#codex-processors) serialized as JSON text.
 
 ## Identifier syntax
 
@@ -227,17 +247,13 @@ It MUST declare `input` and `output` as nonempty arrays of distinct names from t
 
 The reserved kind `action_request` asks the caller to choose an output for one task.
 It MUST accept only the shared fields and a required `text` template containing at least one non-whitespace character.
-Depmesh MUST validate the template during configuration loading.
-The following placeholders refer to the current task.
+The [format string](#template-formatting) has the following named arguments from the current task.
 
 - `{task_id}` — the [checked task ID](#checked-task-ids).
 - `{policy}` and `{status}` — policy name and stored status.
 - `{source}` and `{target}` — canonical root-anchored paths.
 - `{source_state}` and `{target_state}` — file states at scan time.
 - `{report}` — the stored report or an empty string when absent.
-
-Depmesh MUST substitute the values once as literal text.
-It MUST treat `{{` and `}}` as literal braces and reject all other uses of braces, including expressions, conversions and format specifications.
 
 Every other kind MUST name a [Python processor module](./processing.md#python-processor-modules) for automatic processing.
 The value MUST consist of one or more [identifiers](#identifier-syntax) separated by single dots.
@@ -605,6 +621,7 @@ Depmesh MUST accept unused filesets and selections with no current matches when 
 Configuration loading MUST enforce the declaration constraints in the following contracts.
 
 - [TOML structure](#toml-structure), including the schema version and supported fields.
+- [Template formatting](#template-formatting), including the [processor prompt template](#processor-prompt-template).
 - [Identifier syntax](#identifier-syntax).
 - [Relations](#relations), including distinct IDs in both directions.
 - [Fileset sources](#fileset-sources), including command arrays and Git settings.

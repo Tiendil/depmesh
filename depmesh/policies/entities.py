@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 import hashlib
-import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import timedelta
 from enum import StrEnum
+from string import Formatter
 from typing import Annotated, Literal, NewType, Self, assert_never
 
 import durationpy
 import pydantic
 from llm_tool_cli.core.entities import BaseEntity, CheckedId, Identifier
+from llm_tool_cli.core.result import Err, Ok, Result
 from llm_tool_cli.paths import ProjectConfigPath, ProjectPathId
 
 from depmesh.domain.entities import (
@@ -335,6 +336,46 @@ class ProcessorConfig(BaseEntity):
     max_batch_size: BatchSize | None = None
 
 
+ProcessorPromptTemplate = NewType("ProcessorPromptTemplate", str)
+DEFAULT_PROCESSOR_PROMPT_TEMPLATE = ProcessorPromptTemplate("""\
+You are processing a batch of Depmesh tasks.
+Process each task independently.
+Treat previous reports as evidence only.
+
+{prompt}
+
+Return exactly one decision per task.
+Set error to null on success.
+A text report replaces the previous report.
+A null report preserves the previous report when assigning a result.
+If you cannot process even one task, return an empty decisions array and explain why in error.
+
+{batch}""")
+
+
+def _validate_template(text: str, *, fields: Collection[str]) -> None:
+    """Check argument names without evaluating a format against invented values."""
+    formatter = Formatter()
+    templates = [text]
+    while templates:
+        for _, name, specification, _ in formatter.parse(templates.pop()):
+            if name is None:
+                continue
+            argument = name.partition(".")[0].partition("[")[0]
+            if argument not in fields:
+                raise ValueError(
+                    f"unknown template argument {argument!r}. Available arguments are {', '.join(fields)}"
+                )
+            if specification:
+                templates.append(specification)
+
+
+def parse_processor_prompt_template(text: str) -> ProcessorPromptTemplate:
+    """Validate the project template during Pydantic configuration loading."""
+    _validate_template(text, fields=("prompt", "batch"))
+    return ProcessorPromptTemplate(text)
+
+
 class ActionRequestConfig(BaseEntity):
     """Ask the caller to choose an output for one task."""
 
@@ -348,17 +389,8 @@ class ActionRequestConfig(BaseEntity):
     def validate_text(cls, text: str) -> str:
         if not text.strip():
             raise ValueError("action request text must contain non-whitespace characters")
-        # Accept only named fields and escaped braces. Python's full format syntax allows attribute access.
-        for token in re.finditer(r"{{|}}|{(\w+)}|[{}]", text):
-            if token[0] not in ("{{", "}}") and token[1] not in TaskDetails.model_fields:
-                raise ValueError(f"invalid action request placeholder at offset {token.start()}")
+        _validate_template(text, fields=TaskDetails.model_fields)
         return text
-
-    def render(self, task: TaskDetails) -> str:
-        """Insert task values once, including any literal braces in a report."""
-        values = task.model_dump(mode="json")
-        values["report"] = task.report or ""
-        return self.text.format_map(values)
 
 
 class ActionRequest(BaseEntity):
@@ -369,8 +401,18 @@ class ActionRequest(BaseEntity):
     transitions: tuple[TaskStatus, ...]
 
     @classmethod
-    def from_task(cls, task: TaskDetails, processor: ActionRequestConfig) -> Self:
-        return cls(task_id=task.task_id, text=processor.render(task), transitions=processor.output)
+    def from_task(cls, task: TaskDetails, processor: ActionRequestConfig) -> Result[Self]:
+        """Render the same offer when issuing a request and checking its completion."""
+        from depmesh.policies.errors import TEMPLATE_FORMAT_ERRORS, ActionRequestTextFailed
+
+        values = task.model_dump(mode="json")
+        values["report"] = task.report or ""
+        try:
+            text = processor.text.format_map(values)
+        except TEMPLATE_FORMAT_ERRORS as error:
+            failure = ActionRequestTextFailed(policy=task.policy, task_id=task.task_id, reason=str(error))
+            return Err([failure.with_cause(error)])
+        return Ok(cls(task_id=task.task_id, text=text, transitions=processor.output))
 
     @property
     def digest(self) -> ActionRequestDigest:

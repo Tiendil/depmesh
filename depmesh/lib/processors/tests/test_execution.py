@@ -2,8 +2,9 @@ import sys
 
 import pydantic
 import pytest
+from llm_tool_cli.paths import ProjectPathId
 
-from depmesh.lib.processors.execution import ExternalDecision, execute, unique_fields
+from depmesh.lib.processors.execution import ExternalDecision, execute, task_record, unique_fields
 from depmesh.lib.processors.tests.make import review_batch
 from depmesh.policies.entities import ProcessorName
 from depmesh.processing.errors import ProcessorFailed, ProcessorStartFailed
@@ -13,6 +14,16 @@ __all__ = ["project", "workspace_scope"]
 
 NAME = ProcessorName("assess")
 BATCH = review_batch()
+
+
+class TestTaskRecord:
+    def test_removes_only_the_root_anchor_from_each_path(self) -> None:
+        task = BATCH[0].replace(source=ProjectPathId("@/@/src.py"), target=ProjectPathId("@/docs/@/guide.md"))
+
+        record = task_record(task)
+
+        assert record["source"] == "@/src.py"
+        assert record["target"] == "docs/@/guide.md"
 
 
 class TestExternalDecision:

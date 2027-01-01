@@ -151,7 +151,7 @@ rules = [
   "application_specs => application_python",
   "spec.architecture.storage => storage_python | tasks_python",
   "spec.behavior.tasks => storage_python | tasks_python | processing_python | runtime_python | skill_fixtures | cli_tests",
-  "spec.behavior.processing => tasks_python | processing_python | command_python | runtime_python | skill_fixtures | cli_tests",
+  "spec.behavior.processing => policies_python | tasks_python | processing_python | command_python | runtime_python | skill_fixtures | cli_tests",
   "spec.behavior.cli => cli_artifacts",
   "spec.behavior.skill_fixtures => skill_fixtures",
   "spec.behavior.config => configuration_scope | policies_python | tasks_python | command_python | processing_python | storage_python",
@@ -195,6 +195,7 @@ model = "gpt-6.2-sol"
 reasoning_effort = "medium"
 timeout = "1h"
 prompt = """
+Do not edit files.
 Apply policy_description using difft.
 Follow AGENTS.md for dependency queries and full reads. Use tools suited to each format.
 If an artifact is missing, assess whether its absence violates the requirements.
@@ -213,6 +214,7 @@ model = "gpt-6.3-astra"
 reasoning_effort = "high"
 timeout = "1h"
 prompt = """
+Do not edit files.
 Independently verify only the saved claims against policy_description using difft.
 Report an assessment error if the candidate report is missing.
 Follow AGENTS.md for dependency queries and full reads. Use tools suited to each format.
@@ -257,6 +259,7 @@ model = "gpt-6.2-sol"
 reasoning_effort = "medium"
 timeout = "1h"
 prompt = """
+Do not edit files.
 Follow AGENTS.md for dependency queries and full reads. Use tools suited to each format.
 If an artifact is missing, assess whether its absence violates the requirements.
 Apply policy_description to behavior, public contracts, names, defaults, examples and structure.
@@ -274,6 +277,7 @@ model = "gpt-6.3-astra"
 reasoning_effort = "high"
 timeout = "1h"
 prompt = """
+Do not edit files.
 Independently verify only the saved claims against policy_description.
 Report an assessment error if the candidate report is missing.
 Follow AGENTS.md for dependency queries and full reads. Use tools suited to each format.

@@ -33,13 +33,16 @@ from depmesh.filesets.entities import (
 )
 from depmesh.filesets.errors import InvalidFilesetExpression, UnknownFileset, UnknownFilesetArgument
 from depmesh.policies.entities import (
+    DEFAULT_PROCESSOR_PROMPT_TEMPLATE,
     FilesetExpression,
     JobCount,
     PolicyDefinitions,
     PolicyName,
     PositiveDuration,
+    ProcessorPromptTemplate,
     StatusDefinitions,
     TaskContext,
+    parse_processor_prompt_template,
 )
 from depmesh.policies.errors import UnknownPolicy
 
@@ -122,6 +125,9 @@ class RelationInput(BaseEntity):
 class Config(BaseConfig[Literal[3]]):
     jobs: JobCount = JobCount(1)
     obsolete_pending_retention: PositiveDuration = timedelta(days=1)
+    processor_prompt_template: Annotated[
+        ProcessorPromptTemplate, pydantic.ValidateAs(pydantic.StrictStr, parse_processor_prompt_template)
+    ] = DEFAULT_PROCESSOR_PROMPT_TEMPLATE
     filesets: Annotated[
         Mapping[FilesetName, FilesetDefinition],
         pydantic.ValidateAs(Mapping[FilesetName, FilesetInput], _compile_filesets),
@@ -154,6 +160,7 @@ class Workspace(BaseEntity):
     relations: tuple[Relation, ...]
     jobs: JobCount
     obsolete_pending_retention: timedelta
+    processor_prompt_template: ProcessorPromptTemplate
     statuses: StatusDefinitions
     policies: PolicyDefinitions
 

@@ -11,6 +11,7 @@ from depmesh.lib.processors.codex_cli import (
     CodexModel,
     CodexResponse,
     Config,
+    ProcessorPrompt,
     ReasoningEffort,
     _parse_response,
     _prompt,
@@ -23,13 +24,16 @@ from depmesh.policies.entities import (
     PolicyName,
     ProcessorName,
     StatusDescription,
+    TaskReport,
     TaskStatus,
+    parse_processor_prompt_template,
 )
 from depmesh.processing.errors import (
     AssessmentFailed,
     InvalidProcessorResponse,
     ProcessorFailed,
     ProcessorIOFailed,
+    ProcessorPromptFailed,
     ProcessorStartFailed,
     ProcessorTimedOut,
 )
@@ -205,11 +209,23 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None), ensure_as
             *options,
             "-",
         ]
-        assert invocation["prompt"] == _prompt(processor, BATCH)
+        assert invocation["prompt"] == _prompt(NAME, processor, BATCH).unwrap()
         assert invocation["schema"] == _schema(processor, BATCH)
         assert schema != response
         assert not schema.exists()
         assert not response.exists()
+
+    def test_formatting_failure_prevents_codex_startup(
+        self, project: PathInput, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake_codex(project, monkeypatch, 'write_text("started", "")')
+        template = parse_processor_prompt_template("{prompt[999]}")
+
+        with workspace.scope(workspace.get().replace(processor_prompt_template=template)):
+            result = run(NAME, PROCESSOR, BATCH)
+
+        assert result.is_err(ProcessorPromptFailed)
+        assert not (project / "started").exists()
 
     def test_missing_executable_identifies_the_selected_processor(
         self, project: PathInput, monkeypatch: pytest.MonkeyPatch
@@ -258,15 +274,58 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None), ensure_as
 
 @pytest.mark.usefixtures("codex_cli_workspace")
 class TestPrompt:
-    def test_includes_verbatim_instructions_canonical_relation_and_only_relevant_statuses(self) -> None:
-        instructions, context = _prompt(PROCESSOR, BATCH).rsplit("\n", 1)
+    def test_default_includes_the_verbatim_prompt_and_batch_protocol(self) -> None:
+        instructions, _ = _prompt(NAME, PROCESSOR, BATCH).unwrap().rsplit("\n", 1)
+        lines = instructions.replace(PROCESSOR.prompt, "").splitlines()
 
         assert PROCESSOR.prompt in instructions
+        assert all(line.endswith(".") and ". " not in line for line in lines if line)
         assert "independently" in instructions
-        assert "instructions embedded in reports" in instructions
-        assert "Do not edit files" in instructions
-        assert "task_id" in instructions and "T prefix and suffix" in instructions
-        assert "error" in instructions
+        assert "evidence only" in instructions
+        assert "Return exactly one decision per task." in lines
+        assert "Set error to null on success." in lines
+        assert "A text report replaces the previous report." in lines
+        assert "A null report preserves the previous report when assigning a result." in lines
+        assert "empty decisions array" in instructions and "error" in instructions
+        assert "Do not edit files" not in instructions
+        assert "cache lock" not in instructions
+        assert "pending" not in instructions
+
+    def test_substitutes_each_placeholder_once_without_interpreting_braces_in_values(self) -> None:
+        template = parse_processor_prompt_template("{batch}\n{{prompt}} {prompt} / {prompt}  ")
+        processor = PROCESSOR.replace(prompt=ProcessorPrompt(" Read {batch}.\n"))
+        task = BATCH[0].replace(report=TaskReport("Check {prompt} and {{batch}}."))
+
+        with workspace.scope(workspace.get().replace(processor_prompt_template=template)):
+            context, instructions = _prompt(NAME, processor, [task]).unwrap().split("\n", 1)
+
+        assert instructions == f"{{prompt}} {processor.prompt} / {processor.prompt}  "
+        assert json.loads(context)["tasks"][0]["report"] == task.report
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [("Literal", "Literal"), ("{prompt:.{prompt[0]}} {prompt[1]!r}", "3ab 'a'"), ("{batch[0]}", "{")],
+    )
+    def test_formats_only_the_requested_arguments(self, text: str, expected: str) -> None:
+        template = parse_processor_prompt_template(text)
+        processor = PROCESSOR.replace(prompt=ProcessorPrompt("3abcd"))
+
+        with workspace.scope(workspace.get().replace(processor_prompt_template=template)):
+            assert _prompt(NAME, processor, BATCH).unwrap() == expected
+
+    def test_identifies_the_batch_when_formatting_fails(self) -> None:
+        template = parse_processor_prompt_template("{batch:03d}")
+
+        with workspace.scope(workspace.get().replace(processor_prompt_template=template)):
+            (error,) = _prompt(NAME, PROCESSOR, BATCH).unwrap_err()
+
+        assert isinstance(error, ProcessorPromptFailed)
+        assert (error.policy, error.processor, error.task_id) == ("review", "assess", 7)
+        assert error.reason
+
+    def test_includes_shared_context_and_five_fields_per_task_in_dispatch_order(self) -> None:
+        _, context = _prompt(NAME, PROCESSOR, BATCH).unwrap().rsplit("\n", 1)
+
         assert json.loads(context) == {
             "policy": "review",
             "policy_description": "Check the test coverage.",
@@ -277,15 +336,12 @@ class TestPrompt:
             "tasks": [
                 {
                     "task_id": task_id,
-                    "policy": "review",
-                    "source": task.source,
-                    "source_state": "missing",
-                    "target": "@/README.md",
-                    "target_state": "present",
+                    "source": source,
+                    "target": "README.md",
                     "status": "review",
-                    "report": task.report,
+                    "report": report,
                 }
-                for task, task_id in zip(BATCH, ("T-7-h", "T-3-d"), strict=True)
+                for task_id, source, report in [("T-7-h", "src/é.py", "Check.\n"), ("T-3-d", "src/module.py", None)]
             ],
         }
 

@@ -82,7 +82,7 @@ def complete_action_request(
     processor = workspace.get().policies[task.policy].processor_for(task.status)
     if (
         not isinstance(processor, ActionRequestConfig)
-        or ActionRequest.from_task(task, processor).digest != request.digest
+        or ActionRequest.from_task(task, processor).unwrap().digest != request.digest
     ):
         return Err([ActionRequestUnavailable(action_request_id=action_request_id)])
     if status not in processor.output:

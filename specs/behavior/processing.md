@@ -29,6 +29,8 @@ If selection or a storage read fails, Depmesh MUST propagate the failure without
 ## Action requests
 
 An `action_request` processor MUST present its [rendered instructions](./config.md#processor-definitions) and allowed output statuses in declaration order to the caller.
+If formatting fails during presentation or completion, Depmesh MUST report `action_request_text_failed` with the policy, task ID and reason.
+It MUST leave the request and task unchanged on this failure.
 It MUST NOT start a batch, consume a dispatch or change the task.
 Each current task MUST have at most one outstanding request.
 Depmesh MUST issue a request only for the decision it presents after scheduling stops.
@@ -170,7 +172,9 @@ Depmesh MUST pass three positional arguments in order.
 
 The in-process Python interface MUST use integer task IDs in the batch, decisions and processor errors.
 The same processor MAY receive concurrent calls for different batches.
-Processors MUST leave project files, tasks and CLI streams unchanged.
+Processors MAY edit project files during a batch.
+The same [file verification](#verifying-processor-decisions) MUST apply to changes made by processors and by other actors.
+Processors MUST leave tasks and CLI streams unchanged.
 They MUST return a `Result` from `llm_tool_cli.core.result`.
 
 - Success MUST supply a sequence of `depmesh.processing.entities.ProcessorDecision` values in any order.
@@ -227,12 +231,19 @@ The diagnostic MUST identify the line when applicable, counting from one.
 For `codex_cli`, Depmesh MUST start a fresh `codex exec` session for each batch with `--ephemeral`.
 It MUST pass any configured `model` and `reasoning_effort` through `--model` and `--effort` respectively.
 Codex controls the session's permissions.
-Depmesh MUST send a UTF-8 prompt on standard input with the configured text unchanged and instructions to assess each pair independently without editing files.
-It MUST include the following batch data as JSON.
+Depmesh MUST render the [processor prompt template](./config.md#processor-prompt-template) for the batch and send the resulting UTF-8 text on standard input.
+If formatting fails, Depmesh MUST report `processor_prompt_failed` with the reason and MUST NOT start Codex for that batch.
+When the project omits the template, Depmesh MUST use a built-in template with one sentence per line.
+The default MUST introduce the batch, request independent decisions and instruct Codex to treat prior reports as evidence only.
+It MUST include the processor's unchanged prompt, explain how to return decisions or an assessment failure and how to replace or preserve a report, then supply the batch data.
+It MUST leave restrictions on file edits to the project.
 
-- The policy name, canonical relation ID and their respective descriptions, using `null` for absent descriptions.
-- The names and [project-wide descriptions](./config.md#status-definitions) of the statuses present in the batch and, separately, those in the processor's `output`.
-- Each task in dispatch order with its ID, policy name, canonical paths, observed file states, current status and exact report or `null`.
+The batch JSON object MUST contain the following fields.
+
+- `policy` and `policy_description` — the policy name and its description or `null`.
+- `relation` and `relation_description` — the canonical relation ID and its description or `null`.
+- `current_statuses` and `output_statuses` — separate mappings of status names to [project-wide descriptions](./config.md#status-definitions) for statuses present in the batch and those in the processor's `output`, respectively.
+- `tasks` — an array of the same [five-field input objects](#command-processors) as for `command`, in dispatch order.
 
 Depmesh MUST supply a JSON Schema for the batch through `--output-schema`.
 The schema MUST require a single object with a `decisions` array and an `error` string or `null`.
@@ -255,13 +266,14 @@ It MUST accept exactly the following two forms.
 A missing final message or any other response MUST fail with `invalid_processor_response`.
 Other failures accessing temporary files MUST produce `processor_io_failed` with the reason.
 
-When a processor reviews another processor's result, Depmesh MUST pass the stored report even if a later invocation starts the review.
+When a processor reviews another processor's result, Depmesh MUST include the stored report in the `batch` argument even if a later invocation starts the review.
+The [template](./config.md#processor-prompt-template) determines which parts of that argument reach Codex.
 
 **Example:** A policy description asks processors to compare the working tree directly with the local `main` branch.
 Only contradictions introduced by changes to the target count.
 The validator's prompt asks for possible contradictions within that scope.
 The reviewer's prompt asks for independent verification of the saved claims.
-Both sessions receive the same comparison rule in `policy_description`.
+With the default template, both sessions receive the same comparison rule in `policy_description`.
 
 ### Verifying processor decisions
 

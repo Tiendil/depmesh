@@ -9,9 +9,8 @@ import pydantic
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 
 from depmesh.core.commands import CommandArguments
-from depmesh.lib.processors.execution import ExternalDecision, execute, unique_fields
+from depmesh.lib.processors.execution import ExternalDecision, execute, task_record, unique_fields
 from depmesh.policies.entities import (
-    CheckedTaskId,
     ProcessorConfig,
     ProcessorName,
     ProcessorTimeout,
@@ -44,16 +43,7 @@ class CommandDecision(ExternalDecision):
 def run(name: ProcessorName, processor: Config, batch: Sequence[TaskDetails]) -> Result[Sequence[ProcessorDecision]]:
     """Send and receive one JSON line per task."""
     first = batch[0]
-    records = (
-        {
-            "task_id": CheckedTaskId.build(task.task_id),
-            "source": task.source.removeprefix("@/"),
-            "target": task.target.removeprefix("@/"),
-            "status": task.status,
-            "report": task.report,
-        }
-        for task in batch
-    )
+    records = (task_record(task) for task in batch)
     data = "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records).encode("utf-8")
     stdout = execute(name, first, processor.command, data, processor.timeout).unwrap()
     return _parse_response(stdout, name, first)

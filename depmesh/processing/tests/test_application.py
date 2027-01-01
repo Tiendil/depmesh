@@ -34,6 +34,7 @@ from depmesh.policies.entities import (
     TaskStatus,
     TaskUpdate,
 )
+from depmesh.policies.errors import ActionRequestTextFailed
 from depmesh.policies.tests.fixtures import custom_processor
 from depmesh.policies.tests.make import make_processing_options
 from depmesh.processing import process
@@ -433,6 +434,15 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
                     transitions=(TaskStatus("passed"), TaskStatus("pending")),
                 )
                 assert read_tasks() == before
+
+    def test_action_request_formatting_failure_leaves_the_task_unchanged(self) -> None:
+        before = queue(("documentation", "@/a", "@/b"))
+
+        with processors(assess={**ASSESS, "text": "Assess {report[0]}"}):
+            result = process(limits=ALL, selection=unrestricted_selection())
+
+        assert result.is_err(ActionRequestTextFailed)
+        assert read_tasks() == before
 
     def test_completing_one_request_reveals_the_next_for_the_same_frontier(self) -> None:
         first, next_task = queue(("documentation", "@/a", "@/b"), ("documentation", "@/c", "@/d"))

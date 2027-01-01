@@ -31,4 +31,5 @@ def construct_workspace(config: Config) -> Workspace:
         policies=config.policies,
         jobs=config.jobs,
         obsolete_pending_retention=config.obsolete_pending_retention,
+        processor_prompt_template=config.processor_prompt_template,
     )

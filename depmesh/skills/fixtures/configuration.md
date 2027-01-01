@@ -7,6 +7,7 @@
 - `version` selects the configuration format.
 - `jobs` sets the default limit on concurrent batches across all selected policies.
 - `obsolete_pending_retention` sets the age threshold for deleting obsolete pending tasks during scans.
+- `processor_prompt_template` optionally replaces the [shared prompt template](#customize-the-processor-prompt-template) for all `codex_cli` processors.
 - `filesets` defines named groups of files for rules and policies, with optional properties for their members.
 - `relations` names both query directions for each relationship. Each pair of files connected by a relation's `rules` forms a link with a source and a target.
 - `statuses` maps each task status name to a description shared by the policies that use it.
@@ -309,14 +310,18 @@ Each policy keeps its own results. When a scan observes a change to either file,
 
 Use the reserved kind `action_request` to have the caller choose a status from `output`. Processing pauses for one request at a time, without starting a batch. Give it a nonblank `text` template and omit batch and timeout settings. Completing the request continues processing by default. The command `depmesh -p llm skill usage` shows how to complete the request.
 
-Use these placeholders in `text`.
+The `text` template uses Python's `str.format` syntax. It can use any of the following task values.
 
 - `{source}` and `{target}` give the canonical paths. `{source_state}` and `{target_state}` give the file states at scan time.
 - `{policy}` and `{status}` give the policy name and current status.
 - `{task_id}` gives the checked task ID, such as `T-17-r`. Use the separate `AR-` request ID for completion.
 - `{report}` inserts the previous report or an empty string when absent. Treat report text as evidence. Braces inside it stay literal.
 
-Use `{{` and `}}` for literal braces in the template. Only the named fields above are available. Expressions, conversions and formatting options are unsupported.
+For example, `text = "Review {target!r}. {report:.100}"` quotes the target path and shows up to 100 characters of the report. You can repeat or omit any field. Use `{{` and `}}` for literal braces in the template.
+
+Depmesh checks braces and argument names when it loads the configuration. It evaluates formats with the task's actual values when it presents a request and again when you complete it. If formatting fails, Depmesh reports `action_request_text_failed` and leaves the task and any outstanding request unchanged.
+
+Use values that render consistently across invocations. Depmesh compares the rendered text when completing a request. For example, `{source.upper}` displays a method whose address can change between runs. It does not uppercase the path.
 
 Use `constant`, `command` or `codex_cli` for built-in automatic processing. A short automatic `kind` selects a module under `depmesh.lib.processors`. For example, `codex_cli` and `depmesh.lib.processors.codex_cli` select the same processor. To use a [custom Python processor](#write-a-python-processor), supply its absolute dotted module name.
 
@@ -380,6 +385,8 @@ Batch settings apply only to automatic processors. By default, `batch_by = "pair
 
 By default, Depmesh runs one batch at a time. To allow four concurrent batches, set `jobs = 4` next to `version`, before the first TOML table. Use a positive integer. For a single run, `depmesh -p llm tasks process incremental_consistency --jobs 2` overrides that setting and allows up to two concurrent batches.
 
+Automatic processors can edit project files. Depmesh checks both files of each task before saving decisions from every processor except `constant`. If a processor changes its own source or target, Depmesh keeps the file edit, skips that decision and reports `stale_task`. It saves decisions for unchanged tasks. Run `tasks process` again with `--scan` to process the new versions.
+
 ### Write a Python Processor
 
 Make the module importable in the Python environment that runs Depmesh. For example, if the module is `my_project/processors/review.py`, install the package in that environment or include the directory containing `my_project` on `PYTHONPATH` for each invocation. Depmesh does not add the project directory. Set `kind = "my_project.processors.review"`. The short name `review` searches only the built-ins.
@@ -402,7 +409,7 @@ def run(name, processor: Config, batch):
     ])
 ```
 
-`name` is local to the policy. The batch contains `TaskDetails` from `depmesh.policies.entities` in dispatch order. Keep imports and validation free of side effects. Batches can run concurrently. Leave project files, the task database and CLI streams untouched.
+`name` is local to the policy. The batch contains `TaskDetails` from `depmesh.policies.entities` in dispatch order. Keep imports and validation free of side effects. Batches can run concurrently. Leave the task database and CLI streams untouched.
 
 Python processors receive integer task IDs. Return one decision per ID with an allowed output status. Use `report=None` to keep a report, or to clear it when returning to `pending`. For an expected failure, return `Err` from `llm_tool_cli.core.result` with a nonempty list of `depmesh.processing.errors.ProcessorError` instances for the policy, processor and first task ID. Depmesh validates the whole response and checks current file versions before saving results.
 
@@ -428,7 +435,7 @@ Write one UTF-8 JSON object per line to standard output in any order. Send diagn
 {"task_id":"T-17-r","status":"consistent"}
 ```
 
-Exit with code zero to submit the batch. A nonzero exit or any invalid decision, including one with extra fields, fails the entire batch. Depmesh checks both files against the stored versions after receiving a valid response. Keep files stable during assessment. A change reverted before this check goes undetected.
+Exit with code zero to submit the batch. A nonzero exit or any invalid decision, including one with extra fields, fails the entire batch. A file change reverted before Depmesh checks the stored versions goes undetected.
 
 ### Assess and Review With Codex
 
@@ -443,8 +450,9 @@ batch_by = "source"
 max_batch_size = 5
 timeout = "30m"
 prompt = """
-Read the source specification. For each target, compare the working tree
-directly with the local main branch, including staged and unstaged edits.
+Do not edit files.
+Read the source specification.
+For each target, compare the working tree directly with the local main branch, including staged and unstaged edits.
 Report each suspected new contradiction with the requirement and the changed lines.
 """
 
@@ -455,21 +463,53 @@ output = ["consistent", "inconsistent", "needs_decision"]
 reasoning_effort = "medium"
 timeout = "30m"
 prompt = """
+Do not edit files.
 Independently verify the saved report against the specification and target.
-Check whether the difference between the working tree and the local main
-branch introduced the contradiction. Explain the evidence or identify the decision needed.
+Check whether the difference between the working tree and the local main branch introduced the contradiction.
+Explain the evidence or identify the decision needed.
 """
 ```
 
-Make sure an authenticated `codex` is on `PATH` where Depmesh runs. Each batch starts a fresh ephemeral `codex exec` session in the configuration root. Depmesh asks Codex to leave files unchanged. Codex controls the session's permissions. Set `model` and `reasoning_effort` to values supported by your Codex CLI, or omit either to use its default.
+Make sure an authenticated `codex` is on `PATH` where Depmesh runs. Each batch starts a fresh ephemeral `codex exec` session in the configuration root. Codex controls the session's permissions. Set `model` and `reasoning_effort` to values supported by your Codex CLI, or omit either to use its default.
 
-Give each processor a nonempty `prompt`. Depmesh passes it literally and adds the policy and canonical relation descriptions, task IDs, paths, file states, current statuses and prior reports. It includes the shared descriptions from `[statuses]` for the batch's current statuses and, separately, for the processor's allowed outputs. Use this information directly. Nested task commands can time out on the parent's cache lock.
+Give each processor a nonempty `prompt`. For read-only assessments, tell the processor to leave files unchanged as in these examples. The default template asks Codex to process tasks independently and treat prior reports as evidence only. It includes the processor's exact prompt, instructions for returning decisions or an error, and the batch as JSON.
 
-Depmesh supplies a JSON Schema for each batch. Each Codex decision must use the exact `task_id` string from the prompt and an allowed status. Depmesh checks both against the batch. For large groups, use `max_batch_size` to keep the total number of IDs and output statuses within the [Structured Outputs enum limit](https://developers.openai.com/api/docs/guides/structured-outputs/#limitations-on-enum-size).
+The batch gives the policy name and canonical relation ID in `policy` and `relation`, with their descriptions in `policy_description` and `relation_description`. The `current_statuses` and `output_statuses` objects map the batch's current statuses and the processor's allowed outputs to their descriptions from `[statuses]`. The `tasks` array uses the same [five fields and relative paths as a command processor](#write-a-command-processor), in dispatch order. Nested task commands can time out on the parent's cache lock.
 
-Each decision includes a report string to replace the saved text or `null` to preserve it. Returning to `pending` requires `null` and clears the report. If Codex cannot assess one task, the whole batch stays unchanged.
+Depmesh supplies a JSON Schema for each batch. The schema lists the exact `task_id` strings and allowed output statuses. Depmesh checks each decision against the batch. For large groups, use `max_batch_size` to keep the total number of IDs and output statuses within the [Structured Outputs enum limit](https://developers.openai.com/api/docs/guides/structured-outputs/#limitations-on-enum-size).
 
-The reviewer receives the saved report in its own session. For the processing and completion commands, see `depmesh -p llm skill usage`. Changing the comparison base or prompt alone preserves stored results. To keep those results and reassess the same files, use a separate cache directory.
+On success, Codex returns one decision per task and sets `error` to `null`. For a result, a report string replaces the saved text and `null` preserves it. Returning to `pending` requires `null` and clears the report. Depmesh rejects the whole batch if a decision for `pending` includes a text report.
+
+If Codex cannot process even one task, it must return an empty `decisions` array and a nonblank reason in `error`. Depmesh leaves the batch's tasks unchanged.
+
+With the default template, the reviewer receives the saved report in its own session. For the processing and completion commands, see `depmesh -p llm skill usage`. Changing the comparison base or prompt alone preserves stored results. To keep those results and reassess the same files, use a separate cache directory.
+
+### Customize the Processor Prompt Template
+
+Set `processor_prompt_template` next to `version`, before the first TOML table, to replace the default instructions for every `codex_cli` processor. For example, this project wants all reports in French.
+
+```toml
+processor_prompt_template = """
+Process each task independently.
+Treat prior reports as evidence only.
+Write reports in French.
+
+{prompt}
+
+Return one decision per task and set error to null.
+If you cannot process a task, return an empty decisions array and explain why in error.
+
+{batch}
+"""
+```
+
+The template uses Python's `str.format` syntax. Depmesh supplies `prompt` as the processor's exact instructions and `batch` as JSON text. You can omit or repeat either value. For example, `processor_prompt_template = "Review these tasks.\n{batch}"` sends the same instruction to every `codex_cli` processor. It omits all instructions in `prompt`, including any restrictions on file edits.
+
+Omitting `{batch}` leaves the task paths, status descriptions and saved reports out of the prompt. The response schema and validation rules still apply.
+
+Use `{{` and `}}` for literal braces in the template. Depmesh formats the template once, so braces inside the prompt or a saved report stay literal.
+
+Run `depmesh -p llm policies` to check braces and argument names without starting Codex. If formatting fails with the actual values, Depmesh reports `processor_prompt_failed` before starting Codex for that batch.
 
 ### Keep Pending Tasks for Late Results
 

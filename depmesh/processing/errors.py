@@ -56,6 +56,16 @@ class ProcessorExecutionFailed(ProcessorError):
     reason: core_errors.DiagnosticText
 
 
+class ProcessorPromptFailed(ProcessorError):
+    code: str = "processor_prompt_failed"
+    message: str = (
+        "Could not format `processor_prompt_template` for `{error.policy}.{error.processor}` "
+        "for the batch starting at task {error.checked_task_id} ({error.reason!r})."
+    )
+    ways_to_fix: list[str] = ["Check the template against the prompt and batch text and retry."]
+    reason: core_errors.DiagnosticText
+
+
 class ProcessorIOFailed(ProcessorError):
     code: str = "processor_io_failed"
     message: str = (

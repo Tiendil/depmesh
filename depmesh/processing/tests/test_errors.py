@@ -10,6 +10,7 @@ from depmesh.processing.errors import (
     ProcessorExecutionFailed,
     ProcessorFailed,
     ProcessorIOFailed,
+    ProcessorPromptFailed,
     ProcessorStartFailed,
     ProcessorTimedOut,
 )
@@ -56,6 +57,20 @@ class TestProcessorExecutionFailed:
         record = error.as_record()
         assert (record["code"], record["reason"]) == ("processor_execution_failed", "crashed")
         assert all(value in error.format_message() for value in ("audit", "review", "T-17-r", "crashed"))
+
+
+class TestProcessorPromptFailed:
+    def test_as_record__identifies_the_batch_and_formatting_failure(self) -> None:
+        error = ProcessorPromptFailed(
+            policy=PolicyName("audit"), processor=ProcessorName("review"), task_id=TaskId(17), reason="bad index"
+        )
+
+        record = error.as_record()
+
+        assert (record["code"], record["reason"]) == ("processor_prompt_failed", "bad index")
+        assert (record["policy"], record["processor"], record["task_id"]) == ("audit", "review", "T-17-r")
+        assert all(value in error.format_message() for value in ("audit", "review", "T-17-r", "bad index"))
+        assert error.ways_to_fix
 
 
 class TestProcessorIOFailed:

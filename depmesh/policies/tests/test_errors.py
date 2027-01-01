@@ -5,7 +5,19 @@ from llm_tool_cli.core.entities import ExitCode
 
 from depmesh.domain.entities import FilesetName, RelationId
 from depmesh.policies import errors
-from depmesh.policies.entities import PolicyName, TaskStatus
+from depmesh.policies.entities import PolicyName, TaskId, TaskStatus
+
+
+class TestActionRequestTextFailed:
+    def test_as_record__identifies_the_task_and_formatting_failure(self) -> None:
+        error = errors.ActionRequestTextFailed(policy=PolicyName("audit"), task_id=TaskId(17), reason="bad index")
+
+        record = error.as_record()
+
+        assert record["code"] == "action_request_text_failed"
+        assert (record["policy"], record["task_id"], record["reason"]) == ("audit", "T-17-r", "bad index")
+        assert all(value in error.format_message() for value in ("audit", "T-17-r", "bad index"))
+        assert error.ways_to_fix
 
 
 class TestUnknownRelation:

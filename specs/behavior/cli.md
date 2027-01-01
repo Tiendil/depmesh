@@ -479,12 +479,14 @@ A zero size means the selection has no remaining work.
 ```
 
 The [command and Codex exchanges](./processing.md#external-processors) MUST remain separate from CLI input and output, including when `--fileset -` supplies the selection.
-Processor failures MUST produce environment errors with `policy`, `processor` and the first `task_id` in the batch.
+Automatic processor failures MUST produce environment errors with `policy`, `processor` and the first `task_id` in the batch.
 Each error MUST include the following additional fields for its code.
 
-- `processor_start_failed`, `processor_io_failed`, `processor_execution_failed`, `invalid_processor_response` and `assessment_failed` — `reason`.
+- `processor_prompt_failed`, `processor_start_failed`, `processor_io_failed`, `processor_execution_failed`, `invalid_processor_response` and `assessment_failed` — `reason`.
 - `processor_failed` — `returncode` and `stderr`.
 - `processor_timed_out` — `timeout`.
+
+If [action request formatting](./processing.md#action-requests) fails during presentation or [completion](#complete-an-action-request), the command MUST report `action_request_text_failed` as a configuration error with `policy`, `task_id` and `reason`.
 
 To keep `stderr` and `reason` metadata on one line, Depmesh MUST encode the text as a JSON string literal if it contains nonprintable characters or begins with a double quote.
 Otherwise it MUST use the text unchanged.

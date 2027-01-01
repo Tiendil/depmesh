@@ -91,7 +91,7 @@ def process(
             dispatches=DispatchCount(dispatches),
             batches=BatchCount(batches),
             frontier_size=TaskCount(len(frontier)),
-            action_request=ActionRequest.from_task(*request) if request is not None else None,
+            action_request=ActionRequest.from_task(*request).unwrap() if request is not None else None,
         )
     )
 

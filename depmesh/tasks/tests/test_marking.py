@@ -31,6 +31,7 @@ from depmesh.policies.entities import (
     TaskSelection,
     TaskStatus,
 )
+from depmesh.policies.errors import ActionRequestTextFailed
 from depmesh.policies.tests.make import make_processing_options
 from depmesh.storage.errors import TaskDatabaseError
 from depmesh.storage.tests.helpers import (
@@ -697,6 +698,26 @@ class TestCompleteActionRequest:
             result = complete_action_request(request_id, TaskStatus("passed"), report=None, config_path=config_path)
 
         assert result.unwrap_err() == [ActionRequestUnavailable(action_request_id=request_id)]
+        assert storage.find_action_request(request_id).unwrap() == saved
+        assert read_tasks() == before
+
+    def test_formatting_failure_preserves_the_request_and_task(self, options: ProcessingOptions) -> None:
+        (task,) = queue(REVIEW)
+        request_id = self.issue_review(task.id, "Retained.", options)
+        before = read_tasks()
+        saved = storage.find_action_request(request_id).unwrap()
+        active = workspace.get()
+        name = PolicyName("review")
+        data = active.policies[name].model_dump(mode="json")
+        data["processors"]["resolve"]["text"] = "{report[99]}"
+        policies = {**active.policies, name: PolicyDefinition.model_validate(data)}
+
+        with workspace.scope(active.replace(policies=policies)):
+            result = complete_action_request(
+                request_id, TaskStatus("passed"), report=None, config_path=options.config_path
+            )
+
+        assert result.is_err(ActionRequestTextFailed)
         assert storage.find_action_request(request_id).unwrap() == saved
         assert read_tasks() == before
 

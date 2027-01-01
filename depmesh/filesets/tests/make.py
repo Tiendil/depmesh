@@ -44,7 +44,7 @@ from depmesh.filesets.entities import (
     VariableConstraint,
     fileset_owner,
 )
-from depmesh.policies.entities import JobCount
+from depmesh.policies.entities import DEFAULT_PROCESSOR_PROMPT_TEMPLATE, JobCount
 from depmesh.workspace import Workspace, workspace
 
 
@@ -129,6 +129,7 @@ def workspace_scope(catalog: FilesetCatalog | None = None) -> Iterator[FilesetCa
         policies={},
         jobs=JobCount(1),
         obsolete_pending_retention=timedelta(days=1),
+        processor_prompt_template=DEFAULT_PROCESSOR_PROMPT_TEMPLATE,
     )
     with workspace.scope(compiled_workspace), fileset_cache.scope(FilesetCache()):
         yield fileset_cache.get()

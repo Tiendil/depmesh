@@ -1,4 +1,4 @@
-"""Command diagnostics and JSON decoding shared by external processors."""
+"""Task records, command diagnostics and JSON decoding shared by external processors."""
 
 from collections.abc import Sequence
 
@@ -15,6 +15,17 @@ from depmesh.processing.errors import (
     ProcessorStartFailed,
     ProcessorTimedOut,
 )
+
+
+def task_record(task: TaskDetails) -> dict[str, str | None]:
+    """Provide the checked ID and paths relative to the processor's working directory."""
+    return {
+        "task_id": CheckedTaskId.build(task.task_id),
+        "source": task.source.removeprefix("@/"),
+        "target": task.target.removeprefix("@/"),
+        "status": task.status,
+        "report": task.report,
+    }
 
 
 class ExternalDecision(ProcessorDecision):

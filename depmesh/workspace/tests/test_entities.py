@@ -35,6 +35,7 @@ from depmesh.filesets.errors import InvalidFilesetExpression, UnknownFilesetArgu
 from depmesh.filesets.tests.make import define, exact, make_catalog, reference
 from depmesh.policies import errors as policy_errors
 from depmesh.policies.entities import (
+    DEFAULT_PROCESSOR_PROMPT_TEMPLATE,
     EndpointMatch,
     FilesetExpression,
     JobCount,
@@ -202,6 +203,14 @@ class TestConfig:
 
         (error,) = caught.value.errors()
         assert error["loc"] == ("obsolete_pending_retention",)
+
+    @pytest.mark.parametrize("template", [None, 1, b"{prompt}", "{prompt", "{task_id}", "{prompt:{unknown}}"])
+    def test_model_validate__rejects_invalid_processor_prompt_templates(self, template: object) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            Config.model_validate({"version": 3, "processor_prompt_template": template})
+
+        (error,) = caught.value.errors()
+        assert error["loc"] == ("processor_prompt_template",)
 
     def test_model_validate__constructs_typed_identifier_keys_and_references(self) -> None:
         config = Config.model_validate(
@@ -577,6 +586,7 @@ class TestWorkspace:
             catalog=make_catalog(changes=define(exact("@/changes"))),
             jobs=JobCount(1),
             obsolete_pending_retention=timedelta(days=1),
+            processor_prompt_template=DEFAULT_PROCESSOR_PROMPT_TEMPLATE,
             relations=(
                 make_relation("governs", "governed_by"),
                 make_relation("tested_by", "tests"),
@@ -633,6 +643,7 @@ class TestWorkspace:
             catalog=make_catalog(),
             jobs=JobCount(1),
             obsolete_pending_retention=timedelta(days=1),
+            processor_prompt_template=DEFAULT_PROCESSOR_PROMPT_TEMPLATE,
             relations=(relation,),
             statuses=STATUS_DEFINITIONS,
             policies={
