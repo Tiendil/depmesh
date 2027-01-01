@@ -64,10 +64,9 @@ PACKAGE="./dist/depmesh-$(mise run depmesh:uv -- version --short)-py3-none-any.w
 
 echo "check that CLI works from built package"
 
-# TODO Remove both editable overrides when llm-tool-cli releases named locks.
-mise run depmesh:run -- uvx --with-editable /llm-tool-cli --from "$PACKAGE" depmesh --help
+mise run depmesh:run -- uvx --from "$PACKAGE" depmesh --help
 
 echo "check that package reports version"
 
-mise run depmesh:run -- uvx --with-editable /llm-tool-cli --from "$PACKAGE" depmesh version
+mise run depmesh:run -- uvx --from "$PACKAGE" depmesh version
 '''

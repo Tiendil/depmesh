@@ -38,13 +38,9 @@ classifiers = [
 ]
 dependencies = [
     "durationpy==0.12",
-    "llm-tool-cli==0.3.15",
+    "llm-tool-cli==0.3.16",
     "sqlite-utils==4.4",
 ]
-
-# TODO Remove the local source and Docker overrides when the named cache locks are released.
-[tool.uv.sources]
-llm-tool-cli = { path = "../llm-tool-cli", editable = true }
 
 [project.urls]
 Homepage = "https://github.com/Tiendil/depmesh"

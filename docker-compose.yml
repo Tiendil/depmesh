@@ -6,14 +6,9 @@ services:
     build:
       context: ./
       dockerfile: ./docker/Dockerfile
-      # TODO Remove the local build context when the named cache locks are released.
-      additional_contexts:
-        llm-tool-cli: ../llm-tool-cli
 
     volumes:
       - ${PWD}:/repository
-      # TODO Remove the live checkout when the named cache locks are released.
-      - ../llm-tool-cli:/llm-tool-cli:ro
 
     tmpfs:
       - /tmp:exec,mode=1777,size=256m
