@@ -15,7 +15,6 @@ Depmesh MUST store one SQLite database named `db.sqlite3` in each project's entr
 Entry selection and locking MUST follow the Cache entries and Named locks contracts in `specs/behavior/cache.md` in `llm-tool-cli`.
 Storage MUST defer entry access, locking and database setup until the first database request.
 It MUST reuse the task connection through output finalization and close it on success or failure.
-It MUST reject symbolic links at the database path.
 Cache cleanup MUST follow the shared Cleanup contract without opening the database.
 
 Storage MUST use SQLite write-ahead logging (WAL) so readers can observe committed data while a writer advances tasks.

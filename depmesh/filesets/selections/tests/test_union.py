@@ -117,13 +117,31 @@ class TestUnionSelection:
         with fileset_cache.scope(FilesetCache()):
             assert union().discover_matches(frozenset()).unwrap() == SelectionMatches(())
 
-    def test_discover_matches__later_alternative_error_precedes_agreement(self, tmp_path: Path) -> None:
-        make_files(tmp_path, "src/library/storage/operations.py")
-        (tmp_path / "linked").symlink_to(tmp_path)
-
-        selection = union(*ambiguous_selection().alternatives, glob("@/linked/*.py"))
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_discover_matches__checks_conflicting_captures_for_alias_below_a_cycle(
+        self, tmp_path: Path, reverse: bool
+    ) -> None:
+        make_files(tmp_path, "file.py")
+        (tmp_path / "alias").symlink_to(".")
+        recursive = glob("@/{**module}.py")
+        bounded = glob("@/alias/{*module}.py")
+        selection = union(recursive, bounded) if reverse else union(bounded, recursive)
 
         with fileset_cache.scope(FilesetCache()):
+            (failure,) = selection.discover_matches(frozenset({BindingName("module")})).unwrap_err()
+
+        assert isinstance(failure, errors.AmbiguousSelection)
+        assert failure.identity == "@/alias/file.py"
+        assert {failure.first[BindingName("module")], failure.second[BindingName("module")]} == {"file", "alias/file"}
+
+    def test_discover_matches__later_alternative_error_precedes_agreement(self, tmp_path: Path) -> None:
+        make_files(tmp_path, "src/library/storage/operations.py")
+        catalog = make_valid_catalog(
+            source=define(exact("@/src/library/storage/operations.py"), target="@/../outside.py")
+        )
+        selection = union(*ambiguous_selection().alternatives, select("source", target=literal("ignored")))
+
+        with workspace_scope(catalog):
             assert selection.discover_matches(frozenset({BindingName("module")})).is_err(InvalidProjectPath)
 
     @pytest.mark.parametrize("selection", [union(), union(exact("@/b.py"), glob("@/other/*.py"))])

@@ -8,7 +8,7 @@ from llm_tool_cli.config.project import project_config
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.core.result import Err, Ok, Result
 from llm_tool_cli.output.tests.helpers import CollectingEmitter
-from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, resolve_project_path
+from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
 from llm_tool_cli.runtime import runtime_config
@@ -20,9 +20,10 @@ from depmesh.filesets import (
     FilesetCache,
     GlobSelection,
     Selection,
+    file_state,
     fileset_cache,
 )
-from depmesh.filesets.errors import FilesetCommandFailed, UnknownFilesetArgument
+from depmesh.filesets.errors import FilesetCommandFailed, RequiredPropertyBinding, UnknownFilesetArgument
 from depmesh.policies.entities import (
     PENDING,
     ActionRequest,
@@ -69,18 +70,6 @@ from depmesh.workspace import Config, construct_workspace, validate_declarations
 from depmesh.workspace.tests.fixtures import project, workspace_scope
 
 __all__ = ["project", "runtime_settings", "storage_scope", "workspace_scope"]
-
-
-@pytest.mark.usefixtures("workspace_scope")
-class TestArtifactQueryContext:
-    def test_returns_active_workspace_and_resolved_project_root(self, project: PathInput) -> None:
-        assert commands._artifact_query_context().unwrap() == (workspace.get(), ProjectRootPath(project.resolve()))
-
-    def test_propagates_root_resolution_failure(self, project: PathInput, mocker: MockerFixture) -> None:
-        error = PathResolutionFailed(path=str(project), reason="denied")
-        mocker.patch.object(commands, "resolve_project_root", return_value=Err([error]))
-
-        assert commands._artifact_query_context().unwrap_err() == [error]
 
 
 class TestNormalizeInputArtifacts:
@@ -239,11 +228,11 @@ class TestScanTasks:
     def test_discovery_failure_suppresses_summary(
         self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:
-        (project / "src").symlink_to(project / "tests")
+        (project / "changes.py").write_text("print('tests/.py')")
 
-        result = commands.scan_tasks(policy_names=[PolicyName("documentation")])
+        result = commands.scan_tasks(policy_names=[PolicyName("coverage")])
 
-        assert result.is_err(InvalidProjectPath)
+        assert result.is_err(RequiredPropertyBinding)
         assert collected_output.cells == []
 
 
@@ -400,20 +389,21 @@ class TestProcessTasks:
         assert not collected_output.cells
 
     def test_scan_failure_leaves_the_queue_unchanged_and_suppresses_output(
-        self, project: PathInput, collected_output: CollectingEmitter
+        self, collected_output: CollectingEmitter
     ) -> None:
         before = queue(("documentation", "@/a", "@/doc"))
-        (project / "src").symlink_to(project / "tests")
+        # The queued task is selected, but the missing test path has no module name for coverage.
+        files = frozenset({ProjectPathId("@/a"), ProjectPathId("@/tests/.py")})
 
         with processors(accept={"kind": "constant", "input": ["pending"], "output": ["passed"]}):
             result = commands.process_tasks(
                 limits=ProcessingLimits(max_dispatches=None, jobs=JobCount(1), soft_stop_after=None),
-                files=None,
+                files=files,
                 scan=True,
-                policy_names=[PolicyName("documentation")],
+                policy_names=[PolicyName("documentation"), PolicyName("coverage")],
             )
 
-        assert result.is_err(InvalidProjectPath)
+        assert result.is_err(RequiredPropertyBinding)
         assert not collected_output.cells
         assert read_tasks() == before
 
@@ -833,8 +823,11 @@ class TestNormalizeTaskFilters:
         clock.assert_called_once_with()
         assert filters.updated_before == TaskCutoff(now - (200_000 * 86_400 + 17) * 1_000_000 - 1)
 
-    def test_normalizes_and_deduplicates_endpoints_and_preserves_exact_statuses(self, project: PathInput) -> None:
+    def test_normalizes_and_deduplicates_endpoints_and_preserves_exact_statuses(
+        self, project: PathInput, mocker: MockerFixture
+    ) -> None:
         status = TaskStatus(" needs review ")
+        resolve = mocker.spy(Path, "resolve")
         filters = commands.normalize_task_filters(
             cwd=PathInput(project / "src"),
             sources=[ArtifactId("a.py"), ArtifactId("@/src/./a.py")],
@@ -844,6 +837,7 @@ class TestNormalizeTaskFilters:
             older_than=None,
         ).unwrap()
 
+        resolve.assert_not_called()
         assert filters == TaskFilters(
             sources=frozenset({ProjectPathId("@/src/a.py")}),
             targets=frozenset({ProjectPathId("@/README.md")}),
@@ -1019,15 +1013,18 @@ class TestDependencies:
         collected_output: CollectingEmitter,
         project: PathInput,
         capsys: pytest.CaptureFixture[str],
+        mocker: MockerFixture,
     ) -> None:
         cwd = project / "src"
         cwd.mkdir()
+        resolve = mocker.spy(Path, "resolve")
 
         commands.dependencies(
             [ArtifactId("b.py"), ArtifactId("@/src/a.py"), ArtifactId("./a.py")],
             [],
             cwd=PathInput(cwd),
         ).unwrap()
+        resolve.assert_not_called()
         cell = collected_output.cells[-1]
         assert isinstance(cell, DependenciesCell)
 
@@ -1086,7 +1083,7 @@ class TestDependencies:
         )
         validate_declarations(config).unwrap()
         artifacts = [ArtifactId("@/future.md"), ArtifactId("README.md"), ArtifactId("future.md")]
-        state = mocker.patch("depmesh.filesets.context.resolve_project_path", wraps=resolve_project_path)
+        state = mocker.patch("depmesh.filesets.context.file_state", wraps=file_state)
 
         with workspace.scope(construct_workspace(config)), fileset_cache.scope(FilesetCache()):
             commands.dependencies(artifacts, [], cwd=project).unwrap()
@@ -1095,9 +1092,9 @@ class TestDependencies:
         (cell,) = collected_output.cells
         assert isinstance(cell, DependenciesCell)
         assert cell.result.dependencies == tuple(
-            Dependency(relation=RelationId(relation), artifact=ArtifactId(artifact), state=file_state)
+            Dependency(relation=RelationId(relation), artifact=ArtifactId(artifact), state=expected)
             for relation in ("linked_by", "links")
-            for artifact, file_state in (("@/README.md", FileState.present), ("@/future.md", FileState.missing))
+            for artifact, expected in (("@/README.md", FileState.present), ("@/future.md", FileState.missing))
         )
 
     def test_evaluates_distinct_paths_in_order_with_both_selected_directions(
@@ -1148,16 +1145,6 @@ class TestDependencies:
 
         assert failures == [InvalidArguments(reason=InvalidProjectPath(path=artifact).format_message())]
 
-    def test_root_failure_precedes_unknown_filter_and_invalid_path(
-        self, project: PathInput, mocker: MockerFixture
-    ) -> None:
-        error = PathResolutionFailed(path=str(project), reason="denied")
-        mocker.patch.object(commands, "resolve_project_root", return_value=Err([error]))
-
-        assert commands.dependencies(
-            [ArtifactId("@/../outside")], [RelationId("unknown")], cwd=project
-        ).unwrap_err() == [error]
-
     def test_input_resolution_failure_is_preserved(self, project: PathInput, mocker: MockerFixture) -> None:
         error = PathResolutionFailed(path="~/a.py", reason="home unavailable")
         mocker.patch.object(commands, "normalize_path", return_value=Err([error]))
@@ -1166,11 +1153,11 @@ class TestDependencies:
 
     def test_query_failure_is_not_an_argument_error(self, project: PathInput) -> None:
         linked = project / "tests/shared.py"
-        linked.symlink_to(project / "tests/a.py")
+        linked.symlink_to(linked)
 
         (error,) = commands.dependencies([ArtifactId("@/src/a.py")], [], cwd=project).unwrap_err()
 
-        assert isinstance(error, InvalidProjectPath)
+        assert isinstance(error, PathResolutionFailed)
         assert error.path == str(linked)
 
 
@@ -1324,7 +1311,7 @@ class TestInspectFilesetMemberships:
             assert len(collected_output.cells) == 1
 
     def test_memberships_use_sorted_distinct_paths(
-        self, collected_output: CollectingEmitter, project: PathInput
+        self, collected_output: CollectingEmitter, project: PathInput, mocker: MockerFixture
     ) -> None:
         artifacts = [
             ArtifactId("@/tests/shared.py"),
@@ -1338,8 +1325,10 @@ class TestInspectFilesetMemberships:
         (project / "src/b.py").touch()
 
         (project / "changes.py").write_text("print('src/b.py')")
+        resolve = mocker.spy(Path, "resolve")
         commands.inspect_fileset_memberships(artifacts, cwd=project).unwrap()
 
+        resolve.assert_not_called()
         results = []
         for cell in collected_output.cells:
             assert isinstance(cell, FilesetMembershipsCell)

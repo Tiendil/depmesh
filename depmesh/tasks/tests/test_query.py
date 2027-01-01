@@ -4,13 +4,13 @@ from pathlib import Path
 import pytest
 from llm_tool_cli.output.tests.helpers import CollectingEmitter
 from llm_tool_cli.paths import PathInput, ProjectPathId
-from llm_tool_cli.paths.errors import InvalidProjectPath
+from llm_tool_cli.paths.errors import PathResolutionFailed
 from pytest_mock import MockerFixture
 
 from depmesh.discovery.entities import RelationPair
 from depmesh.domain.entities import FileDigest
 from depmesh.filesets import FilesetCache, GlobSelection, fileset_cache
-from depmesh.filesets.errors import FileReadFailed
+from depmesh.filesets.errors import FileReadFailed, RequiredPropertyBinding
 from depmesh.policies.entities import (
     EndpointMatch,
     FilesetExpression,
@@ -83,20 +83,13 @@ class TestDiscoverPairsByPolicy:
         assert discover.call_count == 1
         assert collected_output.cells == []
 
-    @pytest.mark.parametrize(
-        "paths", [None, frozenset({ProjectPathId("@/README.md")})], ids=["without-extra-paths", "with-extra-paths"]
-    )
-    def test_preserves_discovery_failure_and_rule_scope(
-        self, project: PathInput, paths: frozenset[ProjectPathId] | None
-    ) -> None:
-        (project / "src").symlink_to(project / "tests")
-        _, docs = workspace.get().relations
-        selection = PolicyFileSelection(paths=paths, match=EndpointMatch.either)
+    def test_reports_a_binding_failure_only_found_on_an_explicit_missing_path(self) -> None:
+        tests, _ = workspace.get().relations
+        selection = PolicyFileSelection(paths=frozenset({ProjectPathId("@/tests/.py")}), match=EndpointMatch.either)
 
-        (error,) = query.discover_pairs_by_policy(docs, selection, known_pairs=frozenset(), cache={}).unwrap_err()
+        result = query.discover_pairs_by_policy(tests, selection, known_pairs=frozenset(), cache={})
 
-        assert isinstance(error, InvalidProjectPath)
-        assert error.scope == ("rule `code => readme` (`docs`)", "source", "rule selection", "fileset `code`")
+        assert result.is_err(RequiredPropertyBinding)
 
 
 @pytest.mark.usefixtures("workspace_scope")
@@ -202,20 +195,29 @@ class TestDiscoverPairsByPolicies:
         assert discover.call_count == 2
         assert discover_pairs.call_count == 2
 
-    def test_stops_at_first_discovery_failure(self, project: PathInput, mocker: MockerFixture) -> None:
-        (project / "src").symlink_to(project / "tests")
+    def test_stops_at_first_discovery_failure_and_preserves_rule_scope(
+        self, project: PathInput, mocker: MockerFixture
+    ) -> None:
+        (project / "tests/.py").touch()
         unrestricted = PolicyFileSelection(paths=None, match=EndpointMatch.either)
         selections = {
-            PolicyName("review"): PolicyFileSelection(paths=frozenset(), match=EndpointMatch.either),
+            PolicyName("coverage"): PolicyFileSelection(paths=frozenset(), match=EndpointMatch.either),
             PolicyName("documentation"): unrestricted,
-            PolicyName("coverage"): unrestricted,
         }
         discover = mocker.spy(query, "discover_pairs_by_policy")
 
         (error,) = query.discover_pairs_by_policies(selections, known_pairs={}).unwrap_err()
 
-        assert isinstance(error, InvalidProjectPath)
-        assert error.scope == ("rule `code => readme` (`docs`)", "source", "rule selection", "fileset `code`")
+        assert isinstance(error, RequiredPropertyBinding)
+        assert error.scope == (
+            "rule `code[module=$M] => named_tests[module=$M]` (`tests`)",
+            "target",
+            "rule selection",
+            "property selection",
+            "fileset `named_tests`",
+            "file `@/tests/.py`",
+            "property `module`",
+        )
         assert discover.call_count == 1
 
 
@@ -229,11 +231,12 @@ class TestObservePolicyPairs:
         pairs = query.discover_pairs_by_policies({policy: selection}, known_pairs={}).unwrap()
         readme = project / "README.md"
         readme.unlink()
-        readme.symlink_to(project / "src/a.py")
+        readme.symlink_to(readme)
 
-        assert query.observe_policy_pairs(pairs, referenced_paths=frozenset()).unwrap_err() == [
-            InvalidProjectPath(path=str(readme))
-        ]
+        (error,) = query.observe_policy_pairs(pairs, referenced_paths=frozenset()).unwrap_err()
+
+        assert isinstance(error, PathResolutionFailed)
+        assert error.path == str(readme)
 
     def test_observes_referenced_paths_when_selection_matches_no_pairs(self, project: PathInput) -> None:
         (project / "src").mkdir()

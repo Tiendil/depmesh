@@ -8,7 +8,6 @@ import pytest
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.file_locks.errors import Timeout
 from llm_tool_cli.paths import PathSegment, ProjectPathId
-from llm_tool_cli.paths.errors import InvalidProjectPath
 from llm_tool_cli.runtime import runtime_config
 from llm_tool_cli.tool_cache import errors
 from pytest_mock import MockerFixture
@@ -100,15 +99,22 @@ class TestAcquire:
         assert root.read_text() == "unrelated"
 
     @pytest.mark.parametrize("writing", [False, True])
-    def test_rejects_linked_database(self, tmp_path: Path, writing: bool) -> None:
+    @pytest.mark.parametrize("initialized", [False, True])
+    def test_follows_linked_database(self, tmp_path: Path, writing: bool, initialized: bool) -> None:
         cache = runtime_config.get().cache
         destination = tmp_path / "outside.sqlite3"
-        (cache.project_entry().unwrap() / "db.sqlite3").symlink_to(destination)
+        if initialized:
+            connect(destination, migrations).unwrap().conn.close()
+        link = cache.project_entry().unwrap() / "db.sqlite3"
+        link.symlink_to(destination)
 
         with closing(Storage(writing=writing)) as state, storage.scope(state):
-            assert _acquire().is_err(InvalidProjectPath)
+            assert "check_records" in _acquire().unwrap().table_names()
 
-        assert not destination.exists()
+        assert link.is_symlink()
+        assert destination.is_file()
+        with closing(sqlite3.connect(destination)) as connection:
+            assert connection.execute("SELECT COUNT(*) FROM check_records").fetchone() == (0,)
 
 
 @pytest.mark.usefixtures("runtime_settings", "project_settings")

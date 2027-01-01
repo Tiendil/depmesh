@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pydantic
 import pytest
-from llm_tool_cli.core.result import Ok
+from llm_tool_cli.core.result import Err, Ok
 from llm_tool_cli.paths import ProjectGlobPattern, ProjectPathId
-from llm_tool_cli.paths.errors import FilesUnreadable, InvalidProjectPath
+from llm_tool_cli.paths.errors import FilesUnreadable
 from pytest_mock import MockerFixture
 
 from depmesh.domain.entities import FileState
@@ -77,12 +77,15 @@ class TestGlobSelection:
         (tmp_path / "src/directory.py").mkdir()
         (tmp_path / "src/link.py").symlink_to(tmp_path / "src/root.py")
         (tmp_path / "src/linked").symlink_to(tmp_path / "other")
+        (tmp_path / "src/missing.py").symlink_to(tmp_path / "absent.py")
 
         match_spy = mocker.spy(ProjectGlobPattern, "match")
 
         with fileset_cache.scope(FilesetCache()):
             assert glob(pattern).discover_matches(frozenset({BindingName("unused")})).unwrap().partitions == (
-                make_selection_partition("@/src/root.py", "@/src/.hidden/file.py", "@/src/.dot.py"),
+                make_selection_partition(
+                    "@/src/root.py", "@/src/.hidden/file.py", "@/src/.dot.py", "@/src/link.py", "@/src/linked/a.py"
+                ),
             )
         assert match_spy.call_count == 0
 
@@ -104,19 +107,21 @@ class TestGlobSelection:
         with fileset_cache.scope(FilesetCache()):
             assert glob(pattern).discover_matches(frozenset()).unwrap() == SelectionMatches(())
 
-    def test_discover_matches__rejects_explicit_symlink_prefix(self, tmp_path: Path) -> None:
+    def test_discover_matches__keeps_explicit_symlink_prefix(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/a.py")
         (tmp_path / "link").symlink_to(tmp_path / "src")
 
         with fileset_cache.scope(FilesetCache()):
-            assert glob("@/link/**/*.py").discover_matches(frozenset()).is_err(InvalidProjectPath)
+            assert glob("@/link/**/*.py").discover_matches(frozenset()).unwrap().partitions == (
+                make_selection_partition("@/link/a.py"),
+            )
 
-    def test_discover_matches__propagates_enumeration_error(self, mocker: MockerFixture) -> None:
-
-        mocker.patch.object(Path, "iterdir", side_effect=PermissionError("cannot enumerate"))
+    def test_discover_matches__propagates_enumeration_error(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        failure = FilesUnreadable(path=str(tmp_path), reason="permission denied")
+        mocker.patch("depmesh.filesets.selections.glob.enumerate_project_files", return_value=Err([failure]))
 
         with fileset_cache.scope(FilesetCache()):
-            assert glob("@/*.py").discover_matches(frozenset()).is_err(FilesUnreadable)
+            assert glob("@/*.py").discover_matches(frozenset()).unwrap_err() == [failure]
 
     def test_discover_matches__raises_for_enumerated_file_outside_pattern(self, mocker: MockerFixture) -> None:
         selection = glob("src/./{*module}.py")

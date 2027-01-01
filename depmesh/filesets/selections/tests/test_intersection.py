@@ -69,6 +69,21 @@ class TestIntersectionSelection:
                 make_selection_partition("@/future.py", M="future"),
             )
 
+    @pytest.mark.parametrize("supplied", [exact("@/alias/file.py"), glob("@/alias/*.py")])
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_discover_matches__captures_alias_skipped_by_recursive_glob(
+        self, tmp_path: Path, supplied: SelectionExpression, reverse: bool
+    ) -> None:
+        make_files(tmp_path, "file.py")
+        (tmp_path / "alias").symlink_to(".")
+        recursive = glob("@/{**package}/*.py")
+        selection = intersection(recursive, supplied) if reverse else intersection(supplied, recursive)
+
+        with fileset_cache.scope(FilesetCache()):
+            assert selection.discover_matches(frozenset({BindingName("package")})).unwrap().partitions == (
+                make_selection_partition("@/alias/file.py", package="alias"),
+            )
+
     @pytest.mark.parametrize(
         ("relevant", "expected"),
         [
@@ -94,24 +109,6 @@ class TestIntersectionSelection:
 
         with fileset_cache.scope(FilesetCache()):
             assert intersection(union(), glob("@/*.py")).discover_matches(frozenset()).unwrap() == SelectionMatches(())
-
-    def test_discover_matches__propagates_first_operand_error(self, tmp_path: Path) -> None:
-        (tmp_path / "linked").symlink_to(tmp_path)
-
-        with fileset_cache.scope(FilesetCache()):
-            assert (
-                intersection(glob("@/linked/*.py"), union()).discover_matches(frozenset()).is_err(InvalidProjectPath)
-            )
-
-    @pytest.mark.parametrize("first", [union(), exact("@/a.py")])
-    def test_discover_matches__discovers_later_operand_even_if_first_is_empty(
-        self, tmp_path: Path, first: SelectionExpression
-    ) -> None:
-        make_files(tmp_path, "a.py")
-        (tmp_path / "linked").symlink_to(tmp_path)
-
-        with fileset_cache.scope(FilesetCache()):
-            assert intersection(first, glob("@/linked/*.py")).discover_matches(frozenset()).is_err(InvalidProjectPath)
 
     def test_discover_matches__shared_bindings_make_nested_union_ambiguity_relevant(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/library/storage/operations.py")

@@ -33,7 +33,9 @@ class DifferenceSelection(SetOperation):
         inclusion = yield from self.include.discovery_steps(relevant | comparison)
         exclusion = yield from self.exclude.discovery_steps(comparison)
         matches = inclusion.subtract(exclusion).project(relevant)
-        return self._match_missing(relevant, matches, fileset_cache.get().missing_paths(inclusion.paths)).unwrap()
+        return self._recheck_candidates(
+            relevant, matches, fileset_cache.get().paths_to_recheck(inclusion.paths)
+        ).unwrap()
 
     def match_steps(
         self,

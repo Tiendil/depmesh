@@ -33,7 +33,7 @@ reverse_description = "Specifications that apply to the artifact."
 rules = ["python_spec => production"]
 ```
 
-The directory containing `depmesh.toml` is the configuration root. Paths use `@/` for that root and `/` between segments.
+The directory containing `depmesh.toml` is the configuration root, even when the file is a symlink. Paths use `@/` for that root and `/` between segments.
 
 The `production` fileset selects Python files under `src/` outside `tests/` directories. The `governs` rule connects `@/specs/python.md` to every member of `production`.
 
@@ -73,6 +73,8 @@ Both `filesets members EXPR` and the `--fileset` option on task commands accept 
 | `*[kind="test"]` | Files whose `kind` is `test` in any fileset | Rule endpoints |
 
 In a glob, `*` matches within one path segment and `**` can cross `/` separators. Naming either wildcard binds the matched text for use in property templates.
+
+Globs follow file and directory symlinks, including links outside the project. Each matching path is a separate artifact, even if two paths point to the same file. Recursive globs skip broken links and directory cycles during discovery. An explicit path through a directory cycle can still match a glob by name.
 
 For the same path, `exact("@/README.md")` can return a missing file while `glob("@/README.md")` discovers only an existing file.
 

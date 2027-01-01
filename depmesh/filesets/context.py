@@ -11,7 +11,7 @@ from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.context import ContextValue
 from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, UnwrapError, unwrap_to_error
-from llm_tool_cli.paths import ProjectPathId, ResolvedProjectPath, resolve_project_path
+from llm_tool_cli.paths import ProjectPathId, ResolvedProjectPath, contains_path, resolve_root_anchored_path
 from llm_tool_cli.paths.errors import PathResolutionFailed
 
 from depmesh.domain.entities import FileDigest, FileState
@@ -54,7 +54,16 @@ def evaluate[T](steps: Evaluation[T], resolve: Callable[[FilesetName], Evaluatio
 class FilesetCache:
     """Bind one instance to fileset_cache for all evaluations in an active workspace."""
 
-    __slots__ = ("_enumerations", "_classified", "_matches", "_partitions", "_present", "_missing", "_ineligible")
+    __slots__ = (
+        "_enumerations",
+        "_classified",
+        "_matches",
+        "_partitions",
+        "_present",
+        "_missing",
+        "_ineligible",
+        "_cycles",
+    )
 
     def __init__(self) -> None:
         self._enumerations: dict[FilesetName, Result[SelectionMatches]] = {}
@@ -64,6 +73,7 @@ class FilesetCache:
         self._present: set[ProjectPathId] = set()
         self._missing: set[ProjectPathId] = set()
         self._ineligible: set[ProjectPathId] = set()
+        self._cycles: set[ProjectPathId] = set()
 
     def enumerate_fileset(self, fileset: FilesetName) -> Result[SelectionMatches]:
         """Return candidates, which may include unchecked paths until the first full discovery."""
@@ -197,9 +207,16 @@ class FilesetCache:
             self.file_state(path).unwrap()
         return Ok(None)
 
-    def missing_paths(self, paths: Set[ProjectPathId]) -> frozenset[ProjectPathId]:
-        """Return the missing paths among classified candidates."""
-        return frozenset(self._missing.intersection(paths))
+    def register_cycle(self, directory: ProjectPathId) -> None:
+        """Remember where recursive glob discovery stopped."""
+        self._cycles.add(directory)
+
+    def paths_to_recheck(self, paths: Set[ProjectPathId]) -> frozenset[ProjectPathId]:
+        """Return supplied paths that can match a glob even when it cannot discover them."""
+        candidates = self._missing.intersection(paths)
+        if self._cycles:
+            candidates.update(path for path in paths if any(contains_path(root, path) for root in self._cycles))
+        return frozenset(candidates)
 
     @unwrap_to_error
     def eligible_paths(self, paths: Set[ProjectPathId]) -> Result[frozenset[ProjectPathId]]:
@@ -222,17 +239,14 @@ def discover_selection(selection: SelectionExpression) -> Result[SelectionMatche
 @unwrap_to_error
 def file_state(identity: ProjectPathId) -> Result[FileState | None]:
     """Check a file in the active project, returning None for existing non-regular paths."""
-    # TODO: Make llm_tool_cli.paths.resolve_root_anchored_path start symlink checks at the
-    # resolved project root. Then use it here and in read_file_digests to avoid resolving
-    # the root and its ancestors for every file while preserving containment checks.
-    path = resolve_project_path(identity, project_config.get().project_dir).unwrap()
+    path = resolve_root_anchored_path(identity, project_config.get().project_dir).unwrap()
     return _resolved_file_state(path)
 
 
 def _resolved_file_state(path: ResolvedProjectPath) -> Result[FileState | None]:
-    """Classify a resolved project path without reading its contents."""
+    """Follow links and classify the target without reading its contents."""
     try:
-        mode = path.lstat().st_mode
+        mode = path.stat().st_mode
     except (FileNotFoundError, NotADirectoryError):
         return Ok(FileState.missing)
     except OSError as error:
@@ -244,12 +258,12 @@ def _resolved_file_state(path: ResolvedProjectPath) -> Result[FileState | None]:
 def read_file_digests(paths: Iterable[ProjectPathId]) -> Result[FileDigests]:
     """Map regular files to SHA-256 digest bytes and missing paths to None.
 
-    Symbolic links below the project root and read errors fail the whole request.
-    Directories and other nonregular entries are omitted.
+    Each link keeps its own path and uses its target's contents.
+    Omit directories and other nonregular entries. Read errors fail the request.
     """
     digests: FileDigests = {}
     for identity in sorted(set(paths)):
-        path = resolve_project_path(identity, project_config.get().project_dir).unwrap()
+        path = resolve_root_anchored_path(identity, project_config.get().project_dir).unwrap()
         state = _resolved_file_state(path).unwrap()
         match state:
             case None:

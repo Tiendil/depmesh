@@ -29,12 +29,10 @@ def _discover_rule_endpoints(relation_id: RelationId, rule: Rule) -> Result[tupl
 def discover_all_relation_pairs(relation: Relation) -> Result[frozenset[RelationPair]]:
     """Join each rule's enumerated endpoints by their complete binding assignments."""
     pairs: set[RelationPair] = set()
-    cache = fileset_cache.get()
-    missing: set[ProjectPathId] = set()
+    endpoints: list[frozenset[ProjectPathId]] = []
     for rule in relation.rules:
         sources, targets = _discover_rule_endpoints(relation.id, rule).unwrap()
-        missing.update(cache.missing_paths(sources.paths))
-        missing.update(cache.missing_paths(targets.paths))
+        endpoints.extend((sources.paths, targets.paths))
 
         targets_by_bindings = {part.bindings: part.files for part in targets.partitions}
         for part in sources.partitions:
@@ -42,10 +40,11 @@ def discover_all_relation_pairs(relation: Relation) -> Result[frozenset[Relation
             if target_paths is not None:
                 pairs.update(RelationPair(source, target) for source in part.files for target in target_paths)
 
-    # A missing path enumerated by one endpoint can match a glob in another rule
-    # only as a supplied path. Its counterpart must still be discoverable there.
-    if missing:
-        pairs.update(discover_relation_pairs(relation, missing).unwrap())
+    # A later glob can skip a cycle under which an earlier rule supplied a path.
+    cache = fileset_cache.get()
+    candidates = {path for paths in endpoints for path in cache.paths_to_recheck(paths)}
+    if candidates:
+        pairs.update(discover_relation_pairs(relation, candidates).unwrap())
     return Ok(frozenset(pairs))
 
 

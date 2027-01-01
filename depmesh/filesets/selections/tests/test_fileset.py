@@ -5,7 +5,6 @@ from pathlib import Path
 import pydantic
 import pytest
 from llm_tool_cli.paths import ProjectPathId
-from llm_tool_cli.paths.errors import InvalidProjectPath
 
 from depmesh.filesets import Bindings, errors
 from depmesh.filesets.entities import BindingName, FilesetName
@@ -41,13 +40,6 @@ class TestFilesetSelection:
             assert reference("alias").discover_matches(frozenset({BindingName("package")})).unwrap().partitions == (
                 make_selection_partition("@/src/api.py", "@/src/other/api.py"),
             )
-
-    def test_discover_matches__propagates_referenced_discovery_error(self, tmp_path: Path) -> None:
-        (tmp_path / "linked").symlink_to(tmp_path)
-
-        with workspace_scope(make_valid_catalog(source=define(glob("@/linked/*.py")))):
-
-            assert reference("source").discover_matches(frozenset()).is_err(InvalidProjectPath)
 
     def test_discover_matches__does_not_hide_referenced_ambiguity(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/library/storage/operations.py")

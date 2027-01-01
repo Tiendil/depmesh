@@ -87,6 +87,15 @@ class TestSelectionValidationContext:
 
 
 class TestSelection:
+    def test__recheck_candidates__keeps_other_members_and_matches_supplied_paths(self) -> None:
+        selection = glob("@/**/*.py")
+        matches = SelectionMatches((make_selection_partition("@/file.py", "@/alias/other.txt"),))
+        candidates = frozenset({ProjectPathId("@/alias/file.py"), ProjectPathId("@/alias/other.txt")})
+
+        result = selection._recheck_candidates(frozenset(), matches, candidates).unwrap()
+
+        assert result.partitions == (make_selection_partition("@/file.py", "@/alias/file.py"),)
+
     @pytest.mark.parametrize(
         ("path", "relevant", "expected"),
         [

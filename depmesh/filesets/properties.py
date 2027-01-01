@@ -4,10 +4,9 @@ import re
 from collections.abc import Mapping
 
 import pydantic
-from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
-from llm_tool_cli.paths import ProjectPathId, normalize_path
+from llm_tool_cli.paths import ProjectPathId, normalize_project_path_id
 
 from depmesh.filesets import errors
 from depmesh.filesets.bindings import Bindings, SelectionMatches
@@ -89,7 +88,7 @@ def resolve_property_map(
             if value is None or value == "":
                 continue
             if value.startswith("@/"):
-                value = normalize_path(value, project_config.get().project_dir).unwrap()
+                value = normalize_project_path_id(value).unwrap()
             properties[property_name] = PropertyValue(value)
 
     return Ok(properties)

@@ -5,7 +5,6 @@ from pathlib import Path
 import pydantic
 import pytest
 from llm_tool_cli.paths import ProjectPathId
-from llm_tool_cli.paths.errors import InvalidProjectPath
 
 from depmesh.filesets import Bindings, FilesetCache, SelectionMatches, fileset_cache
 from depmesh.filesets.entities import (
@@ -51,12 +50,18 @@ class TestExactPathSelection:
         with fileset_cache.scope(FilesetCache()):
             assert exact(identity).discover_matches(frozenset()).unwrap() == SelectionMatches(())
 
-    def test_discover_matches__rejects_explicit_symlink(self, tmp_path: Path) -> None:
-        make_files(tmp_path, "target.py")
+    @pytest.mark.parametrize("target_exists", [True, False])
+    def test_discover_matches__keeps_link_identity_even_when_target_is_missing(
+        self, tmp_path: Path, target_exists: bool
+    ) -> None:
+        if target_exists:
+            make_files(tmp_path, "target.py")
         (tmp_path / "link.py").symlink_to(tmp_path / "target.py")
 
         with fileset_cache.scope(FilesetCache()):
-            assert exact("@/link.py").discover_matches(frozenset()).is_err(InvalidProjectPath)
+            assert exact("@/link.py").discover_matches(frozenset()).unwrap().partitions == (
+                make_selection_partition("@/link.py"),
+            )
 
     @pytest.mark.parametrize(("identity", "expected"), [("@/a.py", Bindings({})), ("@/b.py", None)])
     def test_match__compares_exact_identity(self, identity: str, expected: Bindings | None) -> None:

@@ -132,13 +132,13 @@ class Selection(SelectionRoot):
         return self.match_steps(identity, relevant)
 
     @unwrap_to_error
-    def _match_missing(
+    def _recheck_candidates(
         self,
         relevant: frozenset[BindingName],
         matches: SelectionMatches,
         candidates: frozenset[ProjectPathId],
     ) -> Result[SelectionMatches]:
-        """Match each missing candidate against the full selection."""
+        """Match candidates omitted by glob discovery against the full selection."""
         if not candidates:
             return Ok(matches)
 

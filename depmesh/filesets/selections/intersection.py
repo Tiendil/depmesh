@@ -33,8 +33,8 @@ class IntersectionSelection(SetOperation):
         for other in matches[1:]:
             combined = combined.intersect(other)
         cache = fileset_cache.get()
-        missing_filenames = frozenset(filename for match in matches for filename in cache.missing_paths(match.paths))
-        return self._match_missing(relevant, combined.project(relevant), missing_filenames).unwrap()
+        candidates = frozenset(filename for match in matches for filename in cache.paths_to_recheck(match.paths))
+        return self._recheck_candidates(relevant, combined.project(relevant), candidates).unwrap()
 
     def match_steps(
         self,

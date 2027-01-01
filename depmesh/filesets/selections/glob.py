@@ -53,8 +53,11 @@ class GlobSelection(Selection):
 
     @unwrap_to_error
     def discover_matches(self, relevant: frozenset[BindingName]) -> Result[SelectionMatches]:
-        paths = enumerate_project_files(project_config.get().project_dir, self._parsed_pattern).unwrap()
-        filenames = fileset_cache.get().register_present(paths)
+        cache = fileset_cache.get()
+        paths = enumerate_project_files(
+            project_config.get().project_dir, self._parsed_pattern, on_cycle=cache.register_cycle
+        ).unwrap()
+        filenames = cache.register_present(paths)
         if not relevant.intersection(self._parsed_pattern.capture_names):
             return Ok(SelectionMatches.from_paths(filenames))
 

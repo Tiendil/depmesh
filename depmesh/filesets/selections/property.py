@@ -67,7 +67,7 @@ class PropertySelection(Selection):
             combined = SelectionMatches.union(matches).unwrap()
         if self.fileset is not None:
             return Ok(combined)
-        return self._match_missing(relevant, combined, cache.missing_paths(combined.paths))
+        return self._recheck_candidates(relevant, combined, cache.paths_to_recheck(combined.paths))
 
     def _match_partition(
         self, partition: FilesetPartition, relevant: frozenset[BindingName]

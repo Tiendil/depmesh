@@ -29,7 +29,7 @@ from llm_tool_cli.core.errors import EnvironmentErrors
 from llm_tool_cli.core.result import Err, Result, UnwrapErrError, UnwrapError
 from llm_tool_cli.file_locks.errors import Timeout
 from llm_tool_cli.output import StreamOutputEmitter
-from llm_tool_cli.paths import CacheRootPath, PathInput, PathSegment, ProjectConfigPath, resolve_project_root
+from llm_tool_cli.paths import CacheRootPath, PathInput, PathSegment, ProjectConfigPath
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
 from llm_tool_cli.protocol.tests.helpers import assert_error_cells, cell_payloads
@@ -319,10 +319,11 @@ class TestCommandContext:
             assert storage.get() is previous
             assert pool.submit(try_writer_lock).result().is_ok()
 
-            (tmp_path / "src").rename(tmp_path / "sources")
-            (tmp_path / "src").symlink_to(tmp_path / "sources")
+            # The second scan finds an empty capture for the required module property.
+            touch(tmp_path / "tests/test_.py")
             failed = CliRunner().invoke(cli, arguments)
-            assert failed.exit_code == 3, failed.exception
+            assert failed.exit_code == 2, failed.exception
+            assert [record["code"] for record in json_lines(failed.stdout)] == ["required_property_binding"]
             assert storage.get() is previous
             assert pool.submit(try_writer_lock).result().is_ok()
 
@@ -992,22 +993,21 @@ properties = { package = "{package}" }
         assert "file `@/src/api.py`" in content
 
     @pytest.mark.parametrize("spelling", ["identifier", "absolute", "relative"])
-    def test_rejects_internal_link_for_all_input_spellings(
+    def test_preserves_symlink_name_for_all_input_spellings(
         self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str
     ) -> None:
         write_project(tmp_path)
         link = tmp_path / "src/link.py"
         link.symlink_to(tmp_path / "src/a.py")
+        touch(tmp_path / "tests/test_link.py")
         monkeypatch.chdir(tmp_path)
         value = {"identifier": "@/src/link.py", "relative": "src/link.py", "absolute": str(link)}[spelling]
 
         result = CliRunner().invoke(cli, ["-p", "automation", "dependencies", value])
 
-        assert result.exit_code == 1
-        assert_error_cells(
-            json_lines(result.stdout),
-            [cli_errors.InvalidArguments(reason=InvalidProjectPath(path=str(link)).format_message())],
-        )
+        assert result.exit_code == 0, result.stdout
+        (dependency,) = cell_payloads(json_lines(result.stdout))
+        assert (dependency["dependency"], dependency["state"]) == ("@/tests/test_link.py", "present")
         assert not result.stderr
 
     def test_fileset_discovery_uses_shared_enumeration(
@@ -1029,6 +1029,8 @@ python = "@/**/*.py*"
         touch(tmp_path / "ordinary.py")
         touch(tmp_path / "ordinary.py ")
         (tmp_path / "link.py").symlink_to(tmp_path / "ordinary.py")
+        (tmp_path / "alias").symlink_to(tmp_path / ".hidden")
+        (tmp_path / "broken.py").symlink_to(tmp_path / "absent")
         (tmp_path / "cycle").symlink_to(tmp_path)
         monkeypatch.chdir(tmp_path)
 
@@ -1037,6 +1039,8 @@ python = "@/**/*.py*"
         assert result.exit_code == 0
         assert [r["dependency"] for r in json_lines(result.stdout)] == [
             "@/.hidden/a.py",
+            "@/alias/a.py",
+            "@/link.py",
             "@/ordinary.py",
             "@/ordinary.py ",
         ]
@@ -1085,7 +1089,10 @@ python = "@/**/*.py*"
             assert first.stdout.index("- @/tests/test_a.py") < first.stdout.index("- @/tests/test_b.py")
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
-    def test_reports_explicit_missing_dependency(self, cli: click.Command, tmp_path: Path, protocol: str) -> None:
+    @pytest.mark.parametrize("dangling", [False, True])
+    def test_reports_explicit_missing_dependency(
+        self, cli: click.Command, tmp_path: Path, protocol: str, dangling: bool
+    ) -> None:
         config_path = tmp_path / "depmesh.toml"
         config_path.write_text(
             """version = 3
@@ -1101,6 +1108,8 @@ targets = '@/present.py | @/missing.py | @/directory.py | glob("@/glob_only.py")
         )
         touch(tmp_path / "present.py")
         (tmp_path / "directory.py").mkdir()
+        if dangling:
+            (tmp_path / "missing.py").symlink_to(tmp_path / "absent")
 
         result = CliRunner().invoke(
             cli, ["--config", str(config_path), "-p", protocol, "dependencies", "@/prospective.py"]
@@ -1212,7 +1221,7 @@ target = 'glob("~/tests/*.py")'
         assert not result.stderr
 
     @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
-    def test_target_symlink_loop_uses_invalid_path_diagnostic(
+    def test_target_symlink_loop_reports_a_filesystem_error(
         self, cli: click.Command, tmp_path: Path, protocol: str
     ) -> None:
         write_project(tmp_path)
@@ -1224,58 +1233,36 @@ target = 'glob("~/tests/*.py")'
             cli, ["--config", str(tmp_path / "depmesh.toml"), "-p", protocol, "dependencies", str(target)]
         )
 
-        assert result.exit_code == 1
+        assert result.exit_code == 3
+        assert not result.stderr
         if protocol == "automation":
             diagnostic = json.loads(result.stdout)
-            assert diagnostic["code"] == "invalid_arguments"
-            assert str(target) in diagnostic["reason"]
+            assert diagnostic["code"] == "path_resolution_failed"
+            assert diagnostic["path"] == str(target)
             assert "cause" not in diagnostic
-            assert not result.stderr
         else:
-            assert not result.stderr
+            assert "path_resolution_failed" in result.stdout
             assert str(target) in result.stdout
 
-    @pytest.mark.parametrize("protocol", ["human", "llm", "automation"])
-    def test_root_resolution_failure_uses_shared_diagnostic(
-        self, cli: click.Command, tmp_path: Path, mocker: MockerFixture, protocol: str
-    ) -> None:
-        write_project(tmp_path)
-        root = tmp_path / "loop"
-        root.symlink_to(root)
-        failure = resolve_project_root(root)
-        mocker.patch("depmesh.runtime.commands.resolve_project_root", return_value=failure)
-
-        result = CliRunner().invoke(
-            cli, ["--config", str(tmp_path / "depmesh.toml"), "-p", protocol, "dependencies", "@/src/a.py"]
-        )
-
-        assert result.exit_code == 3
-        error = failure.unwrap_err()[0]
-        if protocol == "automation":
-            assert_error_cells(json_lines(result.stdout), [error])
-            assert not result.stderr
-        else:
-            assert not result.stderr
-            assert error.format_message() in result.stdout
-
     @pytest.mark.parametrize("explicit", [False, True])
-    @pytest.mark.parametrize("command", ["dependencies", "init"])
-    def test_config_symlink_is_rejected(
-        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool, command: str
+    def test_config_symlink_uses_the_directory_containing_the_link(
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool
     ) -> None:
         target_root = tmp_path / "target"
         write_project(target_root)
-        config_path = tmp_path / "depmesh.toml"
+        project = tmp_path / "project"
+        touch(project / "src/local.py")
+        touch(project / "tests/test_local.py")
+        config_path = project / "depmesh.toml"
         config_path.symlink_to(target_root / "depmesh.toml")
-        touch(tmp_path / "src/a.py")
-        monkeypatch.chdir(tmp_path)
+        monkeypatch.chdir(project / "src")
         arguments = ["--config", str(config_path)] if explicit else []
-        command_arguments = ["@/src/a.py"] if command == "dependencies" else []
 
-        result = CliRunner().invoke(cli, [*arguments, "-p", "automation", command, *command_arguments])
+        result = CliRunner().invoke(cli, [*arguments, "-p", "automation", "dependencies", "local.py"])
 
-        assert result.exit_code == 3
-        assert_error_cells(json_lines(result.stdout), [InvalidProjectPath(path=str(config_path))])
+        assert result.exit_code == 0, result.stdout
+        (dependency,) = cell_payloads(json_lines(result.stdout))
+        assert (dependency["dependency"], dependency["state"]) == ("@/tests/test_local.py", "present")
         assert not result.stderr
         assert not project_config.is_set()
         assert config_path.is_symlink()
@@ -4721,6 +4708,23 @@ class TestTaskFields:
 
 
 class TestQueryTasks:
+    def test_endpoint_filters_keep_stored_paths_when_files_become_symlinks(
+        self, cli: click.Command, scanned: list[str], tmp_path: Path
+    ) -> None:
+        source = tmp_path / "src/b.py"
+        target = tmp_path / "tests/test_b.py"
+        source.unlink()
+        source.symlink_to(tmp_path / "src/a.py")
+        target.unlink()
+        target.symlink_to(target)
+
+        (task,) = task_payloads(
+            cli, scanned, "query", "audit", "--source", str(source), "--target", "@/tests/test_b.py"
+        )
+
+        assert (task["source"], task["target"]) == ("@/src/b.py", "@/tests/test_b.py")
+        assert (task["source_state"], task["target_state"]) == ("present", "present")
+
     def test_projects_checked_task_ids_in_numeric_order(
         self, cli: click.Command, configured_policies: list[str], tmp_path: Path
     ) -> None:
@@ -6449,6 +6453,32 @@ class TestSkill:
 
 
 class TestInit:
+    @pytest.mark.parametrize("explicit", [False, True])
+    @pytest.mark.parametrize("dangling", [False, True])
+    def test_preserves_existing_config_symlink_and_target(
+        self, cli: click.Command, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool, dangling: bool
+    ) -> None:
+        target = tmp_path / "shared.toml"
+        if not dangling:
+            target.write_text("version = 3\n", encoding="utf-8")
+        config_path = tmp_path / "depmesh.toml"
+        config_path.symlink_to(target)
+        monkeypatch.chdir(tmp_path)
+        arguments = ["--config", str(config_path)] if explicit else []
+
+        result = CliRunner().invoke(cli, [*arguments, "-p", "automation", "init"])
+
+        assert result.exit_code == 2, result.stdout
+        assert not result.stderr
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert (error["code"], error["path"]) == ("config_already_exists", str(config_path))
+        assert not project_config.is_set()
+        assert config_path.readlink() == target
+        if dangling:
+            assert not target.exists()
+        else:
+            assert target.read_text(encoding="utf-8") == "version = 3\n"
+
     @pytest.mark.parametrize(
         "text, code", [("version =", "config_invalid_toml"), ("version = 2", "config_validation_failed")]
     )

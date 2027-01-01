@@ -9,7 +9,6 @@ from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.core.result import Err
 from llm_tool_cli.output.tests.helpers import CollectingEmitter
 from llm_tool_cli.paths import PathInput, ProjectPathId
-from llm_tool_cli.paths.errors import InvalidProjectPath
 from llm_tool_cli.runtime import runtime_config
 from pytest_mock import MockerFixture
 
@@ -17,7 +16,7 @@ from depmesh import storage
 from depmesh.discovery.entities import RelationPair
 from depmesh.domain.entities import FileDigest
 from depmesh.filesets import FilesetCache, fileset_cache
-from depmesh.filesets.errors import FileReadFailed
+from depmesh.filesets.errors import FileReadFailed, RequiredPropertyBinding
 from depmesh.policies.entities import PolicyName, TaskCutoff, TaskFilters
 from depmesh.policies.tests.make import STATUS_DEFINITIONS, STATUS_FIELDS
 from depmesh.storage.errors import TaskDatabaseError
@@ -25,7 +24,7 @@ from depmesh.storage.tests.helpers import database_path, read_tasks, seed_comple
 from depmesh.tasks import scan
 from depmesh.tasks.entities import ScanObservations
 from depmesh.tasks.scan import _reconcile
-from depmesh.tasks.tests.helpers import resolve_policies
+from depmesh.tasks.tests.helpers import queue, resolve_policies, unrestricted_selection
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 from depmesh.workspace.tests.fixtures import project, workspace_scope
 
@@ -136,15 +135,30 @@ class TestScan:
             ("@/tests/shared.py", None),
         ]
 
-    def test_propagates_discovery_failure_without_emitting_output(
+    def test_discovery_failure_preserves_the_queue_without_emitting_output(
         self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:
-        (project / "src").symlink_to(project / "tests")
+        before = queue(("documentation", "@/a", "@/doc"))
+        (project / "tests/.py").touch()  # Coverage requires a nonempty module name.
 
-        result = scan(selection=resolve_policies(PolicyName("documentation")))
+        result = scan(selection=unrestricted_selection())
 
-        assert result.is_err(InvalidProjectPath)
+        assert result.is_err(RequiredPropertyBinding)
         assert collected_output.cells == []
+        assert read_tasks() == before
+
+    def test_scans_aliases_as_distinct_paths_with_the_same_contents(self, project: PathInput) -> None:
+        (project / "src").mkdir()
+        (project / "src/a.py").write_bytes(b"source")
+        (project / "src/alias.py").symlink_to("a.py")
+
+        result = scan(selection=resolve_policies(PolicyName("documentation"))).unwrap()
+
+        assert result.tasks_created == 2
+        assert result.files_examined == 3
+        assert [(row.source, row.target, row.source_digest) for row in read_tasks()] == [
+            (path, "@/README.md", hashlib.sha256(b"source").digest()) for path in ("@/src/a.py", "@/src/alias.py")
+        ]
 
     def test_unrestricted_scan_rechecks_missing_glob_members(self, project: PathInput) -> None:
         (project / "src").mkdir()

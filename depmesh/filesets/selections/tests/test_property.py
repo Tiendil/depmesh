@@ -5,7 +5,6 @@ from pathlib import Path
 import pydantic
 import pytest
 from llm_tool_cli.paths import ProjectPathId
-from llm_tool_cli.paths.errors import InvalidProjectPath
 from pytest_mock import MockerFixture
 
 from depmesh.filesets import (
@@ -108,11 +107,10 @@ class TestPropertySelection:
             ).unwrap() == SelectionMatches(())
 
     def test_discover_matches__does_not_enumerate_unselected_fileset(self, tmp_path: Path) -> None:
-        make_files(tmp_path, "a.py")
-        (tmp_path / "linked").symlink_to(tmp_path)
+        make_files(tmp_path, "a.py", "src/library/storage/operations.py")
         catalog = make_valid_catalog(
             source=define(exact("@/a.py"), module="code", kind="source"),
-            bad=define(glob("@/linked/*.py"), module="other"),
+            bad=define(ambiguous_selection(), module="other", module_label="{module}"),
         )
         scoped = select("source", module=literal("code"))
         required_kind = select(None, kind=literal("source"))
@@ -120,12 +118,11 @@ class TestPropertySelection:
         includes_bad = select(None, module=literal("code", "other"))
 
         with workspace_scope(catalog):
-
             expected = (make_selection_partition("@/a.py"),)
             assert scoped.discover_matches(frozenset()).unwrap().partitions == expected
             assert required_kind.discover_matches(frozenset()).unwrap().partitions == expected
             assert required_module.discover_matches(frozenset()).unwrap().partitions == expected
-            assert includes_bad.discover_matches(frozenset()).is_err(InvalidProjectPath)
+            assert includes_bad.discover_matches(frozenset()).is_err(errors.AmbiguousSelection)
 
     def test_discover_matches__evaluates_constraints_once_per_complete_property_partition(
         self, tmp_path: Path, mocker: MockerFixture
@@ -204,11 +201,15 @@ class TestPropertySelection:
         assert failure.identity == "@/a.py"
         assert failure.scope == ("property selection",)
 
-    def test_discover_matches__catalog_wide_ambiguity_for_missing_path(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("path", ["@/future.py", "@/alias/existing.py"])
+    def test_discover_matches__catalog_wide_ambiguity_for_path_omitted_by_glob(
+        self, tmp_path: Path, path: str
+    ) -> None:
         make_files(tmp_path, "existing.py")
+        (tmp_path / "alias").symlink_to(".")
         catalog = make_valid_catalog(
-            explicit=define(exact("@/future.py"), module="library"),
-            python=define(glob("@/{*module}.py"), module="{module}"),
+            explicit=define(exact(path), module="library"),
+            python=define(glob("@/**/{*module}.py"), module="{module}"),
         )
         selection = select(None, module=variable("M"))
 
@@ -217,9 +218,9 @@ class TestPropertySelection:
             (failure,) = selection.discover_matches(frozenset({BindingName("M")})).unwrap_err()
 
         assert isinstance(failure, errors.AmbiguousSelection)
-        assert failure.identity == "@/future.py"
+        assert failure.identity == path
         assert failure.scope == ("property selection",)
-        assert {failure.first[BindingName("M")], failure.second[BindingName("M")]} == {"library", "future"}
+        assert {failure.first[BindingName("M")], failure.second[BindingName("M")]} == {"library", Path(path).stem}
 
     def test_discover_matches__later_property_error_precedes_agreement(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/api.py")

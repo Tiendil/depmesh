@@ -42,7 +42,9 @@ class UnionSelection(SetOperation):
             for alternative in self.alternatives:
                 matches.append((yield from alternative.discovery_steps(relevant)))
             combined = SelectionMatches.union(matches).unwrap()
-        return self._match_missing(relevant, combined, fileset_cache.get().missing_paths(combined.paths)).unwrap()
+        return self._recheck_candidates(
+            relevant, combined, fileset_cache.get().paths_to_recheck(combined.paths)
+        ).unwrap()
 
     def match_steps(
         self,

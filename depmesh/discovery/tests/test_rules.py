@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from llm_tool_cli.paths import ProjectPathId
-from llm_tool_cli.paths.errors import InvalidProjectPath
+from llm_tool_cli.paths.errors import PathResolutionFailed
 
 from depmesh.discovery import errors, validate_relations
 from depmesh.discovery.rules import evaluate_rule, validate_rule
@@ -14,6 +14,7 @@ from depmesh.filesets import FilesetCatalog, SelectionExpression
 from depmesh.filesets import errors as fileset_errors
 from depmesh.filesets.entities import BindingName, FilesetName, PropertyName
 from depmesh.filesets.tests.make import (
+    ambiguous_selection,
     define,
     exact,
     glob,
@@ -310,8 +311,10 @@ class TestEvaluateRule:
         assert {failure.first[BindingName("M")], failure.second[BindingName("M")]} == {"library", "storage"}
 
     def test_nonmatching_input_does_not_enumerate_opposite_endpoint(self, tmp_path: Path) -> None:
-        (tmp_path / "linked").symlink_to(tmp_path)
-        catalog = make_valid_catalog(source=define(exact("@/a.py")), target=define(glob("@/linked/*.py")))
+        make_files(tmp_path, "src/library/storage/operations.py")
+        catalog = make_valid_catalog(
+            source=define(exact("@/a.py")), target=define(ambiguous_selection(), module="{module}")
+        )
         rule = make_rule(reference("source"), reference("target"))
         validate_rule(catalog, rule).unwrap()
 
@@ -358,7 +361,7 @@ class TestEvaluateRule:
 
     @pytest.mark.parametrize("endpoint", ["source", "target"])
     def test_path_failures_are_not_missing_files(self, tmp_path: Path, endpoint: str) -> None:
-        (tmp_path / f"{endpoint}.py").symlink_to(tmp_path / "absent.py")
+        (tmp_path / f"{endpoint}.py").symlink_to(f"{endpoint}.py")
         catalog = make_valid_catalog(source=define(exact("@/source.py")), target=define(exact("@/target.py")))
         rule = make_rule(reference("source"), reference("target"))
         validate_rule(catalog, rule).unwrap()
@@ -366,5 +369,5 @@ class TestEvaluateRule:
         with workspace_scope(catalog):
             (failure,) = evaluate_rule(rule, ProjectPathId("@/source.py"), reverse=False).unwrap_err()
 
-        assert isinstance(failure, InvalidProjectPath)
+        assert isinstance(failure, PathResolutionFailed)
         assert failure.scope[:2] == (endpoint, "rule selection")

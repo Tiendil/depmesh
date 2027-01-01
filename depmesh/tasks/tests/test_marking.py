@@ -109,9 +109,9 @@ class TestMarkTasks:
 
     @pytest.mark.parametrize("completed", [False, True])
     def test_only_updates_visible_current_tasks_without_running_filesets_or_rediscovering_pairs(
-        self, project: PathInput, collected_output: CollectingEmitter, completed: bool
+        self, collected_output: CollectingEmitter, completed: bool, mocker: MockerFixture
     ) -> None:
-        (project / "src").symlink_to(project / "tests")
+        enumerate_files = mocker.patch("depmesh.filesets.selections.glob.enumerate_project_files")
         hidden, obsolete, current = queue(HIDDEN, DOCUMENTATION, REVIEW)
         if completed:
             seed_completed_result(obsolete.id, "passed", "earlier")
@@ -129,6 +129,7 @@ class TestMarkTasks:
             == 1
         )
 
+        enumerate_files.assert_not_called()
         stored = {row.id: row for row in read_tasks()}
         assert stored.keys() == before.keys()
         assert stored[hidden.id] == before[hidden.id]

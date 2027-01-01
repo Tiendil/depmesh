@@ -140,6 +140,13 @@ class TestPropertyDefinitions:
 
 
 class TestResolvePropertyMap:
+    def test_normalizes_rendered_paths_without_a_project(self) -> None:
+        definitions = {DeclaredPropertyName("source"): PropertyTemplate("@/src/{directory}/../{module}.py")}
+
+        assert resolve_property_map(definitions, make_bindings(directory="nested", module="api")).unwrap() == {
+            "source": "@/src/api.py"
+        }
+
     def test_checks_all_required_names_before_optional_omission(self) -> None:
         template = PropertyTemplate("  {optional?}{B}{C}{A}{B?}  ")
         definitions = {DeclaredPropertyName("value"): template}

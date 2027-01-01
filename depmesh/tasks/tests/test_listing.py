@@ -112,9 +112,11 @@ class TestResolveTaskSelection:
             ("coverage", PolicyFileSelection(paths=frozenset(), match=EndpointMatch.source)),
         ]
 
-    def test_configured_filesets_share_eligible_paths_and_preserve_match_modes_per_policy(
-        self, project: PathInput
+    def test_configured_filesets_share_eligible_paths_without_discovering_pairs(
+        self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:
+        # Discovering coverage pairs would require a nonempty module name.
+        (project / "tests/.py").touch()
         (project / "changes.py").write_text(
             "from pathlib import Path\nPath('ran').touch(exist_ok=False)\n"
             "print('tests')\nprint('tests/a.py')\nprint('src/missing.py')"
@@ -131,6 +133,7 @@ class TestResolveTaskSelection:
             (coverage, PolicyFileSelection(paths=paths, match=EndpointMatch.source)),
         ]
         assert selections[review].paths is selections[coverage].paths
+        assert collected_output.cells == []
 
     @pytest.mark.parametrize(
         "files",
@@ -181,23 +184,6 @@ class TestResolveTaskSelection:
 
         assert result.is_err(InvalidFilesetExpression)
         assert not runtime_config.get().cache.root.exists()
-
-    def test_selects_policies_by_name_before_resolving_paths_without_discovering_pairs(
-        self, project: PathInput, collected_output: CollectingEmitter
-    ) -> None:
-        (project / "changes.py").write_text("print('README.md')")
-        (project / "src").symlink_to(project / "tests")
-        review = PolicyName("review")
-
-        policies, selections = resolve_task_selection(
-            selection=TaskSelection(files=None, match=None),
-            policy_names=[review],
-        ).unwrap()
-
-        assert list(policies) == [review]
-        paths = frozenset({ProjectPathId("@/README.md")})
-        assert selections == {review: PolicyFileSelection(paths=paths, match=EndpointMatch.target)}
-        assert collected_output.cells == []
 
     def test_uses_discovery_without_rendering_the_filesets_own_properties(self, project: PathInput) -> None:
         (project / "api.py").touch()
@@ -689,9 +675,9 @@ class TestQueryTasks:
         assert [row.task_id for row in rows] == [coverage.id, docs.id]
 
     def test_selects_configured_policies_without_running_filesets_or_discovering_pairs(
-        self, project: PathInput, collected_output: CollectingEmitter
+        self, collected_output: CollectingEmitter, mocker: MockerFixture
     ) -> None:
-        (project / "src").symlink_to(project / "tests")
+        enumerate_files = mocker.patch("depmesh.filesets.selections.glob.enumerate_project_files")
         before = queue(
             ("hidden", "@/src/a.py", "@/README.md"),
             ("coverage", "@/src/a.py", "@/tests/a.py"),
@@ -722,6 +708,7 @@ class TestQueryTasks:
             ).unwrap()
             == []
         )
+        enumerate_files.assert_not_called()
         assert read_tasks() == before
         assert not collected_output.cells
 

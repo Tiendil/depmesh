@@ -18,7 +18,7 @@ from depmesh.filesets.entities import (
     SelectorStep,
     fileset_owner,
 )
-from depmesh.filesets.selections import DifferenceSelection, SelectionExpression
+from depmesh.filesets.selections import DifferenceSelection
 from depmesh.filesets.tests.make import (
     ambiguous_selection,
     define,
@@ -77,6 +77,16 @@ class TestDifferenceSelection:
         with fileset_cache.scope(FilesetCache()):
             assert difference(union(), glob("@/*.py")).discover_matches(frozenset()).unwrap() == SelectionMatches(())
 
+    def test_discover_matches__excludes_matching_alias_below_a_cycle(self, tmp_path: Path) -> None:
+        make_files(tmp_path, "file.py", "other.txt")
+        (tmp_path / "alias").symlink_to(".")
+        selection = difference(glob("@/alias/*"), glob("@/**/*.py"))
+
+        with fileset_cache.scope(FilesetCache()):
+            assert selection.discover_matches(frozenset()).unwrap().partitions == (
+                make_selection_partition("@/alias/other.txt"),
+            )
+
     def test_discover_matches__does_not_take_missing_candidates_from_exclusion(self) -> None:
         catalog = make_valid_catalog(excluded=define(exact("@/future.py"), module="other"))
         selection = difference(glob("@/{*M}.py"), select("excluded", module=variable("M")))
@@ -87,22 +97,6 @@ class TestDifferenceSelection:
             path = ProjectPathId("@/future.py")
             assert selection.match(path, relevant).unwrap() == make_bindings(M="future")
             assert selection.discover_matches(relevant).unwrap() == SelectionMatches(())
-
-    def test_discover_matches__propagates_inclusion_error(self, tmp_path: Path) -> None:
-        (tmp_path / "linked").symlink_to(tmp_path)
-
-        with fileset_cache.scope(FilesetCache()):
-            assert difference(glob("@/linked/*.py"), union()).discover_matches(frozenset()).is_err(InvalidProjectPath)
-
-    @pytest.mark.parametrize("include", [union(), exact("@/a.py")])
-    def test_discover_matches__discovers_exclusion_even_if_inclusion_is_empty(
-        self, tmp_path: Path, include: SelectionExpression
-    ) -> None:
-        make_files(tmp_path, "a.py")
-        (tmp_path / "linked").symlink_to(tmp_path)
-
-        with fileset_cache.scope(FilesetCache()):
-            assert difference(include, glob("@/linked/*.py")).discover_matches(frozenset()).is_err(InvalidProjectPath)
 
     @pytest.mark.parametrize("ambiguous_inclusion", [False, True])
     def test_discover_matches__comparison_makes_nested_union_ambiguity_relevant(

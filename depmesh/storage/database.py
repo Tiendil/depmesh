@@ -7,7 +7,7 @@ from pathlib import Path
 
 from llm_tool_cli.core.context import ContextValue
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
-from llm_tool_cli.paths import PathSegment, ProjectRootPath, resolve_inside_project
+from llm_tool_cli.paths import PathSegment
 from llm_tool_cli.runtime import runtime_config
 from sqlite_utils import Database, Migrations
 
@@ -48,7 +48,7 @@ def get_database() -> Result[Database]:
 def _acquire() -> Result[Database]:
     state = storage.get()
     root = runtime_config.get().cache.project_entry().unwrap()
-    state.path = resolve_inside_project(root / "db.sqlite3", ProjectRootPath(root)).unwrap()
+    state.path = root / "db.sqlite3"
     try:
         return Ok(state.resources.enter_context(_open_database(state.path, writing=state.writing)))
     except (OSError, sqlite3.DatabaseError) as error:

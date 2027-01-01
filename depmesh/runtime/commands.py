@@ -9,7 +9,7 @@ from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.errors import EnvironmentErrors, error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.output import output
-from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, normalize_path, resolve_project_root
+from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, normalize_path
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
 from llm_tool_cli.runtime import runtime_config
@@ -55,7 +55,7 @@ from depmesh.protocol.cells import (
     task_delete_cell,
     task_mark_cell,
 )
-from depmesh.workspace import Workspace, workspace
+from depmesh.workspace import workspace
 
 
 @unwrap_to_error
@@ -65,7 +65,8 @@ def dependencies(
     *,
     cwd: PathInput,
 ) -> Result[None]:
-    compiled_workspace, root = _artifact_query_context().unwrap()
+    compiled_workspace = workspace.get()
+    root = project_config.get().project_dir
     relation_ids = selected_relation_ids(compiled_workspace.directions_by_id, relation_filters).unwrap()
     identities = normalize_input_artifacts(artifacts, root, cwd=cwd).unwrap()
 
@@ -269,7 +270,7 @@ def normalize_task_filters(
     older_than: timedelta | None,
 ) -> Result[TaskFilters]:
     """Match stored values identically for all commands that filter tasks."""
-    root = resolve_project_root(project_config.get().project_dir).unwrap()
+    root = project_config.get().project_dir
     updated_before = None
     if older_than is not None:
         age_us = older_than // timedelta(microseconds=1)
@@ -331,7 +332,8 @@ def list_fileset_members(expression: FilesetExpression) -> Result[None]:
 
 @unwrap_to_error
 def inspect_fileset_memberships(artifacts: list[ArtifactId], *, cwd: PathInput) -> Result[None]:
-    compiled_workspace, root = _artifact_query_context().unwrap()
+    compiled_workspace = workspace.get()
+    root = project_config.get().project_dir
     identities = normalize_input_artifacts(artifacts, root, cwd=cwd).unwrap()
     fileset_names = sorted(compiled_workspace.catalog.fileset_names)
     cache = fileset_cache.get()
@@ -351,14 +353,6 @@ def inspect_fileset_memberships(artifacts: list[ArtifactId], *, cwd: PathInput) 
             cells.append(FilesetMembershipsCell(artifact=identity, state=state, memberships=memberships))
 
     return output.get().emit(cells)
-
-
-@unwrap_to_error
-def _artifact_query_context() -> Result[tuple[Workspace, ProjectRootPath]]:
-    """Resolve the active project root before checking filters or artifact arguments."""
-    compiled_workspace = workspace.get()
-    root = resolve_project_root(project_config.get().project_dir).unwrap()
-    return Ok((compiled_workspace, root))
 
 
 @unwrap_to_error

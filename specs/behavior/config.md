@@ -576,6 +576,8 @@ depmesh -p llm dependencies -r tests @/src/tests/test_app.py
 
 Membership checks and property resolution for a supplied identity MUST consider both existing regular files and missing paths.
 Existing directories and other nonregular entries are ineligible.
+Depmesh MUST follow symbolic links to determine file state, including links outside the configuration root.
+It MUST treat a link to a missing target as missing and keep distinct project paths to the same target separate.
 
 Glob discovery MUST enumerate existing regular files under the File enumeration contract in `specs/behavior/paths.md` in `llm-tool-cli`.
 This includes hidden files and files outside version control.
@@ -585,9 +587,12 @@ A union or intersection can obtain a missing candidate from any operand.
 A difference MAY obtain a missing candidate only from its inclusion operand.
 Every discovered path MUST satisfy the full expression, including binding constraints and exclusions.
 
-A relation between two existing eligible files MUST be discoverable from either endpoint using its corresponding relation ID.
-A supplied missing path can match a glob.
-Discovering that path from the other endpoint requires an exact path or a command or Git source that contributes it.
+When both endpoints are discoverable, Depmesh MUST find the relation in either direction.
+A glob MUST match a supplied path by name even if the file is missing or recursive discovery skipped a directory cycle.
+To find that path from the other endpoint, the selection MUST include an operand that can discover it.
+
+**Example:** If `alias` points back to the configuration root, `@/**/*.py` skips `alias` during discovery.
+The intersection `@/alias/file.py & @/**/*.py` still selects `@/alias/file.py` because the exact path supplies the name.
 
 Discovery MUST reflect file creation, renaming, and deletion without manual synchronization.
 Discovery MUST leave project files intact.
@@ -605,7 +610,8 @@ An empty input MUST yield an empty mapping.
 
 Depmesh MUST process each distinct path once per request in lexicographic order.
 It MUST stop at the first failure without returning partial results.
-Depmesh MUST resolve paths under the Filesystem containment contract in `specs/behavior/paths.md` in `llm-tool-cli`, which rejects symbolic links below the configuration root.
+Depmesh MUST resolve paths under the Filesystem containment contract in `specs/behavior/paths.md` in `llm-tool-cli`.
+For a symbolic link to a regular file, it MUST associate the target's digest with the link's project path.
 It MUST preserve path resolution and inspection diagnostics.
 If Depmesh cannot open or read a file it identified as regular, it MUST report an environment error with the project path and reason.
 

@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import os
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -97,7 +96,7 @@ class TestFilesetCache:
         assert cache.file_state(first).unwrap() == FileState.missing
         assert cache.file_state(second).unwrap() == FileState.present
 
-    def test_missing_paths__restricts_results_to_requested_paths(self, tmp_path: Path) -> None:
+    def test_paths_to_recheck__restricts_results_to_requested_paths(self, tmp_path: Path) -> None:
         first, second = ProjectPathId("@/first"), ProjectPathId("@/second")
         present, directory = ProjectPathId("@/present"), ProjectPathId("@/directory")
         make_files(tmp_path, "present")
@@ -105,8 +104,22 @@ class TestFilesetCache:
         cache = FilesetCache()
         cache.ensure_file_states({first, second, present, directory}).unwrap()
 
-        assert cache.missing_paths({first, present, directory}) == frozenset({first})
-        assert cache.missing_paths(set()) == frozenset()
+        assert cache.paths_to_recheck({first, present, directory}) == frozenset({first})
+        assert cache.paths_to_recheck(set()) == frozenset()
+
+    def test_register_cycle__adds_only_descendants_to_paths_to_recheck(self) -> None:
+        alias = ProjectPathId("@/alias/src/file.py")
+        sibling = ProjectPathId("@/aliases/src/file.py")
+        missing = ProjectPathId("@/missing.py")
+        cache = FilesetCache()
+        cache.register_present([alias, sibling])
+        cache.ensure_file_states({missing}).unwrap()
+
+        assert cache.paths_to_recheck({alias, sibling, missing}) == {missing}
+        cache.register_cycle(ProjectPathId("@/alias"))
+        assert cache.paths_to_recheck({alias, sibling, missing}) == {alias, missing}
+        assert cache.paths_to_recheck({sibling}) == set()
+        assert cache.file_state(alias).unwrap() == FileState.present
 
     def test_eligible_paths__keeps_files_and_missing_paths(self, tmp_path: Path) -> None:
         missing, present, directory = (
@@ -121,10 +134,10 @@ class TestFilesetCache:
         assert cache.eligible_paths({missing, present, directory}).unwrap() == frozenset({missing, present})
         assert cache.eligible_paths(set()).unwrap() == frozenset()
 
-    def test_ensure_file_states__propagates_failed_path_resolution(self, tmp_path: Path) -> None:
-        (tmp_path / "link").symlink_to(tmp_path / "target")
+    def test_ensure_file_states__propagates_failed_inspection(self, tmp_path: Path) -> None:
+        (tmp_path / "loop").symlink_to("loop")
 
-        assert FilesetCache().ensure_file_states({ProjectPathId("@/link")}).is_err(InvalidProjectPath)
+        assert FilesetCache().ensure_file_states({ProjectPathId("@/loop")}).is_err(PathResolutionFailed)
 
     @pytest.mark.parametrize("match_first", [False, True], ids=["discovery", "matching"])
     def test_match_fileset__shares_nested_source_failure_with_discovery(
@@ -176,11 +189,11 @@ class TestFilesetCache:
             FileState.missing,
         ]
 
-    def test_file_state__retries_failed_path_resolution(self, tmp_path: Path) -> None:
+    def test_file_state__retries_failed_inspection(self, tmp_path: Path) -> None:
         cache = FilesetCache()
         path = ProjectPathId("@/link")
-        (tmp_path / "link").symlink_to(tmp_path / "target")
-        assert cache.file_state(path).is_err(InvalidProjectPath)
+        (tmp_path / "link").symlink_to("link")
+        assert cache.file_state(path).is_err(PathResolutionFailed)
 
         (tmp_path / "link").unlink()
         assert cache.file_state(path).unwrap() == FileState.missing
@@ -405,15 +418,13 @@ class TestFilesetCache:
             result = cache.resolve_member_properties(FilesetName("subject"), ProjectPathId("@/a.py"))
         assert result.is_err(InvalidProjectPath)
 
-    def test_resolve_member_properties__rendered_path_pointing_through_symlink_is_rejected(
-        self, tmp_path: Path
-    ) -> None:
-        (tmp_path / "link.py").symlink_to(tmp_path / "target.py")
-        catalog = make_valid_catalog(subject=define(exact("@/a.py"), path="@/link.py"))
+    def test_resolve_member_properties__normalizes_path_without_following_symlinks(self, tmp_path: Path) -> None:
+        (tmp_path / "link.py").symlink_to("link.py")
+        catalog = make_valid_catalog(subject=define(exact("@/a.py"), path="@/./link.py"))
 
         with workspace_scope(catalog) as cache:
             result = cache.resolve_member_properties(FilesetName("subject"), ProjectPathId("@/a.py"))
-        assert result.is_err(InvalidProjectPath)
+        assert result.unwrap() == {"path": "@/link.py"}
 
     def test_resolve_member_properties__bare_reference_skips_inherited_properties(self) -> None:
         catalog = make_valid_catalog(
@@ -592,7 +603,7 @@ class TestFilesetCache:
         assert matches == SelectionMatches(())
 
     def test_enumerate_fileset__defers_source_path_checks_until_needed(self, tmp_path: Path) -> None:
-        (tmp_path / "link").symlink_to(tmp_path)
+        (tmp_path / "link").symlink_to("link")
         script = "print('link')\nprint('other.py')"
         catalog = make_valid_catalog(changes=define(CommandSelection(command=(sys.executable, "-c", script))))
         name = FilesetName("changes")
@@ -604,7 +615,7 @@ class TestFilesetCache:
             assert cache.match_fileset(name, ProjectPathId("@/other.py")).unwrap() == Bindings({})
             (failure,) = cache.discover_fileset_matches(name).unwrap_err()
 
-        assert isinstance(failure, InvalidProjectPath)
+        assert isinstance(failure, PathResolutionFailed)
         assert failure.scope == ("fileset `changes`",)
 
     def test_discover_fileset_matches__groups_relevant_bindings_without_rendering(self, tmp_path: Path) -> None:
@@ -625,12 +636,6 @@ class TestFilesetCache:
             assert cache.match_fileset(fileset, ProjectPathId("@/src/core/api.py")).unwrap() == make_bindings(
                 package="core"
             )
-
-    def test_discover_fileset_matches__propagates_discovery_error(self, tmp_path: Path) -> None:
-        (tmp_path / "linked").symlink_to(tmp_path)
-
-        with workspace_scope(make_valid_catalog(subject=define(glob("@/linked/*.py")))) as cache:
-            assert cache.discover_fileset_matches(FilesetName("subject")).is_err(InvalidProjectPath)
 
     def test_discover_fileset_matches__reports_nested_ambiguity_without_changing_parent_scope(
         self, tmp_path: Path
@@ -719,7 +724,7 @@ class TestFilesetCache:
             ),
             ({"kind": "code", "module": "b"}, frozenset({ProjectPathId("@/src/b/one.py")})),
         ]
-        assert cache.missing_paths(partitions[0].files) == frozenset({ProjectPathId("@/future.py")})
+        assert cache.paths_to_recheck(partitions[0].files) == frozenset({ProjectPathId("@/future.py")})
 
     def test_discover_fileset__empty_property_map_still_groups_members(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/first.py", "src/second.py")
@@ -761,16 +766,6 @@ class TestFilesetCache:
 
         assert partition.properties == {"kind": "selected"}
         assert partition.files == frozenset({ProjectPathId("@/src/keep.py")})
-
-    def test_discover_fileset__propagates_selection_discovery_error(self, tmp_path: Path) -> None:
-        (tmp_path / "linked").symlink_to(tmp_path)
-        catalog = make_valid_catalog(subject=define(glob("@/linked/*.py")))
-
-        with workspace_scope(catalog) as cache:
-            (failure,) = cache.discover_fileset(FilesetName("subject")).unwrap_err()
-
-        assert isinstance(failure, InvalidProjectPath)
-        assert failure.scope == ("fileset `subject`",)
 
     def test_discover_fileset__propagates_ambiguity_of_existing_member(self, tmp_path: Path) -> None:
         make_files(tmp_path, "src/library/storage/operations.py")
@@ -879,24 +874,12 @@ class TestDiscoverSelection:
             make_selection_partition("@/b.py", M="storage"),
         )
 
-    def test_scoped_selection_does_not_inventory_unselected_filesets_or_directories(
-        self, tmp_path: Path, mocker: MockerFixture
-    ) -> None:
-        make_files(tmp_path, "selected/a.py", "unrelated/b.py")
-        (tmp_path / "linked").symlink_to(tmp_path)
+    def test_bare_reference_skips_unselected_filesets(self, tmp_path: Path) -> None:
+        make_files(tmp_path, "selected/a.py", "src/library/storage/operations.py")
         catalog = make_valid_catalog(
             source=define(glob("@/selected/*.py")),
-            unused=define(glob("@/unrelated/**/*.py")),
-            invalid=define(glob("@/linked/*.py")),
+            unused=define(ambiguous_selection(), module="{module}"),
         )
-        original_iterdir = Path.iterdir
-
-        def iterdir(path: Path) -> Iterator[Path]:
-            if path == tmp_path / "unrelated":
-                raise PermissionError("unrelated directory must not be enumerated")
-            return original_iterdir(path)
-
-        mocker.patch.object(Path, "iterdir", autospec=True, side_effect=iterdir)
 
         assert discover_matches(catalog, reference("source")).unwrap().partitions == (
             make_selection_partition("@/selected/a.py"),
@@ -947,17 +930,19 @@ class TestDiscoverSelection:
     def test_discovers_all_selected_operands_even_if_first_has_no_members(
         self, tmp_path: Path, selection: SelectionExpression, first_exists: bool
     ) -> None:
+        make_files(tmp_path, "src/library/storage/operations.py")
         if first_exists:
             make_files(tmp_path, "a.py")
-        (tmp_path / "linked").symlink_to(tmp_path)
-        catalog = make_valid_catalog(first=define(glob("@/a.py")), invalid=define(glob("@/linked/*.py")))
+        catalog = make_valid_catalog(
+            first=define(glob("@/a.py")), invalid=define(ambiguous_selection(), module="{module}")
+        )
 
         expected = (make_selection_partition("@/a.py"),) if first_exists else ()
         assert discover_matches(catalog, reference("first")).unwrap().partitions == expected
 
         (failure,) = discover_matches(catalog, selection).unwrap_err()
-        assert isinstance(failure, InvalidProjectPath)
-        assert "fileset `invalid`" in failure.scope
+        assert isinstance(failure, errors.AmbiguousSelection)
+        assert failure.scope == ("rule selection", "fileset `invalid`", "union")
 
     def test_subsequent_queries_observe_filesystem_changes(self, tmp_path: Path) -> None:
         catalog = make_valid_catalog(source=define(glob("@/src/*.py")))
@@ -1006,14 +991,15 @@ class TestFileState:
         assert file_state(ProjectPathId("@/a.py")).unwrap() == FileState.present
         opened.assert_not_called()
 
-    @pytest.mark.parametrize("target_exists", [False, True])
-    def test_symlink_is_rejected_even_if_target_is_missing(self, tmp_path: Path, target_exists: bool) -> None:
-        target = tmp_path / "target.py"
-        if target_exists:
-            target.touch()
-        (tmp_path / "link.py").symlink_to(target)
+    @pytest.mark.parametrize(
+        ("target", "expected"), [("file", FileState.present), ("missing", FileState.missing), ("directory", None)]
+    )
+    def test_follows_link_to_classify_target(self, tmp_path: Path, target: str, expected: FileState | None) -> None:
+        make_files(tmp_path, "file")
+        (tmp_path / "directory").mkdir()
+        (tmp_path / "link").symlink_to(target)
 
-        assert file_state(ProjectPathId("@/link.py")).is_err(InvalidProjectPath)
+        assert file_state(ProjectPathId("@/link")).unwrap() == expected
 
     @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO creation is unavailable.")
     def test_nonregular_entry_has_no_state(self, tmp_path: Path) -> None:
@@ -1021,15 +1007,8 @@ class TestFileState:
 
         assert file_state(ProjectPathId("@/pipe.py")).unwrap() is None
 
-    def test_propagates_access_failure(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        original_lstat = Path.lstat
-
-        def lstat(path: Path) -> os.stat_result:
-            if path == tmp_path / "locked.py":
-                raise PermissionError("permission denied")
-            return original_lstat(path)
-
-        mocker.patch.object(Path, "lstat", autospec=True, side_effect=lstat)
+    def test_propagates_access_failure(self, mocker: MockerFixture) -> None:
+        mocker.patch.object(Path, "stat", side_effect=PermissionError("permission denied"))
 
         assert file_state(ProjectPathId("@/locked.py")).is_err(PathResolutionFailed)
 
@@ -1045,7 +1024,7 @@ class TestResolvedFileState:
         assert _resolved_file_state(ResolvedProjectPath(tmp_path / name)).unwrap() == state
 
     def test_reports_metadata_failure(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        mocker.patch.object(Path, "lstat", side_effect=PermissionError("permission denied"))
+        mocker.patch.object(Path, "stat", side_effect=PermissionError("permission denied"))
 
         (error,) = _resolved_file_state(ResolvedProjectPath(tmp_path / "locked.py")).unwrap_err()
 
@@ -1096,14 +1075,29 @@ class TestReadFileDigests:
         (tmp_path / "a").write_bytes(b"new")
         assert read_file_digests([path]).unwrap() == {path: hashlib.sha256(b"new").digest()}
 
+    def test_reads_link_targets_under_their_lexical_identities(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src/target").write_bytes(b"data")
+        (tmp_path / "alias").symlink_to("src")
+        (tmp_path / "link").symlink_to("src/target")
+        (tmp_path / "dangling").symlink_to("missing")
+        resolve = mocker.spy(Path, "resolve")
+        alias, link, dangling = ProjectPathId("@/alias/target"), ProjectPathId("@/link"), ProjectPathId("@/dangling")
+        digest = hashlib.sha256(b"data").digest()
+
+        assert read_file_digests([alias, link, dangling]).unwrap() == {alias: digest, link: digest, dangling: None}
+        resolve.assert_not_called()
+
     def test_stops_at_first_path_failure(self, tmp_path: Path, mocker: MockerFixture) -> None:
         make_files(tmp_path, "a", "c")
-        (tmp_path / "b").symlink_to(tmp_path / "a")
+        (tmp_path / "b").symlink_to("b")
         opened = mocker.spy(Path, "open")
 
         result = read_file_digests([ProjectPathId("@/c"), ProjectPathId("@/b"), ProjectPathId("@/a")])
 
-        assert result.unwrap_err() == [InvalidProjectPath(path=str(tmp_path / "b"))]
+        (failure,) = result.unwrap_err()
+        assert isinstance(failure, PathResolutionFailed)
+        assert failure.path == str(tmp_path / "b")
         assert [call.args[0] for call in opened.call_args_list] == [tmp_path / "a"]
 
     @pytest.mark.parametrize(("owner", "method"), [(Path, "open"), (hashlib, "file_digest")], ids=["open", "read"])

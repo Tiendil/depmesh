@@ -2,6 +2,7 @@
 ### Migration
 
 - Run `depmesh skill migration-2-to-3` to upgrade a version 2 configuration. Rename relation IDs and property names that start with a digit. Rename filesets that violate the new naming rules and update all references. Set `version = 3` even if no names changed.
+- Check filesets for additional matches through file and directory symlinks, including links outside the project.
 - For older files, run `depmesh skill migrations` and follow each step in order.
 - Update scripts that read `depmesh -p automation relations` to handle one record per relation. Use `relation` and `reverse_id` for the two IDs and `description` and `reverse_description` for their descriptions.
 - Handle `unknown_relation` errors from `dependencies` under exit status `1`.
@@ -49,7 +50,8 @@
 - Added discovery of all paths selected by a relation's rules, including paths without a matching counterpart.
 - Scanned all links of participating policies even when the file selection for processing was empty. Selected paths helped discover missing files that globs alone could miss.
 - Kept separate results for each policy even when several policies applied to the same link.
-- Added SHA-256 digests for regular files and kept missing paths distinct from empty files. Digest requests rejected symbolic links below the project root and skipped other nonregular entries.
+- Followed symlinks while keeping each project path distinct. Recursive globs skipped cycles.
+- Added SHA-256 digests for regular files, including symlink targets, and kept missing paths distinct from empty files.
 - Identified each task by the policy name, canonical source and target paths, and their file digests. Kept the integer database ID separate.
 - Used checked task IDs such as `T-42-Q` in CLI arguments and output, action request templates and exchanges with `command` and `codex_cli` processors. Kept numeric ordering. Added `--task` to filter by ID.
 - Reused the parsed glob patterns, identifier validation, named cache locks and URL-safe Base64 encoding for file digests from `llm-tool-cli`.
