@@ -690,7 +690,7 @@ write_text("b", "")
 import sys
 for line in sys.stdin:
     task = json.loads(line)
-    status = "pending" if task["source"] == "@/a" else "passed"
+    status = "pending" if task["source"] == "a" else "passed"
     print(json.dumps({"task_id": task["task_id"], "status": status}))
 """
         decide = {

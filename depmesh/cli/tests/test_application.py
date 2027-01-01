@@ -3941,12 +3941,15 @@ print(json.dumps(dict(task_id=task["task_id"], status="suspected")))
         (tmp_path / "assess.py").write_text(
             r"""import json
 import sys
+from pathlib import Path
 
 assert sys.argv[1:] == ["check $HOME", ""]
 for line in reversed(list(sys.stdin.buffer)):
     task = json.loads(line)
+    assert Path(task["source"]).is_file()
+    assert Path(task["target"]).is_file()
     decision = {"task_id": task["task_id"], "status": "passed"}
-    if task["source"] in ("@/src/b.py", "@/src/e.py"):
+    if task["source"] in ("src/b.py", "src/e.py"):
         decision.update(status="suspected", report="Résumé\n" + task["source"])
     print(json.dumps(decision, ensure_ascii=False))
 """,
@@ -3980,12 +3983,12 @@ print(json.dumps({"task_id": first["task_id"], "status": "passed"}), end="")
         assert (resumed["tasks_processed"], resumed["dispatches"], resumed["batches"]) == (2, 2, 1)
         review = json_lines((tmp_path / "review.jsonl").read_text(encoding="utf-8"))
         assert [(row["task_id"], row["status"], row["report"]) for row in review] == [
-            (before[1]["task_id"], "suspected", "Résumé\n@/src/b.py"),
-            (before[4]["task_id"], "suspected", "Résumé\n@/src/e.py"),
+            (before[1]["task_id"], "suspected", "Résumé\nsrc/b.py"),
+            (before[4]["task_id"], "suspected", "Résumé\nsrc/e.py"),
         ]
         assert task_payloads(cli, command_processors, "query", *args, "--order-by", "task_id") == [
             {**row, "status": "passed", "report": report}
-            for row, report in zip(before, [None, "Résumé\n@/src/b.py", None, None, ""], strict=True)
+            for row, report in zip(before, [None, "Résumé\nsrc/b.py", None, None, ""], strict=True)
         ]
 
     @pytest.mark.parametrize("invalid", [2, "T-2-b", "AR-2-c"])

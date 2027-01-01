@@ -408,25 +408,27 @@ Python processors receive integer task IDs. Return one decision per ID with an a
 
 ### Write a Command Processor
 
-Put the executable name or path first in `command` and supply each argument as a separate string. Depmesh starts the program once per batch in the configuration root without a shell.
+Put the executable name or path first in `command` and supply each argument as a separate string. Depmesh starts the program once per batch in the configuration root without a shell and passes the arguments unchanged.
 
 Depmesh holds the cache lock while the command runs. Use the tasks from standard input. Nested task commands using the same cache can time out waiting for the lock.
 
-Read UTF-8 JSON Lines from standard input until end of file. Each object describes one task. The relation ID and paths follow the canonical direction. Remove the `@/` prefix to open a path from the configuration root. File states reflect the scan. A missing report arrives as `null`.
+Read UTF-8 JSON Lines from standard input until end of file. Every `batch_by` mode sends one object per task with the same five fields. In this example, `batch_by = "source"` groups two tasks that share a specification.
 
 ```jsonl
-{"task_id": "T-17-r", "policy": "incremental_consistency", "source": "@/specs/python.md", "source_state": "present", "target": "@/src/app.py", "target_state": "present", "status": "pending", "report": null, "relation": "governs"}
-{"task_id": "T-18-s", "policy": "incremental_consistency", "source": "@/specs/python.md", "source_state": "present", "target": "@/src/lib.py", "target_state": "present", "status": "pending", "report": null, "relation": "governs"}
+{"task_id":"T-17-r","source":"specs/python.md","target":"src/app.py","status":"pending","report":null}
+{"task_id":"T-18-s","source":"specs/python.md","target":"src/lib.py","status":"pending","report":null}
 ```
 
-Write one UTF-8 JSON object per line to standard output in any order. Send diagnostics to standard error. Return one decision per task. Copy its `task_id` string exactly and choose a `status` from `output`. The only optional field is `report`. Supply a string to replace the report or omit it to keep the current text. For `pending`, omit `report` and Depmesh clears it.
+Open `source` and `target` as given. Both paths are relative to the command's working directory and follow the canonical rule direction. Either file can be missing. Each task carries its current `status` and the saved `report`, or `null` if there is no report.
+
+Write one UTF-8 JSON object per line to standard output in any order. Send diagnostics to standard error. Return one decision per task. Copy its `task_id` string exactly and choose a `status` from `output`. The only optional field is `report`. Supply a string, including `""`, to replace the report or omit it to keep the current text. For `pending`, omit `report` and Depmesh clears it.
 
 ```jsonl
 {"task_id":"T-18-s","status":"suspected","report":"Missing input validation."}
 {"task_id":"T-17-r","status":"consistent"}
 ```
 
-Exit with code zero to submit the batch. Depmesh checks both files against the stored versions after receiving a valid response. Keep files stable during assessment. A change reverted before this check goes undetected.
+Exit with code zero to submit the batch. A nonzero exit or any invalid decision, including one with extra fields, fails the entire batch. Depmesh checks both files against the stored versions after receiving a valid response. Keep files stable during assessment. A change reverted before this check goes undetected.
 
 ### Assess and Review With Codex
 

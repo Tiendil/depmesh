@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pydantic
 import pytest
-from llm_tool_cli.paths import PathInput
+from llm_tool_cli.paths import PathInput, ProjectPathId
 
 from depmesh.lib.processors.command import CommandDecision, Config, _parse_response, run
 from depmesh.lib.processors.tests.make import review_batch
@@ -80,7 +80,7 @@ class TestCommandDecision:
 @pytest.mark.usefixtures("workspace_scope")
 class TestRun:
     @pytest.mark.parametrize("timeout", [None, timedelta(days=24)], ids=["unbounded", "maximum"])
-    def test_sends_stored_states_and_reports_in_batch_order_and_accepts_reversed_decisions(
+    def test_sends_relative_paths_and_reports_in_batch_order_and_accepts_reversed_decisions(
         self, project: PathInput, timeout: timedelta | None
     ) -> None:
         script = """import sys
@@ -90,9 +90,12 @@ Path("request.jsonl").write_bytes(sys.stdin.buffer.read())
 print('{"task_id":"T-3-d","status":"passed","report":"Résumé"}')
 print('{"task_id":"T-7-h","status":"pending"}')
 """
-        processor = PROCESSOR.replace(command=(sys.executable, "-c", script), timeout=timeout)
+        processor = PROCESSOR.replace(
+            command=(sys.executable, "-c", script), batch_by=BatchPolicy.target, timeout=timeout
+        )
+        batch = (BATCH[0], BATCH[1].replace(source=ProjectPathId("@/@/module name.py")))
 
-        decisions = run(NAME, processor, BATCH).unwrap()
+        decisions = run(NAME, processor, batch).unwrap()
 
         assert [(decision.task_id, decision.status, decision.report) for decision in decisions] == [
             (3, "passed", "Résumé"),
@@ -103,16 +106,12 @@ print('{"task_id":"T-7-h","status":"pending"}')
         assert [json.loads(line.decode("utf-8")) for line in data.splitlines()] == [
             {
                 "task_id": task_id,
-                "policy": "review",
-                "relation": "docs",
-                "source": row.source,
-                "source_state": "missing",
-                "target": "@/README.md",
-                "target_state": "present",
+                "source": source,
+                "target": "README.md",
                 "status": "review",
-                "report": row.report,
+                "report": report,
             }
-            for row, task_id in zip(BATCH, ("T-7-h", "T-3-d"), strict=True)
+            for task_id, source, report in [("T-7-h", "src/é.py", "Check.\n"), ("T-3-d", "@/module name.py", None)]
         ]
 
     def test_enforces_a_per_batch_timeout(self) -> None:

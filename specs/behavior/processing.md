@@ -203,12 +203,11 @@ The diagnostic MUST explain the failure.
 Depmesh MUST pass the configured arguments unchanged without invoking a shell.
 It MUST exchange UTF-8 JSON Lines with the command independently of the caller's CLI protocol.
 Depmesh MUST send one object per task in batch order to standard input, terminate each line with LF and then close the stream.
-Each object MUST contain exactly these fields.
+For every [batch grouping](#batch-selection), each object MUST contain exactly these fields.
 
 - `task_id` — the checked task ID.
-- `policy` and `relation` — the policy name and the canonical relation ID, even when the policy uses the reverse ID.
-- `source` and `target` — normalized project paths in canonical order.
-- `source_state` and `target_state` — `present` or `missing` as observed by the scan.
+- `source` and `target` — filesystem paths relative to the configuration root in canonical rule order, even when the policy uses the reverse ID.
+  Depmesh MUST remove only the leading `@/` anchor from each normalized project path.
 - `status` and `report` — the stored status and the exact report text, with `null` for an absent report.
 
 On exit code zero, Depmesh MUST read decisions only from standard output.

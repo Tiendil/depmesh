@@ -22,7 +22,7 @@
 - Rejected repeated `--report` options on `tasks mark` and `complete-action-request` before reading standard input.
 - Rejected repeated `--jobs`, `--max-dispatches`, `--soft-stop-after`, `--limit` and `--older-than` options. Checked task policy names before reading paths or reports from standard input.
 - Assigned a separate ID to each action request. Repeating the same request reused its ID. Changing the processing options or the decision offered for that task replaced the outstanding request.
-- Added `command` processors with per-task JSON Lines decisions. Depmesh checked file versions on receipt, saved matching decisions and reported stale task IDs for rescanning.
+- Added `command` processors that exchanged one JSON object per task in each direction. Each input record carried the task ID, source and target paths relative to the configuration root, status and report. Depmesh checked file versions on receipt, saved matching decisions and reported stale task IDs for rescanning.
 - Added the top-level `jobs` setting to limit concurrent batches across selected policies. It defaulted to one. `tasks process POLICY... --jobs N` overrode it for a run.
 - Started newly eligible work as batches finished and saved valid results from active batches after a stop or failure.
 - Added `codex_cli` execution with a fresh ephemeral session and a required JSON Schema per batch. Supported optional model and reasoning effort settings. Independent reviews resumed from saved reports.
