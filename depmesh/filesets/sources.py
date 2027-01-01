@@ -6,9 +6,9 @@ from io import BytesIO
 from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.result import Err, Ok, Result
 from llm_tool_cli.paths import ProjectPathId, normalize_project_path_id
+from llm_tool_cli.subprocesses import CommandArguments, run_command
+from llm_tool_cli.subprocesses.errors import CommandStartFailed
 
-from depmesh.core.commands import CommandArguments, run_command
-from depmesh.core.errors import CommandStartFailed
 from depmesh.filesets import errors
 
 type SourceResult = Result[frozenset[ProjectPathId]]
@@ -16,7 +16,7 @@ type SourceResult = Result[frozenset[ProjectPathId]]
 
 def load_command_paths(command: CommandArguments, parse: Callable[[bytes], SourceResult]) -> SourceResult:
     """Run a fileset command and parse stdout only on success."""
-    result = run_command(command, cwd=project_config.get().project_dir, stdin=None, timeout=None)
+    result = run_command(command, cwd=project_config.get().project_dir)
     if result.is_err():
         (error,) = result.unwrap_err()
         assert isinstance(error, CommandStartFailed) and error.cause is not None

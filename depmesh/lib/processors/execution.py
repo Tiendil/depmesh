@@ -5,9 +5,9 @@ from collections.abc import Sequence
 import pydantic
 from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.result import Err, Ok, Result
+from llm_tool_cli.subprocesses import run_command
+from llm_tool_cli.subprocesses.errors import CommandStartFailed, CommandTimedOut
 
-from depmesh.core.commands import run_command
-from depmesh.core.errors import CommandStartFailed, CommandTimedOut
 from depmesh.policies.entities import CheckedTaskId, ProcessorName, ProcessorTimeout, TaskDetails, TaskId
 from depmesh.processing.entities import ProcessorDecision
 from depmesh.processing.errors import (

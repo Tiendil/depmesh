@@ -7,8 +7,8 @@ from typing import ClassVar, Self
 
 import pydantic
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
+from llm_tool_cli.subprocesses import CommandArguments
 
-from depmesh.core.commands import CommandArguments
 from depmesh.lib.processors.execution import ExternalDecision, execute, task_record, unique_fields
 from depmesh.policies.entities import (
     ProcessorConfig,

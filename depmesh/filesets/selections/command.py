@@ -1,4 +1,5 @@
-from depmesh.core.commands import CommandArguments
+from llm_tool_cli.subprocesses import CommandArguments
+
 from depmesh.filesets.selections.base import FilesetDescriptor, SourceSelection
 from depmesh.filesets.sources import SourceResult, load_command_paths, parse_selected_paths
 

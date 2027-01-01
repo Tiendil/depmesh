@@ -5,8 +5,8 @@ import sys
 from pathlib import Path
 
 import pytest
+from llm_tool_cli.subprocesses import CommandArguments
 
-from depmesh.core.commands import CommandArguments
 from depmesh.filesets import errors, parse_selected_paths
 from depmesh.filesets.sources import SourceResult, load_command_paths
 

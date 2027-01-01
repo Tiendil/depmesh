@@ -53,6 +53,7 @@
 - Identified each task by the policy name, canonical source and target paths, and their file digests. Kept the integer database ID separate.
 - Used checked task IDs such as `T-42-Q` in CLI arguments and output, action request templates and exchanges with `command` and `codex_cli` processors. Kept numeric ordering. Added `--task` to filter by ID.
 - Reused the parsed glob patterns, identifier validation, named cache locks and URL-safe Base64 encoding for file digests from `llm-tool-cli`.
+- Switched fileset commands and external processors to shared validation and execution in `llm-tool-cli`. Arguments such as `$HOME` remained literal.
 - Allowed independent projects to write tasks concurrently. A second writer for the same project and cache failed immediately with `lock_timeout`.
 - Enabled SQLite write-ahead logging for local task databases. Allowed `tasks query` and `tasks summary` to read committed results during processing, including from child processors.
 - Changed the diagnostic for a missing file or directory passed to `--config` from `config_unreadable` to `config_not_found` during project discovery.

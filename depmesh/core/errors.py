@@ -1,5 +1,4 @@
 import json
-from datetime import timedelta
 from typing import Annotated
 
 import pydantic
@@ -25,15 +24,3 @@ class EnvironmentError(shared_errors.EnvironmentError):
 
     code: str = "project_error"
     message: str = "The request could not be completed."
-
-
-class CommandStartFailed(EnvironmentError):
-    code: str = "command_start_failed"
-    message: str = "Could not start the command ({error.reason})."
-    reason: DiagnosticText
-
-
-class CommandTimedOut(EnvironmentError):
-    code: str = "command_timed_out"
-    message: str = "The command exceeded its timeout of {error.timeout}."
-    timeout: timedelta
