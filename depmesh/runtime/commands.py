@@ -6,13 +6,13 @@ from datetime import timedelta
 
 from llm_tool_cli.cli import errors as cli_errors
 from llm_tool_cli.config.project import project_config
-from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.core.errors import EnvironmentErrors, error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
 from llm_tool_cli.output import output
 from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, normalize_path, resolve_project_root
 from llm_tool_cli.paths.errors import InvalidProjectPath
 from llm_tool_cli.protocol.logic_cells.base import LogicCell
+from llm_tool_cli.runtime import runtime_config
 
 from depmesh import tasks
 from depmesh.discovery.entities import DependencyMatches
@@ -131,7 +131,7 @@ def process_tasks(
                 action_request_id=request_id,
                 request=result.action_request,
                 config_path=options.config_path,
-                cache_dir=runtime_config.get().cache_dir,
+                cache_dir=runtime_config.get().cache.root,
             )
         )
     return output.get().emit(cells)

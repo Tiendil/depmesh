@@ -12,15 +12,26 @@ It covers the database lifecycle and the representation of [tasks](../behavior/t
 ## Database lifecycle
 
 Depmesh MUST store one SQLite database named `db.sqlite3` in each project's entry under the selected cache root.
-Entry selection and locking MUST follow the Cache entries and Exclusive access contracts in `specs/behavior/cache.md` in `llm-tool-cli`.
-Storage MUST acquire exclusive access and open one connection on the first database request in an invocation.
-It MUST reuse the connection through output finalization and close it before releasing the entry, including on failure.
+Entry selection and locking MUST follow the Cache entries and Named locks contracts in `specs/behavior/cache.md` in `llm-tool-cli`.
+Storage MUST defer entry access, locking and database setup until the first database request.
+It MUST reuse the task connection through output finalization and close it on success or failure.
 It MUST reject symbolic links at the database path.
-Cleanup MUST use the same cache policy without opening the database.
+Cache cleanup MUST follow the shared Cleanup contract without opening the database.
+
+Storage MUST use SQLite write-ahead logging (WAL) so readers can observe committed data while a writer advances tasks.
+A [writing command](../behavior/cli.md#concurrent-task-commands) MUST acquire the project's exclusive `write` lock without waiting before opening the database.
+It MUST retain that lock until the connection closes, including between transactions and while processors run.
+It MUST NOT hold a database transaction while waiting for a processor.
+The lock file MUST be `write.lock` in the same project entry as `db.sqlite3`.
+
+A read command MUST use a read-only connection and one transaction for all its task reads, including catalog and report lookups.
+It MUST NOT take the writer lock for an initialized database.
+If the database needs creation, conversion to WAL or migration, the command MUST close any existing read transaction and acquire the same writer lock without waiting.
+It MUST check and apply any outstanding setup under the lock and release it before reading tasks.
 
 Depmesh MUST use `sqlite-utils` for database access and migrations.
 Generic database setup and migration execution MUST remain separate from the task schema and reconciliation logic.
-On first access in an invocation, Depmesh MUST apply one ordered migration set before using application tables.
+Before using application tables, Depmesh MUST ensure that all migrations in one ordered set have been applied.
 The set and each migration MUST have stable names.
 New migrations MUST append forward steps independently of configuration versions.
 Each migration MUST commit together with its entry in `_sqlite_migrations`.

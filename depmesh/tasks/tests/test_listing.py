@@ -3,11 +3,11 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.core.result import Err
 from llm_tool_cli.output.tests.helpers import CollectingEmitter
 from llm_tool_cli.paths import PathInput, ProjectPathId
+from llm_tool_cli.runtime import runtime_config
 from pytest_mock import MockerFixture
 
 from depmesh import storage
@@ -180,7 +180,7 @@ class TestResolveTaskSelection:
         result = resolve_task_selection(selection=request, policy_names=())
 
         assert result.is_err(InvalidFilesetExpression)
-        assert not runtime_config.get().cache_dir.exists()
+        assert not runtime_config.get().cache.root.exists()
 
     def test_selects_policies_by_name_before_resolving_paths_without_discovering_pairs(
         self, project: PathInput, collected_output: CollectingEmitter
@@ -279,7 +279,7 @@ class TestResolveTaskSelection:
         result = resolve_task_selection(selection=request, policy_names=())
 
         assert result.unwrap_err() == [UnknownFilesetArgument(scope=("--fileset",), fileset=FilesetName("unknown"))]
-        assert not runtime_config.get().cache_dir.exists()
+        assert not runtime_config.get().cache.root.exists()
 
 
 class TestSummarizeTasks:
@@ -316,7 +316,7 @@ class TestSummarizeTasks:
         ).unwrap()
 
         assert summarize_tasks(selection=selection, filters=TaskFilters()).unwrap() == {"coverage": {}}
-        assert not runtime_config.get().cache_dir.exists()
+        assert not runtime_config.get().cache.root.exists()
 
     def test_propagates_database_failure_without_returning_zero_counts(
         self, project: PathInput, mocker: MockerFixture
@@ -841,7 +841,7 @@ class TestQueryTasks:
         ).unwrap()
 
         assert tasks == []
-        assert not runtime_config.get().cache_dir.exists()
+        assert not runtime_config.get().cache.root.exists()
 
     def test_unknown_policy_fails_before_storage(self) -> None:
         unknown = PolicyName("unknown")
@@ -854,7 +854,7 @@ class TestQueryTasks:
         ).unwrap_err()
 
         assert errors == [UnknownPolicy(policy=unknown)]
-        assert not runtime_config.get().cache_dir.exists()
+        assert not runtime_config.get().cache.root.exists()
 
     def test_rejects_an_undeclared_fileset_before_storage(self) -> None:
         missing = FilesetName("missing")
@@ -867,7 +867,7 @@ class TestQueryTasks:
         )
 
         assert result.unwrap_err() == [UnknownFilesetArgument(scope=("--fileset",), fileset=missing)]
-        assert not runtime_config.get().cache_dir.exists()
+        assert not runtime_config.get().cache.root.exists()
 
     def test_fileset_failure_precedes_opening_storage(self, project: PathInput) -> None:
         (project / "changes.py").write_text("raise SystemExit(7)")
@@ -882,7 +882,7 @@ class TestQueryTasks:
         assert result.unwrap_err() == [
             FilesetCommandFailed(scope=("fileset expression", "fileset `changes`"), returncode=7, stderr="")
         ]
-        assert not runtime_config.get().cache_dir.exists()
+        assert not runtime_config.get().cache.root.exists()
 
     def test_propagates_database_failure(self, project: PathInput, mocker: MockerFixture) -> None:
         failure = TaskDatabaseError(path=project / "db.sqlite3", reason="unreadable")
@@ -1074,7 +1074,7 @@ class TestProcessingFrontier:
             ).unwrap()
             == []
         )
-        assert not runtime_config.get().cache_dir.exists()
+        assert not runtime_config.get().cache.root.exists()
 
     @pytest.mark.parametrize("operation", ["task_details", "current_task_pairs", "task_reports"])
     def test_read_failure_returns_no_partial_results(
@@ -1146,7 +1146,7 @@ class TestDeleteTasks:
             == 0
         )
 
-        assert not runtime_config.get().cache_dir.exists()
+        assert not runtime_config.get().cache.root.exists()
 
     def test_fileset_failure_leaves_tasks_of_every_policy_intact(self, project: PathInput) -> None:
         before = queue(("documentation", "@/a", "@/doc"), ("review", "@/a", "@/doc"))

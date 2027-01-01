@@ -1014,7 +1014,7 @@ The following modules are its direct children.
   By default, the module MUST treat IDs as ordinary filters on current tasks.
   When the caller allows late results, the module MUST validate explicit task IDs and restrict late results to explicitly identified obsolete pending tasks.
   For manual updates, the module MUST validate allowed statuses and return the changed task count only after success.
-  For automatic updates, it MUST accept validated decisions for the current batch under the invocation's exclusive cache lock.
+  For automatic updates, it MUST accept validated decisions for the current batch under the project's writer lock.
   It MUST [verify processor decisions](../behavior/processing.md#verifying-processor-decisions) using file digests from `depmesh.filesets` and stored identities from `depmesh.storage`.
   It MUST issue the selected [action request](../behavior/processing.md#action-requests) with its processing options.
   For completion, it MUST select the request's task, validate the current processor and transition, and return the committed count and inputs for continuation.
@@ -1175,7 +1175,7 @@ Depmesh MUST directly use `llm_tool_cli.core.entities.BaseEntity` as the shared 
 
 CLI code MUST directly use shared application construction, command scope, project discovery and configuration loading.
 The skill, version, initialization and cache cleanup commands MUST use the corresponding shared registration functions.
-Storage MUST use the active project root to acquire its entry in the shared invocation cache through `llm_tool_cli.tool_cache`.
+Storage MUST use the cache in `llm_tool_cli.runtime` to access the active project's entry and writer lock.
 Depmesh supplies the identity, document definitions, schema, and template defined by its own specifications.
 
 Command-facing runtime operations MUST submit complete logic cells directly to shared output and return `Result[None]` when no other value is useful.
@@ -1211,7 +1211,8 @@ Checking a supplied path MUST NOT require inspecting unrelated paths returned by
 File digest reads MUST observe the filesystem independently of cached file states.
 
 Each configuration-dependent command MUST bind fresh storage state for the lifetime of the workspace.
-The state owns the lazy connection and catalog described in [storage](./storage.md).
+The CLI MUST indicate whether the command can write tasks.
+The state owns the lazy connection, writer lock and catalog described in [storage](./storage.md).
 
 The filesets module MUST use `llm_tool_cli.paths` for path processing, glob matching, and file enumeration.
 It MUST use shared capture validation during schema loading.

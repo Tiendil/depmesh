@@ -11,6 +11,7 @@ import tomllib
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from contextvars import copy_context
 from datetime import timedelta
 from importlib import metadata, resources
 from io import BytesIO, TextIOWrapper
@@ -22,18 +23,18 @@ from click.testing import CliRunner
 from llm_tool_cli.cli import errors as cli_errors
 from llm_tool_cli.config import errors as config_errors
 from llm_tool_cli.config.project import ProjectConfig, project_config
-from llm_tool_cli.config.runtime import RuntimeConfig, runtime_config
 from llm_tool_cli.core import errors as shared_errors
 from llm_tool_cli.core import settings
 from llm_tool_cli.core.errors import EnvironmentErrors
 from llm_tool_cli.core.result import Err, Result, UnwrapErrError, UnwrapError
+from llm_tool_cli.file_locks.errors import Timeout
 from llm_tool_cli.output import StreamOutputEmitter
-from llm_tool_cli.paths import CacheRootPath, PathInput, ProjectConfigPath, resolve_project_root
+from llm_tool_cli.paths import CacheRootPath, PathInput, PathSegment, ProjectConfigPath, resolve_project_root
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
 from llm_tool_cli.protocol.tests.helpers import assert_error_cells, cell_payloads
+from llm_tool_cli.runtime import RuntimeConfig, runtime_config
 from llm_tool_cli.tool_cache import ToolCache
-from llm_tool_cli.tool_cache.errors import LockTimeout
 from pytest_mock import MockerFixture
 
 from depmesh.cli.application import (
@@ -254,7 +255,7 @@ class TestCommandContext:
         def observe(emitter: StreamOutputEmitter) -> None:
             assert settings.static_config.get().tool_name == "depmesh"
             assert runtime_config.get().protocol == Protocol.automation
-            assert runtime_config.get().cache_dir == cache_dir
+            assert runtime_config.get().cache.root == cache_dir
             observed.append(project_config.get() if project_config.is_set() else None)
             assert fileset_cache.is_set() == uses_workspace
             assert storage.is_set() == uses_workspace
@@ -266,7 +267,9 @@ class TestCommandContext:
 
         mocker.patch.object(StreamOutputEmitter, "flush", autospec=True, side_effect=observe)
         options = ["--config", str(path), "--cache-dir", str(cache_dir), "-p", "automation"]
-        previous = RuntimeConfig(protocol=Protocol.llm, cache_dir=CacheRootPath(tmp_path / "previous-cache"))
+        previous = RuntimeConfig(
+            protocol=Protocol.llm, cache=ToolCache(root=CacheRootPath(tmp_path / "previous-cache"))
+        )
         with runtime_config.scope(previous):
             result = CliRunner().invoke(cli, [*options, *arguments])
             assert runtime_config.get() == previous
@@ -288,39 +291,100 @@ class TestCommandContext:
         path = tmp_path / "depmesh.toml"
         with path.open("a", encoding="utf-8") as config:
             config.write(f'\n[policies.audit]\nrelation = "tests"\n{POLICY_STATUSES}\n')
-        cache = ToolCache(root=CacheRootPath(tmp_path / "cache"), timeout=0)
+        cache = ToolCache(root=CacheRootPath(tmp_path / "cache"))
         options = ["--config", str(path), "--cache-dir", str(cache.root), "-p", "automation"]
         arguments = [*options, "tasks", "scan", "--all"]
         observed: list[Storage] = []
         flush = StreamOutputEmitter.flush
 
+        def try_writer_lock() -> Result[None]:
+            with project_config.scope(ProjectConfig(config_path=ProjectConfigPath(path))):
+                with cache.project_lock(name=PathSegment("write"), timeout=0) as acquired:
+                    return acquired
+
         def observe(emitter: StreamOutputEmitter) -> None:
             observed.append(storage.get())
-            assert pool.submit(cache.clean_all).result().is_err(LockTimeout)
+            assert pool.submit(try_writer_lock).result().is_err(Timeout)
             known_pairs(PolicyName("audit"), paths=None).unwrap()
             flush(emitter)
 
         mocker.patch.object(StreamOutputEmitter, "flush", autospec=True, side_effect=observe)
         with (
             ThreadPoolExecutor(max_workers=1) as pool,
-            closing(Storage()) as previous,
+            closing(Storage(writing=True)) as previous,
             storage.scope(previous),
         ):
             successful = CliRunner().invoke(cli, arguments)
             assert successful.exit_code == 0, successful.exception
             assert storage.get() is previous
-            assert pool.submit(cache.clean_all).result().unwrap()
+            assert pool.submit(try_writer_lock).result().is_ok()
 
             (tmp_path / "src").rename(tmp_path / "sources")
             (tmp_path / "src").symlink_to(tmp_path / "sources")
             failed = CliRunner().invoke(cli, arguments)
             assert failed.exit_code == 3, failed.exception
             assert storage.get() is previous
-            assert pool.submit(cache.clean_all).result().unwrap()
+            assert pool.submit(try_writer_lock).result().is_ok()
 
         first, second = observed
         assert first is not second
         assert first is not previous and second is not previous
+
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            ["tasks", "scan", "audit"],
+            ["tasks", "process", "audit"],
+            ["tasks", "mark", "failed", "audit"],
+            ["tasks", "delete", "audit"],
+            ["tasks", "delete-unconfigured"],
+            ["complete-action-request", "AR-42-Q", "passed", "--no-continue"],
+        ],
+    )
+    def test_writers_report_a_busy_project_without_changing_tasks(
+        self, cli: click.Command, scanned: list[str], tmp_path: Path, arguments: list[str]
+    ) -> None:
+        before = task_payloads(cli, scanned, "query")
+        cache = ToolCache(root=CacheRootPath(tmp_path / "cache"))
+        project = ProjectConfig(config_path=ProjectConfigPath(tmp_path / "depmesh.toml"))
+        with (
+            ThreadPoolExecutor(max_workers=1) as pool,
+            project_config.scope(project),
+            cache.project_lock(name=PathSegment("write"), timeout=0) as acquired,
+        ):
+            acquired.unwrap()
+            path = cache.project_entry().unwrap() / "write.lock"
+            args = [*scanned, "-p", "automation", *arguments]
+            result = pool.submit(copy_context().run, CliRunner().invoke, cli, args).result()
+
+        assert result.exit_code == 3, (result.exception, result.stdout)
+        assert not result.stderr
+        (error,) = cell_payloads(json_lines(result.stdout))
+        assert (error["type"], error["code"]) == ("error", "lock_timeout")
+        assert (error["path"], error["timeout"]) == (str(path), "0.0")
+        assert "retry" in str(error["content"])
+        assert task_payloads(cli, scanned, "query") == before
+
+    def test_writer_allows_summaries_and_scans_in_another_project(
+        self, cli: click.Command, scanned: list[str], tmp_path: Path
+    ) -> None:
+        cache = ToolCache(root=CacheRootPath(tmp_path / "cache"))
+        project = ProjectConfig(config_path=ProjectConfigPath(tmp_path / "depmesh.toml"))
+        other = tmp_path / "other"
+        write_project(other)
+        (other / "depmesh.toml").write_bytes((tmp_path / "depmesh.toml").read_bytes())
+        options = ["--config", str(other / "depmesh.toml"), "--cache-dir", str(cache.root)]
+        with (
+            ThreadPoolExecutor(max_workers=1) as pool,
+            project_config.scope(project),
+            cache.project_lock(name=PathSegment("write"), timeout=0) as acquired,
+        ):
+            acquired.unwrap()
+            (summary,) = pool.submit(copy_context().run, task_payloads, cli, scanned, "summary").result()
+            (scan,) = pool.submit(copy_context().run, task_payloads, cli, options, "scan", "--all").result()
+
+        assert summary["statuses"] == {"pending": 4}
+        assert scan["tasks_created"] == 4
 
     @pytest.mark.parametrize("command", ["relations", "init"])
     def test_project_binding_during_declaration_validation(
@@ -3929,6 +3993,32 @@ print(json.dumps(dict(task_id=task["task_id"], status="suspected")))
         assert request["type"] == "action_request"
         assert str(stopped[0]["source"]) in str(request["content"])
 
+    def test_command_processor_can_query_its_task_but_cannot_mark_it(
+        self, cli: click.Command, tmp_path: Path, command_processors: list[str]
+    ) -> None:
+        (tmp_path / "assess.py").write_text(
+            f"""import json
+import subprocess
+import sys
+
+task = json.load(sys.stdin)
+command = [sys.executable, "-m", "depmesh", *{command_processors!r}, "-p", "automation", "tasks"]
+options = dict(cwd={str(Path.cwd())!r}, capture_output=True, timeout=10)
+query = subprocess.run([*command, "query", "--task", task["task_id"]], check=True, **options)
+mark = subprocess.run([*command, "mark", "passed", "--task", task["task_id"]], **options)
+assert mark.returncode == 3 and json.loads(mark.stdout)["code"] == "lock_timeout"
+row = json.loads(query.stdout)
+print(json.dumps(dict(task_id=row["task_id"], status="passed", report=row["status"])))
+""",
+            encoding="utf-8",
+        )
+
+        result, _ = task_payloads(cli, command_processors, "process", "audit", "--max-dispatches", "1")
+
+        assert result["tasks_processed"] == 1
+        (passed,) = task_payloads(cli, command_processors, "query", "audit", "--status", "passed")
+        assert passed["report"] == "pending"
+
     def test_mixed_command_batch_stops_and_resumes_with_each_task_report(
         self, cli: click.Command, tmp_path: Path, command_processors: list[str]
     ) -> None:
@@ -6006,8 +6096,7 @@ class TestCacheClean:
                 config.write(f'\n[policies.audit]\nrelation = "tests"\n{POLICY_STATUSES}\n')
             assert scan(root) == 2
 
-        with ToolCache(root=cache, timeout=0).global_entry() as acquired:
-            shared = acquired.unwrap()
+        shared = ToolCache(root=cache).global_entry().unwrap()
         unrelated = cache / "notes"
         unrelated.write_text("preserve")
         selected = first / "custom.toml"

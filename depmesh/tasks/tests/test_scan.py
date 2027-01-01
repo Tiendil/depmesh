@@ -5,12 +5,12 @@ from pathlib import Path
 from typing import IO, Any
 
 import pytest
-from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.core.result import Err
 from llm_tool_cli.output.tests.helpers import CollectingEmitter
 from llm_tool_cli.paths import PathInput, ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
+from llm_tool_cli.runtime import runtime_config
 from pytest_mock import MockerFixture
 
 from depmesh import storage
@@ -63,7 +63,7 @@ class TestScan:
 
         assert result.statuses_by_policy == {}
         assert result.files_examined == result.tasks_removed == result.tasks_created == 0
-        assert not runtime_config.get().cache_dir.exists()
+        assert not runtime_config.get().cache.root.exists()
 
     def test_empty_filesets_still_scan_every_participating_policy(self, project: PathInput) -> None:
         (project / "src").mkdir()

@@ -246,7 +246,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "durationpy", specifier = "==0.12" },
-    { name = "llm-tool-cli", specifier = "==0.3.14" },
+    { name = "llm-tool-cli", editable = "../llm-tool-cli" },
     { name = "sqlite-utils", specifier = "==4.4" },
 ]
 
@@ -610,8 +610,8 @@ wheels = [
 
 [[package]]
 name = "llm-tool-cli"
-version = "0.3.14"
-source = { registry = "https://pypi.org/simple" }
+version = "0.3.15"
+source = { editable = "../llm-tool-cli" }
 dependencies = [
     { name = "filelock" },
     { name = "platformdirs" },
@@ -620,9 +620,39 @@ dependencies = [
     { name = "tomli-w" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/64/bd/bd7e11f19946420c81a91c0942ddbe3b1a94919294d7290c4958d63dc081/llm_tool_cli-0.3.14.tar.gz", hash = "sha256:61d52f6252eff6ba73a11e267c0a7590a5481945370a47fd6bb9d605618f3169", size = 113864, upload-time = "2026-12-22T14:40:02.45Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/82/05/696c5e7e0157ba5d12edef6db2e83cfdd2bd3a0337afc76cdaa883f927a0/llm_tool_cli-0.3.14-py3-none-any.whl", hash = "sha256:8f1d60ffb69863aca5252c36553fd25df0619b9e3d9ca197e626678c782e5b19", size = 169483, upload-time = "2026-12-22T14:40:01.043Z" },
+
+[package.metadata]
+requires-dist = [
+    { name = "filelock", specifier = "==4.2.4" },
+    { name = "platformdirs", specifier = "==4.13.5" },
+    { name = "pydantic", specifier = ">=2.12,<3" },
+    { name = "tomli", specifier = ">=2.4.1,<3" },
+    { name = "tomli-w", specifier = "==1.2.0" },
+    { name = "typer", specifier = "~=0.25.1" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "autoflake", specifier = "==2.4.*" },
+    { name = "black", specifier = "==26.10.*" },
+    { name = "changy", specifier = "==0.4.*" },
+    { name = "codespell", specifier = "==2.4.*" },
+    { name = "flake8", specifier = "==7.4.*" },
+    { name = "flake8-absolute-import", specifier = "==1.0.*" },
+    { name = "flake8-annotations-complexity", specifier = "==0.2.*" },
+    { name = "flake8-bandit", specifier = "==4.1.*" },
+    { name = "flake8-cognitive-complexity", specifier = "==0.1.*" },
+    { name = "flake8-docstrings", specifier = "==1.7.*" },
+    { name = "flake8-eradicate", specifier = "==1.5.*" },
+    { name = "flake8-functions", specifier = "==0.1.*" },
+    { name = "flake8-print", specifier = "==5.0.*" },
+    { name = "flake8-pyproject", specifier = "==1.2.*" },
+    { name = "flake8-pytest", specifier = "==1.4.*" },
+    { name = "isort", specifier = "==9.0.*" },
+    { name = "mypy", specifier = "==2.4.*" },
+    { name = "pytest", specifier = "==9.1.*" },
+    { name = "pytest-mock", specifier = "==3.17.*" },
+    { name = "tach", specifier = "==0.35.*" },
 ]
 
 [[package]]

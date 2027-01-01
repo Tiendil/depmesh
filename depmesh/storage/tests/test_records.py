@@ -404,7 +404,7 @@ class TestIssueActionRequest:
         assert read_tasks() == before
 
     def test_failure_during_replacement_preserves_the_original_request(self, options: ProcessingOptions) -> None:
-        with closing(Storage()) as first, storage.scope(first):
+        with closing(Storage(writing=True)) as first, storage.scope(first):
             queue(FIRST)
             (task,) = read_tasks()
             request = review(task.id)
@@ -443,7 +443,7 @@ class TestFindActionRequest:
                 soft_stop_after=timedelta(days=2, microseconds=1),
             ),
         )
-        with closing(Storage()) as first, storage.scope(first):
+        with closing(Storage(writing=True)) as first, storage.scope(first):
             queue(FIRST)
             (task,) = read_tasks()
             request_id = issue_action_request(review(task.id), settings).unwrap()
@@ -1478,7 +1478,7 @@ class TestIdFor:
 
 class TestGetCatalog:
     def test_loads_both_mappings_once_per_invocation(self) -> None:
-        with closing(Storage()) as first, storage.scope(first):
+        with closing(Storage(writing=True)) as first, storage.scope(first):
             queue(FIRST)
             (pending,) = read_tasks()
             seed_completed_result(pending.id, " needs review ", None)

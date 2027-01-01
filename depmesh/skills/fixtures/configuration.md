@@ -152,7 +152,7 @@ Use only trusted configurations. Loading a configuration validates the declarati
 
 Depmesh runs each requested source once per invocation and shares its paths or failure across all uses of that fileset. Two names for the same command run independently. A later invocation evaluates the selection again.
 
-Automatic continuation after `complete-action-request` evaluates filesets while holding the project's cache lock. If a fileset command needs to query tasks in that cache, use `--no-continue` and run `tasks process` separately to avoid a lock timeout.
+During automatic continuation after `complete-action-request`, a fileset command can use `tasks query` or `tasks summary` to read the committed decision. The parent still holds the project's writer lock.
 
 ## Define Member Properties
 
@@ -417,7 +417,9 @@ Python processors receive integer task IDs. Return one decision per ID with an a
 
 Put the executable name or path first in `command` and supply each argument as a separate string. Depmesh starts the program once per batch in the configuration root without a shell and passes the arguments unchanged.
 
-Depmesh holds the cache lock while the command runs. Use the tasks from standard input. Nested task commands using the same cache can time out waiting for the lock.
+Use the tasks from standard input. A processor can run `tasks query` or `tasks summary` against the same project and cache. If the parent used `--config` or `--cache-dir`, pass the same options with absolute paths to the nested command. Capture its output separately so that only decisions reach the processor's standard output.
+
+A nested writer such as `tasks mark` fails immediately with `lock_timeout` because the parent holds the project's writer lock.
 
 Read UTF-8 JSON Lines from standard input until end of file. Every `batch_by` mode sends one object per task with the same five fields. In this example, `batch_by = "source"` groups two tasks that share a specification.
 
@@ -474,7 +476,7 @@ Make sure an authenticated `codex` is on `PATH` where Depmesh runs. Each batch s
 
 Give each processor a nonempty `prompt`. For read-only assessments, tell the processor to leave files unchanged as in these examples. The default template asks Codex to process tasks independently and treat prior reports as evidence only. It includes the processor's exact prompt, instructions for returning decisions or an error, and the batch as JSON.
 
-The batch gives the policy name and canonical relation ID in `policy` and `relation`, with their descriptions in `policy_description` and `relation_description`. The `current_statuses` and `output_statuses` objects map the batch's current statuses and the processor's allowed outputs to their descriptions from `[statuses]`. The `tasks` array uses the same [five fields and relative paths as a command processor](#write-a-command-processor), in dispatch order. Nested task commands can time out on the parent's cache lock.
+The batch gives the policy name and canonical relation ID in `policy` and `relation`, with their descriptions in `policy_description` and `relation_description`. The `current_statuses` and `output_statuses` objects map the batch's current statuses and the processor's allowed outputs to their descriptions from `[statuses]`. The `tasks` array uses the same [five fields and relative paths as a command processor](#write-a-command-processor), in dispatch order. Codex can query the same project's tasks while the parent processes them. Only the parent can save results in that database.
 
 Depmesh supplies a JSON Schema for each batch. The schema lists the exact `task_id` strings and allowed output statuses. Depmesh checks each decision against the batch. For large groups, use `max_batch_size` to keep the total number of IDs and output statuses within the [Structured Outputs enum limit](https://developers.openai.com/api/docs/guides/structured-outputs/#limitations-on-enum-size).
 

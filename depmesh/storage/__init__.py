@@ -1,6 +1,6 @@
 """Persistence of tasks in the selected tool cache."""
 
-from depmesh.storage.database import Storage, selected_cache, storage
+from depmesh.storage.database import Storage, storage
 from depmesh.storage.records import (
     apply,
     current_task_counts,
@@ -33,7 +33,6 @@ __all__ = [
     "known_pairs",
     "task_details",
     "task_reports",
-    "selected_cache",
     "storage",
     "update_results",
 ]

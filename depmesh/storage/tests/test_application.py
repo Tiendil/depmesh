@@ -1,44 +1,44 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from contextvars import copy_context
 
 import pytest
-from llm_tool_cli.config.project import project_config
-from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.config.tests.fixtures import runtime_settings
-from llm_tool_cli.tool_cache import ToolCache, errors
+from llm_tool_cli.core.result import Result
+from llm_tool_cli.file_locks.errors import Timeout
+from llm_tool_cli.paths import PathSegment
+from llm_tool_cli.runtime import runtime_config
 
 from depmesh.policies.entities import PolicyName
-from depmesh.storage import Storage, current_tasks, known_pairs, selected_cache, storage
+from depmesh.storage import Storage, current_tasks, known_pairs, storage
 from depmesh.storage.tests.helpers import database_path
 
 __all__ = ["runtime_settings"]
 
-pytestmark = pytest.mark.usefixtures("runtime_settings")
+pytestmark = pytest.mark.usefixtures("runtime_settings", "project_settings")
 
 
-class TestSelectedCache:
-    def test_selects_runtime_cache_without_creating_it(self) -> None:
-        cache = selected_cache()
-
-        assert cache.root == runtime_config.get().cache_dir
-        assert not cache.root.exists()
+def _try_writer_lock() -> Result[None]:
+    with runtime_config.get().cache.project_lock(name=PathSegment("write"), timeout=0) as acquired:
+        return acquired
 
 
-@pytest.mark.usefixtures("project_settings")
 class TestStorage:
-    def test_close__releases_the_cache_lock_held_between_operations(self) -> None:
-        cache = selected_cache()
-        project = project_config.get().project_dir
-        other = ToolCache(root=cache.root, timeout=0)
-        state = Storage()
-
+    def test_close__releases_the_writer_lock_held_between_operations(self) -> None:
+        state = Storage(writing=True)
         with ThreadPoolExecutor(max_workers=1) as pool:
             with storage.scope(state), closing(state):
-                assert not cache.root.exists()
+                assert not runtime_config.get().cache.root.exists()
                 assert current_tasks([PolicyName("review")], paths=None).unwrap() == {}
                 assert database_path().is_file()
-                assert pool.submit(other.clean_project, project).result().is_err(errors.LockTimeout)
+                assert pool.submit(copy_context().run, _try_writer_lock).result().is_err(Timeout)
                 assert known_pairs(PolicyName("review"), paths=None).unwrap() == frozenset()
 
-            assert pool.submit(other.clean_project, project).result().unwrap()
-        assert not database_path().exists()
+            assert pool.submit(copy_context().run, _try_writer_lock).result().is_ok()
+
+    def test_close__reader_allows_writes_as_soon_as_initialization_finishes(self) -> None:
+        with ThreadPoolExecutor(max_workers=1) as pool, closing(Storage(writing=False)) as state, storage.scope(state):
+            assert not database_path().exists()
+            assert known_pairs(PolicyName("review"), paths=None).unwrap() == frozenset()
+            assert database_path().is_file()
+            assert pool.submit(copy_context().run, _try_writer_lock).result().is_ok()

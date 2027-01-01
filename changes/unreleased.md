@@ -52,13 +52,15 @@
 - Added SHA-256 digests for regular files and kept missing paths distinct from empty files. Digest requests rejected symbolic links below the project root and skipped other nonregular entries.
 - Identified each task by the policy name, canonical source and target paths, and their file digests. Kept the integer database ID separate.
 - Used checked task IDs such as `T-42-Q` in CLI arguments and output, action request templates and exchanges with `command` and `codex_cli` processors. Kept numeric ordering. Added `--task` to filter by ID.
-- Upgraded `llm-tool-cli` to 0.3.14 and reused its parsed glob patterns, identifier validation and URL-safe Base64 encoding for file digests in JSON.
+- Reused the parsed glob patterns, identifier validation, named cache locks and URL-safe Base64 encoding for file digests from `llm-tool-cli`.
+- Allowed independent projects to write tasks concurrently. A second writer for the same project and cache failed immediately with `lock_timeout`.
+- Enabled SQLite write-ahead logging for local task databases. Allowed `tasks query` and `tasks summary` to read committed results during processing, including from child processors.
 - Changed the diagnostic for a missing file or directory passed to `--config` from `config_unreadable` to `config_not_found` during project discovery.
 - Added `tasks scan` to queue new tasks, reuse tasks for matching file versions and invalidate stale tasks across configured policies. Scans reported counts by policy and status, files examined and tasks created and removed.
 - Limited `tasks mark` to current tasks by default. Added `--allow-late` to accept results for obsolete pending tasks by ID until deletion.
 - After reusing matching versions, scans deleted obsolete pending tasks whose last update was older than `obsolete_pending_retention` (one day by default).
 - Preserved task age when pending work left or reentered the queue. Ordered obsolete pending tasks by last update, oldest first.
-- Added `cache clean` for the current project, `--global` for shared data only and `--all` for the entire selected cache.
+- Added `cache clean` for the current project, `--global` for shared data only and `--all` for the entire selected cache. Cleanup did not wait for active commands.
 - Added `tasks query` to list current tasks across scans. Grouped human and LLM results into one table with shared descriptions and indented reports. Kept each automation record on its own JSON line.
 - Added `--fields` and `--order-by` to `tasks query` so callers can sort tasks before limiting the results and show only the fields they need.
 - Changed `tasks query` to read only the reports needed for sorting or output.

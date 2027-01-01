@@ -2,11 +2,11 @@ from collections.abc import Iterator
 
 import pytest
 from llm_tool_cli.config.project import project_config
-from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.core.result import Err
 from llm_tool_cli.output.tests.helpers import CollectingEmitter
 from llm_tool_cli.paths import PathInput, ProjectConfigPath, ProjectPathId
+from llm_tool_cli.runtime import runtime_config
 from pytest_mock import MockerFixture
 
 from depmesh import storage
@@ -463,7 +463,7 @@ class TestMarkTasks:
         )
 
         assert result.unwrap_err() == [UnknownFilesetArgument(scope=("--fileset",), fileset=missing)]
-        assert not runtime_config.get().cache_dir.exists()
+        assert not runtime_config.get().cache.root.exists()
 
     def test_propagates_fileset_failure_before_opening_storage(self, project: PathInput) -> None:
         (project / "changes.py").write_text("raise SystemExit(7)")
@@ -479,7 +479,7 @@ class TestMarkTasks:
         assert result.unwrap_err() == [
             FilesetCommandFailed(scope=("fileset expression", "fileset `changes`"), returncode=7, stderr="")
         ]
-        assert not runtime_config.get().cache_dir.exists()
+        assert not runtime_config.get().cache.root.exists()
 
     def test_report_read_failure_leaves_the_entire_batch_unchanged(self, mocker: MockerFixture) -> None:
         completed, _ = queue(REVIEW, DOCUMENTATION)

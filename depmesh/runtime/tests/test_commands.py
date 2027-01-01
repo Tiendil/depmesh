@@ -5,13 +5,13 @@ from pathlib import Path
 import pytest
 from llm_tool_cli.cli.errors import InvalidArguments
 from llm_tool_cli.config.project import project_config
-from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.core.result import Err, Ok, Result
 from llm_tool_cli.output.tests.helpers import CollectingEmitter
 from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, resolve_project_path
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
+from llm_tool_cli.runtime import runtime_config
 from pytest_mock import MockerFixture
 
 from depmesh.discovery.errors import UnknownRelationFilter
@@ -233,7 +233,7 @@ class TestScanTasks:
         result = commands.scan_tasks(policy_names=())
 
         assert result.unwrap_err() == [FilesetCommandFailed(scope=("fileset `changes`",), returncode=7, stderr="")]
-        assert not runtime_config.get().cache_dir.exists()
+        assert not runtime_config.get().cache.root.exists()
         assert collected_output.cells == []
 
     def test_discovery_failure_suppresses_summary(
@@ -260,7 +260,7 @@ class TestProcessTasks:
         )
 
         assert result.is_err(InvalidArguments)
-        assert not runtime_config.get().cache_dir.exists()
+        assert not runtime_config.get().cache.root.exists()
         assert not collected_output.cells
 
     def test_submits_counts_then_the_summary_and_request_for_the_same_selection(
@@ -292,7 +292,7 @@ class TestProcessTasks:
         assert request.request.text == "Check @/a against @/doc."
         assert request.request.transitions == ("passed", "failed")
         assert request.config_path == Path(project) / "depmesh.toml"
-        assert request.cache_dir == runtime_config.get().cache_dir
+        assert request.cache_dir == runtime_config.get().cache.root
         assert read_tasks() == before
 
     def test_scan_discovers_all_pairs_and_only_processes_and_counts_the_configured_files(
@@ -396,7 +396,7 @@ class TestProcessTasks:
         )
 
         assert result.unwrap_err() == [UnknownFilesetArgument(scope=("--fileset",), fileset=missing)]
-        assert not runtime_config.get().cache_dir.exists()
+        assert not runtime_config.get().cache.root.exists()
         assert not collected_output.cells
 
     def test_scan_failure_leaves_the_queue_unchanged_and_suppresses_output(

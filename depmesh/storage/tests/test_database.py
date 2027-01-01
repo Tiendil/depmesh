@@ -1,70 +1,145 @@
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from contextvars import copy_context
 from pathlib import Path
 
 import pytest
-from llm_tool_cli.config.project import project_config
 from llm_tool_cli.config.tests.fixtures import runtime_settings
+from llm_tool_cli.file_locks.errors import Timeout
+from llm_tool_cli.paths import PathSegment, ProjectPathId
 from llm_tool_cli.paths.errors import InvalidProjectPath
+from llm_tool_cli.runtime import runtime_config
 from llm_tool_cli.tool_cache import errors
 from pytest_mock import MockerFixture
 from sqlite_utils import Database, Migrations
 
-from depmesh.storage.database import Storage, _acquire, connect, get_database, selected_cache, storage
+from depmesh.policies.entities import PolicyName, TaskCutoff, TaskIdentity
+from depmesh.storage.database import Storage, _acquire, _open_database, _snapshot, connect, get_database, storage
 from depmesh.storage.errors import TaskDatabaseError
 from depmesh.storage.migrations import migrations
+from depmesh.storage.records import apply
 
 __all__ = ["runtime_settings"]
 
 
 @pytest.mark.usefixtures("runtime_settings", "project_settings")
 class TestGetDatabase:
-    def test_reuses_one_connection_until_storage_closes(self) -> None:
-        state = Storage()
+    @pytest.mark.parametrize("writing", [False, True])
+    def test_reuses_one_connection_until_storage_closes(self, writing: bool) -> None:
+        state = Storage(writing=writing)
         with storage.scope(state), closing(state):
             database = get_database().unwrap()
             assert get_database().unwrap() is database
             assert database.execute("SELECT 1").fetchone() == (1,)
+            assert database.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+            assert database.execute("PRAGMA foreign_keys").fetchone() == (1,)
 
         with pytest.raises(sqlite3.ProgrammingError):
             database.execute("SELECT 1")
 
-    def test_failed_migration_can_only_be_retried_in_a_new_invocation(self, mocker: MockerFixture) -> None:
+    def test_reader_keeps_one_snapshot_while_writer_commits(self) -> None:
+        identity = TaskIdentity(
+            policy=PolicyName("review"),
+            source=ProjectPathId("@/src"),
+            source_digest=None,
+            target=ProjectPathId("@/dst"),
+            target_digest=None,
+        )
+        query = "SELECT count(*) FROM check_records"
+        with closing(Storage(writing=False)) as reader, storage.scope(reader):
+            db = get_database().unwrap()
+            assert db.execute(query).fetchone() == (0,)
+            with closing(Storage(writing=True)) as writer, storage.scope(writer):
+                apply(policies=(), cutoff=TaskCutoff(0), deactivate=(), reactivate=(), enqueue=[identity]).unwrap()
+            assert db.execute(query).fetchone() == (0,)
+        with closing(Storage(writing=False)) as fresh, storage.scope(fresh):
+            assert get_database().unwrap().execute(query).fetchone() == (1,)
+
+    @pytest.mark.parametrize("writing", [False, True])
+    def test_failed_migration_can_only_be_retried_in_a_new_invocation(
+        self, mocker: MockerFixture, writing: bool
+    ) -> None:
         migrate = mocker.patch.object(migrations, "apply", side_effect=sqlite3.OperationalError("migration failed"))
-        with closing(Storage()) as first, storage.scope(first):
+        with closing(Storage(writing=writing)) as first, storage.scope(first):
             failure = get_database().unwrap_err()
             mocker.stop(migrate)
             assert get_database().unwrap_err() == failure
 
-        with closing(Storage()) as second, storage.scope(second):
+        with closing(Storage(writing=writing)) as second, storage.scope(second):
             assert "check_records" in get_database().unwrap().table_names()
 
 
 @pytest.mark.usefixtures("runtime_settings", "project_settings")
 class TestAcquire:
+    def test_reader_requires_the_writer_lock_to_create_the_database(self) -> None:
+        cache = runtime_config.get().cache
+        path = cache.project_entry().unwrap() / "db.sqlite3"
+
+        def initialize() -> None:
+            with closing(Storage(writing=False)) as state, storage.scope(state):
+                assert _acquire().is_err(Timeout)
+
+        with (
+            ThreadPoolExecutor(max_workers=1) as pool,
+            cache.project_lock(name=PathSegment("write"), timeout=0) as lock,
+        ):
+            lock.unwrap()
+            pool.submit(copy_context().run, initialize).result()
+            assert not path.exists()
+
     def test_retains_cache_failure(self) -> None:
-        root = selected_cache().root
+        root = runtime_config.get().cache.root
         root.write_text("unrelated")
 
-        with closing(Storage()) as state, storage.scope(state):
+        with closing(Storage(writing=True)) as state, storage.scope(state):
             (error,) = _acquire().unwrap_err()
 
         assert isinstance(error, errors.AccessFailed)
         assert error.path == root
         assert root.read_text() == "unrelated"
 
-    def test_rejects_linked_database_and_releases_lock(self, tmp_path: Path) -> None:
-        cache = selected_cache()
+    @pytest.mark.parametrize("writing", [False, True])
+    def test_rejects_linked_database(self, tmp_path: Path, writing: bool) -> None:
+        cache = runtime_config.get().cache
         destination = tmp_path / "outside.sqlite3"
-        project = project_config.get().project_dir
-        with cache.project_entry(project) as entry:
-            (entry.unwrap() / "db.sqlite3").symlink_to(destination)
+        (cache.project_entry().unwrap() / "db.sqlite3").symlink_to(destination)
 
-        with closing(Storage()) as state, storage.scope(state):
+        with closing(Storage(writing=writing)) as state, storage.scope(state):
             assert _acquire().is_err(InvalidProjectPath)
 
         assert not destination.exists()
-        assert cache.clean_project(project).unwrap()
+
+
+@pytest.mark.usefixtures("runtime_settings", "project_settings")
+class TestOpenDatabase:
+    @pytest.mark.parametrize("wal", [False, True])
+    def test_reader_completes_setup_of_an_existing_database(self, tmp_path: Path, wal: bool) -> None:
+        path = tmp_path / "existing.sqlite3"
+        if wal:
+            connect(path, Migrations("empty")).unwrap().conn.close()
+        else:
+            with closing(sqlite3.connect(path)) as connection:
+                assert connection.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+
+        with _open_database(path, writing=False) as database:
+            assert database.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+            assert "check_records" in database.table_names()
+            assert database.conn.in_transaction
+
+
+class TestSnapshot:
+    def test_reader_rejects_writes_and_closes_the_transaction(self, tmp_path: Path) -> None:
+        path = tmp_path / "snapshot.sqlite3"
+        sqlite3.connect(path).close()
+
+        with _snapshot(path) as database:
+            assert database.conn.in_transaction
+            with pytest.raises(sqlite3.OperationalError, match="readonly"):
+                database.execute("CREATE TABLE example (id INTEGER PRIMARY KEY)")
+
+        with pytest.raises(sqlite3.ProgrammingError):
+            database.execute("SELECT 1")
 
 
 class TestConnect:

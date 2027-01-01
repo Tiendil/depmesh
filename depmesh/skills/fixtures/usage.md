@@ -96,6 +96,10 @@ Other expressions show just paths and file states, even if a fileset in the expr
 
 Each project root has one database in the selected cache. Configuration files in the same directory share that database.
 
+Use a local filesystem for the cache. You can run `tasks query` and `tasks summary` while a scan or processor runs. Each command sees a consistent snapshot of committed results. Run it again to see later changes.
+
+Only one command can write to a project's database at a time. This includes `tasks process` while it waits for processors and `complete-action-request` during continuation. If another writer needs the same database, it fails immediately with `lock_timeout`. Initializing or upgrading a database also requires write access. Other projects can write independently.
+
 A **link** is a source and target connected by a relation. A **policy** defines how to process links of one relation. A **task** tracks the work for one policy and specific versions of the two files. Policies share a queue and keep separate results for the same link.
 
 For an independent run, use a fresh cache directory outside scanned filesets. Put `--cache-dir DIRECTORY` before the command and repeat it for every operation on those tasks. Task IDs are unique within one database.
@@ -544,7 +548,9 @@ Each command evaluates age independently. More results can cross the threshold a
 
 ## Clean the Cache
 
-`cache clean` deletes all current and obsolete tasks for the current project **without confirmation**. It locates the configuration file without reading its contents. Use the same `--cache-dir` as the scan if you selected a custom cache.
+`cache clean` deletes all current and obsolete tasks for the current project **without confirmation**. Wait for commands using the affected entries to finish before cleaning them. Cleanup does not wait for readers or writers.
+
+The command locates the configuration file without reading its contents. Use the same `--cache-dir` as the scan if you selected a custom cache.
 
 ```bash
 depmesh -p llm cache clean

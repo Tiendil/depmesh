@@ -62,7 +62,7 @@ def complete_action_request(
     report: TaskReport | None,
     config_path: ProjectConfigPath,
 ) -> Result[ActionRequestCompletion]:
-    """Apply one allowed transition under the same cache lock as the lookup."""
+    """Apply one allowed transition under the same project writer lock as the lookup."""
     request = storage.find_action_request(action_request_id).unwrap()
     if request is None or request.options.config_path != config_path:
         return Err([ActionRequestUnavailable(action_request_id=action_request_id)])
@@ -97,7 +97,7 @@ def complete_action_request(
 def apply_decisions(
     batch: Sequence[TaskDetails], decisions: Mapping[TaskId, TaskUpdate], *, verify_files: bool
 ) -> Result[None]:
-    """Apply validated decisions for the current frontier batch under the invocation's cache lock."""
+    """Apply validated decisions for the current frontier batch under the project writer lock."""
     stale: set[TaskId] = set()
     if verify_files:
         paths = {path for task in batch for path in (task.source, task.target)}

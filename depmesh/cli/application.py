@@ -73,7 +73,7 @@ from depmesh.policies.entities import (
 )
 from depmesh.protocol import SkillDocument
 from depmesh.runtime import commands
-from depmesh.storage import Storage, selected_cache, storage
+from depmesh.storage import Storage, storage
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 
 app = create_app(help="Discover dependencies and process tasks for related files.")
@@ -82,7 +82,11 @@ filesets_app = typer.Typer(
 )
 app.add_typer(filesets_app, name="filesets")
 tasks_app = typer.Typer(
-    help="Manage tasks in the project cache. Use depmesh policies to inspect policies and tasks summary for counts.",
+    help=(
+        "Manage tasks in the project cache. Use depmesh policies to inspect policies and tasks summary for counts.\n\n"
+        "Only one command can write to a project's database at a time. "
+        "Use tasks query or tasks summary to check progress while processors run."
+    ),
     no_args_is_help=True,
 )
 app.add_typer(tasks_app, name="tasks")
@@ -90,10 +94,10 @@ cache_app = typer.Typer(help="Manage the selected Depmesh cache.", no_args_is_he
 app.add_typer(cache_app, name="cache")
 register_cache_clean_command(
     cache_app,
-    cache_factory=lambda context: Ok(selected_cache()),
     help=(
         "Delete the current project's cache without confirmation, including pending tasks and retained results. "
-        "Use --global for shared data only or --all for shared data and every project."
+        "Use --global for shared data only or --all for shared data and every project.\n\n"
+        "Wait for commands using the affected caches to finish. Cleanup does not wait for them."
     ),
 )
 register_skill_command(app, package="depmesh.skills", documents=SkillDocument)
@@ -127,11 +131,11 @@ def main() -> None:
 
 
 @contextmanager
-def _workspace_command_context(context: typer.Context) -> Iterator[PathInput]:
+def _workspace_command_context(context: typer.Context, *, writing: bool = False) -> Iterator[PathInput]:
     with command_context(context) as command:
         cwd = PathInput(Path.cwd())
         context.with_resource(project_context(cwd=cwd, path=command.config_input)).unwrap()
-        state = Storage()
+        state = Storage(writing=writing)
         context.with_resource(storage.scope(state))
         context.call_on_close(state.close)
         config = load_project_config(Config).unwrap()
@@ -221,7 +225,7 @@ def scan_tasks(
     By default, it deletes tasks last updated more than one day ago, even if they just left the queue.
     Configured filesets can add missing paths to discovery. They do not limit which pairs are refreshed.
     """
-    with _workspace_command_context(context):
+    with _workspace_command_context(context, writing=True):
         if bool(policies) == all_policies:
             reason = "For tasks scan, supply policy names or --all, but not both."
             Err([cli_errors.InvalidArguments(reason=reason)]).unwrap()
@@ -245,10 +249,11 @@ def process_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
     Use --fileset to replace each policy's configured fileset and keep its matching mode.
     Processing has no work limit by default. Automatic cycles can run indefinitely.
     Use --max-dispatches, --soft-stop-after or both to limit work.
+    Processors can run tasks query and tasks summary. Other writers for this database fail with lock_timeout.
     Follow any action request. Otherwise, resume if the frontier size is positive.
     See depmesh skill usage for details and depmesh policies for processor transitions.
     """
-    with _workspace_command_context(context):
+    with _workspace_command_context(context, writing=True):
         job_count = _single_option("--jobs", jobs).unwrap()
         dispatch_limit = _single_option("--max-dispatches", max_dispatches).unwrap()
         limits = ProcessingLimits(
@@ -279,7 +284,7 @@ def complete_action_request(
     Each continuation starts with fresh limits and repeats the scan if you used --scan.
     Follow any new request in the output. Use --no-continue to stop after saving the decision.
     """
-    with _workspace_command_context(context):
+    with _workspace_command_context(context, writing=True):
         _validate_report(report, status=status).unwrap()
         commands.complete_action_request(
             action_request_id, TaskStatus(status), report=_report_value(report).unwrap(), no_continue=no_continue
@@ -420,7 +425,7 @@ def mark_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each opti
     Preview these tasks with tasks query --obsolete --status pending. They stay obsolete after marking.
     All changes succeed or fail together.
     """
-    with _workspace_command_context(context) as cwd:
+    with _workspace_command_context(context, writing=True) as cwd:
         _validate_update_scope(policies=policies, task_ids=task, all_policies=all_policies).unwrap()
         if allow_late and (not task or new_status == PENDING):
             reason = "--allow-late requires a --task ID and a new status other than pending."
@@ -465,7 +470,7 @@ def delete_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each op
     Deleted IDs cannot receive late results.
     For policies absent from the configuration, see tasks delete-unconfigured.
     """
-    with _workspace_command_context(context) as cwd:
+    with _workspace_command_context(context, writing=True) as cwd:
         _validate_update_scope(policies=policies, task_ids=task, all_policies=all_policies).unwrap()
         filters = _task_filters(cwd, source, target, status, task, older_than).unwrap()
         selection = _task_selection(policies=policies, fileset=fileset, match=match).unwrap()
@@ -485,7 +490,7 @@ def delete_unconfigured_tasks(context: typer.Context) -> None:
     These tasks are hidden from tasks query. Check the active policies with depmesh policies first.
     If no policies are configured, this deletes every task in the project's cache.
     """
-    with _workspace_command_context(context):
+    with _workspace_command_context(context, writing=True):
         commands.delete_unconfigured_tasks().unwrap()
 
 

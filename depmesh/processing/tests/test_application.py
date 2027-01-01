@@ -7,10 +7,10 @@ from threading import Barrier, Event
 
 import pytest
 from llm_tool_cli.config.project import project_config
-from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.core.result import Err, Ok, Result
 from llm_tool_cli.paths import PathInput, ProjectPathId
+from llm_tool_cli.runtime import runtime_config
 from pytest_mock import MockerFixture
 
 from depmesh import storage
@@ -95,7 +95,7 @@ class TestProcess:
         assert result.frontier_size == 0
         assert (result.tasks_processed, result.dispatches, result.batches) == (0, 0, 0)
         assert result.action_request is None
-        assert not runtime_config.get().cache_dir.exists()
+        assert not runtime_config.get().cache.root.exists()
 
     def test_keeps_the_initial_fileset_until_the_next_invocation(self, project: PathInput) -> None:
         (project / "src").mkdir()

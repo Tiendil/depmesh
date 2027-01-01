@@ -309,6 +309,25 @@ Each entry in `memberships` MUST be that fileset's resolved property map, includ
 
 ## Tasks Command
 
+### Concurrent task commands
+
+Only one command at a time MAY write tasks for the same project root and cache root.
+The following commands MUST reserve write access on their first database request and keep it through command completion.
+
+- `tasks scan`
+- `tasks process`
+- `tasks mark`
+- `tasks delete`
+- `tasks delete-unconfigured`
+- `complete-action-request`, including automatic continuation
+
+A competing writer MUST fail immediately with `lock_timeout` before reading or changing tasks.
+Commands for different project roots or cache roots MUST be able to write independently.
+
+`tasks query` and `tasks summary` MUST each read a consistent snapshot of committed tasks and reports.
+They MUST be able to read an initialized database while another command writes, including when a processor invokes them.
+If database setup is required, the same exclusive write rule MUST apply during setup only.
+
 ### Policy selection
 
 Task commands for configured policies MUST accept [policy names](./config.md#selecting-policies-by-name) as separate positional arguments.
@@ -668,6 +687,7 @@ By default it MUST discover the current project and remove only its cache entry,
 `--global` MUST remove only shared data and `--all` MUST remove shared data and every project's entry.
 Both flags MUST skip project discovery.
 Cleanup MUST report the selected `scope` without opening a task database.
+Concurrent use of an entry during cleanup is unsupported.
 
 ## Skill Command
 

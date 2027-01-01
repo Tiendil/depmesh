@@ -6,8 +6,8 @@ from typing import NamedTuple
 
 import pytest
 from llm_tool_cli.config.project import project_config
-from llm_tool_cli.config.runtime import runtime_config
 from llm_tool_cli.paths import path_hash
+from llm_tool_cli.runtime import runtime_config
 
 from depmesh.policies.entities import TaskCutoff, TaskId, TaskReport, TaskStatus
 from depmesh.storage import Storage, storage
@@ -16,7 +16,7 @@ from depmesh.storage.records import apply, update_results
 
 @pytest.fixture
 def storage_scope() -> Iterator[None]:
-    state = Storage()
+    state = Storage(writing=True)
     with storage.scope(state), closing(state):
         yield
 
@@ -37,7 +37,7 @@ class StoredTask(NamedTuple):
 
 
 def database_path() -> Path:
-    return runtime_config.get().cache_dir / "projects" / path_hash(project_config.get().project_dir) / "db.sqlite3"
+    return runtime_config.get().cache.root / "projects" / path_hash(project_config.get().project_dir) / "db.sqlite3"
 
 
 def read_tasks() -> list[StoredTask]:

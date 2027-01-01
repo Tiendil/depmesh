@@ -6,14 +6,14 @@ services:
     build:
       context: ./
       dockerfile: ./docker/Dockerfile
-      # Uncomment with the local uv source and Dockerfile COPY.
-      # additional_contexts:
-      #   llm-tool-cli: ../llm-tool-cli
+      # TODO Remove the local build context when the named cache locks are released.
+      additional_contexts:
+        llm-tool-cli: ../llm-tool-cli
 
     volumes:
       - ${PWD}:/repository
-      # Uncomment with the local uv source to expose shared-library edits live.
-      # - ../llm-tool-cli:/llm-tool-cli:ro
+      # TODO Remove the live checkout when the named cache locks are released.
+      - ../llm-tool-cli:/llm-tool-cli:ro
 
     tmpfs:
       - /tmp:exec,mode=1777,size=256m
