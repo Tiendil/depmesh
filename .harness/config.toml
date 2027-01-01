@@ -119,7 +119,6 @@ fragments = [
   ".harness/agents.md.d/cli_tools/ast-grep.md",
   ".harness/agents.md.d/cli_tools/rg.md",
   ".harness/agents.md.d/cli_tools/difftastic.md",
-  ".harness/agents.md.d/cli_tools/taskwarrior.md",
   ".harness/agents.md.d/embedded_specs.md",
 ]
 

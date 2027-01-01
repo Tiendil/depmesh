@@ -6,6 +6,3 @@ workflow_dirs = [
     "./workflows",
     "./.session/donna",
 ]
-
-[journal]
-cmd = ["mise", "--quiet", "run", "journal:task", "--", "log", "+journal", "+donna", "kind:event", "{message}"]

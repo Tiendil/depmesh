@@ -34,6 +34,7 @@
 - Allowed per-batch timeouts of up to 24 days for `command` and `codex_cli` processors. Omitting `timeout` allowed unlimited execution time.
 - Added `tasks process POLICY... --soft-stop-after DURATION` to stop starting new batches after the specified duration. The timer included the optional scan. Active batches finished and Depmesh saved their valid results.
 - Replaced the repository's Donna inconsistency workflow with direct `tasks process` commands for the incremental and strict consistency policies. Set `jobs = 20` in the repository's `depmesh.toml`.
+- Removed this repository's Taskwarrior integration and its mise tasks. Kept progress on stdout for Depmesh and Donna.
 - Checked missing and non-text artifacts and compared tracked targets directly with local `main` with the incremental policy. Saved suspected inconsistencies for independent review across runs and presented confirmed findings as action requests.
 - Added optional `prerequisites` to policy definitions and validated references to other policies during configuration loading.
 - Added filesets backed by commands, Git diffs and untracked files. These filesets supported the same set operations, properties and relation rules as other filesets.

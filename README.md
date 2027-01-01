@@ -155,7 +155,6 @@ The query leaves all current tasks available when Depmesh determines processing 
 
 The following `tasks process` commands can start live Codex sessions.
 You need an authenticated `codex` on `PATH` with access to the configured models.
-This repository also uses mise and Taskwarrior (`task`) to save progress messages to its project journal.
 After `tasks process`, name one or more policies separated by spaces. Only those policies run.
 The `strict_consistency` policy uses the default matching mode, `either`. In this repository, the README appears only as the target of its [governing specification](./specs/documentation/readme.md), so selecting it matches one task.
 For a new task, pause before independent review to inspect the validator's result.
@@ -210,7 +209,7 @@ Depmesh reuses results for unchanged file pairs even when `main` moves. To reass
 This repository sets `jobs = 20` at the top of `depmesh.toml`, allowing up to 20 concurrent Codex sessions. Projects that omit `jobs` run one batch at a time.
 Add `--jobs 2` to limit this run to two concurrent batches.
 
-Follow the journal to see how many tasks need work, which processors have started and why processing stops.
+`tasks process` prints live updates showing how many tasks need work, which processors have started and why processing stops.
 Depmesh spaces progress updates farther apart as more batches finish. It also reports when the remaining task count drops to the job limit or below.
 
 ### Manual results and cache cleanup
