@@ -155,6 +155,7 @@ The query leaves all current tasks available when Depmesh determines processing 
 
 The following `tasks process` commands can start live Codex sessions.
 You need an authenticated `codex` on `PATH` with access to the configured models.
+This repository also uses mise and Taskwarrior (`task`) to save progress messages to its project journal.
 After `tasks process`, name one or more policies separated by spaces. Only those policies run.
 The `strict_consistency` policy uses the default matching mode, `either`. In this repository, the README appears only as the target of its [governing specification](./specs/documentation/readme.md), so selecting it matches one task.
 For a new task, pause before independent review to inspect the validator's result.
@@ -187,7 +188,7 @@ Add `--no-continue` to save the decision and stop.
 
 A fix changes the files. Leave the old request unanswered and rescan.
 After editing either file, add `--scan` to the first `tasks process` command to refresh all tasks for `strict_consistency` before processing just the README.
-Use `depmesh tasks scan strict_consistency` separately if you need scan statistics.
+Use `depmesh tasks scan strict_consistency` separately for a full breakdown by policy and status.
 
 Depmesh reuses results for the same policy, paths and file versions.
 Changing a prompt or model alone leaves saved results in place.
@@ -208,6 +209,9 @@ Depmesh reuses results for unchanged file pairs even when `main` moves. To reass
 
 This repository sets `jobs = 20` at the top of `depmesh.toml`, allowing up to 20 concurrent Codex sessions. Projects that omit `jobs` run one batch at a time.
 Add `--jobs 2` to limit this run to two concurrent batches.
+
+Follow the journal to see how many tasks need work, which processors have started and why processing stops.
+Depmesh spaces progress updates farther apart as more batches finish. It also reports when the remaining task count drops to the job limit or below.
 
 ### Manual results and cache cleanup
 
@@ -271,6 +275,8 @@ depmesh -p llm dependencies @/src/app.py
 Without `-p`, `skill` uses `llm` and other commands use `human`.
 Human and LLM output group dependencies by relation and mark missing files with `(missing)`. Automation emits one record per dependency with `state` set to `present` or `missing`.
 
+`tasks process` and `complete-action-request` stream journal messages to stdout as they run.
+Human and LLM output show timestamped lines outside result cells. Automation emits separate JSON records with `type` set to `journal`.
 Ordinary results appear after successful command completion.
 Warnings appear after results or reported errors.
 Expected failures suppress pending output and exit nonzero.
@@ -328,12 +334,13 @@ depmesh --config /path/to/project/depmesh.toml relations
 
 Depmesh uses configuration version 3. To upgrade an existing file, run `depmesh skill migrations`.
 
-The configuration supports four top-level tables.
+The configuration supports these top-level tables.
 
 - `filesets` names groups of project files, defines member properties and supplies files for rules and policies.
 - `relations` defines relations and the rules that connect files. The arrow in `source => target` points in the direction named by the table key.
 - `statuses` gives each task status one description shared by all policies that use it.
 - `policies` defines how to process the links of a relation. Each policy lists its allowed status names in processing order and declares its processors. Exactly one processor accepts `pending`. A status with no processor ends processing for that task.
+- `journal` optionally forwards progress messages to an external command. If forwarding fails, Depmesh warns once. Processing and console progress continue.
 
 A policy can name a fileset in `files` to limit processing by default. Its `match` setting says which endpoint of each link must match, even when you supply different files to `tasks process`.
 For example, `match = "target"` selects tasks whose target is among the selected files. The default, `either`, accepts a match at either end.

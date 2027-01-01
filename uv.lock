@@ -246,7 +246,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "durationpy", specifier = "==0.12" },
-    { name = "llm-tool-cli", specifier = "==0.3.16" },
+    { name = "llm-tool-cli", specifier = "==0.3.18" },
     { name = "sqlite-utils", specifier = "==4.4" },
 ]
 
@@ -610,7 +610,7 @@ wheels = [
 
 [[package]]
 name = "llm-tool-cli"
-version = "0.3.16"
+version = "0.3.18"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "filelock" },
@@ -620,9 +620,9 @@ dependencies = [
     { name = "tomli-w" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/bc/b7/db5c0c0bf38251988342ed2e9a0700d4686601a1d30a5e50d0fb29e61cd3/llm_tool_cli-0.3.16.tar.gz", hash = "sha256:6cc33493b5f6052921a43418e569b0347daaf91f1b8b556018ae6094ceb428c6", size = 125237, upload-time = "2027-01-01T19:07:36.07Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/85/67/6e43f17fe884004325cadb278d82b8e531d827c65bf17aa7617eca4916f8/llm_tool_cli-0.3.18.tar.gz", hash = "sha256:0ba2873e6ec8e02d4c6ab0994cc70293601270e8392d9e878f41a2a3e7d80fe4", size = 127802, upload-time = "2027-01-01T21:51:37.452Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9f/d4/aab4115623f382d0f73a151ddce2234be246e9fafd9dd3f77060d0eb8229/llm_tool_cli-0.3.16-py3-none-any.whl", hash = "sha256:0585216ae555bca5815cc6196b76d0a382a2a0455bacf532de2da3dec1954905", size = 184609, upload-time = "2027-01-01T19:07:34.761Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/e0/a66250cba12d81baa97747e4f8aedfc5fad876635ea7b450af649debfdb6/llm_tool_cli-0.3.18-py3-none-any.whl", hash = "sha256:c5092c0e31d506595b44fc47de823fab126b9406ce9e6483823db46b617fcdfb", size = 186782, upload-time = "2027-01-01T21:51:36.108Z" },
 ]
 
 [[package]]

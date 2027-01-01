@@ -928,9 +928,10 @@ class TestProcessingFrontier:
         before = read_tasks()
         fetched = mocker.spy(storage, "task_reports")
 
-        rows = processing_frontier(selection=unrestricted_selection()).unwrap()
+        listing = processing_frontier(selection=unrestricted_selection()).unwrap()
 
-        assert [(row.task_id, row.status, row.report, processor.kind) for row, processor in rows] == [
+        assert (listing.selected, listing.unresolved) == (6, 5)
+        assert [(row.task_id, row.status, row.report, processor.kind) for row, processor in listing.ready] == [
             (review.id, "failed", " Review.\nDetails. ", "command"),
             (pending.id, "pending", None, "command"),
             (request.id, "decision", "", "action_request"),
@@ -973,7 +974,7 @@ class TestProcessingFrontier:
             policy_names=(),
         ).unwrap()
 
-        rows = processing_frontier(selection=selection).unwrap()
+        rows = processing_frontier(selection=selection).unwrap().ready
 
         assert [row.task_id for row, _ in rows] == [first.id]
 
@@ -985,7 +986,7 @@ class TestProcessingFrontier:
             **ALL_POLICIES, filters=TaskFilters(), scope=TaskQueryScope.frontier, **FULL_OUTPUT
         ).unwrap()
         assert [row.task_id for row in ordinary] == [first.id]
-        ((ready, processor),) = processing_frontier(selection=unrestricted_selection()).unwrap()
+        ((ready, processor),) = processing_frontier(selection=unrestricted_selection()).unwrap().ready
         assert (ready.task_id, processor.kind) == (next_task.id, "command")
 
     def test_pending_only_frontier_keeps_queue_order_after_removing_a_blocked_result(self) -> None:
@@ -994,7 +995,7 @@ class TestProcessingFrontier:
         )
         seed_completed_result(blocked.id, "failed", "Blocked.")
 
-        rows = processing_frontier(selection=unrestricted_selection()).unwrap()
+        rows = processing_frontier(selection=unrestricted_selection()).unwrap().ready
 
         assert [(row.task_id, processor.kind) for row, processor in rows] == [
             (oldest.id, "action_request"),
@@ -1012,11 +1013,12 @@ class TestProcessingFrontier:
         seed_completed_result(final.id, "passed", None)
         selection = TaskSelection(files=frozenset({ProjectPathId("@/b"), ProjectPathId("@/e")}), match=None)
 
-        rows = processing_frontier(
+        listing = processing_frontier(
             selection=resolve_task_selection(selection=selection, policy_names=()).unwrap(),
         ).unwrap()
 
-        assert [row.task_id for row, _ in rows] == [selected.id]
+        assert (listing.selected, listing.unresolved) == (3, 2)
+        assert [row.task_id for row, _ in listing.ready] == [selected.id]
 
     def test_applies_configured_selection_and_filters_to_stored_endpoints_after_a_file_change(
         self, project: PathInput
@@ -1034,7 +1036,7 @@ class TestProcessingFrontier:
             policy_names=[PolicyName("review")],
         ).unwrap()
 
-        rows = processing_frontier(selection=selection).unwrap()
+        rows = processing_frontier(selection=selection).unwrap().ready
 
         ((task, processor),) = rows
         assert task.task_id == selected.id
@@ -1049,18 +1051,19 @@ class TestProcessingFrontier:
         deactivate_tasks(obsolete.id)
         before = read_tasks()
 
-        assert processing_frontier(selection=unrestricted_selection()).unwrap() == []
+        listing = processing_frontier(selection=unrestricted_selection()).unwrap()
+
+        assert (listing.selected, listing.unresolved, listing.ready) == (1, 0, [])
         assert read_tasks() == before
 
     def test_empty_selection_leaves_the_cache_untouched(self) -> None:
         selection = TaskSelection(files=frozenset(), match=None)
 
-        assert (
-            processing_frontier(
-                selection=resolve_task_selection(selection=selection, policy_names=()).unwrap(),
-            ).unwrap()
-            == []
-        )
+        listing = processing_frontier(
+            selection=resolve_task_selection(selection=selection, policy_names=()).unwrap(),
+        ).unwrap()
+
+        assert (listing.selected, listing.unresolved, listing.ready) == (0, 0, [])
         assert not runtime_config.get().cache.root.exists()
 
     @pytest.mark.parametrize("operation", ["task_details", "current_task_pairs", "task_reports"])

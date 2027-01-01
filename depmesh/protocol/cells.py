@@ -393,7 +393,10 @@ class TaskProcessCell(LogicCell):
                 kind=self._kind,
                 media_type=None,
                 content=None,
-                record={"type": self._kind, **self.result.model_dump(mode="json", exclude={"action_request"})},
+                record={
+                    "type": self._kind,
+                    **self.result.model_dump(mode="json", exclude={"action_request", "unresolved"}),
+                },
             )
         ]
 

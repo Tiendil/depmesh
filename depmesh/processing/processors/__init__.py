@@ -10,16 +10,13 @@ from depmesh.policies import BUILTIN_PROCESSORS, processor_module_name
 from depmesh.policies.entities import CheckedTaskId, ProcessorConfig, ProcessorName, TaskDetails
 from depmesh.processing.entities import BatchDecisions, ProcessorDecision
 from depmesh.processing.errors import InvalidProcessorResponse, ProcessorError, ProcessorExecutionFailed
-from depmesh.workspace import workspace
 
 __all__ = ["dispatch"]
 
 
-def dispatch(processor: ProcessorConfig, batch: Sequence[TaskDetails]) -> Result[BatchDecisions]:
+def dispatch(name: ProcessorName, processor: ProcessorConfig, batch: Sequence[TaskDetails]) -> Result[BatchDecisions]:
     """Run a nonempty batch and return its decisions without accessing storage."""
     first = batch[0]
-    policy = workspace.get().policies[first.policy]
-    name = next(name for name, definition in policy.processors.items() if definition == processor)
     path = processor_module_name(processor.kind)
     module = import_module(path)
     try:

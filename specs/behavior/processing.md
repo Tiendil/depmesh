@@ -87,7 +87,7 @@ When handling several finished batches together, it MUST commit them in dispatch
 It MUST fill available slots from the current frontier without waiting for unrelated batches to finish.
 If no further batch can start while work is active, it MUST wait for a completion.
 
-When an action request appears anywhere on the frontier or an operation fails, Depmesh MUST stop dispatching immediately, even when work bounds exclude the task.
+When an action request appears anywhere on the frontier or an operation returns an expected error, Depmesh MUST stop dispatching immediately, even when work bounds exclude the task.
 It MUST let all active batches finish and apply the [normal result and failure rules](#execution-and-resumption) to each one.
 If any operation failed, the invocation MUST report the failures.
 Otherwise, Depmesh MUST return only the first action request in processing order on the frontier after the last commit.
@@ -107,6 +107,38 @@ It MUST also return a [summary](./tasks.md#task-summaries) of all current tasks 
 **Example:** Two concurrent reviews confirm inconsistencies.
 Depmesh saves both reports, returns one action request and counts both tasks in the frontier.
 After the caller completes the first request, processing can present the next one.
+
+### Processing journal
+
+Each processing invocation, including a continuation, MUST report the following events through the [journal](./cli.md#processing-journal).
+
+- At the start of processing, identify the participating policies, effective job count, scan choice and any work bounds.
+- After a requested scan commits, report files examined, tasks created and obsolete pending tasks deleted.
+- On the first frontier, report counts of selected tasks, unresolved tasks and tasks on the frontier.
+- At the first dispatch to each automatic processor within its policy, identify the policy and processor.
+- When dispatch stops with active batches, report the reason and the number of batches still active.
+  An action request, a work bound or a failure can cause this wait.
+- After all active batches finish, report the outcome and work counts.
+  A successful stop MUST include the remaining frontier size and unresolved count and distinguish an empty frontier, an action request and a work bound.
+  For an action request, Depmesh MUST identify the policy, checked task ID and request ID only after issuing the selected request.
+
+Until a processing failure, Depmesh MUST report routine progress when the number of completed batches reaches or passes a power of two, starting at one.
+This includes batches that finish while waiting after a work bound or action request stops dispatch.
+It MUST count a batch only after handling its result.
+If the initial unresolved count exceeds the job count, Depmesh MUST also report the first time the unresolved count falls to the job count or below.
+Each progress report MUST give the completed and active batch counts and the number of unresolved tasks across the selection, including those blocked by precedence.
+Depmesh MUST combine thresholds crossed together in one report and use the stop or final event for coincident progress.
+It MUST NOT emit periodic messages based on elapsed time or individual task updates.
+
+**Example:** With four jobs, the completed batch count advances from three to six while the unresolved count falls from seven to four.
+One message covers both the fourth batch and the change to four remaining tasks.
+The next routine threshold is eight completed batches.
+
+After committing an [action request completion](#action-requests), Depmesh MUST journal its request ID and chosen status before any continuation.
+This applies even when the caller disables continuation or the decision leaves the task unchanged.
+A rejected decision MUST NOT produce a completion event.
+
+A failure of [external journal forwarding](./config.md#journal-forwarding) MUST NOT interrupt dispatch, progress reporting or automatic continuation.
 
 ### Work bounds
 

@@ -20,6 +20,7 @@ from llm_tool_cli.core import settings
 from llm_tool_cli.core.entities import ToolName
 from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
+from llm_tool_cli.output import StreamOutputEmitter, output
 from llm_tool_cli.paths import PathInput, ProjectPathId
 
 from depmesh.cli.entities import (
@@ -139,6 +140,8 @@ def _workspace_command_context(context: typer.Context, *, writing: bool = False)
         context.with_resource(storage.scope(state))
         context.call_on_close(state.close)
         config = load_project_config(Config).unwrap()
+        emitter = StreamOutputEmitter(journal_processor=config.journal.processor())
+        context.with_resource(output.scope(emitter))
         context.with_resource(workspace.scope(construct_workspace(config)))
         context.with_resource(fileset_cache.scope(FilesetCache()))
         yield cwd
@@ -246,6 +249,7 @@ def process_tasks(  # noqa: CFQ002 - Typer needs a separate parameter for each o
 
     Name one or more policies, as in depmesh tasks process review audit.
     Resume stored tasks or use --scan to refresh all pairs first.
+    Journal lines show progress before the final results. Set journal.cmd in depmesh.toml to forward them.
     Use --fileset to replace each policy's configured fileset and keep its matching mode.
     Processing has no work limit by default. Automatic cycles can run indefinitely.
     Use --max-dispatches, --soft-stop-after or both to limit work.
@@ -281,6 +285,7 @@ def complete_action_request(
     """Save one allowed decision and continue processing with the original options.
 
     Use the same configuration file and cache. The request ID selects the task.
+    A journal entry confirms the saved decision before processing resumes.
     Each continuation starts with fresh limits and repeats the scan if you used --scan.
     Follow any new request in the output. Use --no-continue to stop after saving the decision.
     """

@@ -1,6 +1,6 @@
 import sys
 from collections.abc import Iterator, Mapping, Sequence
-from concurrent.futures import Future
+from concurrent.futures import Future, wait
 from datetime import timedelta
 from pathlib import Path
 from threading import Barrier, Event
@@ -9,7 +9,9 @@ import pytest
 from llm_tool_cli.config.project import project_config
 from llm_tool_cli.config.tests.fixtures import runtime_settings
 from llm_tool_cli.core.result import Err, Ok, Result
+from llm_tool_cli.output.tests.helpers import CollectingEmitter
 from llm_tool_cli.paths import PathInput, ProjectPathId
+from llm_tool_cli.protocol.logic_cells.journal import JournalCell
 from llm_tool_cli.runtime import runtime_config
 from pytest_mock import MockerFixture
 
@@ -37,7 +39,7 @@ from depmesh.policies.entities import (
 from depmesh.policies.errors import ActionRequestTextFailed
 from depmesh.policies.tests.fixtures import custom_processor
 from depmesh.policies.tests.make import make_processing_options
-from depmesh.processing import process
+from depmesh.processing import ProcessingProgress, process
 from depmesh.processing.application import (
     _ActiveBatches,
     _finish_batches,
@@ -84,13 +86,100 @@ def statuses() -> dict[int, str]:
     return {row.id: row.status for row in read_tasks()}
 
 
+def journal_messages(emitter: CollectingEmitter, prefix: str) -> list[str]:
+    return [
+        cell.content for cell in emitter.cells if isinstance(cell, JournalCell) and cell.content.startswith(prefix)
+    ]
+
+
+def active_progress(active: _ActiveBatches) -> ProcessingProgress:
+    progress = ProcessingProgress()
+    for processor, batch in active.values():
+        progress.batch_started(ProcessorName("finish"), processor, batch)
+    return progress
+
+
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestProcess:
+    @pytest.mark.parametrize("scan", [False, True])
+    def test_journals_scope_then_optional_scan_then_selection(
+        self, project: PathInput, collected_output: CollectingEmitter, scan: bool
+    ) -> None:
+        (project / "src").mkdir()
+        (project / "src/a.py").touch()
+        limits = PARALLEL.replace(max_dispatches=DispatchCount(4), soft_stop_after=timedelta(minutes=1))
+        selection = resolve_policies(PolicyName("documentation"))
+
+        result = process(limits=limits, selection=selection, scan=scan, progress=ProcessingProgress()).unwrap()
+
+        expected = [f"Processing documentation (jobs=2, scan={scan}, max_dispatches=4, soft_stop_after=0:01:00)"]
+        if scan:
+            expected.append("Scan complete (files_examined=2, tasks_created=1, tasks_removed=0)")
+        count = int(scan)
+        expected.append(f"Selection (selected={count}, unresolved={count}, frontier={count})")
+        assert result.frontier_size == count
+        assert (result.action_request is not None) == scan
+        assert journal_messages(collected_output, "") == expected
+
+    @pytest.mark.parametrize(("size", "milestones"), [(1, []), (9, [1, 2, 4, 8]), (10, [1, 2, 4, 8, 9])])
+    def test_journals_completed_batches_and_one_approach_to_completion(
+        self, collected_output: CollectingEmitter, size: int, milestones: list[int]
+    ) -> None:
+        rows = queue(*(("documentation", f"@/src{i}", f"@/doc{i}") for i in range(size)))
+
+        with processors(finish={**FINISH, "batch_by": "pair"}):
+            process(limits=ALL, selection=unrestricted_selection(), progress=ProcessingProgress()).unwrap()
+
+        assert statuses() == {row.id: "passed" for row in rows}
+        assert len(journal_messages(collected_output, "Started documentation.finish")) == 1
+        progress = journal_messages(collected_output, "Progress")
+        assert len(progress) == len(milestones)
+        for message, completed in zip(progress, milestones, strict=True):
+            assert f"completed_batches={completed}" in message
+            assert "active_batches=0" in message
+            assert f"unresolved={size - completed}" in message
+
+    def test_coalesces_thresholds_crossed_by_batches_finishing_together(
+        self, collected_output: CollectingEmitter, mocker: MockerFixture
+    ) -> None:
+        rows = queue(*(("documentation", f"@/src{i}", f"@/doc{i}") for i in range(6)))
+        pair = Barrier(2, timeout=5)
+
+        def finish(
+            name: ProcessorName, processor: ProcessorConfig, batch: Sequence[TaskDetails]
+        ) -> Result[Sequence[ProcessorDecision]]:
+            pair.wait()
+            return Ok([ProcessorDecision(task_id=batch[0].task_id, status=TaskStatus("passed"), report=None)])
+
+        mocker.patch("depmesh.lib.processors.command.run", side_effect=finish)
+        # Return both completions at each scheduler checkpoint regardless of thread order.
+        mocker.patch("depmesh.processing.application.wait", side_effect=lambda active, **kwargs: wait(active))
+        with processors(finish=COMMAND):
+            process(limits=PARALLEL, selection=unrestricted_selection(), progress=ProcessingProgress()).unwrap()
+
+        first, second = journal_messages(collected_output, "Progress")
+        assert "completed_batches=2" in first and "unresolved=4" in first
+        assert "completed_batches=4" in second and "unresolved=2" in second
+        assert statuses() == {row.id: "passed" for row in rows}
+
+    def test_journals_first_use_of_each_policy_processor_per_invocation(
+        self, collected_output: CollectingEmitter
+    ) -> None:
+        rows = queue(("documentation", "@/a", "@/b"), ("review", "@/x", "@/y"))
+        with processors(finish={**FINISH, "batch_by": "pair"}):
+            process(limits=ALL, selection=unrestricted_selection(), progress=ProcessingProgress()).unwrap()
+
+        started = journal_messages(collected_output, "Started ")
+        assert len(started) == 2
+        assert "documentation.finish" in started[0]
+        assert "review.finish" in started[1]
+        assert statuses() == {row.id: "passed" for row in rows}
+
     def test_empty_fileset_completes_without_opening_storage(self, project: PathInput) -> None:
         (project / "changes.py").touch()
         selection = resolve_policies(PolicyName("review"))
 
-        result = process(limits=ALL, selection=selection).unwrap()
+        result = process(limits=ALL, selection=selection, progress=ProcessingProgress()).unwrap()
 
         assert result.frontier_size == 0
         assert (result.tasks_processed, result.dispatches, result.batches) == (0, 0, 0)
@@ -117,6 +206,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
                 first = process(
                     limits=ALL,
                     selection=resolve_task_selection(selection=selection, policy_names=()).unwrap(),
+                    progress=ProcessingProgress(),
                 ).unwrap()
 
             assert first.frontier_size == 0
@@ -131,6 +221,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
                 second = process(
                     limits=ALL,
                     selection=resolve_task_selection(selection=selection, policy_names=()).unwrap(),
+                    progress=ProcessingProgress(),
                 ).unwrap()
 
         assert second.frontier_size == 0
@@ -144,6 +235,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
             result = process(
                 limits=PARALLEL.replace(max_dispatches=DispatchCount(2)),
                 selection=unrestricted_selection(),
+                progress=ProcessingProgress(),
             ).unwrap()
 
         assert result.frontier_size == 1
@@ -162,7 +254,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         mocker.patch("depmesh.processing.application.processing_frontier", side_effect=read_frontier)
         limits = ALL.replace(soft_stop_after=timedelta(milliseconds=500))
         with processors(finish=FINISH):
-            result = process(limits=limits, selection=unrestricted_selection()).unwrap()
+            result = process(limits=limits, selection=unrestricted_selection(), progress=ProcessingProgress()).unwrap()
 
         assert result.frontier_size == 1
         assert (result.tasks_processed, result.dispatches, result.batches) == (0, 0, 0)
@@ -170,11 +262,16 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         assert read_tasks() == before
 
     @pytest.mark.parametrize(
-        ("elapsed", "frontier_size", "dispatches", "status"),
-        [(0.25, 0, 2, "passed"), (0.5, 1, 1, "review")],
+        ("elapsed", "expected_counts", "status"),
+        [(0.25, (0, 2, 1), "passed"), (0.5, (1, 1, 0), "review")],
     )
     def test_soft_stop_allows_review_only_before_the_deadline(
-        self, mocker: MockerFixture, elapsed: float, frontier_size: int, dispatches: int, status: str
+        self,
+        mocker: MockerFixture,
+        elapsed: float,
+        expected_counts: tuple[int, int, int],
+        status: str,
+        collected_output: CollectingEmitter,
     ) -> None:
         (task,) = queue(("documentation", "@/a", "@/b"))
         clock = mocker.patch("depmesh.processing.application.monotonic", return_value=0.0)
@@ -194,10 +291,12 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         mocker.patch("depmesh.lib.processors.command.run", side_effect=assess)
         limits = ALL.replace(soft_stop_after=timedelta(milliseconds=500))
         with processors(assess={**COMMAND, "output": ["review"]}, decide=DECIDE):
-            result = process(limits=limits, selection=unrestricted_selection()).unwrap()
+            result = process(limits=limits, selection=unrestricted_selection(), progress=ProcessingProgress()).unwrap()
 
+        frontier_size, dispatches, progress_messages = expected_counts
         assert result.frontier_size == frontier_size
         assert (result.tasks_processed, result.dispatches, result.batches) == (1, dispatches, dispatches)
+        assert len(journal_messages(collected_output, "Progress")) == progress_messages
         assert result.action_request is None
         (stored,) = read_tasks()
         assert (stored.id, stored.status, stored.report) == (task.id, status, "Evidence.")
@@ -220,13 +319,15 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         mocker.patch("depmesh.lib.processors.command.run", side_effect=assess)
         limits = PARALLEL.replace(soft_stop_after=timedelta(seconds=1))
         with processors(assess={**COMMAND, "output": [status]}, decide=DECIDE, resolve=REQUEST):
-            result = process(limits=limits, selection=unrestricted_selection()).unwrap()
+            result = process(limits=limits, selection=unrestricted_selection(), progress=ProcessingProgress()).unwrap()
             assert result.frontier_size == frontier_size
             assert (result.tasks_processed, result.dispatches, result.batches) == (2, 2, 2)
             assert statuses() == {task.id: status for task in tasks}
             assert (result.action_request is not None) == (status == "manual")
             if status == "review":
-                resumed = process(limits=limits, selection=unrestricted_selection()).unwrap()
+                resumed = process(
+                    limits=limits, selection=unrestricted_selection(), progress=ProcessingProgress()
+                ).unwrap()
                 assert (resumed.frontier_size, resumed.dispatches) == (0, 2)
                 assert statuses() == {task.id: "passed" for task in tasks}
 
@@ -234,7 +335,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         downstream, upstream = queue(("documentation", "@/b", "@/c"), ("documentation", "@/a", "@/b"))
 
         with processors(finish=FINISH):
-            result = process(limits=ALL, selection=unrestricted_selection()).unwrap()
+            result = process(limits=ALL, selection=unrestricted_selection(), progress=ProcessingProgress()).unwrap()
 
         assert result.frontier_size == 0
         assert (result.tasks_processed, result.dispatches, result.batches) == (2, 2, 2)
@@ -267,13 +368,17 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
 
         mocker.patch("depmesh.lib.processors.command.run", side_effect=finish)
         with processors(finish=COMMAND):
-            result = process(limits=PARALLEL, selection=unrestricted_selection()).unwrap()
+            result = process(
+                limits=PARALLEL, selection=unrestricted_selection(), progress=ProcessingProgress()
+            ).unwrap()
 
         assert result.frontier_size == 0
         assert (result.tasks_processed, result.dispatches, result.batches) == (4, 4, 4)
         assert statuses() == {row.id: "passed" for row in (slow, fast, blocked, ready)}
 
-    def test_dispatch_limit_splits_the_second_concurrent_batch(self, mocker: MockerFixture) -> None:
+    def test_dispatch_limit_splits_the_second_concurrent_batch(
+        self, mocker: MockerFixture, collected_output: CollectingEmitter
+    ) -> None:
         rows = queue(*(("documentation", f"@/src{i}", f"@/doc{i}") for i in range(4)))
         started = Barrier(2, timeout=5)
 
@@ -289,22 +394,85 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
             )
 
         mocker.patch("depmesh.lib.processors.command.run", side_effect=assess)
+        mocker.patch("depmesh.processing.application.wait", side_effect=lambda active, **kwargs: wait(active))
         assess_batch = {**COMMAND, "batch_by": "frontier", "max_batch_size": 2, "output": ["review"]}
         limits = PARALLEL.replace(max_dispatches=DispatchCount(3))
         with processors(assess=assess_batch, decide=DECIDE):
-            result = process(limits=limits, selection=unrestricted_selection()).unwrap()
+            result = process(limits=limits, selection=unrestricted_selection(), progress=ProcessingProgress()).unwrap()
 
         assert result.frontier_size == 4
         assert (result.tasks_processed, result.dispatches, result.batches) == (3, 3, 2)
+        (waiting,) = journal_messages(collected_output, "Waiting for ")
+        assert "dispatch limit" in waiting
+        assert "active_batches=2" in waiting
+        assert not journal_messages(collected_output, "Progress")
         stored = read_tasks()
         assert rows[-1] in stored
         assert {row.id: row.report for row in stored if row.status == "review"} == {
             row.id: row.source for row in rows[:3]
         }
 
+    @pytest.mark.parametrize("request_ready", [False, True], ids=["dispatch-limit", "action-request"])
+    def test_reports_later_milestones_while_waiting_for_active_batches(
+        self, mocker: MockerFixture, collected_output: CollectingEmitter, request_ready: bool
+    ) -> None:
+        first, second, third, pending = queue(*(("documentation", f"@/src{i}", f"@/doc{i}") for i in range(4)))
+        started = Barrier(3, timeout=5)
+        first_saved, second_saved = Event(), Event()
+        first_status = "manual" if request_ready else "passed"
+
+        def assess(
+            name: ProcessorName, processor: ProcessorConfig, batch: Sequence[TaskDetails]
+        ) -> Result[Sequence[ProcessorDecision]]:
+            (row,) = batch
+            started.wait()
+            if row.task_id == second.id:
+                assert first_saved.wait(5)
+            elif row.task_id == third.id:
+                assert second_saved.wait(5)
+            status = TaskStatus(first_status if row.task_id == first.id else "passed")
+            return Ok([ProcessorDecision(task_id=row.task_id, status=status, report=None)])
+
+        def commit(
+            batch: Sequence[TaskDetails], decisions: Mapping[TaskId, TaskUpdate], *, verify_files: bool
+        ) -> Result[None]:
+            saved = apply_decisions(batch, decisions, verify_files=verify_files)
+            if batch[0].task_id == first.id:
+                first_saved.set()
+            elif batch[0].task_id == second.id:
+                second_saved.set()
+            return saved
+
+        mocker.patch("depmesh.lib.processors.command.run", side_effect=assess)
+        mocker.patch("depmesh.processing.application.apply_decisions", side_effect=commit)
+        limits = ALL.replace(jobs=JobCount(3), max_dispatches=None if request_ready else DispatchCount(3))
+        with processors(assess={**COMMAND, "output": ["manual", "passed"]}, resolve=REQUEST):
+            result = process(limits=limits, selection=unrestricted_selection(), progress=ProcessingProgress()).unwrap()
+
+        assert statuses() == {first.id: first_status, second.id: "passed", third.id: "passed", pending.id: "pending"}
+        (waiting,) = journal_messages(collected_output, "Waiting for ")
+        assert "unresolved=4" in waiting
+        progress = journal_messages(collected_output, "Progress")
+        if request_ready:
+            assert result.action_request is not None
+            assert result.action_request.task_id == first.id
+            assert result.unresolved == 2
+            assert "action request" in waiting
+            assert "completed_batches=1, active_batches=2" in waiting
+            assert progress == ["Progress (completed_batches=2, active_batches=1, unresolved=3)"]
+        else:
+            assert result.action_request is None
+            assert result.unresolved == 1
+            assert "dispatch limit" in waiting
+            assert "completed_batches=0, active_batches=3" in waiting
+            assert progress == [
+                "Progress (completed_batches=1, active_batches=2, unresolved=3)",
+                "Progress (completed_batches=2, active_batches=1, unresolved=2)",
+            ]
+
     @pytest.mark.parametrize("stale", [False, True], ids=["action-request", "stale"])
     def test_drains_in_reverse_completion_order_and_reports_errors_in_dispatch_order(
-        self, project: PathInput, mocker: MockerFixture, stale: bool
+        self, project: PathInput, mocker: MockerFixture, stale: bool, collected_output: CollectingEmitter
     ) -> None:
         rows = queue(*(("documentation", f"@/src{i}", f"@/doc{i}") for i in range(7)))
         first_error = ProcessorFailed(
@@ -346,9 +514,14 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
             result = process(
                 limits=PARALLEL,
                 selection=unrestricted_selection(),
+                progress=ProcessingProgress(),
             )
 
         assert result.unwrap_err() == [first_error, *(StaleTask(task_id=TaskId(i)) for i in stale_ids)]
+        (waiting,) = journal_messages(collected_output, "Waiting for ")
+        assert ("processing failed" if stale else "action request") in waiting
+        assert not journal_messages(collected_output, "Processing failed")
+        assert not journal_messages(collected_output, "Progress")
         stored = read_tasks()
         assert [row for row in stored if row.status == "pending"] == [
             row for row in rows if row not in rows[3:6] or row.id in stale_ids
@@ -372,7 +545,9 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
 
         mocker.patch("depmesh.lib.processors.command.run", side_effect=fail)
         with processors(finish=COMMAND):
-            errors = process(limits=PARALLEL, selection=unrestricted_selection()).unwrap_err()
+            errors = process(
+                limits=PARALLEL, selection=unrestricted_selection(), progress=ProcessingProgress()
+            ).unwrap_err()
 
         assert [error.task_id for error in errors if isinstance(error, ProcessorFailed)] == [
             row.id for row in before[:2]
@@ -380,12 +555,18 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         assert len(errors) == 2
         assert read_tasks() == before
 
+    @pytest.mark.parametrize("stale", [False, True])
     def test_frontier_read_failure_still_saves_decisions_from_active_jobs(
-        self, project: PathInput, mocker: MockerFixture
+        self, project: PathInput, mocker: MockerFixture, collected_output: CollectingEmitter, stale: bool
     ) -> None:
-        active, finished, waiting = queue(
-            ("documentation", "@/a", "@/b"), ("documentation", "@/c", "@/d"), ("documentation", "@/e", "@/f")
+        active, other, finished, waiting = queue(
+            ("documentation", "@/a", "@/b"),
+            ("documentation", "@/a", "@/z"),
+            ("documentation", "@/c", "@/d"),
+            ("documentation", "@/e", "@/f"),
         )
+        if stale:
+            (project / "z").touch()
         failure = TaskDatabaseError(path=project / "db.sqlite3", reason="read failed")
         refreshed = Event()
 
@@ -397,18 +578,30 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         def finish(
             name: ProcessorName, processor: ProcessorConfig, batch: Sequence[TaskDetails]
         ) -> Result[Sequence[ProcessorDecision]]:
-            (row,) = batch
-            if row.task_id == active.id:
+            if batch[0].task_id == active.id:
                 assert refreshed.wait(5)
-            return Ok([ProcessorDecision(task_id=row.task_id, status=TaskStatus("passed"), report=None)])
+            return Ok(
+                [ProcessorDecision(task_id=row.task_id, status=TaskStatus("passed"), report=None) for row in batch]
+            )
 
         mocker.patch("depmesh.processing.application.processing_frontier", side_effect=frontiers())
         mocker.patch("depmesh.lib.processors.command.run", side_effect=finish)
-        with processors(finish=COMMAND):
-            errors = process(limits=PARALLEL, selection=unrestricted_selection()).unwrap_err()
+        with processors(finish={**COMMAND, "batch_by": "source"}):
+            errors = process(
+                limits=PARALLEL, selection=unrestricted_selection(), progress=ProcessingProgress()
+            ).unwrap_err()
 
-        assert errors == [failure]
-        assert statuses() == {active.id: "passed", finished.id: "passed", waiting.id: "pending"}
+        assert errors == ([StaleTask(task_id=TaskId(other.id)), failure] if stale else [failure])
+        assert statuses() == {
+            active.id: "passed",
+            other.id: "pending" if stale else "passed",
+            finished.id: "passed",
+            waiting.id: "pending",
+        }
+        assert journal_messages(collected_output, "Waiting for ") == [
+            "Waiting for active batches (active_batches=1, processing failed)"
+        ]
+        assert not journal_messages(collected_output, "Processing failed")
 
     def test_cached_requests_preempt_earlier_automatic_work_and_repeat_without_a_dispatch(self) -> None:
         _, later, first = queue(
@@ -421,11 +614,14 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         before = read_tasks()
         with processors(finish=FINISH, resolve={**REQUEST, "input": ["review", "manual"]}):
             for _ in range(2):
-                result = process(limits=PARALLEL, selection=unrestricted_selection()).unwrap()
+                result = process(
+                    limits=PARALLEL, selection=unrestricted_selection(), progress=ProcessingProgress()
+                ).unwrap()
 
                 assert (result.tasks_processed, result.dispatches, result.batches) == (0, 0, 0)
                 assert result.frontier_size == 3
                 assert result.action_request == ActionRequest(
+                    policy=PolicyName("documentation"),
                     task_id=TaskId(first.id),
                     text=(
                         f"Assess documentation #{CheckedTaskId.build(first.id)} (review) @/e -> @/f "
@@ -439,7 +635,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         before = queue(("documentation", "@/a", "@/b"))
 
         with processors(assess={**ASSESS, "text": "Assess {report[0]}"}):
-            result = process(limits=ALL, selection=unrestricted_selection())
+            result = process(limits=ALL, selection=unrestricted_selection(), progress=ProcessingProgress())
 
         assert result.is_err(ActionRequestTextFailed)
         assert read_tasks() == before
@@ -451,7 +647,9 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         )
         with processors(assess=ASSESS):
             for expected, size in [(first.id, 2), (next_task.id, 1)]:
-                result = process(limits=ALL, selection=unrestricted_selection()).unwrap()
+                result = process(
+                    limits=ALL, selection=unrestricted_selection(), progress=ProcessingProgress()
+                ).unwrap()
 
                 assert result.frontier_size == size
                 assert result.dispatches == 0
@@ -463,7 +661,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
                 ).unwrap()
                 assert completed.tasks_changed == 1
 
-            done = process(limits=ALL, selection=unrestricted_selection()).unwrap()
+            done = process(limits=ALL, selection=unrestricted_selection(), progress=ProcessingProgress()).unwrap()
             assert done.frontier_size == 0
             assert done.action_request is None
             assert statuses() == {first.id: "passed", next_task.id: "passed"}
@@ -474,7 +672,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         limits = ALL.replace(max_dispatches=DispatchCount(1))
 
         with processors(finish=FINISH, resolve=REQUEST):
-            result = process(limits=limits, selection=unrestricted_selection()).unwrap()
+            result = process(limits=limits, selection=unrestricted_selection(), progress=ProcessingProgress()).unwrap()
 
         assert result.frontier_size == 1
         assert (result.tasks_processed, result.dispatches, result.batches) == (1, 1, 1)
@@ -517,7 +715,9 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
             assess={**COMMAND, "output": ["manual", "review"]},
             resolve={**REQUEST, "input": ["manual", "review"]},
         ):
-            result = process(limits=PARALLEL, selection=unrestricted_selection()).unwrap()
+            result = process(
+                limits=PARALLEL, selection=unrestricted_selection(), progress=ProcessingProgress()
+            ).unwrap()
 
         assert (result.tasks_processed, result.dispatches, result.batches) == (2, 2, 2)
         assert result.frontier_size == 3
@@ -544,7 +744,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         limits = ALL.replace(max_dispatches=DispatchCount(3))
 
         with processors(**processors_for_cycle):
-            result = process(limits=limits, selection=unrestricted_selection()).unwrap()
+            result = process(limits=limits, selection=unrestricted_selection(), progress=ProcessingProgress()).unwrap()
 
         assert (result.tasks_processed, result.dispatches, result.batches) == (1, 3, 3)
         assert result.frontier_size == 1
@@ -560,7 +760,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         seed_completed_result(first.id, "review", " Evidence.\n")
         seed_completed_result(second.id, "review", "")
         with processors(finish={**FINISH, "input": ["pending", "review"]}):
-            result = process(limits=ALL, selection=unrestricted_selection()).unwrap()
+            result = process(limits=ALL, selection=unrestricted_selection(), progress=ProcessingProgress()).unwrap()
 
         assert result.frontier_size == 0
         assert (result.tasks_processed, result.dispatches, result.batches) == (3, 3, 1)
@@ -574,10 +774,11 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         (task,) = queue(("documentation", "@/a", "@/b"))
         seed_completed_result(task.id, "review", "Withdraw.")
         with processors(retry={**DECIDE, "output": ["pending"]}, assess=ASSESS):
-            result = process(limits=ALL, selection=unrestricted_selection()).unwrap()
+            result = process(limits=ALL, selection=unrestricted_selection(), progress=ProcessingProgress()).unwrap()
 
         assert result.frontier_size == 1
         assert result.action_request == ActionRequest(
+            policy=PolicyName("documentation"),
             task_id=TaskId(task.id),
             text=f"Assess documentation #{CheckedTaskId.build(task.id)} (pending) @/a -> @/b {{evidence}} []",
             transitions=(TaskStatus("passed"),),
@@ -592,7 +793,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         first, second = queue(("documentation", "@/a", "@/b"), ("documentation", "@/x", "@/y"))
 
         with processors(assess={**CUSTOM, "output": ["review"]}, decide=DECIDE):
-            result = process(limits=ALL, selection=unrestricted_selection()).unwrap()
+            result = process(limits=ALL, selection=unrestricted_selection(), progress=ProcessingProgress()).unwrap()
 
         assert result.frontier_size == 0
         assert (result.tasks_processed, result.dispatches, result.batches) == (2, 4, 2)
@@ -607,7 +808,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         (project / "b").touch()
 
         with processors(assess=CUSTOM):
-            result = process(limits=ALL, selection=unrestricted_selection())
+            result = process(limits=ALL, selection=unrestricted_selection(), progress=ProcessingProgress())
 
         assert result.unwrap_err() == [StaleTask(task_id=TaskId(stale.id))]
         assert stale in read_tasks()
@@ -619,7 +820,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         (project / "b").touch()
 
         with processors(finish={**FINISH, "kind": kind}):
-            result = process(limits=ALL, selection=unrestricted_selection()).unwrap()
+            result = process(limits=ALL, selection=unrestricted_selection(), progress=ProcessingProgress()).unwrap()
 
         assert result.frontier_size == 0
         assert statuses() == {task.id: "passed"}
@@ -635,7 +836,9 @@ def run(name, processor, batch):
 """)
 
         with processors(assess=CUSTOM):
-            (error,) = process(limits=ALL, selection=unrestricted_selection()).unwrap_err()
+            (error,) = process(
+                limits=ALL, selection=unrestricted_selection(), progress=ProcessingProgress()
+            ).unwrap_err()
 
         assert isinstance(error, InvalidProcessorResponse)
         assert "decision 2" in error.reason
@@ -659,6 +862,7 @@ write_text(response, json.dumps(dict(decisions=[decision], error=None)))
             result = process(
                 limits=ALL.replace(max_dispatches=DispatchCount(2)),
                 selection=unrestricted_selection(),
+                progress=ProcessingProgress(),
             ).unwrap()
             assert result.frontier_size == 2
             assert statuses() == {first.id: "review", second.id: "review"}
@@ -666,7 +870,7 @@ write_text(response, json.dumps(dict(decisions=[decision], error=None)))
             seed_completed_result(second.id, "review", "Second.")
             before = read_tasks()
 
-            failure = process(limits=ALL, selection=unrestricted_selection())
+            failure = process(limits=ALL, selection=unrestricted_selection(), progress=ProcessingProgress())
 
         assert failure.is_err(InvalidProcessorResponse)
         assert read_tasks() == before
@@ -686,7 +890,7 @@ write_text("b", "")
 """,
         )
         with processors(assess={**FINISH, "kind": "codex_cli", "prompt": "Assess."}):
-            result = process(limits=ALL, selection=unrestricted_selection())
+            result = process(limits=ALL, selection=unrestricted_selection(), progress=ProcessingProgress())
 
         assert result.unwrap_err() == [StaleTask(task_id=TaskId(stale.id))]
         assert stale in read_tasks()
@@ -711,7 +915,7 @@ for line in sys.stdin:
         }
 
         with processors(decide=decide, assess=ASSESS):
-            result = process(limits=ALL, selection=unrestricted_selection()).unwrap()
+            result = process(limits=ALL, selection=unrestricted_selection(), progress=ProcessingProgress()).unwrap()
 
         assert result.frontier_size == 1
         assert result.action_request is not None
@@ -741,7 +945,7 @@ for line in sys.stdin:
         decide = {**DECIDE, "kind": "command", "command": [sys.executable, "-c", script + failure]}
 
         with processors(review=REVIEW, decide=decide):
-            result = process(limits=ALL, selection=unrestricted_selection())
+            result = process(limits=ALL, selection=unrestricted_selection(), progress=ProcessingProgress())
 
         assert result.is_err(error)
         assert statuses() == {first.id: "review", second.id: "review"}
@@ -755,7 +959,9 @@ for line in sys.stdin:
         mocker.patch.object(storage, operation, return_value=Err([failure]))
 
         with processors(finish=FINISH):
-            assert process(limits=ALL, selection=unrestricted_selection()).unwrap_err() == [failure]
+            assert process(
+                limits=ALL, selection=unrestricted_selection(), progress=ProcessingProgress()
+            ).unwrap_err() == [failure]
         assert read_tasks() == before
 
 
@@ -765,7 +971,7 @@ class TestFinishBatches:
         queue(("documentation", "@/a", "@/b"), ("documentation", "@/c", "@/d"))
         with processors(finish=COMMAND):
             selection = unrestricted_selection()
-            (first, processor), (second, _) = processing_frontier(selection=selection).unwrap()
+            (first, processor), (second, _) = processing_frontier(selection=selection).unwrap().ready
             assert isinstance(processor, ProcessorConfig)
             one: Future[Result[BatchDecisions]] = Future()
             two: Future[Result[BatchDecisions]] = Future()
@@ -778,7 +984,7 @@ class TestFinishBatches:
             mocker.patch("depmesh.processing.application.wait", return_value=(finished, set()))
             commit = mocker.patch("depmesh.processing.application.apply_decisions", wraps=apply_decisions)
 
-            _finish_batches(active, drain=False).unwrap()
+            _finish_batches(active, progress=active_progress(active), drain=False).unwrap()
 
         assert [call.args[0] for call in commit.call_args_list] == [[first], [second]]
         assert statuses() == {first.task_id: "passed", second.task_id: "passed"}
@@ -787,7 +993,7 @@ class TestFinishBatches:
         failed, saved = queue(("documentation", "@/a", "@/b"), ("documentation", "@/c", "@/d"))
         with processors(finish=COMMAND):
             selection = unrestricted_selection()
-            (first, processor), (second, _) = processing_frontier(selection=selection).unwrap()
+            (first, processor), (second, _) = processing_frontier(selection=selection).unwrap().ready
             assert isinstance(processor, ProcessorConfig)
             error = ProcessorFailed(
                 policy=first.policy,
@@ -802,7 +1008,7 @@ class TestFinishBatches:
             failure.set_result(Err([error]))
             success.set_result(Ok({second.task_id: (TaskStatus("passed"), None)}))
 
-            result = _finish_batches(active, drain=False)
+            result = _finish_batches(active, progress=active_progress(active), drain=False)
 
         assert result.unwrap_err() == [error]
         assert not active
@@ -833,7 +1039,7 @@ class TestNextBatch:
         )
         with processors(finish={**FINISH, "batch_by": batch_by, "max_batch_size": size}):
             selection = unrestricted_selection()
-            ready = processing_frontier(selection=selection).unwrap()
+            ready = processing_frontier(selection=selection).unwrap().ready
             selected = _next_batch(ready, 0, ALL)
 
         assert selected is not None
@@ -852,7 +1058,7 @@ class TestNextBatch:
         seed_completed_result(review.id, "review", "Keep.")
         with processors(start=REVIEW, finish=DECIDE):
             selection = unrestricted_selection()
-            ready = processing_frontier(selection=selection).unwrap()
+            ready = processing_frontier(selection=selection).unwrap().ready
             selected = _next_batch(ready, 0, ALL)
 
         assert selected is not None

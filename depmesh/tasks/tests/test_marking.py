@@ -517,6 +517,7 @@ class TestCompleteActionRequest:
     def issue_review(task_id: int, report: str, options: ProcessingOptions) -> ActionRequestId:
         seed_completed_result(task_id, "failed", report)
         request = ActionRequest(
+            policy=PolicyName("review"),
             task_id=TaskId(task_id),
             text=f"Assess {report}",
             transitions=(TaskStatus("passed"), PENDING, TaskStatus("failed")),
@@ -588,6 +589,7 @@ class TestCompleteActionRequest:
     def test_accepts_an_outstanding_pending_request_outside_the_frontier(self, options: ProcessingOptions) -> None:
         predecessor, task = queue(("documentation", "@/rules", "@/src/a.py"), DOCUMENTATION)
         request = ActionRequest(
+            policy=PolicyName("documentation"),
             task_id=TaskId(task.id),
             text="Check @/src/a.py against @/README.md.",
             transitions=(TaskStatus("passed"), TaskStatus("failed")),

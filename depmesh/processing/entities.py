@@ -1,3 +1,4 @@
+from enum import StrEnum
 from typing import Annotated, ClassVar, NewType, Self
 
 import pydantic
@@ -18,6 +19,14 @@ BatchCount = NewType("BatchCount", int)
 type BatchDecisions = dict[TaskId, TaskUpdate]
 
 
+class StopReason(StrEnum):
+    """Why the scheduler stopped dispatching while batches were active."""
+
+    action_request = "action request ready"
+    dispatch_limit = "dispatch limit reached"
+    soft_stop = "soft stop reached"
+
+
 class ProcessingResult(BaseEntity):
     """Committed work and the first request on the remaining frontier."""
 
@@ -25,6 +34,7 @@ class ProcessingResult(BaseEntity):
     dispatches: DispatchCount
     batches: BatchCount
     frontier_size: TaskCount
+    unresolved: TaskCount
     action_request: ActionRequest | None
 
 

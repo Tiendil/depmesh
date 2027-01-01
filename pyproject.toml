@@ -38,7 +38,7 @@ classifiers = [
 ]
 dependencies = [
     "durationpy==0.12",
-    "llm-tool-cli==0.3.16",
+    "llm-tool-cli==0.3.18",
     "sqlite-utils==4.4",
 ]
 

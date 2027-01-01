@@ -7,7 +7,7 @@ from datetime import timedelta
 from llm_tool_cli.cli import errors as cli_errors
 from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.errors import EnvironmentErrors, error_scope
-from llm_tool_cli.core.result import Err, Ok, Result, unwrap_to_error
+from llm_tool_cli.core.result import Err, Ok, Result, UnwrapError, unwrap_to_error
 from llm_tool_cli.output import output
 from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath, normalize_path
 from llm_tool_cli.paths.errors import InvalidProjectPath
@@ -38,7 +38,7 @@ from depmesh.policies.entities import (
     TaskSelection,
     TaskStatus,
 )
-from depmesh.processing import process
+from depmesh.processing import ProcessingProgress, process
 from depmesh.processing.errors import ActionRequestContinuationFailed
 from depmesh.protocol.cells import (
     ActionRequestCell,
@@ -112,29 +112,37 @@ def process_tasks(
     resolved = tasks.resolve_task_selection(
         selection=TaskSelection(files=files, match=None), policy_names=policy_names
     ).unwrap()
-    result = process(limits=limits, selection=resolved, scan=scan).unwrap()
-    counts = tasks.summarize_tasks(selection=resolved, filters=TaskFilters()).unwrap()
-    cells: list[LogicCell] = [
-        TaskProcessCell(result=result),
-        TaskSummaryCell(statuses_by_policy=_ordered_status_counts(counts)),
-    ]
-    if result.action_request is not None:
-        options = ProcessingOptions(
-            config_path=project_config.get().config_path,
-            policy_names=tuple(dict.fromkeys(policy_names)),
-            files=files,
-            scan=scan,
-            limits=limits,
-        )
-        request_id = tasks.issue_action_request(result.action_request, options).unwrap()
-        cells.append(
-            ActionRequestCell(
-                action_request_id=request_id,
-                request=result.action_request,
-                config_path=options.config_path,
-                cache_dir=runtime_config.get().cache.root,
+    progress = ProcessingProgress()
+    result = None
+    request_id = None
+    try:
+        result = process(limits=limits, selection=resolved, scan=scan, progress=progress).unwrap()
+        counts = tasks.summarize_tasks(selection=resolved, filters=TaskFilters()).unwrap()
+        cells: list[LogicCell] = [
+            TaskProcessCell(result=result),
+            TaskSummaryCell(statuses_by_policy=_ordered_status_counts(counts)),
+        ]
+        if (request := result.action_request) is not None:
+            options = ProcessingOptions(
+                config_path=project_config.get().config_path,
+                policy_names=tuple(dict.fromkeys(policy_names)),
+                files=files,
+                scan=scan,
+                limits=limits,
             )
-        )
+            request_id = tasks.issue_action_request(request, options).unwrap()
+            cells.append(
+                ActionRequestCell(
+                    action_request_id=request_id,
+                    request=request,
+                    config_path=options.config_path,
+                    cache_dir=runtime_config.get().cache.root,
+                )
+            )
+    except UnwrapError:
+        progress.failed(result)
+        raise
+    progress.finished(result, request_id=request_id, limits=limits)
     return output.get().emit(cells)
 
 
@@ -145,6 +153,7 @@ def complete_action_request(
     completion = tasks.complete_action_request(
         action_request_id, status, report=report, config_path=project_config.get().config_path
     ).unwrap()
+    ProcessingProgress.action_request_completed(action_request_id, status)
     output.get().emit([task_mark_cell(completion.tasks_changed)]).unwrap()
     if no_continue:
         return Ok(None)

@@ -35,6 +35,7 @@ Usage, configuration, and initialization MUST direct agents upgrading an existin
 Usage MUST describe:
 
 - command invocation/output and protocols.
+- how to distinguish [journal messages](./cli.md#processing-journal) from ordinary results and action requests.
 - how to read [paired relation IDs](./cli.md#relations-command), query either direction and interpret unknown relation errors.
 - how to list filesets, [enumerate members](./cli.md#list-members) of a named fileset or preview a selection expression, including when properties appear.
 - how to inspect artifact memberships and which fileset commands can run external sources.
@@ -92,6 +93,7 @@ It MUST explain the following.
 - How to declare and compose [command and Git filesets](./config.md#fileset-sources), which paths they supply and when Depmesh runs them.
 - Named policy definitions and their choice of relation direction.
 - How to set the default number of concurrent batches with the [top-level `jobs` setting](./config.md#toml-structure).
+- How to enable [journal forwarding](./config.md#journal-forwarding) and supply message fields to the command.
 - The project-wide [retention period](./config.md#obsolete-pending-retention), its default, duration syntax and effect on late results.
 - How to [describe statuses once per project](./config.md#status-definitions) and [choose and order them for each policy](./config.md#policy-statuses).
 - How to identify statuses with no accepting processor and distinguish `pending` from results that need further processing.

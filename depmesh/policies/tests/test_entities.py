@@ -547,6 +547,7 @@ class TestActionRequest:
         request = ActionRequest.from_task(task, processor).unwrap()
 
         assert request.task_id == 12
+        assert request.policy == task.policy
         assert request.text == "Assess '@/guide.md' (Evi)"
         assert request.transitions == ("passed", "failed")
 
@@ -583,10 +584,14 @@ class TestActionRequest:
 
     def test_digest__distinguishes_task_instructions_and_ordered_choices(self) -> None:
         request = ActionRequest(
-            task_id=TaskId(2), text="Review.", transitions=(TaskStatus("passed"), TaskStatus("failed"))
+            policy=PolicyName("review"),
+            task_id=TaskId(2),
+            text="Review.",
+            transitions=(TaskStatus("passed"), TaskStatus("failed")),
         )
 
         assert request.digest == ActionRequest.model_validate_json(request.model_dump_json()).digest
+        assert request.digest == request.replace(policy=PolicyName("other")).digest
         assert request.digest != request.replace(task_id=TaskId(3)).digest
         assert request.digest != request.replace(text="Review!").digest
         assert request.digest != request.replace(transitions=request.transitions[::-1]).digest

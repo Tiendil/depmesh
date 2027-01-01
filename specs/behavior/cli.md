@@ -26,7 +26,8 @@ Framework parsing MAY use ordinary non-JSON stderr diagnostics even under automa
 For a fixed configuration, filesystem state and initial cache contents, the same arguments, working directory, and invocation environment MUST produce the same payloads and order.
 The invocation environment includes the results of any fileset commands and Git queries.
 For [result age](./tasks.md#result-age) filters and [retention](./tasks.md#retention-of-obsolete-pending-tasks), the invocation environment includes the reference time.
-For processing, including continuation after an action request, the invocation environment includes processor responses and the timing of batch dispatches and completions.
+For processing, including continuation after an action request, the invocation environment includes processor and journal command responses and the timing of batch dispatches and completions.
+Journal timestamps MAY vary per invocation.
 Completion order can change which batches start before a stop or a work limit.
 Cell IDs MUST follow `specs/behavior/protocol.md` in `llm-tool-cli` and MAY vary per invocation.
 Configuration-dependent commands MUST select and validate the configuration before performing their requested work.
@@ -68,7 +69,7 @@ The default configuration filename MUST be `depmesh.toml`.
 Depmesh output MUST follow the Cell formatting and Output delivery contracts in `specs/behavior/protocol.md` in `llm-tool-cli`.
 Environment errors MUST follow that specification's Environment-error cells contract.
 Output MUST be plain and free of styling and control sequences.
-Expected output-delivery failures MUST be reported as command failures.
+Expected failures when submitting ordinary output MUST be reported as command failures.
 Unexpected failures MUST propagate.
 
 Dependency results MUST merge across inputs and deduplicate within each relation.
@@ -79,6 +80,22 @@ Ordinary output MUST appear only after successful command completion.
 Fatal failures MUST suppress pending ordinary results.
 Collected non-fatal problems SHOULD use warning cells.
 Dependency, fileset and task cells MUST be delivered only as ordinary output.
+
+### Processing journal
+
+`tasks process` and `complete-action-request` MUST emit [processing journal events](./processing.md#processing-journal).
+Other commands MUST NOT emit these events.
+Depmesh MUST deliver each event immediately with actor `depmesh` under the Output delivery contract in `specs/behavior/protocol.md` in `llm-tool-cli`, including any [configured forwarding](./config.md#journal-forwarding).
+Messages MUST be concise and omit prompts, reports and action instructions.
+Earlier events MUST remain visible if the command fails.
+
+On the first external forwarding failure, Depmesh MUST stop forwarding for the rest of the command, including any continuation.
+It MUST still print the affected event and subsequent events to stdout.
+It MUST report one warning after the results or errors without changing the exit status.
+
+Human and LLM protocols MUST show one timestamped line per event outside ordinary cells.
+Automation MUST emit one `journal` record per event under the Automation cells contract in `specs/behavior/protocol.md` in `llm-tool-cli`.
+Callers MUST use ordinary results for action instructions and final task counts.
 
 ### File state
 
@@ -490,6 +507,7 @@ They MUST explain automatic continuation and how to disable it.
 Automation MUST carry the instructions in `content` and the ordered list of status names in `transitions`.
 Without a request, a positive `frontier_size` means a bound prevented further processing.
 A zero size means the selection has no remaining work.
+The following example shows the ordinary results after the [journal](#processing-journal).
 
 ```jsonl
 {"batches":2,"content":null,"dispatches":3,"frontier_size":1,"id":"<id-1>","tasks_processed":2,"type":"task_process"}
@@ -512,7 +530,7 @@ Otherwise it MUST use the text unchanged.
 
 For [stale decisions](./processing.md#verifying-processor-decisions), the command MUST report `stale_task` with the affected `task_id` for each skipped decision.
 The diagnostic MUST explain that decisions for matching tasks were saved and advise rescanning.
-The command MUST wait for active batches to finish before reporting a stop or failure.
+The command MUST wait for active batches to finish before reporting the final outcome or diagnostics.
 It MUST report all batch failures in [dispatch order](./processing.md#execution-and-resumption).
 Processing failures MUST suppress all ordinary cells even when another batch reached an action request.
 
@@ -673,7 +691,7 @@ Invalid IDs, unavailable requests and disallowed statuses MUST be argument error
 The optional `--report TEXT` and `--report -` MUST follow the [mark command](#mark-tasks) rules, including rejection of reports for `pending`.
 On success, the command MUST emit a `task_mark` acknowledgement with the number of tasks changed by the decision.
 By default it MUST follow that acknowledgement with the normal [processing output](#process-tasks), including any next action request.
-With `--no-continue` it MUST emit only the acknowledgement.
+With `--no-continue` the acknowledgement MUST be the only ordinary result after the [journal](#processing-journal) event.
 If continuation fails, the command MUST suppress ordinary output and report the underlying failures and `action_request_continuation_failed`.
 The latter MUST identify the completed request and advise retrying processing without resubmitting the decision.
 
@@ -708,7 +726,7 @@ The generated TOML MUST contain the following.
 
 - The [required configuration version](./config.md#toml-structure).
 - A single relation declaration with canonical ID `governs` and reverse ID `governed_by`.
-- Commented examples of filesets, rules and [status definitions](./config.md#status-definitions).
+- Commented examples of [journal forwarding](./config.md#journal-forwarding), filesets, rules and [status definitions](./config.md#status-definitions).
 - A commented [policy definition](./config.md#policy-definitions) with an ordered list of statuses and an action request processor.
 
 Success MUST emit the shared creation acknowledgement with the created configuration path to stdout under the selected protocol.

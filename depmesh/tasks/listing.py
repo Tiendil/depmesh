@@ -160,7 +160,14 @@ def processing_frontier(*, selection: ResolvedTaskSelection) -> Result[FrontierL
 
     ready = _restrict_to_frontier(unresolved, policies).unwrap()
     _order_tasks(ready, policies)
-    return Ok([(task, processors[task.task_id]) for task in _with_reports(ready).unwrap()])
+    # These are the workspace's validated processors. Do not resolve their modules again per task.
+    return Ok(
+        FrontierListing.model_construct(
+            selected=TaskCount(len(tasks)),
+            unresolved=TaskCount(len(unresolved)),
+            ready=[(task, processors[task.task_id]) for task in _with_reports(ready).unwrap()],
+        )
+    )
 
 
 @unwrap_to_error

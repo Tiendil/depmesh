@@ -11,6 +11,8 @@ from llm_tool_cli.output.tests.helpers import CollectingEmitter
 from llm_tool_cli.paths import PathInput, ProjectPathId, ProjectRootPath
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from llm_tool_cli.protocol import Protocol
+from llm_tool_cli.protocol.logic_cells.base import LogicCell
+from llm_tool_cli.protocol.logic_cells.journal import JournalCell
 from llm_tool_cli.runtime import runtime_config
 from pytest_mock import MockerFixture
 
@@ -28,6 +30,7 @@ from depmesh.policies.entities import (
     PENDING,
     ActionRequest,
     ActionRequestId,
+    CheckedTaskId,
     DispatchCount,
     FilesetExpression,
     JobCount,
@@ -236,6 +239,10 @@ class TestScanTasks:
         assert collected_output.cells == []
 
 
+def ordinary_cells(emitter: CollectingEmitter) -> list[LogicCell]:
+    return [cell for cell in emitter.cells if not cell.is_journal]
+
+
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestProcessTasks:
     def test_requires_policy_names_before_resolving_files_or_opening_the_cache(
@@ -269,7 +276,7 @@ class TestProcessTasks:
             policy_names=[PolicyName("review"), PolicyName("coverage")],
         ).unwrap()
 
-        cell, summary, request = collected_output.cells
+        cell, summary, request = ordinary_cells(collected_output)
         assert isinstance(cell, TaskProcessCell)
         assert cell.result.frontier_size == 2
         assert (cell.result.tasks_processed, cell.result.dispatches, cell.result.batches) == (0, 0, 0)
@@ -282,6 +289,13 @@ class TestProcessTasks:
         assert request.request.transitions == ("passed", "failed")
         assert request.config_path == Path(project) / "depmesh.toml"
         assert request.cache_dir == runtime_config.get().cache.root
+        messages = [event.content for event in collected_output.cells if isinstance(event, JournalCell)]
+        issued = [message for message in messages if str(request.action_request_id) in message]
+        assert len(issued) == 1
+        assert "Processing paused" in issued[0]
+        assert "review" in issued[0]
+        assert str(CheckedTaskId.build(before[0].id)) in issued[0]
+        assert request.request.text not in "\n".join(messages)
         assert read_tasks() == before
 
     def test_scan_discovers_all_pairs_and_only_processes_and_counts_the_configured_files(
@@ -307,7 +321,7 @@ class TestProcessTasks:
             (policy, "@/src/a.py", "@/tests/shared.py"),
             (policy, "@/src/missing.py", "@/tests/shared.py"),
         ]
-        cell, summary, request = collected_output.cells
+        cell, summary, request = ordinary_cells(collected_output)
         assert isinstance(cell, TaskProcessCell)
         assert cell.result.frontier_size == 1
         assert isinstance(summary, TaskSummaryCell)
@@ -336,7 +350,7 @@ class TestProcessTasks:
                 policy_names=[policy],
             ).unwrap()
 
-        counts, summary = collected_output.cells
+        counts, summary = ordinary_cells(collected_output)
         assert isinstance(counts, TaskProcessCell)
         assert counts.result.frontier_size == 1
         assert (counts.result.tasks_processed, counts.result.dispatches, counts.result.batches) == (0, 0, 0)
@@ -362,7 +376,7 @@ class TestProcessTasks:
                 policy_names=[PolicyName("documentation")],
             ).unwrap()
 
-        cell, summary = collected_output.cells
+        cell, summary = ordinary_cells(collected_output)
         assert isinstance(cell, TaskProcessCell)
         assert cell.result.frontier_size == 1
         assert cell.result.action_request is None
@@ -388,7 +402,7 @@ class TestProcessTasks:
         assert not runtime_config.get().cache.root.exists()
         assert not collected_output.cells
 
-    def test_scan_failure_leaves_the_queue_unchanged_and_suppresses_output(
+    def test_scan_failure_leaves_the_queue_unchanged_and_suppresses_results(
         self, collected_output: CollectingEmitter
     ) -> None:
         before = queue(("documentation", "@/a", "@/doc"))
@@ -404,14 +418,17 @@ class TestProcessTasks:
             )
 
         assert result.is_err(RequiredPropertyBinding)
-        assert not collected_output.cells
+        start, failure = collected_output.cells
+        assert isinstance(start, JournalCell) and start.content.startswith("Processing documentation, coverage")
+        assert isinstance(failure, JournalCell)
+        assert failure.content == "Processing failed (tasks_dispatched=0, dispatches=0, batches=0)"
         assert read_tasks() == before
 
     @pytest.mark.parametrize(
         "operation",
         ["depmesh.runtime.commands.process", "depmesh.tasks.summarize_tasks", "depmesh.tasks.issue_action_request"],
     )
-    def test_processing_summary_or_request_failure_suppresses_all_cells(
+    def test_processing_summary_or_request_failure_suppresses_results_and_request(
         self, operation: str, project: PathInput, collected_output: CollectingEmitter, mocker: MockerFixture
     ) -> None:
         queue(("documentation", "@/a", "@/doc"))
@@ -426,7 +443,15 @@ class TestProcessTasks:
         )
 
         assert result.unwrap_err() == [failure]
-        assert not collected_output.cells
+        assert not ordinary_cells(collected_output)
+        messages = [event.content for event in collected_output.cells if isinstance(event, JournalCell)]
+        assert all("AR-" not in message for message in messages)
+        outcomes = ("Processing failed", "Processing finished", "Processing paused")
+        if operation == "depmesh.runtime.commands.process":
+            totals = "tasks_dispatched=0, dispatches=0, batches=0"
+        else:
+            totals = "tasks_processed=0, dispatches=0, batches=0, frontier=1, unresolved=1"
+        assert [message for message in messages if message.startswith(outcomes)] == [f"Processing failed ({totals})"]
 
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
@@ -434,6 +459,7 @@ class TestCompleteActionRequest:
     @staticmethod
     def issue(task_id: int, *, policy_names: tuple[PolicyName, ...] = (PolicyName("review"),)) -> ActionRequestId:
         request = ActionRequest(
+            policy=PolicyName("review"),
             task_id=TaskId(task_id),
             text="Check @/a against @/doc.",
             transitions=(TaskStatus("passed"), TaskStatus("failed")),
@@ -442,7 +468,7 @@ class TestCompleteActionRequest:
         options = options.replace(files=FilesetExpression("changes"))
         return issue_action_request(request, options).unwrap()
 
-    def test_no_continue_emits_only_the_count_without_evaluating_selection(
+    def test_no_continue_journals_the_decision_and_emits_the_count_without_evaluating_selection(
         self, project: PathInput, collected_output: CollectingEmitter
     ) -> None:
         selected, other = queue(("review", "@/a", "@/doc"), ("review", "@/b", "@/doc"))
@@ -453,7 +479,11 @@ class TestCompleteActionRequest:
             request_id, TaskStatus("failed"), report=TaskReport("details"), no_continue=True
         ).unwrap()
 
-        (cell,) = collected_output.cells
+        (cell,) = ordinary_cells(collected_output)
+        (event,) = [entry for entry in collected_output.cells if isinstance(entry, JournalCell)]
+        assert str(request_id) in event.content
+        assert "failed" in event.content
+        assert "details" not in event.content
         assert cell.model_dump()["meta"] == {"type": "task_mark", "tasks_changed": 1}
         assert {row.id: (row.status, row.report) for row in read_tasks()} == {
             selected.id: ("failed", "details"),
@@ -471,7 +501,10 @@ class TestCompleteActionRequest:
 
         commands.complete_action_request(request_id, TaskStatus("passed"), report=None, no_continue=False).unwrap()
 
-        marked, counts, summary, request = collected_output.cells
+        marked, counts, summary, request = ordinary_cells(collected_output)
+        messages = [event.content for event in collected_output.cells if isinstance(event, JournalCell)]
+        assert str(request_id) in messages[0]
+        assert "passed" in messages[0]
         assert marked.model_dump()["meta"] == {"type": "task_mark", "tasks_changed": 1}
         assert isinstance(counts, TaskProcessCell)
         assert counts.result.frontier_size == 1
@@ -480,6 +513,7 @@ class TestCompleteActionRequest:
         assert isinstance(request, ActionRequestCell)
         assert request.request.task_id == other.id
         assert request.action_request_id != request_id
+        assert any(str(request.action_request_id) in message for message in messages[1:])
         assert {row.id: row.status for row in read_tasks()} == {
             selected.id: "passed",
             other.id: PENDING,
@@ -498,7 +532,7 @@ class TestCompleteActionRequest:
         invalid, failed = result.unwrap_err()
         assert isinstance(invalid, InvalidArguments)
         assert failed == ActionRequestContinuationFailed(action_request_id=request_id)
-        (cell,) = collected_output.cells
+        (cell,) = ordinary_cells(collected_output)
         assert cell.model_dump()["meta"] == {"type": "task_mark", "tasks_changed": 1}
         assert {row.id: row.status for row in read_tasks()} == {selected.id: "passed", other.id: PENDING}
 

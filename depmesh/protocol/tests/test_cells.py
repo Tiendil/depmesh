@@ -437,6 +437,7 @@ class TestTaskScanCell:
 @pytest.fixture
 def action_request() -> ActionRequest:
     return ActionRequest(
+        policy=PolicyName("review"),
         task_id=TaskId(17),
         text="Review @/café.py.\nCompare the two versions.",
         transitions=(TaskStatus("consistent"), TaskStatus(" needs 'review' "), TaskStatus("-skip"), PENDING),
@@ -451,6 +452,7 @@ class TestTaskProcessCell:
             dispatches=DispatchCount(5),
             batches=BatchCount(2),
             frontier_size=TaskCount(4),
+            unresolved=TaskCount(6),
             action_request=action_request,
         )
 

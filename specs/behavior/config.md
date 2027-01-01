@@ -28,6 +28,7 @@ The configuration MUST accept these top-level fields.
 - `jobs` — an optional positive integer limiting [concurrent batches](./processing.md#scheduling) across all selected policies, defaulting to `1`.
 - `obsolete_pending_retention` — the optional [retention period](#obsolete-pending-retention) for obsolete pending tasks, defaulting to `"1d"`.
 - `processor_prompt_template` — an optional project-wide [processor prompt template](#processor-prompt-template).
+- `journal` — an optional table for [journal forwarding](#journal-forwarding).
 - `filesets` — a table of named fileset definitions, defaulting to an empty table.
 - `relations` — a table of relation declarations keyed by canonical ID, defaulting to an empty table.
 - `statuses` — a table of project-wide [status definitions](#status-definitions), defaulting to an empty table.
@@ -68,6 +69,15 @@ input = ["pending"]
 output = ["approved", "needs_changes"]
 text = "Check {target} against {source}."
 ```
+
+## Journal forwarding
+
+The optional `cmd` in `[journal]` MUST follow the external command processor rules in the Output delivery contract in `specs/behavior/protocol.md` in `llm-tool-cli`.
+Depmesh MUST validate the template syntax when loading the configuration.
+It MUST resolve field names at delivery and run the command in the invocation directory only for [processing journal events](./processing.md#processing-journal).
+The available fields MUST be `$content`, `$actor_id` and `$timestamp`.
+Each reference MUST occupy a whole argument.
+Omitting the table or `cmd` MUST disable external forwarding while preserving [console delivery](./cli.md#processing-journal).
 
 ## Obsolete pending retention
 

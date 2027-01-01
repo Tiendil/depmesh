@@ -99,8 +99,9 @@ def queue(*identities: TaskIdentity) -> None:
     apply(policies=(), cutoff=TaskCutoff(0), deactivate=(), reactivate=(), enqueue=identities).unwrap()
 
 
-def review(task_id: int) -> ActionRequest:
+def review(task_id: int, policy: PolicyName = REVIEW) -> ActionRequest:
     return ActionRequest(
+        policy=policy,
         task_id=TaskId(task_id),
         text="Review the changes.",
         transitions=(TaskStatus("passed"), TaskStatus("failed")),
@@ -460,7 +461,7 @@ class TestFindActionRequest:
         original, other = read_tasks()
         first = issue_action_request(review(original.id), options).unwrap()
         seed_completed_result(other.id, "failed", "details")
-        second = issue_action_request(review(other.id), options).unwrap()
+        second = issue_action_request(review(other.id, AUDIT), options).unwrap()
         before = read_tasks()
 
         with forbid_report_reads():
@@ -1314,7 +1315,7 @@ class TestUpdateResults:
         task, other = read_tasks()
         request = review(task.id)
         original = issue_action_request(request, options).unwrap()
-        retained = issue_action_request(review(other.id), options).unwrap()
+        retained = issue_action_request(review(other.id, AUDIT), options).unwrap()
 
         update_results({}, completed_task=request.task_id).unwrap()
 

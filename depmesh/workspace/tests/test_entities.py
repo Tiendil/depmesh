@@ -188,6 +188,26 @@ class TestCompileFilesets:
 
 
 class TestConfig:
+    @pytest.mark.parametrize("extra", [{}, {"journal": {}}])
+    def test_model_validate__defaults_to_no_journal_command(self, extra: dict[str, object]) -> None:
+        config = Config.model_validate({"version": 3, **extra})
+
+        assert config.journal.cmd is None
+
+    def test_model_validate__preserves_journal_command_arguments_and_references(self) -> None:
+        command = ["tool", "two words", "$actor_id", "$timestamp", "$content"]
+        config = Config.model_validate({"version": 3, "journal": {"cmd": command}})
+
+        assert config.journal.cmd == tuple(command)
+
+    @pytest.mark.parametrize("journal", [{"cmd": []}, {"cmd": "tool"}, {"cmd": ["tool", "$bad name"]}, {"other": 1}])
+    def test_model_validate__rejects_invalid_journal_configuration(self, journal: dict[str, object]) -> None:
+        with pytest.raises(pydantic.ValidationError) as caught:
+            Config.model_validate({"version": 3, "journal": journal})
+
+        (error,) = caught.value.errors()
+        assert error["loc"][:2] == ("journal", *journal)
+
     @pytest.mark.parametrize("value", [None, True, False, 0, -1, 1.5, 2.0, "2"])
     def test_model_validate__requires_a_positive_integer_for_jobs(self, value: object) -> None:
         with pytest.raises(pydantic.ValidationError) as caught:

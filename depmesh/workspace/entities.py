@@ -12,6 +12,7 @@ from llm_tool_cli.config import BaseConfig
 from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.core.errors import EnvironmentErrors
 from llm_tool_cli.core.result import Err, Ok, Result
+from llm_tool_cli.output.journal import JournalConfig
 
 from depmesh.discovery.entities import Relation, Rule, RuleExpressionText
 from depmesh.domain.entities import RelationDescription, RelationDirection, RelationId
@@ -124,6 +125,7 @@ class RelationInput(BaseEntity):
 
 class Config(BaseConfig[Literal[3]]):
     jobs: JobCount = JobCount(1)
+    journal: JournalConfig = pydantic.Field(default_factory=JournalConfig)
     obsolete_pending_retention: PositiveDuration = timedelta(days=1)
     processor_prompt_template: Annotated[
         ProcessorPromptTemplate, pydantic.ValidateAs(pydantic.StrictStr, parse_processor_prompt_template)

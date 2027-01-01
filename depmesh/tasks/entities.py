@@ -24,7 +24,12 @@ type ResolvedTaskSelection = tuple[Collection[PolicyName], Mapping[PolicyName, P
 FileCount = NewType("FileCount", int)
 
 
-type FrontierListing = list[tuple[TaskDetails, ProcessorDefinition]]
+class FrontierListing(BaseEntity):
+    """Counts before precedence and the tasks ready to advance from the same selection."""
+
+    selected: TaskCount
+    unresolved: TaskCount
+    ready: list[tuple[TaskDetails, ProcessorDefinition]]
 
 
 class ActionRequestCompletion(BaseEntity):

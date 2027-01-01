@@ -1,6 +1,9 @@
 version = 3
 jobs = 20
 
+[journal]
+cmd = ["mise", "--quiet", "run", "journal:task", "--", "log", "+journal", "+depmesh", "kind:event", "$content"]
+
 [filesets]
 changed_targets = { git = "diff", revision = "main" }
 application_python = "@/depmesh/**/*.py"

@@ -103,10 +103,10 @@ class TestDispatch:
             finish={"kind": "constant", "input": ["pending"], "output": ["passed"], "batch_by": "frontier"}
         ):
             selection = resolve_task_selection(**ALL_POLICIES).unwrap()
-            (start, finish), _, (end, _) = processing_frontier(selection=selection).unwrap()
+            (start, finish), _, (end, _) = processing_frontier(selection=selection).unwrap().ready
             assert isinstance(finish, ProcessorConfig)
 
-            decisions = dispatch(finish, [start, end]).unwrap()
+            decisions = dispatch(ProcessorName("finish"), finish, [start, end]).unwrap()
 
         assert decisions == {first.id: ("passed", None), last.id: ("passed", None)}
         assert read_tasks() == [first, other, last]
@@ -127,10 +127,10 @@ class TestDispatch:
             other={"kind": "constant", "input": ["pending"], "output": ["passed"]},
             assess={**adapter, "input": ["review"], "output": ["passed"], "batch_by": "frontier"},
         ):
-            selected = workspace.get().policies[batch[0].policy].processors[ProcessorName("assess")]
+            selected = workspace.get().policies[batch[0].policy].processors[NAME]
             assert isinstance(selected, ProcessorConfig)
 
-            (error,) = dispatch(selected, batch).unwrap_err()
+            (error,) = dispatch(NAME, selected, batch).unwrap_err()
 
         assert isinstance(error, ProcessorStartFailed)
         assert (error.policy, error.processor, error.task_id) == ("review", "assess", 7)
@@ -180,7 +180,7 @@ def run(name, processor, batch):
             selected = workspace.get().policies[BATCH[0].policy].processors[NAME]
             assert isinstance(selected, ProcessorConfig)
 
-            (error,) = dispatch(selected, BATCH).unwrap_err()
+            (error,) = dispatch(NAME, selected, BATCH).unwrap_err()
 
         assert isinstance(error, InvalidProcessorResponse)
         assert (error.policy, error.processor, error.task_id) == ("review", "assess", 7)
@@ -199,7 +199,7 @@ def run(name, processor, batch):
             selected = workspace.get().policies[BATCH[0].policy].processors[NAME]
             assert isinstance(selected, ProcessorConfig)
 
-            (error,) = dispatch(selected, BATCH).unwrap_err()
+            (error,) = dispatch(NAME, selected, BATCH).unwrap_err()
 
         assert error == ProcessorStartFailed(
             policy=BATCH[0].policy, processor=NAME, task_id=BATCH[0].task_id, reason="offline"
@@ -223,7 +223,7 @@ def run(name, processor, batch):
             selected = workspace.get().policies[BATCH[0].policy].processors[NAME]
             assert isinstance(selected, ProcessorConfig)
 
-            (error,) = dispatch(selected, BATCH).unwrap_err()
+            (error,) = dispatch(NAME, selected, BATCH).unwrap_err()
 
         assert isinstance(error, ProcessorExecutionFailed)
         assert (error.policy, error.processor, error.task_id) == ("review", "assess", 7)

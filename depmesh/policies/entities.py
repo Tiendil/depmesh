@@ -397,6 +397,7 @@ class ActionRequest(BaseEntity):
     """The decision offered for one current task."""
 
     task_id: TaskId
+    policy: PolicyName
     text: str
     transitions: tuple[TaskStatus, ...]
 
@@ -412,12 +413,13 @@ class ActionRequest(BaseEntity):
         except TEMPLATE_FORMAT_ERRORS as error:
             failure = ActionRequestTextFailed(policy=task.policy, task_id=task.task_id, reason=str(error))
             return Err([failure.with_cause(error)])
-        return Ok(cls(task_id=task.task_id, text=text, transitions=processor.output))
+        return Ok(cls(task_id=task.task_id, policy=task.policy, text=text, transitions=processor.output))
 
     @property
     def digest(self) -> ActionRequestDigest:
         """Compare offers without persisting another copy of a rendered report."""
-        return ActionRequestDigest(hashlib.sha256(self.model_dump_json().encode()).digest())
+        # The task already identifies its policy. Journal context does not change the offer.
+        return ActionRequestDigest(hashlib.sha256(self.model_dump_json(exclude={"policy"}).encode()).digest())
 
 
 ProcessorDefinition = Annotated[

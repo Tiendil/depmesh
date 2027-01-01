@@ -332,7 +332,7 @@ The pending frontier now contains the task for `guide.md → app.py`. Adding `--
 
 `tasks process` advances current tasks from earlier scans. Give at least one configured policy name. Separate multiple names with spaces, as in `depmesh -p llm tasks process strict_consistency test_coverage`. Depmesh runs only the named policies. An unknown name stops the entire command before any scan or processing.
 
-Add `--scan` to refresh all links of the named policies once before processing. A scan failure prevents any processor from starting. Use `tasks scan` with the same policy names separately to see scan statistics.
+Add `--scan` to refresh all links of the named policies once before processing. A scan failure prevents any processor from starting. The journal reports scan totals. Run `tasks scan` separately for a full breakdown by policy and status.
 
 A `constant` processor assigns a status without assessing the files. A `command` processor runs an external program. A `codex_cli` processor starts a fresh ephemeral session per batch and needs an authenticated `codex` on `PATH` where Depmesh runs. Both external processors can return a different status and report per task.
 
@@ -342,7 +342,7 @@ This example uses the two-stage `bootstrap` policy from `depmesh -p llm skill co
 depmesh -p llm tasks process bootstrap --scan --max-dispatches 3
 ```
 
-Suppose the scan queued two independent tasks. Both advance to `ready` in one batch. Only one can advance to `skipped` in the next batch. The `-p automation` result shows three dispatches across two batches.
+Suppose the scan queued two independent tasks. Both advance to `ready` in one batch. Only one can advance to `skipped` in the next batch. After the journal messages, the final `-p automation` records show three dispatches across two batches.
 
 ```jsonl
 {"batches":2,"content":null,"dispatches":3,"frontier_size":1,"id":"<id-1>","tasks_processed":2,"type":"task_process"}
@@ -372,6 +372,16 @@ Processing respects precedence among selected tasks with an accepting processor.
 - If there is no request and `frontier_size` is positive, repeat processing to continue work left by a bound.
 - If `frontier_size` is zero, the selection has no more work. Check the summary to see which statuses the tasks reached.
 
+### Follow Processing Progress
+
+The journal shows the selected policies and limits, initial task counts, the first use of each automatic processor and why processing stops. An unresolved task still has a processor for its status. It can be waiting for another task, running or awaiting a decision.
+
+Depmesh reports progress after 1, 2, 4, 8, 16, … completed batches. It combines updates when several batches finish together. It also reports when the unresolved count first drops from above the job limit to that limit or below. One task can need several batches. A long batch can run without further messages.
+
+Wait for the final results or diagnostics. If the journal mentions an action request, use the `action_request` cell for instructions and allowed transitions.
+
+A journal forwarding warning means Depmesh stopped sending messages to the external command for this invocation. Depmesh still prints progress to stdout and continues processing after a decision unless you used `--no-continue`. The warning alone requires no retry. If you also see `action_request_continuation_failed`, [resume processing](#resume-after-a-failure) without resubmitting the decision.
+
 ### Complete an Action Request
 
 When a request reaches the frontier, Depmesh starts no more batches. It waits for active batches to finish and saves their valid results. Completion order can affect how much work starts before the pause. Depmesh then prints the first request in processing order. Other requests remain available on the next run. Presenting a request costs no dispatch.
@@ -391,7 +401,7 @@ depmesh -p llm complete-action-request AR-42-Q consistent --report "The caller v
 Completion accepts only a status offered by the current request. It returns a `task_mark` cell with `tasks_changed`. Omit `--report` to preserve a report or use `--report -` to replace it from UTF-8 standard input. Choosing `pending` clears the report and takes no `--report`.
 Both `complete-action-request` and `tasks mark` reject repeated `--report` options before reading standard input.
 
-After saving the decision, Depmesh automatically runs the original `tasks process` operation again. It keeps the original concurrency limit, resets work bounds and repeats the scan if you used `--scan`. It reevaluates fileset expressions and applies each policy's current matching mode. It reuses paths from `--fileset -` without reading standard input again. The usual `task_process` and `task_summary` cells follow `task_mark`. Handle any new `action_request` that follows them.
+Depmesh journals the request ID and chosen status after saving the decision, even with `--no-continue`. By default it runs the original `tasks process` operation again. It keeps the original concurrency limit, resets work bounds and repeats the scan if you used `--scan`. It reevaluates fileset expressions and applies each policy's current matching mode. It reuses paths from `--fileset -` without reading standard input again. The usual `task_process` and `task_summary` cells follow `task_mark`. Handle any new `action_request` that follows them.
 
 Add `--no-continue` to the completion command when you want to stop after `task_mark`, for example when a workflow runs the next scan itself. If you fixed the files, rerun processing with `--scan` to check the new versions. Leave the old request unanswered.
 
@@ -417,13 +427,13 @@ A `suspected` result sends the saved report to an independent reviewer in a fres
 
 ### Resume After a Failure
 
-If you see `action_request_continuation_failed`, Depmesh already saved your decision. Fix the reported problem and rerun the original `tasks process` command. The completed ID is no longer available.
+If you see `action_request_continuation_failed`, Depmesh already saved your decision and retired the request ID. Fix the reported problem. Rerun the original `tasks process` command only if you want to continue processing.
 
 If either external processor cannot start, times out, exits unsuccessfully or returns an invalid response, its entire batch stays unchanged. An `assessment_failed` error means Codex could not assess the batch. Check the reason and retry. A failed review leaves the suspected result and its report available for retry.
 
 A custom Python processor runs inside Depmesh. An exception in its batch operation produces `processor_execution_failed`. An invalid batch result produces `invalid_processor_response`. Both leave the batch unchanged.
 
-On any failure, Depmesh dispatches no further batches and still saves valid results from active batches. It reports all failures in batch dispatch order, even if another batch reached an action request. Use `tasks query` to inspect saved results.
+On an expected processing error, Depmesh stops dispatching batches and saves valid results from active batches. It reports all failures in batch dispatch order, even if another batch reached an action request. If Depmesh exits unexpectedly, use `tasks query` to check which results were saved before retrying.
 
 Before saving automatic decisions, Depmesh checks both files against the scan for every processor except the built-in `constant`. On `stale_task`, one or both files differed from the scan when Depmesh checked the response. Depmesh skipped each reported ID, saved the other decisions and stopped. Repeat the processing command with `--scan`.
 
@@ -568,6 +578,8 @@ Select a protocol with `-p` or `--protocol`.
 - `human` shows compact text and is the default for other commands.
 - `automation` emits JSON Lines. Dependency and fileset membership records report `state` as `present` or `missing`.
 
+`tasks process` and `complete-action-request` stream [journal messages](#follow-processing-progress) to stdout before final results or errors. Human and LLM output show timestamped lines with `<depmesh>` outside result cells. Automation emits a separate `journal` record for each message. Each record includes a generated `id`, `timestamp`, `actor_id` and the message text in `content`. Skip records with `type` set to `journal` when you only need results and diagnostics.
+
 Human and LLM output group dependencies by relation and show only directions with matches. A missing dependency appears as `- @/specs/documentation/readme.md (missing)`.
 
 With `-p automation`, the README query returns one record per dependency.
@@ -588,4 +600,4 @@ Depmesh writes results, warnings, and errors to stdout in every protocol. The ar
 
 On success, Depmesh prints results and exits with `0`. On failure, it suppresses ordinary output, reports errors and exits with a nonzero status. For `tasks process`, saved results remain available even when the command prints no summary. Warnings follow the results or errors and do not affect the exit status.
 
-In `llm` and `automation`, check `type` for `warning` or `error`. Error messages include suggested fixes when available.
+In `llm` and `automation`, check `type` for `warning` or `error`. In automation, `warning` records carry their text in `message`. Both `error` and `journal` records use `content`. Error messages include suggested fixes when available.

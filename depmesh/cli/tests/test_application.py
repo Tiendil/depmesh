@@ -12,7 +12,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from contextvars import copy_context
-from datetime import timedelta
+from datetime import datetime, timedelta
 from importlib import metadata, resources
 from io import BytesIO, TextIOWrapper
 from pathlib import Path
@@ -106,6 +106,10 @@ def normalize_cell_ids(text: str) -> str:
 
 def json_lines(text: str) -> list[dict[str, object]]:
     return [json.loads(line) for line in text.splitlines()]
+
+
+def processing_payloads(text: str) -> list[dict[str, object]]:
+    return [cell for cell in cell_payloads(json_lines(text)) if cell["type"] != "journal"]
 
 
 def read_skill_fixture(document: SkillDocument) -> str:
@@ -360,7 +364,10 @@ class TestCommandContext:
 
         assert result.exit_code == 3, (result.exception, result.stdout)
         assert not result.stderr
-        (error,) = cell_payloads(json_lines(result.stdout))
+        if arguments[:2] == ["tasks", "process"]:
+            (error,) = processing_payloads(result.stdout)
+        else:
+            (error,) = cell_payloads(json_lines(result.stdout))
         assert (error["type"], error["code"]) == ("error", "lock_timeout")
         assert (error["path"], error["timeout"]) == (str(path), "0.0")
         assert "retry" in str(error["content"])
@@ -3124,6 +3131,8 @@ def task_payloads(
     result = CliRunner().invoke(cli, args, input=stdin)
     assert result.exit_code == 0, (result.exception, result.stdout, result.stderr)
     assert not result.stderr
+    if arguments[0] == "process":
+        return processing_payloads(result.stdout)
     return cell_payloads(json_lines(result.stdout))
 
 
@@ -3458,6 +3467,12 @@ processors.review.text = "Review {status} for {source} and {target}. Evidence [{
     return scanned
 
 
+def configure_failing_journal(tmp_path: Path) -> None:
+    command = [sys.executable, "-c", "raise SystemExit(7)", "$content"]
+    with (tmp_path / "depmesh.toml").open("a", encoding="utf-8") as config:
+        config.write(f"\n[journal]\ncmd = {json.dumps(command)}\n")
+
+
 class TestProcessTasks:
     @pytest.fixture
     def automatic_config(self, tmp_path: Path, configured_policies: list[str]) -> list[str]:
@@ -3472,6 +3487,91 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
     def automatic(self, cli: click.Command, automatic_config: list[str]) -> list[str]:
         task_payloads(cli, automatic_config, "scan", "--all")
         return automatic_config
+
+    @pytest.mark.parametrize("fail_on_progress", [False, True])
+    def test_journal_command_receives_only_progress_before_ordinary_results(
+        self, cli: click.Command, tmp_path: Path, automatic_config: list[str], fail_on_progress: bool
+    ) -> None:
+        log = tmp_path / "events.jsonl"
+        script = (
+            "import json, sys\n"
+            "with open(sys.argv[1], 'a', encoding='utf-8') as output:\n"
+            "    print(json.dumps(sys.argv[2:]), file=output)"
+        )
+        if fail_on_progress:
+            script += "\nif sys.argv[3].startswith('Progress'):\n    raise SystemExit(7)"
+        command = [sys.executable, "-c", script, str(log), "$actor_id", "$content"]
+        with (tmp_path / "depmesh.toml").open("a", encoding="utf-8") as config:
+            config.write(f"\n[journal]\ncmd = {json.dumps(command)}\n")
+        (scan,) = task_payloads(cli, automatic_config, "scan", "audit")
+        assert scan["tasks_created"] == 2
+        assert not log.exists()
+
+        args = [*automatic_config, "-p", "automation", "tasks", "process", "audit"]
+        result = CliRunner().invoke(cli, args)
+
+        assert result.exit_code == 0, result.stdout
+        assert not result.stderr
+        cells = cell_payloads(json_lines(result.stdout))
+        if fail_on_progress:
+            warning = cells.pop()
+            assert warning["type"] == "warning"
+            assert "exit code 7" in str(warning["message"])
+        *events, counts, summary = cells
+        assert (counts["type"], summary["type"]) == ("task_process", "task_summary")
+        assert summary["statuses"] == {"passed": 2}
+        for event in events:
+            assert set(event) == {"type", "timestamp", "actor_id", "content"}
+            assert event["type"] == "journal"
+            assert event["actor_id"] == "depmesh"
+            assert datetime.fromisoformat(str(event["timestamp"])).tzinfo is not None
+        messages = [str(event["content"]) for event in events]
+        assert messages == [
+            "Processing audit (jobs=1, scan=False)",
+            "Selection (selected=2, unresolved=2, frontier=2)",
+            "Started audit.start (constant)",
+            "Progress (completed_batches=1, active_batches=0, unresolved=2)",
+            "Started audit.finish (constant)",
+            "Processing finished (tasks_processed=2, dispatches=4, batches=2, frontier=0, unresolved=0)",
+        ]
+        forwarded = messages[:4] if fail_on_progress else messages
+        assert [json.loads(line) for line in log.read_text().splitlines()] == [
+            ["depmesh", message] for message in forwarded
+        ]
+        assert [row["status"] for row in task_payloads(cli, automatic_config, "query", "audit")] == [
+            "passed",
+            "passed",
+        ]
+
+    @pytest.mark.parametrize(
+        ("limit", "reason"),
+        [(["--max-dispatches", "2"], "dispatch limit"), (["--soft-stop-after", "1s"], "soft stop")],
+    )
+    def test_processing_pause_reports_the_limit_and_remaining_frontier_once(
+        self, cli: click.Command, automatic: list[str], mocker: MockerFixture, limit: list[str], reason: str
+    ) -> None:
+        clock = mocker.patch("depmesh.processing.application.monotonic", return_value=0.0)
+        emit = StreamOutputEmitter.journal
+
+        def advance_clock(emitter: StreamOutputEmitter, content: str, *, actor_id: str) -> None:
+            if content.startswith("Started "):
+                clock.return_value = 2.0
+            emit(emitter, content, actor_id=actor_id)
+
+        mocker.patch.object(StreamOutputEmitter, "journal", autospec=True, side_effect=advance_clock)
+        args = [*automatic, "-p", "automation", "tasks", "process", "audit", *limit]
+
+        result = CliRunner().invoke(cli, args)
+
+        assert result.exit_code == 0, result.stdout
+        *events, counts, summary = cell_payloads(json_lines(result.stdout))
+        assert (counts["frontier_size"], summary["statuses"]) == (2, {"suspected": 2})
+        messages = [str(event["content"]) for event in events]
+        assert not any(message.startswith("Progress") for message in messages)
+        assert [message for message in messages if message.startswith("Processing paused")] == [
+            f"Processing paused at the {reason} "
+            "(tasks_processed=2, dispatches=2, batches=1, frontier=2, unresolved=2)"
+        ]
 
     def test_group_help_lists_process(self, cli: click.Command) -> None:
         result = CliRunner().invoke(cli, ["tasks", "--help"])
@@ -3727,6 +3827,12 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         assert result.exit_code == 0, result.stdout
         assert not result.stderr
         assert result.stdout.index("Frontier size") < result.stdout.index("passed=1")
+        journal = [line for line in result.stdout.splitlines() if " <depmesh> " in line]
+        assert "Processing audit" in journal[0]
+        assert "Processing finished" in journal[-1]
+        assert result.stdout.index(journal[-1]) < result.stdout.index("Frontier size")
+        if protocol == "llm":
+            assert result.stdout.index(journal[-1]) < result.stdout.index("--DEPMESH-CELL ")
         assert ["Total", "1", "passed=1"] in [line.split() for line in result.stdout.splitlines()]
         assert "Files examined" not in result.stdout
         if protocol == "llm":
@@ -3788,15 +3894,20 @@ processors.finish = { kind = "constant", input = ["suspected"], output = ["passe
         path = tmp_path / "depmesh.toml"
         audit = POLICY_STATUSES.replace(', "failed"', "")
         path.write_text(path.read_text().replace(POLICY_STATUSES, audit, 1))
+        configure_failing_journal(tmp_path)
         options = [*scanned, "-p", "automation", "tasks", "process", "audit"]
 
         result = CliRunner().invoke(cli, options)
 
         assert result.exit_code == 1
         assert not result.stderr
-        (error,) = cell_payloads(json_lines(result.stdout))
+        start, failure, error, warning = cell_payloads(json_lines(result.stdout))
+        assert [start["type"], failure["type"]] == ["journal", "journal"]
+        assert "Processing failed" in str(failure["content"])
         assert (error["type"], error["code"]) == ("error", "status_not_allowed")
         assert (error["policy"], error["status"]) == ("audit", "failed")
+        assert warning["type"] == "warning"
+        assert "exit code 7" in str(warning["message"])
         assert task_payloads(cli, scanned, "query", "--order-by", "task_id") == before
 
     def test_action_request_takes_priority_over_combined_limits(
@@ -4090,7 +4201,7 @@ print(json.dumps(dict(task_id={invalid!r}, status="passed")))
 
         assert result.exit_code == 3
         assert not result.stderr
-        (error,) = cell_payloads(json_lines(result.stdout))
+        (error,) = processing_payloads(result.stdout)
         assert (error["code"], error["task_id"]) == ("invalid_processor_response", before[0]["task_id"])
         assert task_payloads(cli, command_processors, "query", "audit") == before
 
@@ -4108,7 +4219,7 @@ print(json.dumps(dict(task_id={invalid!r}, status="passed")))
 
         assert result.exit_code == 3
         assert not result.stderr
-        (error,) = cell_payloads(json_lines(result.stdout))
+        (error,) = processing_payloads(result.stdout)
         assert (error["type"], error["code"]) == ("error", "processor_timed_out")
         assert (error["policy"], error["processor"], error["task_id"]) == ("audit", "start", before[0]["task_id"])
         assert task_payloads(cli, command_processors, "query") == before
@@ -4135,7 +4246,7 @@ Path("tests/test_b.py").write_text("changed")
 
         assert result.exit_code == 3
         assert not result.stderr
-        (error,) = cell_payloads(json_lines(result.stdout))
+        (error,) = processing_payloads(result.stdout)
         assert (error["type"], error["code"], error["task_id"]) == ("error", "stale_task", stale["task_id"])
         assert all(fragment in str(error["content"]) for fragment in ("tasks process", "--scan"))
         assert task_payloads(cli, command_processors, "query", *args, "--order-by", "task_id") == [
@@ -4247,7 +4358,7 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None)))
 
         assert result.exit_code == 3
         assert not result.stderr
-        (error,) = cell_payloads(json_lines(result.stdout))
+        (error,) = processing_payloads(result.stdout)
         assert (error["type"], error["code"]) == ("error", "assessment_failed")
         assert (error["policy"], error["processor"], error["reason"]) == ("audit", "validate", "Missing evidence.")
         assert error["task_id"] == before[0]["task_id"]
@@ -4255,6 +4366,36 @@ write_text(response, json.dumps(dict(decisions=decisions, error=None)))
 
 
 class TestCompleteActionRequest:
+    @pytest.mark.parametrize("options", [[], ["--no-continue"]])
+    def test_failed_journal_forwarding_preserves_the_decision_and_continuation_option(
+        self, cli: click.Command, tmp_path: Path, action_policies: list[str], options: list[str]
+    ) -> None:
+        _, _, request = task_payloads(cli, action_policies, "process", "audit", "--max-dispatches", "1")
+        request_id = str(request["action_request_id"])
+        configure_failing_journal(tmp_path)
+        args = [*action_policies, "-p", "automation", "complete-action-request", request_id, "passed", *options]
+
+        result = CliRunner().invoke(cli, args)
+
+        assert result.exit_code == 0, result.stdout
+        assert not result.stderr
+        event, *cells, warning = cell_payloads(json_lines(result.stdout))
+        assert event["type"] == "journal"
+        assert event["content"] == f"Completed action request {request_id} with status 'passed'"
+        assert warning["type"] == "warning"
+        assert "exit code 7" in str(warning["message"])
+        expected = ["task_mark"]
+        if not options:
+            expected.extend(["task_process", "task_summary", "action_request"])
+            assert cells[-1]["action_request_id"] != request_id
+        assert [cell["type"] for cell in cells if cell["type"] != "journal"] == expected
+        rows = task_payloads(cli, action_policies, "query", "audit", "--order-by", "task_id")
+        assert [row["status"] for row in rows] == ["passed", "pending" if options else "suspected"]
+        retry = CliRunner().invoke(cli, args)
+        assert retry.exit_code == 1
+        (error,) = cell_payloads(json_lines(retry.stdout))
+        assert error["code"] == "action_request_unavailable"
+
     @pytest.mark.parametrize("protocol", ["human", "llm"])
     def test_printed_completion_commands_work_with_custom_paths_and_statuses(
         self, cli: click.Command, scanned: list[str], tmp_path: Path, protocol: str
@@ -4339,7 +4480,11 @@ class TestCompleteActionRequest:
 
         assert result.exit_code == 0, (result.exception, result.stdout)
         assert not result.stderr
-        assert cell_payloads(json_lines(result.stdout)) == [{"type": "task_mark", "content": None, "tasks_changed": 1}]
+        event, mark = cell_payloads(json_lines(result.stdout))
+        assert event["type"] == "journal"
+        assert event["actor_id"] == "depmesh"
+        assert event["content"] == f"Completed action request {request_id} with status {expected_status!r}"
+        assert mark == {"type": "task_mark", "content": None, "tasks_changed": 1}
         assert task_payloads(cli, action_policies, *in_order) == [
             {**first, "status": expected_status, "report": expected_report},
             *others,
@@ -4363,7 +4508,7 @@ class TestCompleteActionRequest:
         completed = CliRunner().invoke(cli, [*options, str(replacement["action_request_id"]), "passed"])
 
         assert completed.exit_code == 0, completed.stdout
-        marked, counts, summary = cell_payloads(json_lines(completed.stdout))
+        marked, counts, summary = processing_payloads(completed.stdout)
         assert marked == {"type": "task_mark", "tasks_changed": 1, "content": None}
         assert counts["frontier_size"] == 0
         assert summary["policies"] == [{"policy": "audit", "tasks": 1, "statuses": {"passed": 1}}]
@@ -4386,7 +4531,7 @@ class TestCompleteActionRequest:
         completed = CliRunner().invoke(cli, args)
 
         assert completed.exit_code == 0, completed.stdout
-        _, _, _, following = cell_payloads(json_lines(completed.stdout))
+        _, _, _, following = processing_payloads(completed.stdout)
         assert following == task_payloads(cli, scanned, "process", "audit", "--jobs", jobs)[-1]
         default = task_payloads(cli, scanned, "process", "audit")[-1]
         assert following["action_request_id"] != default["action_request_id"]
@@ -4407,7 +4552,7 @@ class TestCompleteActionRequest:
         )
 
         assert completed.exit_code == 0, completed.stdout
-        marked, counts, summary, following = cell_payloads(json_lines(completed.stdout))
+        marked, counts, summary, following = processing_payloads(completed.stdout)
         assert marked == {"type": "task_mark", "content": None, "tasks_changed": 1}
         assert (counts["frontier_size"], counts["tasks_processed"], counts["dispatches"]) == (1, 1, 1)
         assert summary["policies"] == [{"policy": "audit", "tasks": 2, "statuses": {"passed": 1, "suspected": 1}}]
@@ -4438,7 +4583,7 @@ class TestCompleteActionRequest:
         result = CliRunner().invoke(cli, [*options, "passed"])
 
         assert result.exit_code == 0, result.stdout
-        _, counts, summary, following = cell_payloads(json_lines(result.stdout))
+        _, counts, summary, following = processing_payloads(result.stdout)
         assert counts["frontier_size"] == 1
         assert summary["policies"] == [
             {"policy": "audit", "tasks": 0, "statuses": {}},
@@ -4457,7 +4602,7 @@ class TestCompleteActionRequest:
         result = CliRunner().invoke(cli, [*options, "passed"])
 
         assert result.exit_code == 3
-        errors = cell_payloads(json_lines(result.stdout))
+        errors = processing_payloads(result.stdout)
         assert all(cell["type"] == "error" for cell in errors)
         assert [cell["code"] for cell in errors] == ["fileset_command_failed", "action_request_continuation_failed"]
         assert errors[1]["action_request_id"] == request["action_request_id"]

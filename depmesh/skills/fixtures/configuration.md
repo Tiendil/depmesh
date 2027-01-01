@@ -8,6 +8,7 @@
 - `jobs` sets the default limit on concurrent batches across all selected policies.
 - `obsolete_pending_retention` sets the age threshold for deleting obsolete pending tasks during scans.
 - `processor_prompt_template` optionally replaces the [shared prompt template](#customize-the-processor-prompt-template) for all `codex_cli` processors.
+- `journal` optionally [forwards progress messages](#forward-journal-messages) to an external command.
 - `filesets` defines named groups of files for rules and policies, with optional properties for their members.
 - `relations` names both query directions for each relationship. Each pair of files connected by a relation's `rules` forms a link with a source and a target.
 - `statuses` maps each task status name to a description shared by the policies that use it.
@@ -607,6 +608,21 @@ Processing uses the configured fileset to restrict tasks by default. A direct fi
 For `tasks summary`, `query`, `mark` and `delete`, a file restriction applies only when you supply one. Policies that share a fileset keep their own `match` settings unless you pass `--match`.
 
 Depmesh validates policy definitions when it loads the configuration. Loading does not run fileset commands or processors. Dependency queries return the same results with or without policy definitions.
+
+## Forward Journal Messages
+
+`tasks process` and `complete-action-request` print journal messages to stdout by default. To also save each message in Taskwarrior, add this table on a system with `task` on `PATH`.
+
+```toml
+[journal]
+cmd = ["task", "log", "+depmesh", "$content"]
+```
+
+Give the executable and each argument as separate strings. Use `$content` for the message text, `$timestamp` for its timestamp or `$actor_id` for the actor name (`depmesh`). Each reference must fill a whole argument. Depmesh rejects malformed references when loading the configuration. It checks field names when forwarding each message.
+
+The command inherits the caller's working directory. Use an absolute path to a trusted executable or a trusted command on `PATH`. Depmesh runs it without a shell or standard input and waits for it to finish before printing the message.
+
+If a field is missing or the command fails, Depmesh stops forwarding for the rest of the invocation and prints one warning after the results or errors. Processing and journal output on stdout continue. Omit `cmd` for console output alone.
 
 ## Check the Configuration
 

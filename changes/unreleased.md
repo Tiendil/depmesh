@@ -20,12 +20,13 @@
 - Added `tasks process POLICY... --max-dispatches N` to limit total dispatches across all batches. Each task counted once per batch, including repeated transitions of the same task.
 - Reported work counts, frontier size and a summary of all selected current tasks. Paused on the first action request after saving active batches.
 - Added `complete-action-request ID STATUS` to save an allowed decision with an optional report and continue processing with the original options and fresh limits. Added `--no-continue` to stop after saving the decision.
+- Streamed progress and decision events to stdout for `tasks process` and `complete-action-request`. Added optional `[journal]` forwarding to an external command. On the first failure, Depmesh disabled forwarding for the rest of the invocation and warned once without interrupting processing.
 - Rejected repeated `--report` options on `tasks mark` and `complete-action-request` before reading standard input.
 - Rejected repeated `--jobs`, `--max-dispatches`, `--soft-stop-after`, `--limit` and `--older-than` options. Checked task policy names before reading paths or reports from standard input.
 - Assigned a separate ID to each action request. Repeating the same request reused its ID. Changing the processing options or the decision offered for that task replaced the outstanding request.
 - Added `command` processors that exchanged one JSON object per task in each direction. Each input record carried the task ID, source and target paths relative to the configuration root, status and report. Depmesh checked file versions on receipt, saved matching decisions and reported stale task IDs for rescanning.
 - Added the top-level `jobs` setting to limit concurrent batches across selected policies. It defaulted to one. `tasks process POLICY... --jobs N` overrode it for a run.
-- Started newly eligible work as batches finished and saved valid results from active batches after a stop or failure.
+- Started newly eligible work as batches finished. Saved valid results from active batches when a work bound, an action request or an expected processing error stopped dispatch.
 - Added `codex_cli` execution with a fresh ephemeral session and a required JSON Schema per batch. Supported optional model and reasoning effort settings. Independent reviews resumed from saved reports.
 - Added the project-wide `processor_prompt_template` setting for Codex. Each task used the same five fields and relative paths as a `command` task.
 - Supported Python string formatting in `processor_prompt_template` and action request `text`. Both templates allowed repeated and omitted fields.
@@ -54,7 +55,7 @@
 - Added SHA-256 digests for regular files, including symlink targets, and kept missing paths distinct from empty files.
 - Identified each task by the policy name, canonical source and target paths, and their file digests. Kept the integer database ID separate.
 - Used checked task IDs such as `T-42-Q` in CLI arguments and output, action request templates and exchanges with `command` and `codex_cli` processors. Kept numeric ordering. Added `--task` to filter by ID.
-- Updated `llm-tool-cli` to 0.3.16 and reused its parsed glob patterns, identifier validation, named cache locks and URL-safe Base64 encoding for file digests.
+- Updated `llm-tool-cli` to 0.3.18 and reused its journal renderer, parsed glob patterns, identifier validation, named cache locks and URL-safe Base64 encoding for file digests.
 - Switched fileset commands and external processors to shared validation and execution in `llm-tool-cli`. Arguments such as `$HOME` remained literal.
 - Allowed independent projects to write tasks concurrently. A second writer for the same project and cache failed immediately with `lock_timeout`.
 - Enabled SQLite write-ahead logging for local task databases. Allowed `tasks query` and `tasks summary` to read committed results during processing, including from child processors.

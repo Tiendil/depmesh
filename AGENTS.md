@@ -1005,6 +1005,7 @@ The following modules are its direct children.
   The module MUST derive precedence from the active policy definitions and the endpoints of all visible current tasks.
   It MUST restrict the unresolved tasks to the frontier before determining processing order.
   For processing, it MUST use each policy's definition to select unresolved tasks and return each with its accepting processor.
+  It MUST supply the selected and unresolved task counts from the same selection as the processing frontier.
   It MUST load reports only for tasks with results on the processing frontier.
   For task queries, the caller's filters alone determine which tasks are unresolved.
   If ordering uses `report`, the module MUST request reports for matches with results after any frontier restriction and before ordering, even when output omits `report`.
@@ -1032,6 +1033,7 @@ The following modules are its direct children.
   It owns the shared decision model and MUST validate each complete response against the dispatched tasks and allowed outputs.
   It MUST remain independent of storage, CLI invocation and output projection.
   A single coordinator MUST enforce the concurrency limit and work bounds across all selected policies.
+  The coordinator MUST submit [processing progress](../behavior/processing.md#processing-journal) through shared output independently of the selected protocol.
   It MUST run any requested scan, obtain the processing frontier and commit each batch through `depmesh.tasks`.
   Concurrent processor calls MUST return decisions or failures to the coordinator without accessing the task database.
 - `depmesh.storage` owns the [task database](./storage.md), including cache access and transactions.
@@ -1053,6 +1055,7 @@ The following modules are its direct children.
   It MUST reuse one resolved selection for the optional scan, processing and the resulting task summary.
   It invokes `depmesh.processing` and supplies the processing result, summary and any action request to `depmesh.protocol`.
   It MUST use the same processing operation for initial calls and automatic continuation after a committed action request.
+  It MUST journal issued requests, committed decisions and final processing outcomes, including expected failures.
   For task queries it passes the requested ordering and field selection to `depmesh.tasks`.
   It supplies the returned tasks, their active policy and canonical relation descriptions and any field selection to `depmesh.protocol`.
   It normalizes the shared task filters, including source and target paths, and submits acknowledgements for result updates and deletions.
@@ -1174,6 +1177,8 @@ Depmesh MUST NOT duplicate these facilities or introduce wrappers that merely fo
 Depmesh MUST directly use `llm_tool_cli.core.entities.BaseEntity` as the shared base class under the Pydantic DTO foundation in `./specs/python/libs/pydantic.dto_foundation.md`.
 
 CLI code MUST directly use shared application construction, command scope, project discovery and configuration loading.
+The configuration schema MUST use the shared journal configuration.
+The CLI MUST bind the configured journal processor through shared output for the command lifetime.
 The skill, version, initialization and cache cleanup commands MUST use the corresponding shared registration functions.
 Storage MUST use the cache in `llm_tool_cli.runtime` to access the active project's entry and writer lock.
 Depmesh supplies the identity, document definitions, schema, and template defined by its own specifications.

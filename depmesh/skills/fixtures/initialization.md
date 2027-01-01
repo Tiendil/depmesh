@@ -12,7 +12,7 @@ depmesh -p llm init
 
 Initialization creates only the configuration file and never overwrites an existing entry. To choose another target, use `depmesh -p llm --config ./backend/depmesh.toml init`. The target directory becomes the project root.
 
-The version 3 starter defines one relation with two directions, `governs` and `governed_by`. The example filesets, rules, status definitions and `conformance` policy are commented out.
+The version 3 starter defines one relation with two directions, `governs` and `governed_by`. The example filesets, rules, status definitions and `conformance` policy are commented out. Leave the optional `[journal]` example commented out for console progress alone.
 
 To try the example, uncomment the `[filesets]` table and the `rules` array. Adjust the paths to your project so the rules connect files. Each connected source and target pair forms a link.
 
