@@ -14,6 +14,7 @@ from depmesh.storage.records import (
     issue_action_request,
     known_pairs,
     task_details,
+    task_order_times,
     task_reports,
     update_results,
 )
@@ -32,6 +33,7 @@ __all__ = [
     "issue_action_request",
     "known_pairs",
     "task_details",
+    "task_order_times",
     "task_reports",
     "storage",
     "update_results",

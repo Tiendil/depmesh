@@ -22,9 +22,9 @@ from depmesh.policies.entities import (
 from depmesh.processing.entities import BatchDecisions, ProcessingResult, StopReason
 from depmesh.processing.processors import dispatch
 from depmesh.processing.progress import ProcessingProgress
-from depmesh.tasks import apply_decisions, processing_frontier
+from depmesh.tasks import apply_decisions, load_processing_state, processing_frontier
 from depmesh.tasks import scan as scan_tasks
-from depmesh.tasks.entities import ResolvedTaskSelection
+from depmesh.tasks.entities import ProcessingState, ResolvedTaskSelection
 from depmesh.workspace import workspace
 
 type _ActiveBatches = dict[Future[Result[BatchDecisions]], tuple[ProcessorConfig, list[TaskDetails]]]
@@ -51,14 +51,15 @@ def process(
     if scan:
         progress.scan_completed(scan_tasks(selection=selection).unwrap())
 
+    state = load_processing_state(selection=selection).unwrap()
     active: _ActiveBatches = {}
     stop_reason = None
     with ThreadPoolExecutor(max_workers=limits.jobs) as pool:
         while True:
-            frontier = processing_frontier(selection=selection)
+            frontier = processing_frontier(state)
             if frontier.is_err():
                 progress.waiting_after_failure()
-                drained = _finish_batches(active, progress=progress, drain=True)
+                drained = _finish_batches(active, state=state, progress=progress, drain=True)
                 return Err([*(drained.err() or []), *frontier.unwrap_err()])
 
             listing = frontier.unwrap()
@@ -100,13 +101,15 @@ def process(
                 break
             if stop_reason is not None:
                 progress.waiting(stop_reason, listing.unresolved)
-            _finish_batches(active, progress=progress, drain=False).unwrap()
+            _finish_batches(active, state=state, progress=progress, drain=False).unwrap()
 
     action_request = ActionRequest.from_task(*request).unwrap() if request is not None else None
     return Ok(progress.result(listing, action_request))
 
 
-def _finish_batches(active: _ActiveBatches, *, progress: ProcessingProgress, drain: bool) -> Result[None]:
+def _finish_batches(
+    active: _ActiveBatches, *, state: ProcessingState, progress: ProcessingProgress, drain: bool
+) -> Result[None]:
     """Commit available decisions and finish all active batches on an expected error."""
     dispatch_order = tuple(active)
     failures: dict[int, EnvironmentErrors] = {}
@@ -123,6 +126,7 @@ def _finish_batches(active: _ActiveBatches, *, progress: ProcessingProgress, dra
                 saved = apply_decisions(
                     batch,
                     decisions.unwrap(),
+                    state=state,
                     verify_files=processor_module_name(processor.kind) != f"{BUILTIN_PROCESSORS}.constant",
                 )
                 if saved.is_err():

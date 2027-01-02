@@ -1,4 +1,4 @@
-from typing import NamedTuple
+from typing import NamedTuple, NewType
 
 from llm_tool_cli.core.entities import BaseEntity
 
@@ -12,6 +12,7 @@ from depmesh.policies.entities import (
 )
 
 type CurrentTaskPairs = dict[PolicyName, dict[TaskId, RelationPair]]
+TaskOrderTime = NewType("TaskOrderTime", int)
 
 
 class Catalog(NamedTuple):

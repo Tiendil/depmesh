@@ -33,13 +33,14 @@ from depmesh.policies.entities import (
     TaskUpdate,
 )
 from depmesh.storage.database import get_database, storage
-from depmesh.storage.entities import Catalog, CurrentTaskPairs, StoredActionRequest, StoredTask
+from depmesh.storage.entities import Catalog, CurrentTaskPairs, StoredActionRequest, StoredTask, TaskOrderTime
 from depmesh.storage.errors import TaskDatabaseError
 
 _pairs = pydantic.TypeAdapter(frozenset[RelationPair])
 _current_pair = pydantic.TypeAdapter(tuple[PolicyName, TaskId, RelationPair])
 _count_group = pydantic.TypeAdapter(tuple[PolicyName, TaskStatus])
 _reports = pydantic.TypeAdapter(dict[TaskId, TaskReport])
+_order_times = pydantic.TypeAdapter(dict[TaskId, TaskOrderTime])
 
 
 def issue_action_request(request: ActionRequest, options: ProcessingOptions) -> Result[ActionRequestId]:
@@ -336,6 +337,26 @@ def task_details(
                 for task_id, policy, source, source_missing, target, target_missing, status in rows
             ]
         )
+    except (sqlite3.DatabaseError, pydantic.ValidationError) as error:
+        return Err([TaskDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
+
+
+@unwrap_to_error
+def task_order_times(task_ids: Collection[TaskId]) -> Result[dict[TaskId, TaskOrderTime]]:
+    """Return each current task's queue entry or result update time in microseconds."""
+    if not task_ids:
+        return Ok({})
+    db = get_database().unwrap()
+    try:
+        rows = db.execute(
+            """
+            SELECT c.record_id, coalesce(c.queued_at, r.updated_at)
+            FROM current_records AS c JOIN check_records AS r ON r.id = c.record_id
+            WHERE c.record_id IN (SELECT value FROM json_each(?))
+            """,
+            (json.dumps(list(task_ids)),),
+        )
+        return Ok(_order_times.validate_python(dict(rows)))
     except (sqlite3.DatabaseError, pydantic.ValidationError) as error:
         return Err([TaskDatabaseError(path=storage.get().path, reason=str(error)).with_cause(error)])
 

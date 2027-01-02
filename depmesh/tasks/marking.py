@@ -24,7 +24,7 @@ from depmesh.policies.entities import (
     TaskStatus,
     TaskUpdate,
 )
-from depmesh.tasks.entities import ActionRequestCompletion, ResolvedTaskSelection
+from depmesh.tasks.entities import ActionRequestCompletion, ProcessingState, ResolvedTaskSelection
 from depmesh.tasks.errors import (
     ActionRequestStatusNotAllowed,
     ActionRequestUnavailable,
@@ -95,9 +95,17 @@ def complete_action_request(
 
 @unwrap_to_error
 def apply_decisions(
-    batch: Sequence[TaskDetails], decisions: Mapping[TaskId, TaskUpdate], *, verify_files: bool
+    batch: Sequence[TaskDetails],
+    decisions: Mapping[TaskId, TaskUpdate],
+    *,
+    state: ProcessingState,
+    verify_files: bool,
 ) -> Result[None]:
-    """Apply validated decisions for the current frontier batch under the project writer lock."""
+    """Apply validated decisions for a batch dispatched from this state's frontier.
+
+    Before returning any StaleTask errors, commit the other decisions and update
+    the coordinator's state to reflect those commits.
+    """
     stale: set[TaskId] = set()
     if verify_files:
         paths = {path for task in batch for path in (task.source, task.target)}
@@ -110,6 +118,7 @@ def apply_decisions(
 
     changes = _calculate_result_changes((task, decisions[task.task_id]) for task in batch if task.task_id not in stale)
     storage.update_results(changes).unwrap()
+    state.apply_committed_changes(changes)
     errors: EnvironmentErrors = [StaleTask(task_id=task.task_id) for task in batch if task.task_id in stale]
     return Err(errors) if errors else Ok(None)
 

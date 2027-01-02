@@ -67,6 +67,7 @@ from depmesh.storage.records import (
     issue_action_request,
     known_pairs,
     task_details,
+    task_order_times,
     task_reports,
     update_results,
 )
@@ -764,6 +765,37 @@ class TestTaskDetails:
         (error,) = task_details(
             [REVIEW], filters=TaskFilters(), selections=None, obsolete=False, limit=None
         ).unwrap_err()
+
+        assert isinstance(error, TaskDatabaseError)
+        assert error.path == database_path()
+        assert isinstance(error.cause, sqlite3.DatabaseError)
+
+
+class TestTaskOrderTimes:
+    def test_reads_queue_or_result_times_only_for_requested_current_tasks(self, mocker: MockerFixture) -> None:
+        queue(FIRST, SECOND, FIRST.replace(policy=AUDIT))
+        completed, obsolete, excluded = read_tasks()
+        seed_completed_result(completed.id, "failed", "details")
+        deactivate_tasks(obsolete.id)
+        mocker.patch("depmesh.storage.records.time.time_ns", return_value=(excluded.created_at - 1) * 1000)
+        queue(SECOND.replace(policy=AUDIT))
+        before = read_tasks()
+        pending, _, _, result = before
+        assert pending.queued_at != pending.updated_at
+        ids = [TaskId(row.id) for row in (pending, completed, obsolete, pending)]
+
+        with single_task_statement(variable_limit=4):
+            times = task_order_times([*ids, TaskId(10**30)]).unwrap()
+
+        assert times == {pending.id: pending.queued_at, result.id: result.updated_at}
+        assert read_tasks() == before
+
+    def test_empty_batch_leaves_storage_unopened(self) -> None:
+        assert task_order_times([]).unwrap() == {}
+        assert not database_path().exists()
+
+    def test_reports_read_failure(self, unreadable_database: None) -> None:
+        (error,) = task_order_times([TaskId(read_tasks()[0].id)]).unwrap_err()
 
         assert isinstance(error, TaskDatabaseError)
         assert error.path == database_path()

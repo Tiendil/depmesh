@@ -4,6 +4,7 @@ from depmesh.storage import issue_action_request
 from depmesh.tasks.listing import (
     delete_tasks,
     delete_unconfigured_tasks,
+    load_processing_state,
     processing_frontier,
     query_tasks,
     resolve_task_selection,
@@ -18,6 +19,7 @@ __all__ = [
     "delete_tasks",
     "delete_unconfigured_tasks",
     "issue_action_request",
+    "load_processing_state",
     "mark_tasks",
     "processing_frontier",
     "query_tasks",

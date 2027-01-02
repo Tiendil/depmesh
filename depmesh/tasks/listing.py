@@ -22,9 +22,9 @@ from depmesh.policies.entities import (
     TaskQueryScope,
     TaskSelection,
 )
-from depmesh.tasks.entities import FrontierListing, ResolvedTaskSelection
+from depmesh.tasks.entities import FrontierListing, ProcessingState, ResolvedTaskSelection
 from depmesh.tasks.errors import StatusNotAllowed
-from depmesh.tasks.frontier import frontier_ids
+from depmesh.tasks.frontier import PrecedenceGraph, order_tasks
 from depmesh.workspace import workspace
 
 
@@ -123,7 +123,7 @@ def query_selected_tasks(
     if order_by_report:
         tasks = _with_reports(tasks).unwrap()
 
-    _order_tasks(tasks, policies)
+    order_tasks(tasks, policies)
     if order_by:
         contexts = project.task_contexts(task.policy for task in tasks)
 
@@ -143,31 +143,41 @@ def query_selected_tasks(
 
 
 @unwrap_to_error
-def processing_frontier(*, selection: ResolvedTaskSelection) -> Result[FrontierListing]:
-    """Return tasks that can advance first, with their configured processors."""
+def load_processing_state(*, selection: ResolvedTaskSelection) -> Result[ProcessingState]:
+    """Load the selected tasks and fixed graph once after any scan, under the writer lock."""
     tasks = _select_tasks(selection=selection, filters=TaskFilters(), storage_limit=None, obsolete=False).unwrap()
     policies = workspace.get().policies
-    processors = {}
-    unresolved = []
+    unresolved = {}
     for task in tasks:
         policy = policies[task.policy]
         if task.status not in policy.statuses:
             return Err([StatusNotAllowed(policy=task.policy, status=task.status)])
         processor = policy.processor_for(task.status)
         if processor is not None:
-            unresolved.append(task)
-            processors[task.task_id] = processor
+            unresolved[task.task_id] = (task, processor)
 
-    ready = _restrict_to_frontier(unresolved, policies).unwrap()
-    _order_tasks(ready, policies)
-    # These are the workspace's validated processors. Do not resolve their modules again per task.
-    return Ok(
-        FrontierListing.model_construct(
-            selected=TaskCount(len(tasks)),
-            unresolved=TaskCount(len(unresolved)),
-            ready=[(task, processors[task.task_id]) for task in _with_reports(ready).unwrap()],
-        )
-    )
+    # A decision can only advance an unresolved task. The set can never grow.
+    graph = _load_precedence_graph(policies).unwrap() if len(unresolved) > 1 else PrecedenceGraph({})
+    return Ok(ProcessingState(selected=TaskCount(len(tasks)), unresolved=unresolved, graph=graph, policies=policies))
+
+
+@unwrap_to_error
+def processing_frontier(state: ProcessingState) -> Result[FrontierListing]:
+    """Recompute readiness against the committed decisions of this invocation."""
+    ids = state.frontier_ids()
+    if unread := state.tasks_with_unread_reports(ids):
+        state.set_reports(_with_reports(unread).unwrap())
+    if missing := state.missing_order_times(ids):
+        state.set_order_times(storage.task_order_times(missing).unwrap())
+    return Ok(state.frontier_listing(ids))
+
+
+@unwrap_to_error
+def _load_precedence_graph(policies: PolicyDefinitions) -> Result[PrecedenceGraph]:
+    """Include paths through all visible tasks, even outside the selection."""
+    pairs = storage.current_task_pairs(policies).unwrap()
+    reverse_relations = {relation.reverse_id for relation in workspace.get().relations}
+    return Ok(PrecedenceGraph.from_pairs(pairs, policies=policies, reverse_relations=reverse_relations))
 
 
 @unwrap_to_error
@@ -176,8 +186,8 @@ def _restrict_to_frontier(tasks: list[TaskDetails], policies: PolicyDefinitions)
     if len(tasks) < 2:
         return Ok(tasks)
 
-    pairs = storage.current_task_pairs(policies).unwrap()
-    ready = frontier_ids(pairs, {task.task_id for task in tasks})
+    graph = _load_precedence_graph(policies).unwrap()
+    ready = graph.frontier_ids({task.task_id for task in tasks})
     return Ok([task for task in tasks if task.task_id in ready])
 
 
@@ -209,8 +219,8 @@ def _select_tasks(
     if not policies:
         return Ok([])
 
-    # Limit an unrestricted pending query in storage because its order is already final.
-    if filters.statuses != {PENDING} or any(files.paths for files in selections.values()):
+    # Storage applies endpoint and fileset filters before the limit, in pending task order.
+    if filters.statuses != {PENDING}:
         storage_limit = None
     return storage.task_details(
         policies, filters=filters, selections=selections, obsolete=obsolete, limit=storage_limit
@@ -235,13 +245,3 @@ def delete_tasks(
 def delete_unconfigured_tasks() -> Result[TaskCount]:
     """Preserve every policy in the active configuration, independent of filters."""
     return storage.delete_tasks_except(workspace.get().policies.keys())
-
-
-def _order_tasks(tasks: list[TaskDetails], policies: PolicyDefinitions) -> None:
-    """Preserve queue order for pending work and within each status rank."""
-    if all(task.status == PENDING for task in tasks):
-        return
-
-    names = {task.policy for task in tasks}
-    ranks = {(name, status): rank for name in names for rank, status in enumerate(policies[name].statuses)}
-    tasks.sort(key=lambda task: ranks.get((task.policy, task.status), len(ranks)))

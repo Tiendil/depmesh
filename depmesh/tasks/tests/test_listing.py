@@ -30,6 +30,7 @@ from depmesh.policies.entities import (
     TaskId,
     TaskLimit,
     TaskQueryScope,
+    TaskReport,
     TaskSelection,
     TaskStatus,
 )
@@ -37,10 +38,10 @@ from depmesh.policies.errors import UnknownPolicy
 from depmesh.policies.tests.make import STATUS_DEFINITIONS, STATUS_FIELDS
 from depmesh.storage.errors import TaskDatabaseError
 from depmesh.storage.tests.helpers import deactivate_tasks, read_tasks, seed_completed_result, storage_scope
-from depmesh.tasks import processing_frontier, resolve_task_selection
+from depmesh.tasks import apply_decisions, load_processing_state, processing_frontier, resolve_task_selection
 from depmesh.tasks.errors import StatusNotAllowed
 from depmesh.tasks.listing import (
-    _order_tasks,
+    _load_precedence_graph,
     _restrict_to_frontier,
     _select_tasks,
     _with_reports,
@@ -351,6 +352,27 @@ class TestWithReports:
         fetched.assert_not_called()
 
 
+class TestLoadPrecedenceGraph:
+    def test_applies_configured_relation_directions_to_current_pairs(self) -> None:
+        first, second, reverse_first, reverse_second = queue(
+            ("documentation", "@/a", "@/b"),
+            ("documentation", "@/b", "@/c"),
+            ("review", "@/a", "@/b"),
+            ("review", "@/b", "@/c"),
+        )
+        matches = {TaskId(row.id) for row in (first, second, reverse_first, reverse_second)}
+
+        graph = _load_precedence_graph(workspace.get().policies).unwrap()
+
+        assert graph.frontier_ids(matches) == {first.id, reverse_second.id}
+
+    def test_propagates_pair_read_failure(self, project: PathInput, mocker: MockerFixture) -> None:
+        failure = TaskDatabaseError(path=project / "db.sqlite3", reason="unreadable")
+        mocker.patch.object(storage, "current_task_pairs", return_value=Err([failure]))
+
+        assert _load_precedence_graph(workspace.get().policies).unwrap_err() == [failure]
+
+
 class TestRestrictToFrontier:
     @pytest.mark.parametrize("single", [False, True])
     def test_skips_pair_reads_without_competing_tasks(self, single: bool, mocker: MockerFixture) -> None:
@@ -648,8 +670,30 @@ class TestQueryTasks:
         assert limited == rows[:1]
         assert read_tasks() == before
 
+    @pytest.mark.parametrize(
+        ("scope", "order_by"),
+        [(TaskQueryScope.frontier, None), (TaskQueryScope.current, (TaskField.source,))],
+    )
+    def test_pending_fileset_limit_follows_frontier_selection_or_explicit_ordering(
+        self, scope: TaskQueryScope, order_by: tuple[TaskField, ...] | None
+    ) -> None:
+        _, upstream = queue(("documentation", "@/b", "@/c"), ("documentation", "@/a", "@/b"))
+
+        rows = query_tasks(
+            selection=TaskSelection(files=FilesetExpression("@/b"), match=EndpointMatch.either),
+            policy_names=(),
+            filters=TaskFilters(statuses=frozenset({PENDING})),
+            scope=scope,
+            fields=None,
+            order_by=order_by,
+            limit=TaskLimit(1),
+        ).unwrap()
+
+        assert [row.task_id for row in rows] == [upstream.id]
+
+    @pytest.mark.parametrize("statuses", [frozenset(), frozenset({PENDING, TaskStatus("passed")})])
     def test_fetches_fileset_matches_before_ranking_across_policies_and_limiting(
-        self, project: PathInput, mocker: MockerFixture
+        self, project: PathInput, mocker: MockerFixture, statuses: frozenset[TaskStatus]
     ) -> None:
         _, docs, review, coverage = queue(
             ("coverage", "@/src/b.py", "@/tests/b.py"),
@@ -664,7 +708,7 @@ class TestQueryTasks:
         rows = query_tasks(
             selection=TaskSelection(files=FilesetExpression("changes"), match=None),
             policy_names=(),
-            filters=TaskFilters(),
+            filters=TaskFilters(statuses=statuses),
             scope=TaskQueryScope.current,
             fields=None,
             order_by=None,
@@ -711,6 +755,48 @@ class TestQueryTasks:
         enumerate_files.assert_not_called()
         assert read_tasks() == before
         assert not collected_output.cells
+
+    def test_orders_by_configured_status_position_then_time_and_id(self, status_order: None) -> None:
+        assessments = [
+            ("review", "passed"),
+            ("audit", "old_z"),
+            ("audit", "pending"),
+            ("review", "pending"),
+            ("review", "failed"),
+            ("audit", "passed"),
+            ("review", "old_a"),
+            ("audit", "waived"),
+        ]
+        pending = queue(*[(name, f"@/{index}", "@/doc") for index, (name, _) in enumerate(assessments)])
+        for row, (_, status) in zip(pending, assessments, strict=True):
+            if status != PENDING:
+                seed_completed_result(row.id, status, None)
+        before = read_tasks()
+
+        rows = query_tasks(**ALL_POLICIES, filters=TaskFilters(), scope=TaskQueryScope.current, **FULL_OUTPUT).unwrap()
+
+        assert [(row.policy, row.status) for row in rows] == [
+            ("audit", "pending"),
+            ("review", "passed"),
+            ("review", "failed"),
+            ("review", "pending"),
+            ("audit", "passed"),
+            ("audit", "waived"),
+            ("audit", "old_z"),
+            ("review", "old_a"),
+        ]
+        assert (
+            query_tasks(
+                **ALL_POLICIES,
+                filters=TaskFilters(),
+                scope=TaskQueryScope.current,
+                fields=None,
+                order_by=None,
+                limit=TaskLimit(2),
+            ).unwrap()
+            == rows[:2]
+        )
+        assert read_tasks() == before
 
     @pytest.mark.parametrize("explicit", [True, False], ids=["status-filter", "only-pending-match"])
     @pytest.mark.parametrize("order_by", [None, (TaskField.target,)])
@@ -880,6 +966,58 @@ class TestQueryTasks:
         ).unwrap_err() == [failure]
 
 
+class TestLoadProcessingState:
+    def test_removed_status_blocks_processing_even_off_the_frontier_but_remains_queryable(self) -> None:
+        first, removed = queue(("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"))
+        seed_completed_result(removed.id, " Old ", "Retained.")
+        before = read_tasks()
+
+        errors = load_processing_state(selection=unrestricted_selection()).unwrap_err()
+
+        assert errors == [StatusNotAllowed(policy=PolicyName("documentation"), status=TaskStatus(" Old "))]
+        rows = query_tasks(**ALL_POLICIES, filters=TaskFilters(), scope=TaskQueryScope.current, **FULL_OUTPUT).unwrap()
+        assert [(row.task_id, row.status, row.report) for row in rows] == [
+            (first.id, "pending", None),
+            (removed.id, " Old ", "Retained."),
+        ]
+        assert read_tasks() == before
+
+    def test_status_available_only_to_another_policy_prevents_processing(self, status_order: None) -> None:
+        (task,) = queue(("review", "@/a", "@/b"))
+        seed_completed_result(task.id, "waived", "Retained.")
+        before = read_tasks()
+
+        errors = load_processing_state(selection=unrestricted_selection()).unwrap_err()
+
+        assert errors == [StatusNotAllowed(policy=PolicyName("review"), status=TaskStatus("waived"))]
+        assert read_tasks() == before
+
+    def test_removed_status_outside_the_selection_does_not_prevent_processing(self, mocker: MockerFixture) -> None:
+        first, removed = queue(("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"))
+        seed_completed_result(removed.id, "old", "Historical.")
+        selection = resolve_task_selection(
+            selection=TaskSelection(files=frozenset({ProjectPathId("@/a")}), match=None),
+            policy_names=(),
+        ).unwrap()
+        pairs = mocker.spy(storage, "current_task_pairs")
+
+        state = load_processing_state(selection=selection).unwrap()
+
+        assert [row.task_id for row, _ in processing_frontier(state).unwrap().ready] == [first.id]
+        pairs.assert_not_called()
+
+    @pytest.mark.parametrize("operation", ["task_details", "current_task_pairs"])
+    def test_read_failure_returns_no_partial_state(
+        self, project: PathInput, mocker: MockerFixture, operation: str
+    ) -> None:
+        before = queue(("documentation", "@/a", "@/b"), ("documentation", "@/c", "@/d"))
+        failure = TaskDatabaseError(path=project / "db.sqlite3", reason="unreadable")
+        mocker.patch.object(storage, operation, return_value=Err([failure]))
+
+        assert load_processing_state(selection=unrestricted_selection()).unwrap_err() == [failure]
+        assert read_tasks() == before
+
+
 class TestProcessingFrontier:
     @pytest.fixture(autouse=True)
     def processor_marker(self, workspace_scope: None, project: PathInput) -> Iterator[Path]:
@@ -894,7 +1032,7 @@ class TestProcessingFrontier:
                     "review": {
                         "kind": "command",
                         "input": ["pending", "failed"],
-                        "output": ["passed", "decision"],
+                        "output": ["passed", "decision", "failed"],
                         "command": [sys.executable, "-c", f"from pathlib import Path\nPath({str(marker)!r}).touch()"],
                     },
                     "decide": {
@@ -928,7 +1066,9 @@ class TestProcessingFrontier:
         before = read_tasks()
         fetched = mocker.spy(storage, "task_reports")
 
-        listing = processing_frontier(selection=unrestricted_selection()).unwrap()
+        state = load_processing_state(selection=unrestricted_selection()).unwrap()
+        fetched.assert_not_called()
+        listing = processing_frontier(state).unwrap()
 
         assert (listing.selected, listing.unresolved) == (6, 5)
         assert [(row.task_id, row.status, row.report, processor.kind) for row, processor in listing.ready] == [
@@ -936,47 +1076,40 @@ class TestProcessingFrontier:
             (pending.id, "pending", None, "command"),
             (request.id, "decision", "", "action_request"),
         ]
+        assert processing_frontier(state).unwrap() == listing
         fetched.assert_called_once()
         assert set(fetched.call_args.args[0]) == {review.id, request.id}
         assert not processor_marker.exists()
         assert read_tasks() == before
 
-    def test_removed_status_blocks_processing_even_off_the_frontier_but_remains_queryable(self) -> None:
-        first, removed = queue(("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"))
-        seed_completed_result(removed.id, " Old ", "Retained.")
-        before = read_tasks()
-
-        errors = processing_frontier(selection=unrestricted_selection()).unwrap_err()
-
-        assert errors == [StatusNotAllowed(policy=PolicyName("documentation"), status=TaskStatus(" Old "))]
-        rows = query_tasks(**ALL_POLICIES, filters=TaskFilters(), scope=TaskQueryScope.current, **FULL_OUTPUT).unwrap()
-        assert [(row.task_id, row.status, row.report) for row in rows] == [
-            (first.id, "pending", None),
-            (removed.id, " Old ", "Retained."),
-        ]
-        assert read_tasks() == before
-
-    def test_status_available_only_to_another_policy_prevents_processing(self) -> None:
-        (task,) = queue(("review", "@/a", "@/b"))
-        seed_completed_result(task.id, "decision", "Retained.")
-        before = read_tasks()
-
-        errors = processing_frontier(selection=unrestricted_selection()).unwrap_err()
-
-        assert errors == [StatusNotAllowed(policy=PolicyName("review"), status=TaskStatus("decision"))]
-        assert read_tasks() == before
-
-    def test_removed_status_outside_the_selection_does_not_prevent_processing(self) -> None:
-        first, removed = queue(("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"))
-        seed_completed_result(removed.id, "old", "Historical.")
-        selection = resolve_task_selection(
-            selection=TaskSelection(files=frozenset({ProjectPathId("@/a")}), match=None),
-            policy_names=(),
+    @pytest.mark.parametrize("replacement", [None, TaskReport("Updated.")])
+    def test_only_a_changed_report_moves_a_retried_result_after_its_peer(
+        self, replacement: TaskReport | None, mocker: MockerFixture
+    ) -> None:
+        first, second = queue(("documentation", "@/a", "@/b"), ("documentation", "@/c", "@/d"))
+        storage.update_results(
+            {
+                TaskId(first.id): (TaskStatus("failed"), TaskReport("Original.")),
+                TaskId(second.id): (TaskStatus("failed"), TaskReport("Retained.")),
+            }
         ).unwrap()
+        state = load_processing_state(selection=unrestricted_selection()).unwrap()
+        (retry, _), _ = processing_frontier(state).unwrap().ready
+        assert retry.task_id == first.id
+        reports = mocker.spy(storage, "task_reports")
+        before = read_tasks()
 
-        rows = processing_frontier(selection=selection).unwrap().ready
+        apply_decisions([retry], {retry.task_id: (retry.status, replacement)}, state=state, verify_files=True).unwrap()
 
-        assert [row.task_id for row, _ in rows] == [first.id]
+        ready = processing_frontier(state).unwrap().ready
+        expected = [(first.id, "Original."), (second.id, "Retained.")]
+        if replacement is not None:
+            expected = [(second.id, "Retained."), (first.id, replacement)]
+        else:
+            assert read_tasks() == before
+        assert [(row.task_id, row.report) for row, _ in ready] == expected
+        assert [(row.id, row.report) for row in read_tasks()] == expected
+        reports.assert_not_called()
 
     def test_predecessor_without_a_processor_blocks_an_unfiltered_query_but_allows_processing(self) -> None:
         first, next_task = queue(("documentation", "@/a", "@/b"), ("documentation", "@/b", "@/c"))
@@ -986,7 +1119,8 @@ class TestProcessingFrontier:
             **ALL_POLICIES, filters=TaskFilters(), scope=TaskQueryScope.frontier, **FULL_OUTPUT
         ).unwrap()
         assert [row.task_id for row in ordinary] == [first.id]
-        ((ready, processor),) = processing_frontier(selection=unrestricted_selection()).unwrap().ready
+        state = load_processing_state(selection=unrestricted_selection()).unwrap()
+        ((ready, processor),) = processing_frontier(state).unwrap().ready
         assert (ready.task_id, processor.kind) == (next_task.id, "command")
 
     def test_pending_only_frontier_keeps_queue_order_after_removing_a_blocked_result(self) -> None:
@@ -995,7 +1129,8 @@ class TestProcessingFrontier:
         )
         seed_completed_result(blocked.id, "failed", "Blocked.")
 
-        rows = processing_frontier(selection=unrestricted_selection()).unwrap().ready
+        state = load_processing_state(selection=unrestricted_selection()).unwrap()
+        rows = processing_frontier(state).unwrap().ready
 
         assert [(row.task_id, processor.kind) for row, processor in rows] == [
             (oldest.id, "action_request"),
@@ -1013,9 +1148,9 @@ class TestProcessingFrontier:
         seed_completed_result(final.id, "passed", None)
         selection = TaskSelection(files=frozenset({ProjectPathId("@/b"), ProjectPathId("@/e")}), match=None)
 
-        listing = processing_frontier(
-            selection=resolve_task_selection(selection=selection, policy_names=()).unwrap(),
-        ).unwrap()
+        resolved = resolve_task_selection(selection=selection, policy_names=()).unwrap()
+        state = load_processing_state(selection=resolved).unwrap()
+        listing = processing_frontier(state).unwrap()
 
         assert (listing.selected, listing.unresolved) == (3, 2)
         assert [row.task_id for row, _ in listing.ready] == [selected.id]
@@ -1036,7 +1171,8 @@ class TestProcessingFrontier:
             policy_names=[PolicyName("review")],
         ).unwrap()
 
-        rows = processing_frontier(selection=selection).unwrap().ready
+        state = load_processing_state(selection=selection).unwrap()
+        rows = processing_frontier(state).unwrap().ready
 
         ((task, processor),) = rows
         assert task.task_id == selected.id
@@ -1051,7 +1187,8 @@ class TestProcessingFrontier:
         deactivate_tasks(obsolete.id)
         before = read_tasks()
 
-        listing = processing_frontier(selection=unrestricted_selection()).unwrap()
+        state = load_processing_state(selection=unrestricted_selection()).unwrap()
+        listing = processing_frontier(state).unwrap()
 
         assert (listing.selected, listing.unresolved, listing.ready) == (1, 0, [])
         assert read_tasks() == before
@@ -1059,24 +1196,25 @@ class TestProcessingFrontier:
     def test_empty_selection_leaves_the_cache_untouched(self) -> None:
         selection = TaskSelection(files=frozenset(), match=None)
 
-        listing = processing_frontier(
-            selection=resolve_task_selection(selection=selection, policy_names=()).unwrap(),
-        ).unwrap()
+        resolved = resolve_task_selection(selection=selection, policy_names=()).unwrap()
+        state = load_processing_state(selection=resolved).unwrap()
+        listing = processing_frontier(state).unwrap()
 
         assert (listing.selected, listing.unresolved, listing.ready) == (0, 0, [])
         assert not runtime_config.get().cache.root.exists()
 
-    @pytest.mark.parametrize("operation", ["task_details", "current_task_pairs", "task_reports"])
+    @pytest.mark.parametrize("operation", ["task_order_times", "task_reports"])
     def test_read_failure_returns_no_partial_results(
         self, project: PathInput, mocker: MockerFixture, operation: str
     ) -> None:
         first, _ = queue(("documentation", "@/a", "@/b"), ("documentation", "@/c", "@/d"))
         seed_completed_result(first.id, "failed", "Retained.")
         before = read_tasks()
+        state = load_processing_state(selection=unrestricted_selection()).unwrap()
         failure = TaskDatabaseError(path=project / "db.sqlite3", reason="unreadable")
         mocker.patch.object(storage, operation, return_value=Err([failure]))
 
-        assert processing_frontier(selection=unrestricted_selection()).unwrap_err() == [failure]
+        assert processing_frontier(state).unwrap_err() == [failure]
         assert read_tasks() == before
 
 
@@ -1188,21 +1326,29 @@ class TestSelectTasks:
             TaskSelection(files=frozenset({ProjectPathId("@/src/a.py")}), match=EndpointMatch.source),
         ],
     )
-    def test_direct_selection_does_not_limit_pending_reads_before_filtering(self, selection: TaskSelection) -> None:
-        before = queue(
+    @pytest.mark.parametrize("obsolete", [False, True])
+    def test_limits_pending_reads_in_storage_after_filtering_by_file(
+        self, selection: TaskSelection, obsolete: bool, mocker: MockerFixture
+    ) -> None:
+        tasks = queue(
             ("review", "@/other/a.py", "@/README.md"),
             ("review", "@/src/a.py", "@/README.md"),
             ("coverage", "@/src/a.py", "@/tests/a.py"),
         )
+        if obsolete:
+            deactivate_tasks(*(task.id for task in tasks))
+        before = read_tasks()
+        fetched = mocker.spy(storage, "task_details")
 
         rows = _select_tasks(
             selection=resolve_task_selection(selection=selection, policy_names=()).unwrap(),
             filters=TaskFilters(statuses=frozenset({PENDING})),
             storage_limit=TaskLimit(1),
-            obsolete=False,
+            obsolete=obsolete,
         ).unwrap()
 
-        assert [row.task_id for row in rows] == [task.id for task in before[1:]]
+        assert [row.task_id for row in rows] == [tasks[1].id]
+        assert fetched.spy_return.unwrap() == rows
         assert read_tasks() == before
 
     def test_pending_filter_cannot_match_an_obsolete_result(self) -> None:
@@ -1244,7 +1390,7 @@ class TestSelectTasks:
                 selection=TaskSelection(files=None, match=None), policy_names=()
             ).unwrap(),
             filters=TaskFilters(statuses=frozenset({PENDING})),
-            storage_limit=TaskLimit(1),
+            storage_limit=None,
             obsolete=False,
         ).unwrap()
 
@@ -1266,67 +1412,3 @@ class TestSelectTasks:
         rows = _select_tasks(selection=selection, filters=filters, storage_limit=TaskLimit(1), obsolete=False).unwrap()
 
         assert [row.task_id for row in rows] == ([first.id] if pending_only else [first.id, second.id])
-
-
-@pytest.mark.usefixtures("status_order")
-class TestOrderTasks:
-    def test_pending_tasks_keep_queue_order_across_policies(self) -> None:
-        pending = queue(("review", "@/a", "@/doc"), ("audit", "@/a", "@/doc"))
-        policies = workspace.get().policies
-        rows = storage.task_details(
-            policies, filters=TaskFilters(), selections=None, obsolete=False, limit=None
-        ).unwrap()
-
-        _order_tasks(rows, policies)
-
-        assert [row.task_id for row in rows] == [item.id for item in pending]
-
-    def test_orders_by_configured_status_position_then_time_and_id(self) -> None:
-        assessments = [
-            ("review", "passed"),
-            ("audit", "old_z"),
-            ("audit", "pending"),
-            ("review", "pending"),
-            ("review", "failed"),
-            ("audit", "passed"),
-            ("review", "old_a"),
-            ("audit", "waived"),
-        ]
-        pending = queue(*[(name, f"@/{index}", "@/doc") for index, (name, _) in enumerate(assessments)])
-        for row, (_, status) in zip(pending, assessments, strict=True):
-            if status != PENDING:
-                seed_completed_result(row.id, status, None)
-        before = read_tasks()
-        policies = workspace.get().policies
-        rows = storage.task_details(
-            policies, filters=TaskFilters(), selections=None, obsolete=False, limit=None
-        ).unwrap()
-
-        _order_tasks(rows, policies)
-
-        assert [(row.policy, row.status) for row in rows] == [
-            ("audit", "pending"),
-            ("review", "passed"),
-            ("review", "failed"),
-            ("review", "pending"),
-            ("audit", "passed"),
-            ("audit", "waived"),
-            ("audit", "old_z"),
-            ("review", "old_a"),
-        ]
-        assert (
-            query_tasks(**ALL_POLICIES, filters=TaskFilters(), scope=TaskQueryScope.current, **FULL_OUTPUT).unwrap()
-            == rows
-        )
-        assert (
-            query_tasks(
-                **ALL_POLICIES,
-                filters=TaskFilters(),
-                scope=TaskQueryScope.current,
-                fields=None,
-                order_by=None,
-                limit=TaskLimit(2),
-            ).unwrap()
-            == rows[:2]
-        )
-        assert read_tasks() == before

@@ -1,5 +1,5 @@
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import Future, wait
 from datetime import timedelta
 from pathlib import Path
@@ -55,11 +55,12 @@ from depmesh.tasks import (
     apply_decisions,
     complete_action_request,
     issue_action_request,
+    load_processing_state,
     processing_frontier,
     resolve_task_selection,
     scan,
 )
-from depmesh.tasks.entities import FrontierListing, ResolvedTaskSelection
+from depmesh.tasks.entities import FrontierListing, ProcessingState
 from depmesh.tasks.errors import StaleTask
 from depmesh.tasks.tests.helpers import queue, resolve_policies, unrestricted_selection
 from depmesh.workspace.tests.fixtures import project, workspace_scope
@@ -247,9 +248,9 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         before = queue(("documentation", "@/a", "@/b"))
         clock = mocker.patch("depmesh.processing.application.monotonic", return_value=0.0)
 
-        def read_frontier(*, selection: ResolvedTaskSelection) -> Result[FrontierListing]:
+        def read_frontier(state: ProcessingState) -> Result[FrontierListing]:
             clock.return_value = 0.5
-            return processing_frontier(selection=selection)
+            return processing_frontier(state)
 
         mocker.patch("depmesh.processing.application.processing_frontier", side_effect=read_frontier)
         limits = ALL.replace(soft_stop_after=timedelta(milliseconds=500))
@@ -341,6 +342,25 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         assert (result.tasks_processed, result.dispatches, result.batches) == (2, 2, 2)
         assert result.action_request is None
         assert statuses() == {upstream.id: "passed", downstream.id: "passed"}
+
+    def test_reads_selected_details_and_all_pairs_once_per_invocation(self, mocker: MockerFixture) -> None:
+        details = mocker.spy(storage, "task_details")
+        pairs = mocker.spy(storage, "current_task_pairs")
+        limits = ALL.replace(max_dispatches=DispatchCount(4))
+        with processors(finish=FINISH):
+            selection = unrestricted_selection()
+            for invocation in (1, 2):
+                rows = queue(
+                    ("documentation", f"@/c{invocation}", f"@/d{invocation}"),
+                    ("documentation", f"@/b{invocation}", f"@/c{invocation}"),
+                    ("documentation", f"@/a{invocation}", f"@/b{invocation}"),
+                )
+
+                result = process(limits=limits, selection=selection, progress=ProcessingProgress()).unwrap()
+
+                assert (result.tasks_processed, result.batches, result.unresolved) == (3, 3, 0)
+                assert statuses() == {row.id: "passed" for row in rows}
+                assert details.call_count == pairs.call_count == invocation
 
     def test_refills_a_free_job_while_an_active_task_still_blocks_its_dependent(self, mocker: MockerFixture) -> None:
         slow, fast, blocked, ready = queue(
@@ -434,9 +454,13 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
             return Ok([ProcessorDecision(task_id=row.task_id, status=status, report=None)])
 
         def commit(
-            batch: Sequence[TaskDetails], decisions: Mapping[TaskId, TaskUpdate], *, verify_files: bool
+            batch: Sequence[TaskDetails],
+            decisions: Mapping[TaskId, TaskUpdate],
+            *,
+            state: ProcessingState,
+            verify_files: bool,
         ) -> Result[None]:
-            saved = apply_decisions(batch, decisions, verify_files=verify_files)
+            saved = apply_decisions(batch, decisions, state=state, verify_files=verify_files)
             if batch[0].task_id == first.id:
                 first_saved.set()
             elif batch[0].task_id == second.id:
@@ -499,9 +523,13 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
             return Ok([ProcessorDecision(task_id=row.task_id, status=status, report=None) for row in batch])
 
         def commit(
-            batch: Sequence[TaskDetails], decisions: Mapping[TaskId, TaskUpdate], *, verify_files: bool
+            batch: Sequence[TaskDetails],
+            decisions: Mapping[TaskId, TaskUpdate],
+            *,
+            state: ProcessingState,
+            verify_files: bool,
         ) -> Result[None]:
-            result = apply_decisions(batch, decisions, verify_files=verify_files)
+            result = apply_decisions(batch, decisions, state=state, verify_files=verify_files)
             second_applied.set()
             return result
 
@@ -570,10 +598,11 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
         failure = TaskDatabaseError(path=project / "db.sqlite3", reason="read failed")
         refreshed = Event()
 
-        def frontiers() -> Iterator[Result[FrontierListing]]:
-            yield processing_frontier(selection=unrestricted_selection())
+        def read_frontier(state: ProcessingState) -> Result[FrontierListing]:
+            if statuses()[finished.id] == "pending":
+                return processing_frontier(state)
             refreshed.set()
-            yield Err([failure])
+            return Err([failure])
 
         def finish(
             name: ProcessorName, processor: ProcessorConfig, batch: Sequence[TaskDetails]
@@ -584,7 +613,7 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
                 [ProcessorDecision(task_id=row.task_id, status=TaskStatus("passed"), report=None) for row in batch]
             )
 
-        mocker.patch("depmesh.processing.application.processing_frontier", side_effect=frontiers())
+        mocker.patch("depmesh.processing.application.processing_frontier", side_effect=read_frontier)
         mocker.patch("depmesh.lib.processors.command.run", side_effect=finish)
         with processors(finish={**COMMAND, "batch_by": "source"}):
             errors = process(
@@ -703,9 +732,13 @@ print(json.dumps({"task_id": row["task_id"], "status": "passed"}))
             return Ok([ProcessorDecision(task_id=row.task_id, status=status, report=TaskReport(row.source))])
 
         def commit(
-            batch: Sequence[TaskDetails], decisions: Mapping[TaskId, TaskUpdate], *, verify_files: bool
+            batch: Sequence[TaskDetails],
+            decisions: Mapping[TaskId, TaskUpdate],
+            *,
+            state: ProcessingState,
+            verify_files: bool,
         ) -> Result[None]:
-            saved = apply_decisions(batch, decisions, verify_files=verify_files)
+            saved = apply_decisions(batch, decisions, state=state, verify_files=verify_files)
             fast_committed.set()
             return saved
 
@@ -970,8 +1003,8 @@ class TestFinishBatches:
     def test_commits_batches_ready_together_in_dispatch_order(self, mocker: MockerFixture) -> None:
         queue(("documentation", "@/a", "@/b"), ("documentation", "@/c", "@/d"))
         with processors(finish=COMMAND):
-            selection = unrestricted_selection()
-            (first, processor), (second, _) = processing_frontier(selection=selection).unwrap().ready
+            state = load_processing_state(selection=unrestricted_selection()).unwrap()
+            (first, processor), (second, _) = processing_frontier(state).unwrap().ready
             assert isinstance(processor, ProcessorConfig)
             one: Future[Result[BatchDecisions]] = Future()
             two: Future[Result[BatchDecisions]] = Future()
@@ -984,7 +1017,7 @@ class TestFinishBatches:
             mocker.patch("depmesh.processing.application.wait", return_value=(finished, set()))
             commit = mocker.patch("depmesh.processing.application.apply_decisions", wraps=apply_decisions)
 
-            _finish_batches(active, progress=active_progress(active), drain=False).unwrap()
+            _finish_batches(active, state=state, progress=active_progress(active), drain=False).unwrap()
 
         assert [call.args[0] for call in commit.call_args_list] == [[first], [second]]
         assert statuses() == {first.task_id: "passed", second.task_id: "passed"}
@@ -992,8 +1025,8 @@ class TestFinishBatches:
     def test_commits_the_successful_batch_when_both_are_ready_and_one_failed(self) -> None:
         failed, saved = queue(("documentation", "@/a", "@/b"), ("documentation", "@/c", "@/d"))
         with processors(finish=COMMAND):
-            selection = unrestricted_selection()
-            (first, processor), (second, _) = processing_frontier(selection=selection).unwrap().ready
+            state = load_processing_state(selection=unrestricted_selection()).unwrap()
+            (first, processor), (second, _) = processing_frontier(state).unwrap().ready
             assert isinstance(processor, ProcessorConfig)
             error = ProcessorFailed(
                 policy=first.policy,
@@ -1008,7 +1041,7 @@ class TestFinishBatches:
             failure.set_result(Err([error]))
             success.set_result(Ok({second.task_id: (TaskStatus("passed"), None)}))
 
-            result = _finish_batches(active, progress=active_progress(active), drain=False)
+            result = _finish_batches(active, state=state, progress=active_progress(active), drain=False)
 
         assert result.unwrap_err() == [error]
         assert not active
@@ -1038,8 +1071,8 @@ class TestNextBatch:
             ("review", "@/c", "@/x"),
         )
         with processors(finish={**FINISH, "batch_by": batch_by, "max_batch_size": size}):
-            selection = unrestricted_selection()
-            ready = processing_frontier(selection=selection).unwrap().ready
+            state = load_processing_state(selection=unrestricted_selection()).unwrap()
+            ready = processing_frontier(state).unwrap().ready
             selected = _next_batch(ready, 0, ALL)
 
         assert selected is not None
@@ -1057,8 +1090,8 @@ class TestNextBatch:
         )
         seed_completed_result(review.id, "review", "Keep.")
         with processors(start=REVIEW, finish=DECIDE):
-            selection = unrestricted_selection()
-            ready = processing_frontier(selection=selection).unwrap().ready
+            state = load_processing_state(selection=unrestricted_selection()).unwrap()
+            ready = processing_frontier(state).unwrap().ready
             selected = _next_batch(ready, 0, ALL)
 
         assert selected is not None

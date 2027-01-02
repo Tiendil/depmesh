@@ -14,7 +14,7 @@ from depmesh.processing.errors import InvalidProcessorResponse, ProcessorExecuti
 from depmesh.processing.processors import collect_decisions, dispatch
 from depmesh.processing.tests.helpers import processors
 from depmesh.storage.tests.helpers import read_tasks, storage_scope
-from depmesh.tasks import processing_frontier, resolve_task_selection
+from depmesh.tasks import load_processing_state, processing_frontier, resolve_task_selection
 from depmesh.tasks.tests.helpers import ALL_POLICIES, queue
 from depmesh.workspace import workspace
 from depmesh.workspace.tests.fixtures import project, workspace_scope
@@ -103,7 +103,8 @@ class TestDispatch:
             finish={"kind": "constant", "input": ["pending"], "output": ["passed"], "batch_by": "frontier"}
         ):
             selection = resolve_task_selection(**ALL_POLICIES).unwrap()
-            (start, finish), _, (end, _) = processing_frontier(selection=selection).unwrap().ready
+            state = load_processing_state(selection=selection).unwrap()
+            (start, finish), _, (end, _) = processing_frontier(state).unwrap().ready
             assert isinstance(finish, ProcessorConfig)
 
             decisions = dispatch(ProcessorName("finish"), finish, [start, end]).unwrap()

@@ -45,6 +45,8 @@ from depmesh.tasks import (
     apply_decisions,
     complete_action_request,
     issue_action_request,
+    load_processing_state,
+    processing_frontier,
     query_tasks,
     resolve_task_selection,
 )
@@ -796,6 +798,29 @@ class TestResolveMarkTargets:
 
 @pytest.mark.usefixtures("workspace_scope", "runtime_settings", "storage_scope")
 class TestApplyDecisions:
+    @pytest.fixture(autouse=True)
+    def automatic_review(self, workspace_scope: None) -> Iterator[None]:
+        active = workspace.get()
+        name = PolicyName("review")
+        policy = PolicyDefinition.model_validate(
+            {
+                "relation": active.policies[name].relation,
+                "statuses": ["failed", "pending", "passed"],
+                "processors": {
+                    "assess": {
+                        "kind": "command",
+                        "command": ["./assess"],
+                        "input": ["pending"],
+                        "output": ["failed", "passed"],
+                        "batch_by": "frontier",
+                    },
+                    "retry": {"kind": "constant", "input": ["failed"], "output": ["pending"]},
+                },
+            }
+        )
+        with workspace.scope(active.replace(policies={**active.policies, name: policy})):
+            yield
+
     def test_saves_unaffected_results_and_reports_each_stale_id_once_in_batch_order(self, project: PathInput) -> None:
         first, valid, last, outside = queue(
             ("review", "@/a", "@/b"),
@@ -803,22 +828,23 @@ class TestApplyDecisions:
             ("review", "@/a", "@/c"),
             ("review", "@/a", "@/d"),
         )
-        batch = list(
-            reversed(
-                query_tasks(
-                    **ALL_POLICIES, filters=TaskFilters(), scope=TaskQueryScope.current, **FULL_OUTPUT
-                ).unwrap()[:3]
-            )
-        )
+        state = load_processing_state(selection=unrestricted_selection()).unwrap()
+        batch = [row for row, _ in reversed(processing_frontier(state).unwrap().ready[:3])]
         (project / "a").touch()
         (project / "b").touch()
         decisions = {row.task_id: (TaskStatus("failed"), TaskReport("details")) for row in batch}
 
-        result = apply_decisions(batch, decisions, verify_files=True)
+        result = apply_decisions(batch, decisions, state=state, verify_files=True)
 
         assert result.unwrap_err() == [
             StaleTask(task_id=TaskId(last.id)),
             StaleTask(task_id=TaskId(first.id)),
+        ]
+        assert [(row.task_id, row.status, row.report) for row, _ in processing_frontier(state).unwrap().ready] == [
+            (valid.id, "failed", "details"),
+            (first.id, PENDING, None),
+            (last.id, PENDING, None),
+            (outside.id, PENDING, None),
         ]
         after = {row.id: row for row in read_tasks()}
         assert after[first.id] == first
@@ -834,13 +860,12 @@ class TestApplyDecisions:
         self, project: PathInput
     ) -> None:
         before = queue(("review", "@/x", "@/y"))
-        batch = query_tasks(
-            **ALL_POLICIES, filters=TaskFilters(), scope=TaskQueryScope.current, **FULL_OUTPUT
-        ).unwrap()
+        state = load_processing_state(selection=unrestricted_selection()).unwrap()
+        batch = [row for row, _ in processing_frontier(state).unwrap().ready]
         task_id = batch[0].task_id
         (project / "y").mkdir()
 
-        result = apply_decisions(batch, {task_id: (TaskStatus("passed"), None)}, verify_files=True)
+        result = apply_decisions(batch, {task_id: (TaskStatus("passed"), None)}, state=state, verify_files=True)
 
         assert result.unwrap_err() == [StaleTask(task_id=task_id)]
         assert read_tasks() == before
@@ -848,28 +873,43 @@ class TestApplyDecisions:
     @pytest.mark.parametrize("operation", ["differing_current_tasks", "update_results"])
     def test_storage_failure_leaves_the_batch_unchanged(self, operation: str, mocker: MockerFixture) -> None:
         before = queue(("review", "@/x", "@/y"))
-        batch = query_tasks(
-            **ALL_POLICIES, filters=TaskFilters(), scope=TaskQueryScope.current, **FULL_OUTPUT
-        ).unwrap()
+        state = load_processing_state(selection=unrestricted_selection()).unwrap()
+        frontier = processing_frontier(state).unwrap()
+        batch = [row for row, _ in frontier.ready]
         error = TaskDatabaseError(path=database_path(), reason="storage unavailable")
         mocker.patch.object(storage, operation, return_value=Err([error]))
 
-        result = apply_decisions(batch, {batch[0].task_id: (TaskStatus("passed"), None)}, verify_files=True)
+        result = apply_decisions(
+            batch, {batch[0].task_id: (TaskStatus("passed"), None)}, state=state, verify_files=True
+        )
 
         assert result.unwrap_err() == [error]
+        assert processing_frontier(state).unwrap() == frontier
         assert read_tasks() == before
 
-    def test_without_file_verification_requeues_even_after_a_file_appears(self, project: PathInput) -> None:
+    def test_without_file_verification_requeues_even_after_a_file_appears(
+        self, project: PathInput, mocker: MockerFixture
+    ) -> None:
         (row,) = queue(("review", "@/x", "@/y"))
-        seed_completed_result(row.id, "review", "withdraw")
-        batch = query_tasks(
-            **ALL_POLICIES, filters=TaskFilters(), scope=TaskQueryScope.current, **FULL_OUTPUT
-        ).unwrap()
+        seed_completed_result(row.id, "failed", "withdraw")
+        _, waiting = queue(("review", "@/a", "@/b"))
+        state = load_processing_state(selection=unrestricted_selection()).unwrap()
+        (retry, _), _ = processing_frontier(state).unwrap().ready
+        assert (retry.task_id, retry.report) == (row.id, "withdraw")
+        times = mocker.spy(storage, "task_order_times")
         (project / "y").touch()
 
-        apply_decisions(batch, {TaskId(row.id): (PENDING, None)}, verify_files=False).unwrap()
+        apply_decisions([retry], {retry.task_id: (PENDING, None)}, state=state, verify_files=False).unwrap()
 
-        (stored,) = read_tasks()
+        ready = processing_frontier(state).unwrap().ready
+        assert [(task.task_id, task.status, task.report, processor.kind) for task, processor in ready] == [
+            (waiting.id, PENDING, None, "command"),
+            (row.id, PENDING, None, "command"),
+        ]
+        times.assert_called_once()
+        assert set(times.call_args.args[0]) == {row.id}
+        unchanged, stored = read_tasks()
+        assert unchanged == waiting
         assert (stored.status, stored.report) == ("pending", None)
         assert stored.queued_at is not None
 
