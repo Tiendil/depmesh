@@ -1,5 +1,6 @@
+from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Set
-from typing import NewType
+from typing import NamedTuple, NewType
 
 from llm_tool_cli.core.entities import BaseEntity
 from llm_tool_cli.paths import ProjectPathId
@@ -130,6 +131,14 @@ class ScanResult(BaseEntity):
     tasks_removed: int
 
 
+class CurrentTaskMatches(NamedTuple):
+    """Current task IDs to retire, pairs still to resolve and counts of unchanged tasks."""
+
+    deactivate: list[TaskId]
+    unmatched_pairs: dict[PolicyName, set[RelationPair]]
+    counts: dict[PolicyName, Counter[TaskStatus]]
+
+
 class ScanObservations(BaseEntity):
     """One observation per path, including paths needed only for invalidation."""
 
@@ -150,18 +159,12 @@ class ScanObservations(BaseEntity):
             or self.digests.get(identity.target, identity.target_digest) != identity.target_digest
         )
 
-    @property
-    def identities_by_policy(self) -> dict[PolicyName, frozenset[TaskIdentity]]:
-        return {
-            name: frozenset(
-                TaskIdentity(
-                    policy=name,
-                    source=pair.source,
-                    source_digest=self.digests[pair.source],
-                    target=pair.target,
-                    target_digest=self.digests[pair.target],
-                )
-                for pair in pairs
-            )
-            for name, pairs in self.pairs_by_policy.items()
-        }
+    def identity_for(self, policy: PolicyName, pair: RelationPair) -> TaskIdentity:
+        """Build the identity of one discovered pair from the shared observations."""
+        return TaskIdentity(
+            policy=policy,
+            source=pair.source,
+            source_digest=self.digests[pair.source],
+            target=pair.target,
+            target_digest=self.digests[pair.target],
+        )

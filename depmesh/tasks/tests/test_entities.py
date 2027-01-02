@@ -173,26 +173,19 @@ class TestScanObservations:
         assert directory.has_changed(missing)
         assert directory.has_changed(present)
 
-    def test_identities_by_policy__preserves_order_and_uses_only_paired_digests(self) -> None:
+    def test_identity_for__uses_the_requested_policy_and_only_the_paired_digests(self) -> None:
         pair = RelationPair(ProjectPathId("@/source"), ProjectPathId("@/target"))
         digest = FileDigest(b"x" * 32)
         review, audit = PolicyName("review"), PolicyName("audit")
         result = ScanObservations(
-            pairs_by_policy={review: frozenset({pair}), audit: frozenset()},
+            pairs_by_policy={review: frozenset({pair}), audit: frozenset({pair})},
             digests={pair.source: digest, pair.target: None, ProjectPathId("@/other"): None},
             ineligible=frozenset(),
         )
 
-        identities = result.identities_by_policy
-        assert list(identities) == [review, audit]
-        assert identities == {
-            review: {
-                TaskIdentity(
-                    policy=review, source=pair.source, source_digest=digest, target=pair.target, target_digest=None
-                )
-            },
-            audit: set(),
-        }
+        assert result.identity_for(audit, pair) == TaskIdentity(
+            policy=audit, source=pair.source, source_digest=digest, target=pair.target, target_digest=None
+        )
 
     def test_files_examined__includes_paths_that_did_not_yield_a_pair(self) -> None:
         result = ScanObservations(

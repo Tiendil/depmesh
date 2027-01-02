@@ -49,47 +49,87 @@ class TestDiscoverPairsByPolicy:
             for source, target in [("@/a", "@/b"), ("@/b", "@/c"), ("@/c", "@/d")]
         }
 
+
+@pytest.mark.usefixtures("workspace_scope")
+class TestDiscoverSelectionPairs:
     @pytest.mark.parametrize(
-        ("selection", "expected_sources"),
-        [
-            (PolicyFileSelection(paths=None, match=EndpointMatch.either), {"@/src/a.py"}),
-            (
-                PolicyFileSelection(paths=frozenset({ProjectPathId("@/src/b.py")}), match=EndpointMatch.target),
-                {"@/src/a.py", "@/src/b.py"},
-            ),
-            (PolicyFileSelection(paths=frozenset(), match=EndpointMatch.both), {"@/src/a.py"}),
-        ],
-        ids=["unrestricted", "explicit-missing-path", "empty"],
+        "paths",
+        [None, frozenset(), frozenset({ProjectPathId("@/src/a.py"), ProjectPathId("@/README.md")})],
+        ids=["unrestricted", "empty", "enumerated"],
     )
-    def test_scans_the_relation_and_includes_explicit_missing_paths(
+    def test_reuses_full_discovery_when_all_selected_paths_are_enumerated(
         self,
         project: PathInput,
         mocker: MockerFixture,
         collected_output: CollectingEmitter,
-        selection: PolicyFileSelection,
-        expected_sources: set[str],
+        paths: frozenset[ProjectPathId] | None,
     ) -> None:
         (project / "src").mkdir()
         (project / "src/a.py").touch()
         _, docs = workspace.get().relations
         discover = mocker.spy(GlobSelection, "discover_matches")
+        query_paths = mocker.spy(query, "discover_relation_pairs")
 
-        pairs = query.discover_pairs_by_policy(docs, selection, known_pairs=frozenset(), cache={}).unwrap()
+        pairs = query._discover_selection_pairs(docs, paths, cache={}).unwrap()
 
-        assert pairs == {
-            RelationPair(source=ProjectPathId(source), target=ProjectPathId("@/README.md"))
-            for source in expected_sources
-        }
+        assert pairs == {RelationPair(ProjectPathId("@/src/a.py"), ProjectPathId("@/README.md"))}
         assert discover.call_count == 1
+        query_paths.assert_not_called()
         assert collected_output.cells == []
 
-    def test_reports_a_binding_failure_only_found_on_an_explicit_missing_path(self) -> None:
-        tests, _ = workspace.get().relations
-        selection = PolicyFileSelection(paths=frozenset({ProjectPathId("@/tests/.py")}), match=EndpointMatch.either)
+    def test_requeries_only_missing_and_skipped_paths_in_a_classified_selection(
+        self, project: PathInput, mocker: MockerFixture
+    ) -> None:
+        (project / "alias").symlink_to(".")
+        config = Config.model_validate(
+            {
+                "version": 3,
+                "filesets": {"docs": "@/**/*.md", "test": "@/tests/a.py"},
+                "relations": {"links": {"reverse_id": "linked_by", "rules": ["docs => test"]}},
+            }
+        )
+        validate_declarations(config).unwrap()
+        present = ProjectPathId("@/README.md")
+        alias = ProjectPathId("@/alias/README.md")
+        missing = ProjectPathId("@/missing.md")
+        paths = frozenset({present, alias, missing, ProjectPathId("@/tests")})
+        query_paths = mocker.spy(query, "discover_relation_pairs")
 
-        result = query.discover_pairs_by_policy(tests, selection, known_pairs=frozenset(), cache={})
+        with workspace.scope(construct_workspace(config)), fileset_cache.scope(FilesetCache()):
+            (relation,) = workspace.get().relations
+            fileset_cache.get().ensure_file_states(paths).unwrap()
+            pairs = query._discover_selection_pairs(relation, paths, cache={}).unwrap()
+
+        assert pairs == {RelationPair(source, ProjectPathId("@/tests/a.py")) for source in (present, alias, missing)}
+        query_paths.assert_called_once_with(relation, {alias, missing})
+
+    def test_reports_an_earlier_missing_path_binding_failure_before_inspecting_a_later_path(
+        self, project: PathInput
+    ) -> None:
+        (project / "z").symlink_to("z")
+        tests, _ = workspace.get().relations
+        paths = frozenset({ProjectPathId("@/tests/.py"), ProjectPathId("@/z")})
+
+        result = query._discover_selection_pairs(tests, paths, cache={})
 
         assert result.is_err(RequiredPropertyBinding)
+
+    def test_preserves_rule_scope_when_an_unclassified_path_cannot_be_inspected(self, project: PathInput) -> None:
+        (project / "loop").symlink_to("loop")
+        _, docs = workspace.get().relations
+
+        (error,) = query._discover_selection_pairs(docs, frozenset({ProjectPathId("@/loop")}), cache={}).unwrap_err()
+
+        assert isinstance(error, PathResolutionFailed)
+        assert error.path == str(project / "loop")
+        assert error.scope == ("rule `code => readme` (`docs`)", "source", "rule selection")
+
+    def test_skips_supplied_paths_for_a_relation_without_rules(self, project: PathInput) -> None:
+        (project / "loop").symlink_to("loop")
+        _, docs = workspace.get().relations
+        paths = frozenset({ProjectPathId("@/loop")})
+
+        assert query._discover_selection_pairs(docs.replace(rules=()), paths, cache={}).unwrap() == set()
 
 
 @pytest.mark.usefixtures("workspace_scope")
@@ -247,10 +287,10 @@ class TestObservePolicyPairs:
         result = query.observe_policy_pairs(pairs, referenced_paths=frozenset({selected})).unwrap()
 
         assert result.digests == {selected: hashlib.sha256(b"changed").digest()}
-        assert result.identities_by_policy == {"review": set()}
+        assert result.pairs_by_policy == {"review": set()}
         assert result.files_examined == 1
 
-    def test_reads_shared_endpoints_once_and_sets_both_digests_in_canonical_order(
+    def test_reuses_discovery_and_the_digests_read_once_for_shared_endpoints(
         self, project: PathInput, mocker: MockerFixture
     ) -> None:
         (project / "src").mkdir()
@@ -260,26 +300,26 @@ class TestObservePolicyPairs:
         pair = RelationPair(source, target)
         review, docs = PolicyName("review"), PolicyName("documentation")
         empty = PolicyName("coverage")
+        pairs = {review: frozenset({pair}), empty: frozenset[RelationPair](), docs: frozenset({pair})}
         opened = mocker.spy(Path, "open")
+        read = mocker.spy(query, "read_file_digests")
 
-        result = query.observe_policy_pairs(
-            {review: frozenset({pair}), empty: frozenset(), docs: frozenset({pair})}, referenced_paths=frozenset()
-        ).unwrap()
+        result = query.observe_policy_pairs(pairs, referenced_paths=frozenset()).unwrap()
 
         assert [call.args[0] for call in opened.call_args_list] == [project / "README.md", project / "src/a.py"]
         assert result.files_examined == 2
-        assert list(result.identities_by_policy) == [review, empty, docs]
-        assert result.identities_by_policy[empty] == set()
+        assert result.pairs_by_policy is pairs
+        assert result.digests is read.spy_return.unwrap()
+        assert list(result.pairs_by_policy) == [review, empty, docs]
+        assert result.pairs_by_policy[empty] == set()
         for policy in (review, docs):
-            assert result.identities_by_policy[policy] == {
-                TaskIdentity(
-                    policy=policy,
-                    source=source,
-                    source_digest=FileDigest(hashlib.sha256(b"test").digest()),
-                    target=target,
-                    target_digest=FileDigest(hashlib.sha256(b"").digest()),
-                )
-            }
+            assert result.identity_for(policy, pair) == TaskIdentity(
+                policy=policy,
+                source=source,
+                source_digest=FileDigest(hashlib.sha256(b"test").digest()),
+                target=target,
+                target_digest=FileDigest(hashlib.sha256(b"").digest()),
+            )
 
     def test_preserves_missing_endpoints(self) -> None:
         pair = RelationPair(ProjectPathId("@/src/new.py"), ProjectPathId("@/tests/shared.py"))
@@ -288,9 +328,9 @@ class TestObservePolicyPairs:
         result = query.observe_policy_pairs({policy: frozenset({pair})}, referenced_paths=frozenset()).unwrap()
 
         assert result.files_examined == 2
-        assert result.identities_by_policy[policy] == {
-            TaskIdentity(policy=policy, source=pair.source, source_digest=None, target=pair.target, target_digest=None)
-        }
+        assert result.identity_for(policy, pair) == TaskIdentity(
+            policy=policy, source=pair.source, source_digest=None, target=pair.target, target_digest=None
+        )
 
     def test_rejects_the_first_endpoint_that_became_ineligible(self, project: PathInput) -> None:
         (project / "src").mkdir()
@@ -315,5 +355,5 @@ class TestObservePolicyPairs:
     def test_no_participating_policies(self) -> None:
         result = query.observe_policy_pairs({}, referenced_paths=frozenset()).unwrap()
 
-        assert result.identities_by_policy == {}
+        assert result.pairs_by_policy == {}
         assert result.files_examined == 0

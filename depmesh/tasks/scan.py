@@ -6,6 +6,7 @@ from datetime import timedelta
 from llm_tool_cli.core.result import Ok, Result, unwrap_to_error
 
 from depmesh import storage
+from depmesh.discovery.entities import RelationPair
 from depmesh.policies.entities import (
     PENDING,
     PolicyName,
@@ -15,7 +16,7 @@ from depmesh.policies.entities import (
     TaskStatus,
 )
 from depmesh.storage.entities import StoredTask
-from depmesh.tasks.entities import FileCount, ResolvedTaskSelection, ScanObservations, ScanResult
+from depmesh.tasks.entities import CurrentTaskMatches, FileCount, ResolvedTaskSelection, ScanObservations, ScanResult
 from depmesh.tasks.query import discover_pairs_by_policies, observe_policy_pairs
 from depmesh.workspace import workspace
 
@@ -65,6 +66,33 @@ def scan(*, selection: ResolvedTaskSelection) -> Result[ScanResult]:
     return _reconcile(current, observations, policies=project.policies.keys(), cutoff=cutoff)
 
 
+def _match_current_tasks(
+    current: Mapping[TaskIdentity, StoredTask],
+    observations: ScanObservations,
+) -> CurrentTaskMatches:
+    """Count surviving tasks and leave only pairs that need a replacement or a first task."""
+    # Policies can share the same immutable discovery result but reuse different tasks.
+    unmatched = {name: set(pairs) for name, pairs in observations.pairs_by_policy.items()}
+    counts = {name: Counter[TaskStatus]() for name in unmatched}
+    deactivate: list[TaskId] = []
+    for identity, task in current.items():
+        # A changed endpoint invalidates its tasks even outside the participating policies.
+        if observations.has_changed(identity):
+            deactivate.append(task.id)
+            continue
+        if identity.policy not in unmatched:
+            continue
+
+        pairs = unmatched[identity.policy]
+        pair = RelationPair(identity.source, identity.target)
+        if pair not in pairs:
+            deactivate.append(task.id)
+            continue
+        pairs.remove(pair)
+        counts[identity.policy][task.status] += 1
+    return CurrentTaskMatches(deactivate=deactivate, unmatched_pairs=unmatched, counts=counts)
+
+
 @unwrap_to_error
 def _reconcile(
     current: Mapping[TaskIdentity, StoredTask],
@@ -74,36 +102,26 @@ def _reconcile(
     cutoff: TaskCutoff,
 ) -> Result[ScanResult]:
     """Invalidate stale tasks across policies and match replacements only within the selection."""
-    identities = observations.identities_by_policy
-    deactivate: list[TaskId] = []
-    for identity, task in current.items():
-        lost = identity.policy in identities and identity not in identities[identity.policy]
-        if lost or observations.has_changed(identity):
-            deactivate.append(task.id)
-
+    matches = _match_current_tasks(current, observations)
     reactivate: list[TaskId] = []
     enqueue: list[TaskIdentity] = []
-    counts: dict[PolicyName, Counter[TaskStatus]] = {}
-    for name, matches in identities.items():
-        counts[name] = Counter()
-        for identity in sorted(matches, key=lambda match: (match.source, match.target)):
-            if identity in current:
-                counts[name][current[identity].status] += 1
-                continue
+    for name, pairs in matches.unmatched_pairs.items():
+        for pair in sorted(pairs):
+            identity = observations.identity_for(name, pair)
             retained = storage.find(identity).unwrap()
             if retained is None:
                 enqueue.append(identity)
-                counts[name][PENDING] += 1
+                matches.counts[name][PENDING] += 1
             else:
                 reactivate.append(retained.id)
-                counts[name][retained.status] += 1
+                matches.counts[name][retained.status] += 1
 
     removed = storage.apply(
-        deactivate=deactivate, reactivate=reactivate, enqueue=enqueue, policies=policies, cutoff=cutoff
+        deactivate=matches.deactivate, reactivate=reactivate, enqueue=enqueue, policies=policies, cutoff=cutoff
     ).unwrap()
     return Ok(
         ScanResult(
-            statuses_by_policy=counts,
+            statuses_by_policy=matches.counts,
             files_examined=observations.files_examined,
             tasks_created=len(enqueue),
             tasks_removed=removed,

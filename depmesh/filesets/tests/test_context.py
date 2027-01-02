@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Result
-from llm_tool_cli.paths import ProjectPathId, ResolvedProjectPath
+from llm_tool_cli.paths import ProjectGlobPattern, ProjectPathId, ResolvedProjectPath
 from llm_tool_cli.paths.errors import InvalidProjectPath, PathResolutionFailed
 from pytest_mock import MockerFixture
 
@@ -68,7 +68,7 @@ def discover_matches(catalog: FilesetCatalog, selection: SelectionExpression) ->
 
 @pytest.mark.usefixtures("project_settings")
 class TestFilesetCache:
-    def test_register_present__preserves_first_classification(self, tmp_path: Path) -> None:
+    def test_register_glob__preserves_first_classification(self, tmp_path: Path) -> None:
         missing, directory = ProjectPathId("@/missing"), ProjectPathId("@/directory")
         observed = ProjectPathId("@/observed")
         (tmp_path / "directory").mkdir()
@@ -77,12 +77,50 @@ class TestFilesetCache:
 
         (tmp_path / "directory").rmdir()
         make_files(tmp_path, "missing", "directory", "observed")
-        assert cache.register_present(iter((missing, directory, observed))) == frozenset({observed})
+        pattern = ProjectGlobPattern.parse("@/*").unwrap()
+        assert cache.register_glob(pattern, iter((missing, directory, observed))) == frozenset({observed})
         (tmp_path / "observed").unlink()
 
         assert cache.file_state(missing).unwrap() == FileState.missing
         assert cache.file_state(directory).unwrap() is None
         assert cache.file_state(observed).unwrap() == FileState.present
+
+    def test_paths_for_direct_lookup__keeps_unknown_and_missing_paths_without_inspecting_them(
+        self, tmp_path: Path
+    ) -> None:
+        present, missing = ProjectPathId("@/present"), ProjectPathId("@/missing")
+        directory, unknown = ProjectPathId("@/directory.py"), ProjectPathId("@/unknown")
+        (tmp_path / "present").touch()
+        (tmp_path / "directory.py").mkdir()
+        cache = FilesetCache()
+        cache.ensure_file_states({present, missing, directory}).unwrap()
+        cache.register_glob(ProjectGlobPattern.parse("@/*.py").unwrap(), [])
+
+        assert cache.paths_for_direct_lookup({present, missing, directory, unknown}) == frozenset({missing, unknown})
+        assert cache.paths_for_direct_lookup(set()) == frozenset()
+        (tmp_path / "unknown").touch()
+        assert cache.file_state(unknown).unwrap() == FileState.present
+
+    def test_paths_for_direct_lookup__a_match_in_one_glob_cannot_hide_an_omission_in_another(self) -> None:
+        retained, deleted = ProjectPathId("@/kept.py"), ProjectPathId("@/deleted.py")
+        unrelated = ProjectPathId("@/notes.md")
+        paths = frozenset({retained, deleted, unrelated})
+        cache = FilesetCache()
+        cache.register_glob(ProjectGlobPattern.parse("@/*").unwrap(), paths)
+        cache.register_glob(ProjectGlobPattern.parse("@/*.py").unwrap(), [retained])
+
+        assert cache.paths_for_direct_lookup(paths) == frozenset({deleted})
+
+    def test_paths_for_direct_lookup__checks_a_later_observation_against_an_earlier_empty_glob(
+        self, tmp_path: Path
+    ) -> None:
+        cache = FilesetCache()
+        cache.register_glob(ProjectGlobPattern.parse("@/*.py").unwrap(), [])
+        path = ProjectPathId("@/new.py")
+        (tmp_path / "new.py").touch()
+        assert cache.file_state(path).unwrap() == FileState.present
+
+        assert cache.paths_for_direct_lookup({path}) == frozenset({path})
 
     def test_ensure_file_states__classifies_only_unknown_paths(self, tmp_path: Path) -> None:
         first, second = ProjectPathId("@/first"), ProjectPathId("@/second")
@@ -112,7 +150,7 @@ class TestFilesetCache:
         sibling = ProjectPathId("@/aliases/src/file.py")
         missing = ProjectPathId("@/missing.py")
         cache = FilesetCache()
-        cache.register_present([alias, sibling])
+        cache.register_glob(ProjectGlobPattern.parse("@/**/*.py").unwrap(), [alias, sibling])
         cache.ensure_file_states({missing}).unwrap()
 
         assert cache.paths_to_recheck({alias, sibling, missing}) == {missing}

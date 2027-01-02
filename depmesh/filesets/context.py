@@ -11,7 +11,13 @@ from llm_tool_cli.config.project import project_config
 from llm_tool_cli.core.context import ContextValue
 from llm_tool_cli.core.errors import error_scope
 from llm_tool_cli.core.result import Err, Ok, Result, UnwrapError, unwrap_to_error
-from llm_tool_cli.paths import ProjectPathId, ResolvedProjectPath, contains_path, resolve_root_anchored_path
+from llm_tool_cli.paths import (
+    ProjectGlobPattern,
+    ProjectPathId,
+    ResolvedProjectPath,
+    contains_path,
+    resolve_root_anchored_path,
+)
 from llm_tool_cli.paths.errors import PathResolutionFailed
 
 from depmesh.domain.entities import FileDigest, FileState
@@ -25,6 +31,7 @@ if TYPE_CHECKING:
 
 
 type Evaluation[T] = Generator[FilesetName, None, T]
+type _GlobResult = tuple[ProjectGlobPattern, frozenset[ProjectPathId]]
 
 
 @unwrap_to_error
@@ -62,6 +69,7 @@ class FilesetCache:
         "_present",
         "_missing",
         "_ineligible",
+        "_glob_results",
         "_cycles",
     )
 
@@ -73,6 +81,7 @@ class FilesetCache:
         self._present: set[ProjectPathId] = set()
         self._missing: set[ProjectPathId] = set()
         self._ineligible: set[ProjectPathId] = set()
+        self._glob_results: list[_GlobResult] = []
         self._cycles: set[ProjectPathId] = set()
 
     def enumerate_fileset(self, fileset: FilesetName) -> Result[SelectionMatches]:
@@ -194,11 +203,22 @@ class FilesetCache:
                 assert_never(state)
         return Ok(state)
 
-    def register_present(self, paths: Iterable[ProjectPathId]) -> frozenset[ProjectPathId]:
-        """Register glob results and return only paths consistent with earlier observations."""
+    def register_glob(self, pattern: ProjectGlobPattern, paths: Iterable[ProjectPathId]) -> frozenset[ProjectPathId]:
+        """Remember which paths this glob found, respecting earlier file observations."""
         present = frozenset(paths).difference(self._missing, self._ineligible)
         self._present.update(present)
+        self._glob_results.append((pattern, present))
         return present
+
+    def paths_for_direct_lookup(self, paths: Set[ProjectPathId]) -> frozenset[ProjectPathId]:
+        """Find supplied paths that can add matches after full discovery, without inspecting files."""
+        present = self._present.intersection(paths)
+        # Missing and unchecked paths still need direct matching in diagnostic order.
+        candidates = set(paths).difference(present, self._ineligible)
+        # A file seen earlier may disappear before another glob runs, or lie under a skipped cycle.
+        for pattern, discovered in self._glob_results:
+            candidates.update(path for path in present - discovered if pattern.match(path) is not None)
+        return frozenset(candidates)
 
     @unwrap_to_error
     def ensure_file_states(self, paths: Set[ProjectPathId]) -> Result[None]:

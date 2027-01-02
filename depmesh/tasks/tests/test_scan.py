@@ -17,13 +17,24 @@ from depmesh.discovery.entities import RelationPair
 from depmesh.domain.entities import FileDigest
 from depmesh.filesets import FilesetCache, fileset_cache
 from depmesh.filesets.errors import FileReadFailed, RequiredPropertyBinding
-from depmesh.policies.entities import PolicyName, TaskCutoff, TaskFilters
+from depmesh.policies.entities import (
+    PENDING,
+    FilesetExpression,
+    PolicyName,
+    TaskCutoff,
+    TaskFilters,
+    TaskId,
+    TaskIdentity,
+    TaskSelection,
+    TaskStatus,
+)
 from depmesh.policies.tests.make import STATUS_DEFINITIONS, STATUS_FIELDS
+from depmesh.storage.entities import StoredTask
 from depmesh.storage.errors import TaskDatabaseError
 from depmesh.storage.tests.helpers import database_path, read_tasks, seed_completed_result, storage_scope
-from depmesh.tasks import scan
+from depmesh.tasks import resolve_task_selection, scan
 from depmesh.tasks.entities import ScanObservations
-from depmesh.tasks.scan import _reconcile
+from depmesh.tasks.scan import _match_current_tasks, _reconcile
 from depmesh.tasks.tests.helpers import queue, resolve_policies, unrestricted_selection
 from depmesh.workspace import Config, construct_workspace, validate_declarations, workspace
 from depmesh.workspace.tests.fixtures import project, workspace_scope
@@ -104,7 +115,26 @@ class TestScan:
             ("coverage", "@/tests/shared.py", None),
         ]
 
-    def test_rescan_refreshes_pairs_outside_the_new_fileset(self, project: PathInput) -> None:
+    @pytest.mark.parametrize("expression", ["@/src/a.py", "@/src/*"], ids=["exact", "other-glob"])
+    def test_keeps_a_selected_source_deleted_before_rule_discovery(self, project: PathInput, expression: str) -> None:
+        (project / "src").mkdir()
+        source = project / "src/a.py"
+        source.touch()
+        policy = PolicyName("documentation")
+        request = TaskSelection(files=FilesetExpression(expression), match=None)
+        selection = resolve_task_selection(selection=request, policy_names=[policy]).unwrap()
+        assert selection[1][policy].paths == frozenset({ProjectPathId("@/src/a.py")})
+        source.unlink()
+
+        result = scan(selection=selection).unwrap()
+
+        assert result.statuses_by_policy == {policy: {"pending": 1}}
+        assert result.tasks_created == 1
+        (row,) = read_tasks()
+        assert (row.source, row.target, row.source_digest) == ("@/src/a.py", "@/README.md", None)
+        assert row.target_digest == hashlib.sha256(b"").digest()
+
+    def test_rescan_refreshes_pairs_outside_the_new_fileset(self, project: PathInput, mocker: MockerFixture) -> None:
         (project / "src").mkdir()
         (project / "src/a.py").touch()
         second = project / "src/b.py"
@@ -118,9 +148,14 @@ class TestScan:
 
         second.unlink()
         command.write_text("print('src/a.py')")
+        build = mocker.spy(ScanObservations, "identity_for")
         with fileset_cache.scope(FilesetCache()):
             result = scan(selection=resolve_policies(coverage)).unwrap()
 
+        assert [call.args[1:] for call in build.call_args_list] == [
+            (coverage, RelationPair(ProjectPathId("@/src/b.py"), ProjectPathId(target)))
+            for target in ("@/tests/b.py", "@/tests/shared.py")
+        ]
         assert result.statuses_by_policy == {"coverage": {"pending": 4}}
         assert result.tasks_created == 2
         assert result.tasks_removed == 0
@@ -520,6 +555,59 @@ class TestScan:
         assert read_tasks() == before
 
 
+class TestMatchCurrentTasks:
+    def test_matches_each_policy_independently_when_they_share_discovered_pairs(self) -> None:
+        review, audit = PolicyName("review"), PolicyName("audit")
+        pair = RelationPair(ProjectPathId("@/source"), ProjectPathId("@/target"))
+        shared = frozenset({pair})
+        digest = FileDigest(b"x" * 32)
+        observations = ScanObservations.model_construct(
+            pairs_by_policy={review: shared, audit: shared},
+            digests={pair.source: None, pair.target: digest},
+            ineligible=frozenset(),
+        )
+        matched = TaskIdentity(
+            policy=review, source=pair.source, source_digest=None, target=pair.target, target_digest=digest
+        )
+        current = {
+            matched: StoredTask(id=TaskId(1), status=TaskStatus("passed")),
+            matched.replace(policy=audit, target_digest=None): StoredTask(id=TaskId(2), status=PENDING),
+        }
+
+        result = _match_current_tasks(current, observations)
+
+        assert result.deactivate == [2]
+        assert list(result.unmatched_pairs.items()) == [(review, set()), (audit, {pair})]
+        assert list(result.counts.items()) == [(review, {"passed": 1}), (audit, {})]
+
+    def test_only_participating_policies_lose_unchanged_pairs_that_no_longer_match(self) -> None:
+        review, audit = PolicyName("review"), PolicyName("audit")
+        lost = TaskIdentity(
+            policy=review,
+            source=ProjectPathId("@/a"),
+            source_digest=None,
+            target=ProjectPathId("@/b"),
+            target_digest=None,
+        )
+        changed = lost.replace(policy=audit, target=ProjectPathId("@/dir"))
+        current = {
+            lost: StoredTask(id=TaskId(1), status=PENDING),
+            lost.replace(policy=audit): StoredTask(id=TaskId(2), status=PENDING),
+            changed: StoredTask(id=TaskId(3), status=PENDING),
+        }
+        observations = ScanObservations(
+            pairs_by_policy={review: frozenset()},
+            digests={lost.source: None, lost.target: None},
+            ineligible=frozenset({changed.target}),
+        )
+
+        result = _match_current_tasks(current, observations)
+
+        assert set(result.deactivate) == {1, 3}
+        assert result.unmatched_pairs == {review: set()}
+        assert result.counts == {review: {}}
+
+
 @pytest.mark.usefixtures("runtime_settings", "project_settings", "storage_scope")
 class TestReconcile:
     def test_preserves_queue_order_and_appends_new_tasks_in_policy_then_endpoint_order(self) -> None:
@@ -546,6 +634,8 @@ class TestReconcile:
             (review, *third),
             (audit, *first),
         ]
+        seed_completed_result(before[1].id, "retired", "Retained report")
+        before = read_tasks()
         overlap = ScanObservations(
             pairs_by_policy={review: frozenset({first, second, third})},
             digests={path: None for pair in pairs[review] for path in pair},
@@ -555,7 +645,7 @@ class TestReconcile:
         unchanged = _reconcile(current, overlap, policies=[review, audit], cutoff=TaskCutoff(0)).unwrap()
 
         assert unchanged.tasks_created == unchanged.tasks_removed == 0
-        assert unchanged.statuses_by_policy == {review: {"pending": 3}}
+        assert unchanged.statuses_by_policy == {review: {"pending": 2, "retired": 1}}
         assert read_tasks() == before
 
     def test_invalidates_tasks_sharing_an_endpoint_and_replaces_only_tasks_for_remaining_pairs(self) -> None:
